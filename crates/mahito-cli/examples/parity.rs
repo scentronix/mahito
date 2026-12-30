@@ -48,6 +48,11 @@ fn say<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String {
 fn ma(folder: &Path, args: &[&str], script: &str) -> Got<Json> {
     let own = std::env::var_os("MA").map(|own| std::path::absolute(own).unwrap_or_default());
     let mut command = Command::new(own.unwrap_or_else(|| "ma".into()));
+    // Fusion is found as always, but what these designs work out to is not kept in the home folder.
+    let home = folder.join("home");
+    std::fs::create_dir_all(&home).map_err(say("a home for ma"))?;
+    let _ = std::fs::copy(mahito_link::home().join("endpoint.json"), home.join("endpoint.json"));
+    command.env("MAHITO_HOME", home);
     command.args(args).arg("--json").current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().map_err(say("ma does not run"))?;
     // One that does not read its input closes it.

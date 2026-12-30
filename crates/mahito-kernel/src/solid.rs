@@ -357,6 +357,11 @@ impl Solid {
 
     /// The separate lumps, each with the cavities inside it.
     pub fn lumps(&self) -> Vec<Solid> {
+        self.parted().unwrap_or_else(|| vec![self.clone()])
+    }
+
+    /// The same, or None if the solid is a single shell and so its own only lump.
+    pub fn parted(&self) -> Option<Vec<Solid>> {
         let mut sets = Sets::new(self.facets.len());
         let mut first: FxMap<(u32, u32), u32> = FxMap::default();
         for (i, facet) in self.facets.iter().enumerate() {
@@ -377,8 +382,8 @@ impl Solid {
                 None => groups.push((root, vec![i])),
             }
         }
-        if groups.len() < 2 {
-            return if self.is_empty() { Vec::new() } else { vec![self.clone()] };
+        if groups.len() == 1 {
+            return None;
         }
         let shells: Vec<Solid> = groups
             .into_iter()
@@ -401,7 +406,7 @@ impl Solid {
                 outer[i] = joined;
             }
         }
-        outer
+        Some(outer)
     }
 
     /// Drops the points and faces no facet uses.

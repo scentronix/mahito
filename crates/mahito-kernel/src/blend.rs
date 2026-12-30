@@ -319,85 +319,106 @@ fn leaving(edge: &Edge, end: usize) -> V3 {
     }
 }
 
+/// What it takes to blend some edges: the slivers to take away and to add, and how the faces they
+/// leave rank.
+#[derive(Debug)]
+pub struct Blending {
+    tools: Vec<(Solid, Op)>,
+    ranks: Vec<(Label, i32)>,
+}
+
+crate::keep!(struct Blending { tools, ranks });
+
 /// Blends the picked edges of a solid.
 pub fn blend(registry: &mut Registry, brep: &Brep, picks: &[Pick]) -> Result<Solid> {
-    let mut plans: Vec<Planned> = Vec::with_capacity(picks.len());
-    for (e, blend, label) in picks {
-        if plans.iter().any(|p| p.edge == *e) {
-            continue;
+    Blending::plan(registry, brep, picks)?.on(brep)
+}
+
+impl Blending {
+    /// The quick part, and the only one that goes by the registry.
+    pub fn plan(registry: &mut Registry, brep: &Brep, picks: &[Pick]) -> Result<Blending> {
+        let mut plans: Vec<Planned> = Vec::with_capacity(picks.len());
+        for (e, blend, label) in picks {
+            if plans.iter().any(|p| p.edge == *e) {
+                continue;
+            }
+            let edge = &brep.edges[*e as usize];
+            let track = track(edge)?;
+            let section = section(brep, edge, &track, *blend, label)?;
+            for (f, touch) in edge.faces.iter().zip(section.touch) {
+                let p = track.place(touch, 0.5);
+                let near = brep.face_at(p, 1e-6);
+                let ok = near == Some(*f as usize)
+                    || near.is_some_and(|n| brep.surface(n).same(brep.surface(*f as usize)).is_some());
+                if !ok && !on_border(brep, *f, p) {
+                    let size = match blend {
+                        Blend::Fillet(r) => *r,
+                        Blend::Chamfer(d) => *d,
+                        Blend::ChamferTwo(a, b) => a.max(*b),
+                    };
+                    return Err(KernelError::Impossible(format!(
+                        "{} mm is more than the faces next to that edge have room for.",
+                        (size * 1e4).round() / 1e3
+                    )));
+                }
+            }
+            plans.push(Planned { edge: *e, blend: *blend, label: label.clone(), track, section, stops: [None, None] });
         }
-        let edge = &brep.edges[*e as usize];
-        let track = track(edge)?;
-        let section = section(brep, edge, &track, *blend, label)?;
-        for (f, touch) in edge.faces.iter().zip(section.touch) {
-            let p = track.place(touch, 0.5);
-            let near = brep.face_at(p, 1e-6);
-            let ok = near == Some(*f as usize)
-                || near.is_some_and(|n| brep.surface(n).same(brep.surface(*f as usize)).is_some());
-            if !ok && !on_border(brep, *f, p) {
-                let size = match blend {
-                    Blend::Fillet(r) => *r,
-                    Blend::Chamfer(d) => *d,
-                    Blend::ChamferTwo(a, b) => a.max(*b),
-                };
-                return Err(KernelError::Impossible(format!(
-                    "{} mm is more than the faces next to that edge have room for.",
-                    (size * 1e4).round() / 1e3
-                )));
+
+        let meet = |a: &Planned, b: &Planned| {
+            let ends = brep.edges[b.edge as usize].vertices;
+            brep.edges[a.edge as usize].vertices.iter().any(|v| ends.contains(v))
+        };
+        for (i, a) in plans.iter().enumerate() {
+            if plans.iter().enumerate().any(|(k, b)| k != i && !meet(a, b) && overlap(brep, a, b)) {
+                return Err(unsupported("Blends that run into each other"));
             }
         }
-        plans.push(Planned { edge: *e, blend: *blend, label: label.clone(), track, section, stops: [None, None] });
+
+        let mut tools: Vec<(Solid, bool)> = Vec::new();
+        let mut corners_done: Vec<u32> = Vec::new();
+        for i in 0..plans.len() {
+            let edge = &brep.edges[plans[i].edge as usize];
+            if edge.closed() {
+                continue;
+            }
+            for end in 0..2 {
+                let vertex = edge.vertices[end];
+                plans[i].stops[end] = stop(registry, brep, &plans, i, end, vertex, &mut corners_done, &mut tools)?;
+            }
+        }
+        let how = |convex: bool| if convex { Op::Difference } else { Op::Union };
+        let mut parts = Vec::new();
+        for plan in &plans {
+            parts.push((sweep(registry, plan)?, how(plan.section.convex)));
+        }
+        parts.extend(tools.into_iter().map(|(tool, convex)| (tool, how(convex))));
+        // The edges a blend leaves run round the blend.
+        let blends = plans.iter().map(|p| (p.label.clone(), 2));
+        let ranks = blends.chain(plans.iter().map(|p| (corner_label(&p.label), 1))).collect();
+        Ok(Blending { tools: parts, ranks })
     }
 
-    let meet = |a: &Planned, b: &Planned| {
-        let ends = brep.edges[b.edge as usize].vertices;
-        brep.edges[a.edge as usize].vertices.iter().any(|v| ends.contains(v))
-    };
-    for (i, a) in plans.iter().enumerate() {
-        if plans.iter().enumerate().any(|(k, b)| k != i && !meet(a, b) && overlap(brep, a, b)) {
-            return Err(unsupported("Blends that run into each other"));
+    /// The solid with its edges blended.
+    pub fn on(&self, brep: &Brep) -> Result<Solid> {
+        let mut out = brep.solid.clone();
+        for (tool, op) in &self.tools {
+            out = combine(&out, tool, *op)?;
         }
-    }
-
-    let mut tools: Vec<(Solid, bool)> = Vec::new();
-    let mut corners_done: Vec<u32> = Vec::new();
-    for i in 0..plans.len() {
-        let edge = &brep.edges[plans[i].edge as usize];
-        if edge.closed() {
-            continue;
+        // The walls of a blend vanish against the faces they lie on. One that is left borders something
+        // that stands on such a face, or a hole in it, which the new face would have to be extended to.
+        let left = |facet: &Facet| *out.faces[facet.face as usize].label == *WALL;
+        if out.facets.iter().any(left) {
+            return Err(unsupported("A blend that runs into something next to its edge"));
         }
-        for end in 0..2 {
-            let vertex = edge.vertices[end];
-            plans[i].stops[end] = stop(registry, brep, &plans, i, end, vertex, &mut corners_done, &mut tools)?;
+        let top = brep.solid.faces.iter().map(|f| f.rank).max().unwrap_or(0);
+        for face in &mut out.faces {
+            if let Some((_, rank)) = self.ranks.iter().find(|(label, _)| *label == face.label) {
+                (face.rank, face.run) = (top + rank, V3::ZERO);
+            }
         }
+        Ok(out)
     }
-    let corners: Vec<Label> = plans.iter().map(|p| corner_label(&p.label)).collect();
-    let mut parts = Vec::new();
-    for plan in &plans {
-        parts.push((sweep(registry, plan)?, plan.section.convex));
-    }
-    parts.append(&mut tools);
-
-    let mut out = brep.solid.clone();
-    for (tool, convex) in &parts {
-        out = combine(&out, tool, if *convex { Op::Difference } else { Op::Union })?;
-    }
-    // The walls of a blend vanish against the faces they lie on. One that is left borders something
-    // that stands on such a face, or a hole in it, which the new face would have to be extended to.
-    let left = |facet: &Facet| *out.faces[facet.face as usize].label == *WALL;
-    if out.facets.iter().any(left) {
-        return Err(unsupported("A blend that runs into something next to its edge"));
-    }
-    // The edges a blend leaves run round the blend.
-    let top = brep.solid.faces.iter().map(|f| f.rank).max().unwrap_or(0);
-    for face in &mut out.faces {
-        if plans.iter().any(|p| p.label == face.label) {
-            (face.rank, face.run) = (top + 2, V3::ZERO);
-        } else if corners.contains(&face.label) {
-            (face.rank, face.run) = (top + 1, V3::ZERO);
-        }
-    }
-    Ok(out)
 }
 
 /// Whether one blend would start where another has already taken the face away.

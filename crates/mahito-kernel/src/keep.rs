@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile};
 use crate::math::{Frame, V2, V3};
 use crate::solid::{Face, Facet, Solid};
@@ -82,6 +83,7 @@ keep!(enum Surface {
     4 Torus { o, axis, major, minor },
 });
 keep!(enum Curve { 0 Line { a, b }, 1 Arc { c, r, start, sweep } });
+keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {} });
 keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
@@ -303,7 +305,7 @@ impl<T: Keep> Keep for Arc<T> {
 mod tests {
     use super::*;
     use crate::math::{v2, v3};
-    use crate::{Op, Registry, combine, prism, revolve};
+    use crate::{Registry, combine, prism, revolve};
 
     fn bytes(it: &impl Keep) -> Vec<u8> {
         let mut out = Vec::new();

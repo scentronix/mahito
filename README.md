@@ -194,7 +194,7 @@ The add-in has not been tried in a Fusion on Windows.
 | `ma fusion inspect` | Describe what is open in Fusion |
 | `ma fusion cam generate` | Compute the toolpaths |
 
-Run `ma` in your project's folder: that folder is where scripts may write files. Documents are JSON meant to be read, compared and kept in version control. Their undo history is in `.mahito/` beside them, which ignores itself there.
+Run `ma` in your project's folder: that folder is where scripts may write files. Documents are JSON meant to be read, compared and kept in version control. Their undo history is in `.mahito/` beside them, which ignores itself there. To make the next command faster, `ma` keeps designs that it worked out in your home folder, in `~/.mahito/worked-out`: at most 256 MB for all projects together. That folder can be deleted at any time, but not the `.mahito/` beside your documents: the undo history is in there.
 
 ### Fusion on another machine
 

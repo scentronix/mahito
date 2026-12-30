@@ -118,6 +118,152 @@ fn a_document_is_made_changed_and_taken_back() {
     );
 }
 
+/// What is kept of a design may never be seen in an answer: each has to be the same as in a folder where
+/// nothing is kept.
+#[test]
+fn a_kept_design_changes_no_answer() {
+    let here = Folder::new();
+    here.ma(&["new", "plate"]);
+    let (file, kept) = (here.0.join("plate.mahito"), here.0.join("home/worked-out"));
+    let files = || -> Vec<PathBuf> { std::fs::read_dir(&kept).unwrap().map(|e| e.unwrap().path()).collect() };
+    let check = |what: &str| {
+        let there = Folder::new();
+        std::fs::copy(&file, there.0.join("plate.mahito")).unwrap();
+        for args in [&["measure"][..], &["inspect", "bodies,timeline,parameters,issues"]] {
+            let wanted = there.ma(args);
+            assert_eq!(here.ma(args), wanted, "{what}");
+            assert_eq!(here.ma(args), wanted, "{what}, once more");
+        }
+    };
+    make_box(&here);
+    check("made");
+    let hole = "const s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchCircles.addByCenterRadius(point(1, 1, 0), 0.4)
+        root.features.extrudeFeatures.addSimple(s.profiles.item(0), value('10 mm'), 1)";
+    here.ma(&["run", "-e", hole]);
+    check("with a hole");
+    here.ma(&["run", "-e", "design.allParameters.item(0).expression = '15 mm'"]);
+    check("changed");
+    here.ma(&["undo"]);
+    check("undone");
+    here.ma(&["redo"]);
+    check("done again");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("15 mm", "17 mm")).unwrap();
+    check("edited by hand");
+
+    // Its edge is looked for among the bodies there were before it, which are not in the file.
+    let chamfer = "const i = root.features.chamferFeatures.createInput2(), all = adsk.core.ObjectCollection.create()
+        all.add(root.bRepBodies.item(0).edges.item(0))
+        i.chamferEdgeSets.addEqualDistanceChamferEdgeSet(all, value('1 mm'), false)
+        root.features.chamferFeatures.add(i)";
+    here.ma(&["run", "-e", chamfer]);
+    here.ma(&["run", "-e", "design.allParameters.item(0).expression = '16 mm'"]);
+    for args in [&["diff"][..], &["diff", "1"], &["interference"]] {
+        let told = here.ma(args);
+        assert_eq!(here.ma(args), told, "{args:?}");
+        std::fs::remove_dir_all(&kept).unwrap();
+        assert_eq!(here.ma(args), told, "{args:?} with nothing kept");
+    }
+
+    for bytes in [&b""[..], b"mahito", &[0xff; 5000]] {
+        files().iter().for_each(|path| std::fs::write(path, bytes).unwrap());
+        check("damaged");
+    }
+    std::fs::remove_dir_all(&kept).unwrap();
+    std::fs::write(&kept, "in the way").unwrap();
+    check("nowhere to keep it");
+    std::fs::remove_file(&kept).unwrap();
+
+    // Several at once, which all write the same file.
+    let asked: Vec<_> =
+        (0..6).map(|_| here.command().args(["measure", "--json"]).stdout(Stdio::piped()).spawn().unwrap()).collect();
+    let answers: Vec<_> = asked.into_iter().map(|child| child.wait_with_output().unwrap().stdout).collect();
+    assert!(answers.iter().all(|answer| *answer == answers[0]) && !answers[0].is_empty());
+    assert_eq!(files().len(), 1, "nothing half written is left");
+}
+
+/// A project can come from somebody else, and what is in it may not go for a design that was worked out.
+#[cfg(unix)]
+#[test]
+fn a_project_cannot_bring_a_kept_design() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let (here, there) = (Folder::new(), Folder::new());
+    here.ma(&["new", "plate"]);
+    make_box(&here);
+    let measured = here.ma(&["measure"]);
+    // The very file `ma` would look for, but of another design, in a folder that is somewhere else.
+    let text = std::fs::read_to_string(here.0.join("plate.mahito")).unwrap();
+    let home = here.0.join("home/worked-out");
+    for entry in std::fs::read_dir(&home).unwrap() {
+        std::fs::write(there.0.join(entry.unwrap().file_name()), &text).unwrap();
+    }
+    for i in 0..300 {
+        std::fs::write(there.0.join(format!("{i:016x}")), "mine").unwrap();
+    }
+    symlink(&there.0, here.0.join(".mahito/worked-out")).unwrap();
+    let all = || {
+        let mut files: Vec<_> = std::fs::read_dir(&there.0)
+            .unwrap()
+            .map(|entry| (entry.as_ref().unwrap().path(), entry.unwrap().metadata().unwrap()))
+            .map(|(path, about)| (std::fs::read(&path).unwrap(), path, about.modified().unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = all();
+    assert_eq!(here.ma(&["measure"]), measured);
+    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!(here.ma(&["measure"]), measured, "worked out again");
+    here.ma(&["run", "-e", "design.allParameters.item(0).expression = '15 mm'"]);
+    assert!(all() == before, "nothing outside the project is touched");
+
+    // Nor can anybody else on the machine look at what is kept.
+    let mode = |path: &Path| path.metadata().unwrap().mode() & 0o777;
+    assert_eq!(mode(&home), 0o700);
+    assert!(std::fs::read_dir(&home).unwrap().all(|entry| mode(&entry.unwrap().path()) == 0o600));
+
+    // Without a home folder it would be in the project.
+    std::fs::remove_file(here.0.join(".mahito/worked-out")).unwrap();
+    for home in ["", ".mahito"] {
+        let mut command = here.command();
+        command.env_remove("HOME").env_remove("USERPROFILE").env("MAHITO_HOME", home);
+        assert!(command.arg("measure").output().unwrap().status.success());
+        assert!(!here.0.join(".mahito/worked-out").exists());
+    }
+}
+
+/// A copy is the same text, and need not be worked out again.
+#[test]
+fn a_kept_design_is_found_from_every_project() {
+    let (here, there) = (Folder::new(), Folder::new());
+    here.ma(&["new", "plate"]);
+    make_box(&here);
+    std::fs::copy(here.0.join("plate.mahito"), there.0.join("copy.mahito")).unwrap();
+    let files = || std::fs::read_dir(here.0.join("home/worked-out")).unwrap().count();
+    let before = files();
+    let measured =
+        there.command().env("MAHITO_HOME", here.0.join("home")).args(["measure", "--json"]).output().unwrap();
+    let measured: Json = serde_json::from_slice(&measured.stdout).unwrap();
+    assert_eq!(measured["result"]["bodies"], here.ma(&["measure"])["bodies"]);
+    assert_eq!(files(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_that_cannot_be_written_is_no_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let (here, there) = (Folder::new(), Folder::new());
+    here.ma(&["new", "plate"]);
+    make_box(&here);
+    std::fs::copy(here.0.join("plate.mahito"), there.0.join("plate.mahito")).unwrap();
+    let allow = |mode| std::fs::set_permissions(&there.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    let answer = there.ask(&["measure"]);
+    allow(0o755);
+    assert_eq!(answer["result"], here.ma(&["measure"]));
+}
+
 #[test]
 fn one_thing_is_shown_alone() {
     let here = Folder::new();
