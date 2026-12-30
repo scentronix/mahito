@@ -1,0 +1,365 @@
+// Reads another program's design, feature by feature, into the outline of a Mahito document: the
+// way back from `push`. It has to roll the timeline to each feature to see what that was made
+// from, so whoever runs it throws the changes away afterwards.
+//
+// What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
+() => {
+  const C = adsk.core, F = adsk.fusion, notes = [], beyond = [];
+  const read = (target, name) => { try { return target[name] ?? undefined; } catch { return undefined; } };
+  const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
+  const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
+  const xyz = (p) => [p.x, p.y, p.z];
+  const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const native = (o) => read(o, "nativeObject") ?? o;
+  const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  const cannot = (what) => { throw new Error(`beyond:${what}`); };
+  const quantity = (p) => ({ name: p.name, expression: p.expression, value: p.value });
+
+  if (design.designType !== F.DesignTypes.ParametricDesignType) throw new Error("This design keeps no history, so there is no timeline to read.");
+  const timeline = design.timeline, end = timeline.markerPosition;
+  for (const group of list(read(timeline, "timelineGroups"))) group.isCollapsed = false;
+
+  const components = [{ id: "root", name: root.name }], ids = new Map([[root.id, "root"]]);
+  const idOf = (entity) => `f${entity.timelineObject.index + 1}`;
+
+  // --- telling things by where they are ---------------------------------------------------------
+
+  const body = (b) => {
+    const own = native(b), props = own.physicalProperties;
+    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: own.volume };
+  };
+  const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
+  const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
+  const profile = (p) => {
+    if (kind(p) !== "Profile") cannot(`a profile that is a ${words(kind(p))}`);
+    const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
+    return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
+  };
+  const profiles = (feature) => { const p = feature.profile; return (kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p]).map(profile); };
+  const origin = (component, options) => (entity) => {
+    const own = native(entity);
+    return Object.keys(options).find((name) => component[options[name]].equals(own));
+  };
+  const planeOf = (component, entity) => {
+    if (kind(entity) === "BRepFace") return { face: face(entity) };
+    if (kind(entity) !== "ConstructionPlane") cannot(`a plane that is a ${words(kind(entity))}`);
+    const name = origin(component, { XY: "xYConstructionPlane", XZ: "xZConstructionPlane", YZ: "yZConstructionPlane" })(entity);
+    return name ? { origin: name } : { feature: idOf(entity) };
+  };
+  const axisOf = (component, entity) => {
+    const what = kind(entity);
+    if (what === "BRepEdge") return { edge: edge(entity) };
+    if (what === "BRepFace") return { face: face(entity) };
+    if (what === "SketchLine") return { line: [idOf(entity.parentSketch), drawn.get(idOf(entity.parentSketch)).curve(entity)] };
+    const name = what === "ConstructionAxis" && origin(component, { X: "xConstructionAxis", Y: "yConstructionAxis", Z: "zConstructionAxis" })(entity);
+    return name ? { origin: name } : cannot(`an axis that is a ${words(what)}`);
+  };
+  const operation = (o) => {
+    const all = F.FeatureOperations;
+    const name = { new: all.NewBodyFeatureOperation, join: all.JoinFeatureOperation, cut: all.CutFeatureOperation, intersect: all.IntersectFeatureOperation };
+    return Object.keys(name).find((n) => name[n] === o) ?? cannot("making a new component");
+  };
+  const limited = (feature) => {
+    const bodies = list(read(feature, "participantBodies"));
+    return feature.operation === F.FeatureOperations.NewBodyFeatureOperation || bodies.length === 0 ? {} : { bodies: bodies.map(body) };
+  };
+  const repeated = (feature) => {
+    const all = list(feature.inputEntities), bodies = all.filter((e) => kind(e) === "BRepBody");
+    if (bodies.length === all.length) return { bodies: bodies.map(body) };
+    const odd = all.find((e) => !kind(e).endsWith("Feature"));
+    if (bodies.length > 0 || odd !== undefined) cannot(`repeating a ${words(kind(odd ?? bodies[0]))}${bodies.length > 0 ? " along with features" : ""}`);
+    return { features: all.map(idOf) };
+  };
+
+  // --- sketches -----------------------------------------------------------------------------------
+
+  const RULES = {
+    CoincidentConstraint: ["coincident", "point", "entity"], HorizontalConstraint: ["horizontal", "line"], VerticalConstraint: ["vertical", "line"],
+    HorizontalPointsConstraint: ["levelpoints", "pointOne", "pointTwo"], VerticalPointsConstraint: ["plumbpoints", "pointOne", "pointTwo"],
+    ParallelConstraint: ["parallel", "lineOne", "lineTwo"], PerpendicularConstraint: ["perpendicular", "lineOne", "lineTwo"],
+    CollinearConstraint: ["collinear", "lineOne", "lineTwo"], TangentConstraint: ["tangent", "curveOne", "curveTwo"],
+    EqualConstraint: ["equal", "curveOne", "curveTwo"], ConcentricConstraint: ["concentric", "entityOne", "entityTwo"],
+    MidPointConstraint: ["midpoint", "point", "midPointCurve"], SymmetryConstraint: ["symmetry", "entityOne", "entityTwo", "symmetryLine"],
+  };
+  const drawn = new Map();
+
+  // Finds the id of an entity again. Most are alone where they are, and only the others have to be
+  // compared with each other.
+  const directory = () => {
+    const at = new Map();
+    return {
+      add(key, entity, id) { at.set(key, [...(at.get(key) ?? []), [entity, id]]); },
+      find(key, entity) {
+        const here = at.get(key) ?? [];
+        return (here.length === 1 ? here[0] : here.find(([other]) => other.equals(entity)))?.[1];
+      },
+    };
+  };
+  const spot = (p) => `${Math.round(p.x * 1e6) + 0},${Math.round(p.y * 1e6) + 0}`;
+  const shapeKey = (c) => {
+    const what = kind(c);
+    if (what === "SketchLine") return `line ${spot(c.startSketchPoint.geometry)} ${spot(c.endSketchPoint.geometry)}`;
+    if (what === "SketchCircle") return `circle ${spot(c.centerSketchPoint.geometry)} ${Math.round(c.radius * 1e6)}`;
+    if (what === "SketchArc") return `arc ${spot(c.centerSketchPoint.geometry)} ${spot(c.startSketchPoint.geometry)} ${spot(c.endSketchPoint.geometry)}`;
+    return undefined;
+  };
+
+  // Whether a point is on a curve of a sketch, whose plane it may be off.
+  const covers = (c, { x, y }) => {
+    const flat = (p) => [p.geometry.x, p.geometry.y], near = 1e-5;
+    if (kind(c) === "SketchLine") {
+      const [a, b] = [flat(c.startSketchPoint), flat(c.endSketchPoint)];
+      return Math.abs(far([x, y], a) + far([x, y], b) - far(a, b)) < near;
+    }
+    const middle = flat(c.centerSketchPoint), angle = ([px, py]) => Math.atan2(py - middle[1], px - middle[0]), whole = 2 * Math.PI;
+    if (Math.abs(far([x, y], middle) - c.radius) > near) return false;
+    if (kind(c) === "SketchCircle") return true;
+    const start = angle(flat(c.startSketchPoint)), past = (a) => (((a - start) % whole) + whole) % whole;
+    return past(angle([x, y])) <= past(angle(flat(c.endSketchPoint))) + near;
+  };
+
+  function sketch(component, s) {
+    // A face it is on can only be asked for from before it, and what is in it only afterwards.
+    s.timelineObject.rollTo(true);
+    const plane = planeOf(component, s.referencePlane);
+    s.timelineObject.rollTo(false);
+    let next = 1;
+    const seen = directory(), points = [], curves = [], constraints = [], dimensions = [], home = s.originPoint;
+    const point = (p) => seen.find(spot(p.geometry), p), curve = (c) => seen.find(shapeKey(c), c);
+    for (const p of list(s.sketchPoints)) {
+      const first = p.equals(home), id = first ? "p0" : `p${next++}`;
+      const it = { id, at: [p.geometry.x, p.geometry.y] };
+      if (first || p.isFixed) it.fixed = true;
+      if (first) points.unshift(it); else points.push(it);
+      seen.add(spot(p.geometry), p, id);
+    }
+    const pin = (id) => { const p = points.find((q) => q.id === id); if (p) p.fixed = true; };
+    for (const c of list(s.sketchCurves)) {
+      const key = shapeKey(c);
+      if (key === undefined) cannot(`a ${words(kind(c)).replace("sketch ", "")} in a sketch`);
+      const it = { id: `c${next++}`, shape: key.slice(0, key.indexOf(" ")) };
+      if (it.shape !== "line") it.centre = point(c.centerSketchPoint);
+      if (it.shape !== "circle") { it.start = point(c.startSketchPoint); it.end = point(c.endSketchPoint); } else it.radius = c.radius;
+      if (c.isConstruction) it.construction = true;
+      if (c.isReference) {
+        const from = read(c, "referencedEntity");
+        // Edges of a face projected as a whole only tell the face.
+        const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => covers(c, s.modelToSketchSpace(e.pointOnEdge))) : from;
+        if (kind(source) === "BRepEdge") it.projected = edge(source);
+        else {
+          [it.centre, it.start, it.end].forEach(pin);
+          notes.push(`${s.name}: a projected curve is kept as a plain one that is held in place`);
+        }
+      }
+      curves.push(it);
+      seen.add(key, c, it.id);
+    }
+    const entity = (e) => (kind(e) === "SketchPoint" ? point(e) : shapeKey(e) && curve(e));
+    const left = (what) => notes.push(`${s.name}: ${what} was left out`);
+    for (const k of list(s.geometricConstraints)) {
+      const what = kind(k);
+      if (what === "PolygonConstraint") {
+        const corners = list(k.points).map((p) => [point(p), p.geometry]), n = corners.length;
+        const middle = [corners.reduce((sum, [, g]) => sum + g.x, 0) / n, corners.reduce((sum, [, g]) => sum + g.y, 0) / n];
+        const turn = ([, g]) => Math.atan2(g.y - middle[1], g.x - middle[0]);
+        constraints.push({ id: `k${next++}`, rule: "polygon", on: corners.sort((a, b) => turn(a) - turn(b)).map(([id]) => id) });
+        continue;
+      }
+      const [rule, ...parts] = RULES[what] ?? [], on = parts.map((name) => read(k, name)).map((e) => e && entity(e));
+      if (rule === undefined || on.includes(undefined)) left(`a ${words(what)}`);
+      else constraints.push({ id: `k${next++}`, rule, on });
+    }
+    for (const d of list(s.sketchDimensions)) {
+      const what = kind(d), { x, y } = d.textPosition, text = [x, y];
+      if (!d.isDriving) { left(`a dimension that only tells a size (${d.parameter.name})`); continue; }
+      const [measure, ...parts] = {
+        SketchLinearDimension: [["distance", "distancex", "distancey"][read(d, "orientation") ?? 0], "entityOne", "entityTwo"],
+        SketchOffsetDimension: ["offset", "line", "entityTwo"], SketchRadialDimension: ["radius", "entity"],
+        SketchDiameterDimension: ["diameter", "entity"], SketchAngularDimension: ["angle", "lineOne", "lineTwo"],
+      }[what] ?? [];
+      const on = parts.map((name) => read(d, name)).map((e) => e && entity(e));
+      const told = measure !== undefined && !on.includes(undefined) && (!measure.startsWith("distance") || on.every((id) => id.startsWith("p")));
+      if (told) dimensions.push({ value: quantity(d.parameter), measure, on, text });
+      else left(`a ${words(what)} (${d.parameter.name})`);
+    }
+    drawn.set(idOf(s), { point, curve });
+    const { origin: o, xDirection: xs, yDirection: ys } = s;
+    return { type: "sketch", plane, points, curves, constraints, dimensions, next, frame: { o: xyz(o), x: xyz(xs), y: xyz(ys) } };
+  }
+
+  // --- features --------------------------------------------------------------------------------------
+
+  const NONE = { name: "", expression: "0 deg", value: 0 };
+  const taper = (p) => (p === undefined || p === null ? NONE : quantity(p));
+  const extent = (f) => {
+    const [one, two] = [read(f, "extentOne"), read(f, "extentTwo")].map((e) => [kind(e), e]);
+    const known = (what) => ["DistanceExtentDefinition", "ThroughAllExtentDefinition"].includes(what);
+    if (f.extentType === F.FeatureExtentTypes.SymmetricFeatureExtentType) {
+      const { distance, taperAngle, isFullLength } = f.symmetricExtent;
+      return { symmetric: { distance: quantity(distance), taper: taper(taperAngle), full: isFullLength } };
+    }
+    for (const [what] of f.hasTwoExtents ? [one, two] : [one]) if (!known(what)) cannot(`an extent that is a ${words(what)}`);
+    const all = ([what]) => what === "ThroughAllExtentDefinition";
+    if (!f.hasTwoExtents) {
+      if (all(one)) return { all: { direction: read(one[1], "isPositiveDirection") === false ? "negative" : "positive" } };
+      return { distance: { distance: quantity(one[1].distance), taper: taper(f.taperAngleOne) } };
+    }
+    if (all(one) && all(two)) return { all: { direction: "both" } };
+    if (all(one) || all(two)) cannot("a distance on one side and through everything on the other");
+    const side = (e, angle) => ({ distance: quantity(e[1].distance), taper: taper(angle) });
+    return { sides: { one: side(one, f.taperAngleOne), two: side(two, f.taperAngleTwo) } };
+  };
+
+  const READ = {
+    Sketch: sketch,
+    ConstructionPlane(component, f) {
+      const from = f.definition;
+      if (kind(from) !== "ConstructionPlaneOffsetDefinition") cannot(`a ${words(kind(from)).replace(" definition", "")}`);
+      return { type: "plane", from: planeOf(component, from.planarEntity), offset: quantity(from.offset) };
+    },
+    ExtrudeFeature(component, f) {
+      if (read(f, "isThinExtrude")) cannot("a thin extrusion");
+      if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
+      const start = read(f, "startExtent");
+      if (start !== undefined && kind(start) !== "ProfilePlaneStartDefinition") cannot("an extrusion that starts away from its sketch");
+      return { type: "extrude", profiles: profiles(f), operation: operation(f.operation), extent: extent(f), ...limited(f) };
+    },
+    RevolveFeature(component, f) {
+      const turn = f.extentDefinition;
+      if (kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
+      if (read(f, "isSolid") === false) cannot("a revolved surface");
+      const axis = axisOf(component, f.axis);
+      return { type: "revolve", profiles: profiles(f), axis, operation: operation(f.operation), angle: quantity(turn.angle), symmetric: turn.isSymmetric, ...limited(f) };
+    },
+    HoleFeature(component, f) {
+      const where = f.holePositionDefinition, how = f.extentDefinition;
+      const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);
+      const it = { type: "hole", sketch: idOf(points[0].parentSketch), diameter: quantity(f.holeDiameter), tip: quantity(f.tipAngle) };
+      it.points = points.map(drawn.get(it.sketch).point);
+      if (kind(how) === "DistanceExtentDefinition") it.depth = quantity(how.distance);
+      else if (!["AllExtentDefinition", "ThroughAllExtentDefinition"].includes(kind(how))) cannot(`a hole that ends at a ${words(kind(how))}`);
+      if ((read(f, "holeTapType") ?? 0) !== 0) notes.push(`${f.name}: the thread is not kept, only the hole`);
+      const T = F.HoleTypes;
+      if (f.holeType === T.CounterboreHoleType) it.head = { counterbore: { diameter: quantity(f.counterboreDiameter), depth: quantity(f.counterboreDepth) } };
+      else if (f.holeType === T.CountersinkHoleType) it.head = { countersink: { diameter: quantity(f.countersinkDiameter), angle: quantity(f.countersinkAngle) } };
+      return it;
+    },
+    FilletFeature(component, f) {
+      const sets = list(f.edgeSets).map((set) => {
+        if (kind(set) !== "ConstantRadiusFilletEdgeSet") cannot(`a ${words(kind(set)).replace(" edge set", "")}`);
+        return { edges: list(set.edges).map(edge), size: quantity(set.radius), chain: set.isTangentChain };
+      });
+      if (sets.length === 0) cannot("a fillet by rules or between faces");
+      return { type: "fillet", sets };
+    },
+    ChamferFeature(component, f) {
+      const sets = list(f.edgeSets).map((set) => {
+        const what = kind(set), it = { edges: list(set.edges).map(edge), chain: set.isTangentChain };
+        if (what === "EqualDistanceChamferEdgeSet") return { ...it, size: quantity(set.distance) };
+        if (what !== "TwoDistancesChamferEdgeSet") cannot(`a ${words(what).replace(" edge set", "")}`);
+        const [one, two] = read(set, "isFlipped") ? [set.distanceTwo, set.distanceOne] : [set.distanceOne, set.distanceTwo];
+        return { ...it, size: quantity(one), second: quantity(two) };
+      });
+      return { type: "chamfer", sets };
+    },
+    ShellFeature(component, f) {
+      if ((read(f, "outsideThickness")?.value ?? 0) !== 0) cannot("a shell that thickens outwards");
+      const all = list(f.inputEntities), bodies = all.filter((e) => kind(e) === "BRepBody");
+      const it = { type: "shell", faces: all.filter((e) => kind(e) === "BRepFace").map(face), thickness: quantity(f.insideThickness) };
+      return bodies.length > 0 ? { ...it, bodies: bodies.map(body) } : it;
+    },
+    CombineFeature: (component, f) => ({
+      type: "combine", target: body(f.targetBody), tools: list(f.toolBodies).map(body), operation: operation(f.operation), keep: f.isKeepToolBodies,
+    }),
+    MirrorFeature(component, f) {
+      if (read(f, "isCombine")) cannot("a mirror that joins the halves");
+      return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane) };
+    },
+    RectangularPatternFeature(component, f) {
+      if (read(f, "isSymmetricInDirectionOne") || read(f, "isSymmetricInDirectionTwo")) cannot("a pattern to both sides");
+      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
+      const row = (axis, count, distance) => ({ axis: axisOf(component, axis), count: quantity(count), distance: quantity(distance) });
+      const it = { type: "rectangular", what: repeated(f), one: row(f.directionOneEntity, f.quantityOne, f.distanceOne) };
+      const other = read(f, "directionTwoEntity");
+      if (other !== undefined && f.quantityTwo.value > 1) it.two = row(other, f.quantityTwo, f.distanceTwo);
+      it.whole = f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType;
+      return it;
+    },
+    CircularPatternFeature(component, f) {
+      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
+      return { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
+    },
+    Occurrence(component, f) {
+      if (read(f, "isReferencedComponent")) cannot("a component linked from another file");
+      const own = f.component;
+      if (!ids.has(own.id)) {
+        ids.set(own.id, `c${components.length}`);
+        components.push({ id: `c${components.length}`, name: own.name });
+      }
+      const it = {
+        type: "occurrence", places: ids.get(own.id), number: Number(/:(\d+)$/.exec(f.name)?.[1] ?? 1),
+        transform: f.initialTransform.asArray(), grounded: f.isGroundToParent,
+      };
+      return f.isGrounded ? { ...it, pinned: true } : it;
+    },
+    Joint(component, f) {
+      const end = (geometry, occurrence) => {
+        if (kind(geometry) !== "JointGeometry") cannot(`a joint on a ${words(kind(geometry))}`);
+        const on = geometry.entityOne, what = kind(on);
+        if (geometry.keyPointType !== F.JointKeyPointTypes.CenterKeyPoint || !["BRepFace", "BRepEdge"].includes(what)) cannot("a joint on anything but the centre of a flat face or a round edge");
+        const it = { on: what === "BRepFace" ? { face: face(on) } : { edge: edge(on) } };
+        if (read(occurrence, "assemblyContext") !== undefined) cannot("a joint to a part inside a subassembly");
+        return kind(occurrence) === "Occurrence" ? { occurrence: idOf(occurrence), ...it } : it;
+      };
+      for (const more of ["offsetX", "offsetY", "angleX", "angleY"]) if (Math.abs(read(f, more)?.value ?? 0) > 1e-9) cannot("a joint with more than one offset or angle");
+      const motion = f.jointMotion, T = F.JointTypes, axis = (direction) => ["X", "Y", "Z"][direction] ?? cannot("a joint along an axis of its own");
+      const how = motion.jointType === T.RigidJointType ? { kind: "rigid" }
+        : motion.jointType === T.RevoluteJointType ? { kind: "revolute", axis: axis(motion.rotationAxis), value: motion.rotationValue }
+          : motion.jointType === T.SliderJointType ? { kind: "slider", axis: axis(motion.slideDirection), value: motion.slideValue }
+            : cannot(`a ${words(kind(motion)).replace(" joint motion", "")} joint`);
+      return {
+        type: "joint", one: end(f.geometryOrOriginOne, f.occurrenceOne), two: end(f.geometryOrOriginTwo, f.occurrenceTwo),
+        motion: how, offset: quantity(f.offset), angle: quantity(f.angle), flip: f.isFlipped,
+      };
+    },
+  };
+
+  // --- the document ------------------------------------------------------------------------------------
+
+  const LENGTHS = ["mm", "cm", "m", "in", "ft"], parameters = [];
+  for (const p of list(design.userParameters)) {
+    const how = p.unit === "" ? "scalar" : ["deg", "rad"].includes(p.unit) ? "angle" : LENGTHS.includes(p.unit) ? "length" : undefined;
+    if (how === undefined || typeof read(p, "value") !== "number") { notes.push(`The parameter ${p.name} (${p.unit}) is of a kind Mahito does not have, and was left out`); continue; }
+    parameters.push({ ...quantity(p), kind: how, ...(p.comment ? { comment: p.comment } : {}) });
+  }
+
+  const steps = [];
+  for (let i = 0; i < end; i += 1) {
+    const item = timeline.item(i), what = kind(item.entity), off = item.isSuppressed;
+    // Anything but an occurrence is read in its own component, not as seen in the assembly.
+    const entity = what === "Occurrence" ? item.entity : native(item.entity);
+    const name = read(entity, "name") ?? item.name;
+    try {
+      if (READ[what] === undefined) cannot(`a ${words(what).replace(" feature", "")}`);
+      if (off) item.isSuppressed = false;
+      // What a feature is made from can only be seen from just before it.
+      item.rollTo(what !== "Occurrence");
+      const component = what === "Occurrence" ? entity.sourceComponent : what === "ConstructionPlane" ? entity.component : entity.parentComponent;
+      const it = READ[what](component, entity);
+      steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...it });
+      if (off) item.isSuppressed = true;
+    } catch (e) {
+      const why = /^(?:Error: )?beyond:(.*)$/s.exec(e.message)?.[1];
+      beyond.push(`${name}: ${why ?? `could not be read (${e.message})`}`);
+    }
+  }
+  timeline.markerPosition = end;
+  if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
+
+  const bodies = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).map((b) => ({ ...body(b), name: b.name })));
+  const units = design.fusionUnitsManager.defaultLengthUnits, stamp = read(read(design, "attributes")?.itemByName("Mahito", "document"), "value");
+  return {
+    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, bodies },
+    notes, beyond, ...(stamp ? { stamp } : {}),
+  };
+}

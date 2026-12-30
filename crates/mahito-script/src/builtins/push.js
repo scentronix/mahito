@@ -1,0 +1,373 @@
+// Rebuilds a Mahito document in another program's design, feature by feature, so that what
+// arrives is a timeline a person can go on editing: sketches with their constraints, features
+// with their expressions, and the parameters by the names they have in the document.
+//
+// `outline` is the document with every body, face, edge and profile told by where it is.
+({ outline, stamp }) => {
+  const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
+  const notes = [], later = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
+
+  // --- small mathematics ---------------------------------------------------------------------
+
+  const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k);
+  const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+  const size = (a) => Math.sqrt(dot(a, a));
+  const unit = (a) => a.map((v) => v / size(a));
+  const xyz = (p) => [p.x, p.y, p.z];
+  const far = (a, b) => size(add(a, b, -1));
+
+  // --- parameters ------------------------------------------------------------------------------
+
+  const quantities = [];
+  JSON.stringify(outline.timeline, (_, v) => {
+    if (v !== null && typeof v === "object" && "expression" in v) quantities.push(v);
+    return v;
+  });
+  const every = new Set([...(outline.parameters ?? []), ...quantities].map((q) => q.name)), known = new Set();
+  // Whether everything an expression names is there already.
+  const ready = (text) => (text.match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? []).every((word) => !every.has(word) || known.has(word));
+  const amount = (q) => (ready(q.expression) ? C.ValueInput.createByString(q.expression) : C.ValueInput.createByReal(q.value));
+  let spare = Math.max(0, ...[...every].map((n) => Number(/^d(\d+)$/.exec(n)?.[1] ?? 0)));
+  // Gives a dimension the name it has in the document, and its expression if it could not have that yet.
+  const christen = (parameter, q, exact = true) => {
+    if (parameter.name !== q.name) {
+      const holder = design.allParameters.itemByName(q.name);
+      if (holder !== null) {
+        do spare += 1; while (design.allParameters.itemByName(`d${spare}`) !== null);
+        holder.name = `d${spare}`;
+      }
+      parameter.name = q.name;
+    }
+    known.add(q.name);
+    if (!ready(q.expression)) later.push([parameter, q.expression]);
+    else if (!exact) parameter.expression = q.expression;
+  };
+
+  const kinds = { length: outline.units, angle: "deg", scalar: "" };
+  for (const p of outline.parameters ?? []) {
+    const made = design.userParameters.add(p.name, amount(p), kinds[p.kind], p.comment ?? "");
+    if (!ready(p.expression)) later.push([made, p.expression]);
+    known.add(p.name);
+  }
+
+  // --- finding things by where they are ----------------------------------------------------------
+
+  const bodyAt = ({ component, centre, volume }) => {
+    const miss = (b) => far(xyz(b.physicalProperties.centerOfMass), centre) + Math.cbrt(Math.abs(b.volume - volume)) * 1e-3;
+    const found = components.get(component).bRepBodies.toArray().map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
+    if (found === undefined || found[0] > 1e-2) throw new Error(`there is no body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
+    return found[1];
+  };
+  const spot = (kind) => ({ body, at }) => {
+    const owner = bodyAt(body), near = components.get(body.component);
+    const hits = near.findBRepUsingPoint(point(...at), F.BRepEntityTypes[`BRep${kind}EntityType`], 1e-4, false);
+    const own = hits.toArray().filter((e) => e.body.equals(owner));
+    if (own.length === 0) throw new Error(`there is no ${kind.toLowerCase()} at (${at.map((v) => (v * 10).toFixed(3))}) mm`);
+    if (kind === "Face" || own.length === 1) return own[0];
+    return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
+  };
+  const faceAt = spot("Face"), edgeAt = spot("Edge");
+  const profileAt = ({ sketch, centre, area }) => {
+    const { sketch: drawing } = sketches.get(sketch);
+    const miss = (p) => {
+      const props = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy);
+      return far(xyz(drawing.sketchToModelSpace(props.centroid)), centre) + Math.sqrt(Math.abs(props.area - area));
+    };
+    const found = drawing.profiles.toArray().map((p) => [miss(p), p]).sort((a, b) => a[0] - b[0])[0];
+    if (found === undefined || found[0] > 0.05 * Math.sqrt(area)) throw new Error(`there is no profile of ${(area * 100).toFixed(3)} mm²`);
+    return found[1];
+  };
+  const planeOf = (component, ref) => {
+    if (ref.origin) return component[{ XY: "xYConstructionPlane", XZ: "xZConstructionPlane", YZ: "yZConstructionPlane" }[ref.origin]];
+    return ref.feature ? done.get(ref.feature) : faceAt(ref.face);
+  };
+  const axisOf = (component, ref) => {
+    if (ref.origin) return component[{ X: "xConstructionAxis", Y: "yConstructionAxis", Z: "zConstructionAxis" }[ref.origin]];
+    if (ref.line) return sketches.get(ref.line[0]).lines.get(ref.line[1]);
+    return ref.edge ? edgeAt(ref.edge) : faceAt(ref.face);
+  };
+  const profiles = (f) => (f.profiles.length === 1 ? profileAt(f.profiles[0]) : collection(f.profiles.map(profileAt)));
+  const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];
+  const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : what.features.map((id) => done.get(id)));
+
+  // --- sketches ------------------------------------------------------------------------------
+
+  const RULES = {
+    coincident: "Coincident", horizontal: "Horizontal", vertical: "Vertical", levelpoints: "HorizontalPoints", plumbpoints: "VerticalPoints",
+    parallel: "Parallel", perpendicular: "Perpendicular", collinear: "Collinear", tangent: "Tangent", equal: "Equal",
+    concentric: "Concentric", midpoint: "MidPoint", symmetry: "Symmetry",
+  };
+  const TURNED = { Horizontal: "Vertical", Vertical: "Horizontal", HorizontalPoints: "VerticalPoints", VerticalPoints: "HorizontalPoints" };
+
+  function draw(component, f) {
+    const plane = planeOf(component, f.plane), sketch = component.sketches.addWithoutEdges(plane);
+    const { o, x, y } = f.frame, at = (p) => sketch.modelToSketchSpace(point(...add(add(o, x, p[0]), y, p[1])));
+    const zero = at([0, 0]), right = add(xyz(at([1, 0])), xyz(zero), -1), up = add(xyz(at([0, 1])), xyz(zero), -1);
+    const level = Math.abs(right[0]) > 1 - 1e-9, upright = Math.abs(right[1]) > 1 - 1e-9;
+    const flipped = right[0] * up[1] - right[1] * up[0] < 0;
+    const where = new Map(f.points.map((p) => [p.id, p.at])), points = new Map(), curves = new Map(), lines = new Map();
+    const { sketchLines, sketchCircles, sketchArcs } = sketch.sketchCurves;
+    const pick = (id) => points.get(id) ?? at(where.get(id));
+    // A curve ends in the point it was given, or in one of its own that then has to become that one.
+    const keep = (id, end) => {
+      const known = points.get(id);
+      if (known === undefined) points.set(id, end);
+      else if (!known.equals(end)) known.merge(end);
+    };
+    if (far(xyz(zero), xyz(sketch.originPoint.geometry)) < 1e-6) points.set("p0", sketch.originPoint);
+    else keep("p0", sketch.sketchPoints.add(zero));
+    const flat = (p) => [p.geometry.x, p.geometry.y];
+    const closer = (id, a, b) => far(flat(a), xyz(at(where.get(id))).slice(0, 2)) <= far(flat(b), xyz(at(where.get(id))).slice(0, 2));
+
+    // Fusion gives nothing back for a projection while it puts off computing the sketch.
+    const projected = new Map(f.curves.filter((c) => c.projected).map((c) => [c.id, sketch.project(edgeAt(c.projected)).item(0)]));
+    sketch.isComputeDeferred = true;
+    for (const c of f.curves) {
+      let made;
+      if (c.projected) made = projected.get(c.id);
+      else if (c.shape === "line") made = sketchLines.addByTwoPoints(pick(c.start), pick(c.end));
+      else if (c.shape === "circle") made = sketchCircles.addByCenterRadius(pick(c.centre), c.radius);
+      else {
+        const [from, to] = flipped ? [c.end, c.start] : [c.start, c.end], turn = (id) => {
+          const [a, b] = [xyz(at(where.get(id))), xyz(at(where.get(c.centre)))];
+          return Math.atan2(a[1] - b[1], a[0] - b[0]);
+        };
+        const sweep = (((turn(to) - turn(from)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        made = sketchArcs.addByCenterStartSweep(pick(c.centre), pick(from), sweep);
+      }
+      if (c.shape === "line") {
+        const [a, b] = [made.startSketchPoint, made.endSketchPoint], [s, e] = closer(c.start, a, b) ? [a, b] : [b, a];
+        keep(c.start, s); keep(c.end, e);
+        lines.set(c.id, made);
+      } else {
+        keep(c.centre, made.centerSketchPoint);
+        if (c.shape === "arc") {
+          const [a, b] = [made.startSketchPoint, made.endSketchPoint], [s, e] = closer(c.start, a, b) ? [a, b] : [b, a];
+          keep(c.start, s); keep(c.end, e);
+        }
+      }
+      if (c.construction) made.isConstruction = true;
+      curves.set(c.id, made);
+    }
+    for (const p of f.points) {
+      if (!points.has(p.id)) points.set(p.id, sketch.sketchPoints.add(at(p.at)));
+      if (p.fixed && p.id !== "p0") points.get(p.id).isFixed = true;
+    }
+    sketch.isComputeDeferred = false;
+
+    const entity = (id) => curves.get(id) ?? points.get(id), rules = sketch.geometricConstraints;
+    let tilted = 0;
+    for (const { rule, on } of f.constraints ?? []) {
+      try {
+        if (rule === "polygon") {
+          const round = f.curves.filter((c) => c.shape === "line" && on.includes(c.start) && on.includes(c.end));
+          rules.addPolygon(round.map((c) => curves.get(c.id)));
+          continue;
+        }
+        let name = RULES[rule];
+        if (TURNED[name] !== undefined && !level) {
+          if (!upright) { tilted += 1; continue; }
+          name = TURNED[name];
+        }
+        rules[`add${name}`](...on.map(entity));
+      } catch (e) {
+        notes.push(`${f.name}: a ${rule} constraint was left out (${e.message})`);
+      }
+    }
+    const dimensions = sketch.sketchDimensions, D = F.DimensionOrientations;
+    for (const { value: q, measure, on, text } of f.dimensions ?? []) {
+      const [one, two] = on.map(entity), words = at(text);
+      let made;
+      if (measure === "distance") made = dimensions.addDistanceDimension(one, two, D.AlignedDimensionOrientation, words);
+      else if (measure === "distancex" || measure === "distancey") {
+        if (!level && !upright) { tilted += 1; continue; }
+        const across = (measure === "distancex") === level;
+        made = dimensions.addDistanceDimension(one, two, across ? D.HorizontalDimensionOrientation : D.VerticalDimensionOrientation, words);
+      } else if (measure === "offset") made = dimensions.addOffsetDimension(one, two, words);
+      else if (measure === "radius") made = dimensions.addRadialDimension(one, words);
+      else if (measure === "diameter") made = dimensions.addDiameterDimension(one, words);
+      else made = dimensions.addAngularDimension(one, two, corner(one, two, q.value));
+      christen(made.parameter, q, false);
+    }
+    if (tilted > 0) {
+      notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out. The sketch is on a tilted plane, where Mahito and Fusion lay the sketch's axes out differently.`);
+    }
+    sketches.set(f.id, { sketch, lines, points });
+    return sketch;
+  }
+
+  // Where the text of an angle has to be for the angle to be the one meant: between those two of
+  // the four arms that are that far apart.
+  function corner(one, two, angle) {
+    const [a, b, c, d] = [one.startSketchPoint, one.endSketchPoint, two.startSketchPoint, two.endSketchPoint].map((p) => [p.geometry.x, p.geometry.y]);
+    const u = unit(add(b, a, -1)), v = unit(add(d, c, -1)), across = u[0] * v[1] - u[1] * v[0], gap = add(c, a, -1);
+    const meet = add(a, u, (gap[0] * v[1] - gap[1] * v[0]) / across);
+    const ways = [[u, v], [u, v.map((n) => -n)]].map(([p, q]) => [Math.abs(Math.acos(Math.max(-1, Math.min(1, dot(p, q)))) - angle), p, q]);
+    const [, p, q] = ways.sort((m, n) => m[0] - n[0])[0], middle = unit(add(p, q));
+    const reach = Math.max(0.5, ...[a, b, c, d].map((e) => far(e, meet) / 2));
+    return point(...add(meet, middle, reach), 0);
+  }
+
+  // --- features ----------------------------------------------------------------------------------
+
+  const feature = (component, kind, args, fill) => {
+    const list = component.features[`${kind}Features`], input = list.createInput(...args);
+    fill(input);
+    return list.add(input);
+  };
+  const distance = (q) => F.DistanceExtentDefinition.create(amount(q));
+
+  const MAKE = {
+    sketch: draw,
+    plane(component, f) {
+      const input = component.constructionPlanes.createInput();
+      input.setByOffset(planeOf(component, f.from), amount(f.offset));
+      const made = component.constructionPlanes.add(input);
+      christen(made.definition.offset, f.offset);
+      return made;
+    },
+    extrude(component, f) {
+      const { distance: one, symmetric, sides, all } = f.extent, bodies = (f.bodies ?? []).map(bodyAt);
+      const made = feature(component, "extrude", [profiles(f), operation(f.operation)], (input) => {
+        if (one) {
+          input.setDistanceExtent(false, amount(one.distance));
+          if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
+        } else if (symmetric) input.setSymmetricExtent(amount(symmetric.distance), symmetric.full, amount(symmetric.taper));
+        else if (sides) input.setTwoSidesExtent(distance(sides.one.distance), distance(sides.two.distance), amount(sides.one.taper), amount(sides.two.taper));
+        else if (all.direction === "both") input.setTwoSidesExtent(F.ThroughAllExtentDefinition.create(), F.ThroughAllExtentDefinition.create());
+        else input.setAllExtent(F.ExtentDirections[all.direction === "positive" ? "PositiveExtentDirection" : "NegativeExtentDirection"]);
+        if (bodies.length > 0) input.participantBodies = bodies;
+      });
+      if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
+      if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }
+      if (sides) {
+        christen(made.extentOne.distance, sides.one.distance); christen(made.taperAngleOne, sides.one.taper);
+        christen(made.extentTwo.distance, sides.two.distance); christen(made.taperAngleTwo, sides.two.taper);
+      }
+      return made;
+    },
+    revolve(component, f) {
+      const bodies = (f.bodies ?? []).map(bodyAt);
+      const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation(f.operation)], (input) => {
+        input.setAngleExtent(f.symmetric, amount(f.angle));
+        if (bodies.length > 0) input.participantBodies = bodies;
+      });
+      christen(made.extentDefinition.angle, f.angle);
+      return made;
+    },
+    hole(component, f) {
+      const list = component.features.holeFeatures, { counterbore: bore, countersink: sink } = f.head ?? {};
+      const input = bore ? list.createCounterboreInput(amount(f.diameter), amount(bore.diameter), amount(bore.depth))
+        : sink ? list.createCountersinkInput(amount(f.diameter), amount(sink.diameter), amount(sink.angle)) : list.createSimpleInput(amount(f.diameter));
+      input.tipAngle = amount(f.tip);
+      const points = f.points.map((id) => sketches.get(f.sketch).points.get(id));
+      if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
+      if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
+      const made = list.add(input);
+      if (f.depth) christen(made.extentDefinition.distance, f.depth);
+      christen(made.holeDiameter, f.diameter); christen(made.tipAngle, f.tip);
+      if (bore) { christen(made.counterboreDepth, bore.depth); christen(made.counterboreDiameter, bore.diameter); }
+      if (sink) { christen(made.countersinkAngle, sink.angle); christen(made.countersinkDiameter, sink.diameter); }
+      return made;
+    },
+    fillet(component, f) {
+      const list = component.features.filletFeatures, input = list.createInput();
+      for (const set of f.sets) input.edgeSetInputs.addConstantRadiusEdgeSet(collection(set.edges.map(edgeAt)), amount(set.size), set.chain);
+      const made = list.add(input);
+      f.sets.forEach((set, i) => christen(made.edgeSets.item(i).radius, set.size));
+      return made;
+    },
+    chamfer(component, f) {
+      const list = component.features.chamferFeatures, input = list.createInput2(), sets = input.chamferEdgeSets;
+      for (const { edges, size: one, second, chain } of f.sets) {
+        const on = collection(edges.map(edgeAt));
+        if (second) sets.addTwoDistancesChamferEdgeSet(on, amount(one), amount(second), false, chain);
+        else sets.addEqualDistanceChamferEdgeSet(on, amount(one), chain);
+      }
+      const made = list.add(input);
+      f.sets.forEach(({ size: one, second }, i) => {
+        const set = made.edgeSets.item(i);
+        christen(second ? set.distanceOne : set.distance, one);
+        if (second) christen(set.distanceTwo, second);
+      });
+      return made;
+    },
+    shell(component, f) {
+      const what = collection([...f.faces.map(faceAt), ...(f.bodies ?? []).map(bodyAt)]);
+      const made = feature(component, "shell", [what, true], (input) => { input.insideThickness = amount(f.thickness); });
+      christen(made.insideThickness, f.thickness);
+      return made;
+    },
+    combine: (component, f) => feature(component, "combine", [bodyAt(f.target), collection(f.tools.map(bodyAt))], (input) => {
+      input.operation = operation(f.operation);
+      input.isKeepToolBodies = f.keep;
+    }),
+    mirror: (component, f) => feature(component, "mirror", [repeated(f.what), planeOf(component, f.plane)], () => {}),
+    rectangular(component, f) {
+      const spacing = F.PatternDistanceType[f.whole ? "ExtentPatternDistanceType" : "SpacingPatternDistanceType"];
+      const args = [repeated(f.what), axisOf(component, f.one.axis), amount(f.one.count), amount(f.one.distance), spacing];
+      const made = feature(component, "rectangularPattern", args, (input) => {
+        if (f.two) input.setDirectionTwo(axisOf(component, f.two.axis), amount(f.two.count), amount(f.two.distance));
+      });
+      christen(made.quantityOne, f.one.count); christen(made.distanceOne, f.one.distance);
+      if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, f.two.distance); }
+      return made;
+    },
+    circular(component, f) {
+      const made = feature(component, "circularPattern", [repeated(f.what), axisOf(component, f.axis)], (input) => {
+        input.quantity = amount(f.count);
+        input.totalAngle = amount(f.angle);
+        input.isSymmetric = f.symmetric;
+      });
+      christen(made.quantity, f.count); christen(made.totalAngle, f.angle);
+      return made;
+    },
+    occurrence(component, f) {
+      const matrix = C.Matrix3D.create(), known = components.get(f.places);
+      matrix.setWithArray(f.transform);
+      const made = known ? component.occurrences.addExistingComponent(known, matrix) : component.occurrences.addNewComponent(matrix);
+      if (!known) {
+        components.set(f.places, made.component);
+        made.component.name = outline.components.find((c) => c.id === f.places).name;
+      }
+      if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
+      if (f.pinned) made.isGrounded = true;
+      return made;
+    },
+    joint(component, f) {
+      const side = ({ occurrence, on }) => {
+        const native = on.face ? faceAt(on.face) : edgeAt(on.edge);
+        const seen = occurrence ? native.createForAssemblyContext(done.get(occurrence)) : native, centre = F.JointKeyPointTypes.CenterKeyPoint;
+        return on.face ? F.JointGeometry.createByPlanarFace(seen, null, centre) : F.JointGeometry.createByCurve(seen, centre);
+      };
+      const input = component.joints.createInput(side(f.one), side(f.two)), { kind, axis, value: turned } = f.motion;
+      const along = axis && F.JointDirections[`${axis}AxisJointDirection`];
+      input.offset = amount(f.offset); input.angle = amount(f.angle); input.isFlipped = f.flip;
+      if (kind === "revolute") input.setAsRevoluteJointMotion(along);
+      else if (kind === "slider") input.setAsSliderJointMotion(along);
+      else input.setAsRigidJointMotion();
+      const made = component.joints.add(input);
+      christen(made.offset, f.offset); christen(made.angle, f.angle);
+      if (turned) made.jointMotion[kind === "revolute" ? "rotationValue" : "slideValue"] = turned;
+      return made;
+    },
+  };
+
+  for (const f of outline.timeline) {
+    try {
+      const made = MAKE[f.type](components.get(f.component), f);
+      done.set(f.id, made);
+      if (f.type !== "occurrence" && made.name !== f.name) made.name = f.name;
+      if (f.suppressed) made.timelineObject.isSuppressed = true;
+    } catch (e) {
+      throw new Error(`${f.name} could not be rebuilt: ${e.message}`);
+    }
+  }
+  for (const [parameter, expression] of later) parameter.expression = expression;
+  for (const body of outline.bodies) {
+    const made = bodyAt(body);
+    if (made.name !== body.name) made.name = body.name;
+  }
+  if (stamp) design.attributes.add("Mahito", "document", stamp);
+  return { features: outline.timeline.length, notes };
+}

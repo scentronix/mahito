@@ -52,6 +52,8 @@ const ALL: &[Builtin] = &[
     builtin("measure", Mode::Read, "ma.measure", &[]),
     builtin("digest", Mode::Read, "ma.digest", &[]),
     builtin("changes", Mode::Read, "ma.changes", &[]),
+    builtin("push", Mode::Edit, include_str!("push.js"), &[]),
+    builtin("pull", Mode::Probe, include_str!("pull.js"), &[]),
 ];
 
 pub fn find(name: &str) -> Option<&'static Builtin> {
