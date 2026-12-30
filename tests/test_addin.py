@@ -168,6 +168,9 @@ class Addin(unittest.TestCase):
             self.assertEqual(self.fails("export", os.path.join(self.folder, "a.f3d"))["code"], "OUTSIDE_PROJECT")
         with unittest.mock.patch.dict(os.environ, {**there, "MAHITO_TOKEN": "guess"}):
             self.assertEqual(self.fails("inspect")["code"], "UNAUTHORIZED")
+        for missing in ("MAHITO_PORT", "MAHITO_TOKEN"):  # must not end up at the Fusion on this machine
+            with unittest.mock.patch.dict(os.environ, {**there, missing: ""}):
+                self.assertIn(missing, self.fails("status")["message"])
 
     def test_the_owner_has_the_last_word(self):
         self.configure(allow_ceiling=["fs"])

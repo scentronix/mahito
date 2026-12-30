@@ -23,10 +23,12 @@ impl Endpoint {
     /// what the add-in on this one wrote down when it started.
     pub fn find() -> Result<Endpoint, Failure> {
         let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if let (Some(host), Some(token)) = (named("MAHITO_HOST"), named("MAHITO_TOKEN")) {
-            let port = named("MAHITO_PORT").and_then(|port| port.parse().ok()).ok_or_else(|| {
-                Failure::new("NOT_RUNNING", "MAHITO_HOST is set, so MAHITO_PORT must be the add-in's port.")
-            })?;
+        if let Some(host) = named("MAHITO_HOST") {
+            // Falling back on this machine's Fusion would send things to the wrong one.
+            let needs = |what: &str| Failure::new("NOT_RUNNING", format!("MAHITO_HOST is set, so {what}."));
+            let port = named("MAHITO_PORT").and_then(|port| port.parse().ok());
+            let port = port.ok_or_else(|| needs("MAHITO_PORT must be the add-in's port"))?;
+            let token = named("MAHITO_TOKEN").ok_or_else(|| needs("MAHITO_TOKEN must be the add-in's token"))?;
             // Not even `localhost` is this machine: that is what a tunnel to another one looks like.
             return Ok(Endpoint { host, port, token, local: false });
         }
