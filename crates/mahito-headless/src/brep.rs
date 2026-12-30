@@ -343,6 +343,8 @@ impl State {
 
     pub(crate) fn call_brep(&mut self, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
         Ok(match (obj, name) {
+            // However accurate it is asked to be, it is exact.
+            (Obj::Body(path, id), "getPhysicalProperties") => self.get_body(path, id, "physicalProperties")?,
             (Obj::Body(path, id), "pointContainment") => {
                 let p = self.point(args, 0)?;
                 let brep = self.site(path, id)?.brep;

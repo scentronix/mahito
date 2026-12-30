@@ -112,7 +112,7 @@ fusion.BRepBodies < Base
 fusion.BRepBody < Base
   name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
   material parentComponent assemblyContext nativeObject
-  pointContainment(point) createForAssemblyContext(occurrence)
+  pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy)
 core.Material < Base
   name
 fusion.BRepFaces < Base

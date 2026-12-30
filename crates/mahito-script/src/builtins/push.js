@@ -53,8 +53,14 @@
   // --- finding things by where they are ----------------------------------------------------------
 
   const bodyAt = ({ component, centre, volume }) => {
-    const miss = (b) => far(xyz(b.physicalProperties.centerOfMass), centre) + Math.cbrt(Math.abs(b.volume - volume)) * 1e-3;
-    const found = components.get(component).bRepBodies.toArray().map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
+    // At the accuracy Fusion takes by itself, a body can be off by several per cent.
+    const miss = (b) => {
+      const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy);
+      return far(xyz(props.centerOfMass), centre) + Math.cbrt(Math.abs(props.volume - volume)) * 1e-3;
+    };
+    // A cut that takes all of a body away leaves an empty one.
+    const there = components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
+    const found = there.map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
     if (found === undefined || found[0] > 1e-2) throw new Error(`there is no body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
     return found[1];
   };
