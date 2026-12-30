@@ -25,7 +25,16 @@
   const path = S("path", ending === undefined ? `${out}.${kind}` : out);
   const options = geometryFirst ? manager[method](component, path) : manager[method](path, component);
   if ("sendToPrintUtility" in Object.getPrototypeOf(options)) options.sendToPrintUtility = false; // a file, never a print program
-  const done = manager.execute(options), file = S("stat", path);
+  let done;
+  try {
+    done = manager.execute(options);
+  } catch (e) {
+    const failed = ma.issues().filter((f) => f.state === "error").map((f) => `${f.name}: ${f.message}`);
+    // With all of it left out there is nothing to write, and that alone does not say why.
+    if (failed.length === 0 || !["MODEL_ERROR", "FUSION_ERROR"].includes(e.code)) throw e;
+    fail(e.code, e.message, `These features failed. ${failed.slice(0, 5).join(" ")}`);
+  }
+  const file = S("stat", path);
   if (!done || file === null) fail("FUSION_ERROR", `${path} was not written.`);
-  return { path, format: kind, bytes: file.bytes, component: component.name };
+  return { path, format: kind, bytes: file.bytes, component: component.name, issues: ma.issues() };
 }
