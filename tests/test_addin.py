@@ -17,15 +17,18 @@ import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILT = os.environ.get("MAHITO_BUILT") or os.path.join(ROOT, "target", "debug")
-MA = os.path.join(BUILT, "ma")
+MA = os.path.join(BUILT, "ma.exe" if sys.platform == "win32" else "ma")
 
 HOME = os.path.realpath(tempfile.mkdtemp(prefix="mahito-home-"))
 os.environ["MAHITO_HOME"] = HOME
 for _name in ("MAHITO_HOST", "MAHITO_SESSION", "MAHITO_DOCUMENT"):
     os.environ.pop(_name, None)
 # Python finds an extension module by its file's name, which is not the one cargo gives it.
-shutil.copyfile(os.path.join(BUILT, "libmahito_fusion" + (".dylib" if sys.platform == "darwin" else ".so")),
-                os.path.join(HOME, "_mahito.abi3.so"))
+_built, _module = {
+    "win32": ("mahito_fusion.dll", "_mahito.pyd"),
+    "darwin": ("libmahito_fusion.dylib", "_mahito.abi3.so"),
+}.get(sys.platform, ("libmahito_fusion.so", "_mahito.abi3.so"))
+shutil.copyfile(os.path.join(BUILT, _built), os.path.join(HOME, _module))
 sys.path[:0] = [HOME, os.path.join(ROOT, "tests", "fake"), os.path.join(ROOT, "addin", "Mahito")]
 
 import _mahito  # noqa: E402,F401  (before the add-in, which would take the one in its own `lib`)
@@ -35,7 +38,8 @@ import Mahito  # noqa: E402
 
 
 def tearDownModule():
-    shutil.rmtree(HOME)
+    # Windows does not remove a module that is loaded, and this process has it loaded.
+    shutil.rmtree(HOME, ignore_errors=sys.platform == "win32")
 
 
 class Addin(unittest.TestCase):

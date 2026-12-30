@@ -14,9 +14,12 @@ names=(); jobs=()
 # The add-in's suite gets copies of its own. Cargo puts what it built in place again for every test
 # run, and for a moment there is nothing there.
 mkdir "$logs/built"
-cp target/debug/ma target/debug/libmahito_fusion.* "$logs/built"
+case "$(uname -s)" in
+  Darwin | Linux) cp target/debug/ma target/debug/libmahito_fusion.* "$logs/built"; python=python3 ;;
+  *) cp target/debug/ma.exe target/debug/mahito_fusion.dll "$logs/built"; python=python ;;
+esac
 start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
-MAHITO_BUILT=$logs/built start add-in python3 -m unittest discover -s tests
+MAHITO_BUILT=$logs/built start add-in "$python" -m unittest discover -s tests
 for crate in crates/*/; do
   crate=$(basename "$crate")
   start "$crate" cargo test -q -p "$crate"
