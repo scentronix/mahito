@@ -363,7 +363,7 @@ impl State {
         let end = self.model.doc.timeline.len();
         match (obj, prop) {
             (Obj::Component(id), "name") => {
-                let name = args.text(0)?.trim().to_owned();
+                let name = args.text(0)?;
                 if id == ROOT {
                     return Err(Failure::new("MODEL_ERROR", "The root component is called after its document."));
                 }
@@ -371,19 +371,26 @@ impl State {
                     return Err(args.wrong(0, "a name"));
                 }
                 self.change(end, |doc| {
-                    if let Some(c) = doc.components.iter_mut().find(|c| c.id == *id) {
-                        c.name = name;
+                    let free = doc.free_component_name(name, id);
+                    if let Some(c) = doc.components.iter_mut().find(|c| c.id == *id && c.name != name) {
+                        c.name = free;
                     }
                     Ok(())
                 })?;
             }
             (Obj::Body(_, id), "name") => {
-                let name = args.text(0)?.trim().to_owned();
+                let name = args.text(0)?;
                 if name.is_empty() {
                     return Err(args.wrong(0, "a name"));
                 }
+                let home = self.home(id);
+                let own = self.model.bodies().iter().filter(|b| b.component == home);
+                let own: Vec<String> = own.map(|b| b.id.clone()).collect();
                 self.change(end, |doc| {
-                    doc.bodies.insert(id.to_string(), name);
+                    if doc.bodies.get(&**id).is_none_or(|was| was != name) {
+                        let free = doc.free_body_name(name, id, own.iter());
+                        doc.bodies.insert(id.to_string(), free);
+                    }
                     Ok(())
                 })?;
             }
@@ -511,7 +518,8 @@ impl State {
                     self.change(end, |doc| {
                         let n = doc.count("Component");
                         let id = format!("c{n}");
-                        doc.components.push(Component { id: id.clone(), name: format!("Component{n}") });
+                        let name = doc.free_component_name(&format!("Component{n}"), &id);
+                        doc.components.push(Component { id: id.clone(), name });
                         Ok(id)
                     })?
                 } else {

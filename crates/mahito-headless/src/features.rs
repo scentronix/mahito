@@ -189,12 +189,14 @@ impl State {
     }
 
     pub fn rename_feature(&mut self, id: &str, args: &Args) -> Got<bool> {
-        let name = args.text(0)?.trim().to_owned();
+        let name = args.text(0)?;
         if name.is_empty() {
             return Err(args.wrong(0, "a name"));
         }
         let end = self.model.doc.timeline.len();
         self.change(end, |doc| {
+            let Some(feature) = doc.feature(id).filter(|f| f.name != name) else { return Ok(()) };
+            let name = doc.free_name(name, id, &feature.component, &feature.what);
             if let Some(f) = doc.feature_mut(id) {
                 f.name = name;
             }

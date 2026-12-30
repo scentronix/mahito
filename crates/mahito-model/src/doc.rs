@@ -474,6 +474,12 @@ pub enum Along {
 /// The component every document has.
 pub const ROOT: &str = "root";
 
+/// A name as Fusion gives it out: with the lowest number behind it that is free, if it is taken.
+fn numbered(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let others = (1..).map(|n| format!("{name} ({n})"));
+    std::iter::once(name.to_owned()).chain(others).find(|name| !taken(name)).unwrap_or_default()
+}
+
 impl Document {
     pub fn new(name: &str, units: Units) -> Document {
         Document {
@@ -536,6 +542,33 @@ impl Document {
                 }
             }
         });
+    }
+
+    /// What a feature that is to be called `name` ends up with. A sketch only makes way for sketches, a
+    /// plane for planes and a joint for joints, but any other feature for those as well.
+    pub fn free_name(&self, name: &str, id: &str, component: &str, what: &What) -> String {
+        let avoids = |other: &What| match what {
+            What::Sketch(_) => matches!(other, What::Sketch(_)),
+            What::Plane(_) => matches!(other, What::Plane(_)),
+            What::Joint(_) => matches!(other, What::Joint(_)),
+            What::Occurrence(_) => false,
+            _ => !matches!(other, What::Occurrence(_)),
+        };
+        let others = || self.timeline.iter().filter(|f| f.id != id && f.component == component && avoids(&f.what));
+        numbered(name, |name| others().any(|f| f.name == name))
+    }
+
+    /// The same for a component, which makes way for those in the whole design. The root is one of them,
+    /// and is called after the document.
+    pub fn free_component_name(&self, name: &str, id: &str) -> String {
+        let others = || self.components.iter().filter(|c| c.id != ROOT && c.id != id);
+        numbered(name, |name| self.name == name || others().any(|c| c.name == name))
+    }
+
+    /// The same for a body, among those that are in its component.
+    pub fn free_body_name<'a>(&self, name: &str, id: &str, among: impl Iterator<Item = &'a String> + Clone) -> String {
+        let others = among.filter(|other| *other != id).filter_map(|other| self.bodies.get(other));
+        numbered(name, |name| others.clone().any(|other| other == name))
     }
 
     /// The name of a feature. A placement is called after its component.

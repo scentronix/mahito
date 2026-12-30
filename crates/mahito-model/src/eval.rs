@@ -249,6 +249,11 @@ impl Model {
             let name = match what {
                 What::Joint(_) => format!("{word} {}", doc.count("Joint")),
                 What::Occurrence(_) => String::new(),
+                // Of the features it names itself, Fusion only looks whether a sketch's name is taken.
+                What::Sketch(_) => {
+                    let name = format!("{word}{}", doc.count(word));
+                    doc.free_name(&name, &id, component, &what)
+                }
                 _ => format!("{word}{}", doc.count(word)),
             };
             doc.timeline.push(Feature {
@@ -1297,7 +1302,9 @@ impl Work<'_> {
     fn add_body(&mut self, id: String, solid: Solid) {
         if !self.model.doc.bodies.contains_key(&id) {
             let n = self.model.doc.count(&format!("body:{}", self.component));
-            self.model.doc.bodies.insert(id.clone(), format!("Body{n}"));
+            let own = self.own().map(|b| &b.id);
+            let name = self.model.doc.free_body_name(&format!("Body{n}"), &id, own);
+            self.model.doc.bodies.insert(id.clone(), name);
         }
         self.step.output.bodies.push(id.clone());
         self.step.bodies.push(Arc::new(Body::new(id, &self.component, solid)));
