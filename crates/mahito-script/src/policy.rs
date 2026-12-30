@@ -362,8 +362,14 @@ pub fn looks_like_path(text: &str) -> bool {
         [b'~'] | [b'~', b'/' | b'\\', ..] => true,
         [b'\\', next, ..] => !next.is_ascii_whitespace(),
         [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => true,
-        // On Windows `C:a` is a file too, in the folder that drive was last in.
-        [drive, b':', next, ..] if cfg!(windows) && drive.is_ascii_alphabetic() => !next.is_ascii_whitespace(),
+        // On Windows `C:a` is a file too, in the folder that drive was last in. `A:1` is what
+        // Fusion calls the first occurrence of a component A, and `A:1+B:2` one inside it.
+        [drive, b':', next, ..] if cfg!(windows) && drive.is_ascii_alphabetic() => {
+            let numbered = |name: &str| {
+                name.rsplit_once(':').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            };
+            !next.is_ascii_whitespace() && !text.split('+').all(numbered)
+        }
         _ => bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"file:"),
     }
 }
@@ -430,10 +436,14 @@ pub fn resolve_path(given: &str, project: Option<&Path>, caps: Caps) -> Result<P
     let Some(project) = project else {
         return Err(PathError::NoProject);
     };
-    let project = real_path(&normalize(project));
+    // Asked of the system, for which `link/..` is not where the link is.
+    let project = project.canonicalize().unwrap_or_else(|_| real_path(&normalize(project)));
     #[cfg(windows)]
     if is_elsewhere(&joined, &project) {
         return Err(PathError::Outside { resolved: joined, project: plain(project) });
+    }
+    if let Some(resolved) = dead_link(&joined) {
+        return Err(PathError::Outside { resolved, project: plain(project) });
     }
     let resolved = real_path(&joined);
     if resolved.starts_with(&project) {
@@ -522,6 +532,13 @@ fn is_elsewhere(path: &Path, project: &Path) -> bool {
         _ => None,
     };
     share(path).is_some_and(|there| share(project) != Some(there))
+}
+
+/// Where a link on the way leads that has nothing at its end. Writing to it makes a file there,
+/// and there is no telling where that is, so no such path counts as inside.
+fn dead_link(path: &Path) -> Option<PathBuf> {
+    let last = path.ancestors().find(|part| part.symlink_metadata().is_ok())?;
+    if last.canonicalize().is_ok() { None } else { Some(last.read_link().unwrap_or_else(|_| last.to_owned())) }
 }
 
 /// The path with symlinks followed in its longest existing prefix. The rest, which does not exist
@@ -643,8 +660,24 @@ mod tests {
         ] {
             assert!(looks_like_path(text), "{text:?}");
         }
-        for text in ["out/part.step", "6 mm", "width / 2", "/ 2", "/", "", "a: b", "https://example.com", "..x", "~x"] {
+        for text in [
+            "out/part.step",
+            "6 mm",
+            "width / 2",
+            "/ 2",
+            "/",
+            "",
+            "a: b",
+            "A:1",
+            "A:1+B:12",
+            "https://example.com",
+            "..x",
+            "~x",
+        ] {
             assert!(!looks_like_path(text), "{text:?}");
+        }
+        for text in ["C:x.step", "C:1.step", "C:x+y:1"] {
+            assert_eq!(looks_like_path(text), cfg!(windows), "{text:?}");
         }
     }
 
@@ -726,6 +759,17 @@ mod tests {
         {
             std::os::unix::fs::symlink(&other, project.join("way-out")).unwrap();
             assert!(matches!(at("way-out/a.step", Caps::none()), Err(PathError::Outside { .. })));
+            // Nothing is there yet, and writing would make it.
+            std::os::unix::fs::symlink(other.join("new.step"), project.join("dead.step")).unwrap();
+            std::os::unix::fs::symlink(other.join("new"), project.join("dead")).unwrap();
+            for dead in ["dead.step", "dead/a.step"] {
+                assert!(matches!(at(dead, Caps::none()), Err(PathError::Outside { .. })), "{dead}");
+            }
+            // `way-in/..` is the project, and not the folder that `way-in` is in.
+            std::fs::create_dir(project.join("part")).unwrap();
+            std::os::unix::fs::symlink(project.join("part"), other.join("way-in")).unwrap();
+            let back = other.join("way-in/..");
+            assert!(matches!(resolve_path("a.step", Some(&back), Caps::none()), Err(PathError::Outside { .. })));
         }
         std::fs::remove_dir_all(base).unwrap();
     }
