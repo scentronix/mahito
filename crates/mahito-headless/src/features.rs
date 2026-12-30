@@ -464,6 +464,8 @@ impl State {
             (_, "name") => return Ok(self.name_of(obj).map(Value::from)),
             (_, "component") => Obj::Component(component),
             (_, "isLightBulbOn") => return Ok(Some(true.into())),
+            (Obj::Plane(id), "healthState") => return Ok(Some(self.health(id).0.into())),
+            (Obj::Plane(id), "errorOrWarningMessage") => return Ok(Some(self.health(id).1.into())),
             (_, "healthState") => return Ok(Some(0.0.into())),
             (_, "errorOrWarningMessage") => return Ok(Some("".into())),
             (Obj::OriginPlane(..) | Obj::Plane(_), "geometry") => {
@@ -562,9 +564,8 @@ impl State {
         let made = match prop {
             "name" => return Ok(Some(self.model.doc.feature_name(feature).into())),
             "isSuppressed" => return Ok(Some(suppressed.into())),
-            // A document whose features do not all work out is never kept, so they are well or off.
-            "healthState" => return Ok(Some(if suppressed { 3.0 } else { 0.0 }.into())),
-            "errorOrWarningMessage" => return Ok(Some("".into())),
+            "healthState" => return Ok(Some(self.health(id).0.into())),
+            "errorOrWarningMessage" => return Ok(Some(self.health(id).1.into())),
             "parentComponent" => Obj::Component(feature.component.clone()),
             "timelineObject" => Obj::TimelineItem(id.to_owned()),
             _ => return Ok(None),

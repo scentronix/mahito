@@ -437,8 +437,7 @@ impl State {
     }
 
     fn change_joint(&mut self, id: &str, change: impl FnOnce(&mut Joint)) -> Got<()> {
-        let at = self.model.doc.position(id).unwrap_or_default();
-        self.change(at, |doc| {
+        self.change_of(id, |doc| {
             if let Some(What::Joint(j)) = doc.feature_mut(id).map(|f| &mut f.what) {
                 change(j);
             }

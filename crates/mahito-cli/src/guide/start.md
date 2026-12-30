@@ -22,7 +22,8 @@ ma push                            # the same design in Fusion, timeline and all
 2. `ma run`: a script that makes one sensible change. If it throws, nothing it did is kept; if it
    finishes, it is one step for `undo`.
 3. Read what comes back: `result`, `changed`, and `issues`, the features that have a warning or an
-   error now. When the shape matters, look at it: `ma preview`, or `--preview` with the run.
+   error now. A feature that has lost what it stood on is left out until that is mended. When the shape
+   matters, look at it: `ma preview`, or `--preview` with the run.
 4. Not sure it will work? `ma run --probe` runs the script to the end, returns its result and throws
    the changes away.
 

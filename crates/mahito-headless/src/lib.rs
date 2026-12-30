@@ -377,6 +377,26 @@ impl State {
         Ok(value)
     }
 
+    /// Changes one feature, which has to work out afterwards.
+    pub fn change_of<T>(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut mahito_model::Document) -> Result<T, ModelError>,
+    ) -> Got<T> {
+        let value = self.model.edit(id, change).map_err(failure)?;
+        self.touched();
+        Ok(value)
+    }
+
+    /// How a feature is, as `FeatureHealthStates` has it, and why if it is not well.
+    pub fn health(&self, id: &str) -> (f64, String) {
+        match self.model.issue(id) {
+            Some(issue) => (2.0, issue.message.clone()),
+            None if self.model.doc.feature(id).is_some_and(|f| f.suppressed) => (3.0, String::new()),
+            None => (0.0, String::new()),
+        }
+    }
+
     pub fn touched(&mut self) {
         self.revision += 1;
         self.modified = true;

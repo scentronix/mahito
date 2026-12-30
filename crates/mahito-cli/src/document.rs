@@ -187,6 +187,10 @@ fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Resu
 
 fn push(context: &Context) -> Result<Json, Failure> {
     let (path, model) = context.open()?;
+    if let Some(issue) = model.first_issue() {
+        return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
+            .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
+    }
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
     let there = Context { session: Some(session.clone()), ..context.clone() };

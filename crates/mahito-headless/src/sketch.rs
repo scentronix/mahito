@@ -111,7 +111,7 @@ impl State {
             self.touched();
             return Ok(out);
         }
-        self.change(at, |doc| doc.sketch_mut(id).map(edit).ok_or_else(gone))
+        self.change_of(id, |doc| doc.sketch_mut(id).map(edit).ok_or_else(gone))
     }
 
     /// The id of an object that is part of this sketch.
@@ -371,8 +371,8 @@ impl State {
             }
             "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
             "isComputeDeferred" => return Ok(Some(false.into())),
-            "healthState" => return Ok(Some(0.0.into())),
-            "errorOrWarningMessage" => return Ok(Some("".into())),
+            "healthState" => return Ok(Some(self.health(id).0.into())),
+            "errorOrWarningMessage" => return Ok(Some(self.health(id).1.into())),
             "boundingBox" => {
                 let sketch = self.sketch(id)?;
                 let points = sketch.curves.iter().flat_map(|c| spread(&sketch.geometry(c)));
@@ -796,9 +796,8 @@ impl State {
         let mut values = self.dimension_values(sketch);
         values.push(now);
         with.adds_to(sketch, &values).map_err(|e| Failure::new("MODEL_ERROR", e))?;
-        let position = self.model.doc.position(s).unwrap_or_default();
         let own = s.to_owned();
-        let name = self.change(position, |doc| {
+        let name = self.change_of(s, |doc| {
             let mut what = What::Sketch(Sketch { dimensions: vec![new], ..Sketch::new(PlaneRef::Origin("XY".into())) });
             doc.name_quantities(&mut what);
             let (Some(sketch), What::Sketch(Sketch { dimensions, .. })) = (doc.sketch_mut(&own), what) else {

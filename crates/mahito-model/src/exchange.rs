@@ -142,8 +142,8 @@ impl Model {
             let name = given["name"].as_str().unwrap_or_default().to_owned();
             let named = |e: ModelError| ModelError { feature: e.feature.or_else(|| Some(name.clone())), ..e };
             let feature = model.settle(given.clone(), &mut notes).map_err(named)?;
-            let at = model.doc.timeline.len();
-            model.change(at, |doc| {
+            let id = feature.id.clone();
+            model.edit(&id, |doc| {
                 doc.timeline.push(feature);
                 Ok(())
             })?;
@@ -152,6 +152,9 @@ impl Model {
             doc.parameters = parameters;
             Ok(())
         })?;
+        if let Some(issue) = model.first_issue() {
+            return Err(issue.clone());
+        }
         for body in read("bodies").as_array().into_iter().flatten() {
             let component = body["component"].as_str().unwrap_or(ROOT);
             if let (Ok(found), Some(name)) = (model.body_at(component, body), body["name"].as_str()) {

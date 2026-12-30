@@ -104,6 +104,8 @@ pub(crate) struct Step {
     /// Where each occurrence is, in its parent.
     places: BTreeMap<String, Frame>,
     output: Output,
+    /// Why the feature could not be worked out. The model goes on without it.
+    issue: Option<ModelError>,
 }
 
 /// A solid as the recipe it is built from, so that a copy elsewhere is built anew and not bent.
@@ -193,14 +195,45 @@ impl Model {
     }
 
     /// Changes the document and works out what follows, from the first feature the change can
-    /// touch. If that fails the model stays as it was.
+    /// touch. A feature that no longer works out is left out, and keeps an issue that says why.
+    /// If the change itself fails, or a parameter does, the model stays as it was.
     pub fn change<T>(&mut self, from: usize, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        self.attempt(from, change, |_| None)
+    }
+
+    /// Changes one feature, which has to work out afterwards.
+    pub fn edit<T>(&mut self, id: &str, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        self.attempt(self.doc.position(id).unwrap_or(self.doc.timeline.len()), change, |_| Some(id.to_owned()))
+    }
+
+    fn attempt<T>(
+        &mut self,
+        from: usize,
+        change: impl FnOnce(&mut Document) -> Result<T>,
+        must: impl FnOnce(&T) -> Option<String>,
+    ) -> Result<T> {
         let before = self.clone();
-        let result = change(&mut self.doc).and_then(|value| self.update(from).map(|()| value));
+        let result = change(&mut self.doc).and_then(|value| {
+            self.update(from)?;
+            match must(&value).and_then(|id| self.issue(&id)) {
+                Some(issue) => Err(issue.clone()),
+                None => Ok(value),
+            }
+        });
         if result.is_err() {
             *self = before;
         }
         result
+    }
+
+    /// Why a feature could not be worked out, if it could not.
+    pub fn issue(&self, id: &str) -> Option<&ModelError> {
+        self.steps.get(self.doc.position(id)?)?.issue.as_ref()
+    }
+
+    /// The first feature that could not be worked out.
+    pub fn first_issue(&self) -> Option<&ModelError> {
+        self.steps.iter().find_map(|step| step.issue.as_ref())
     }
 
     /// Adds a feature at the end of the timeline. Returns its id.
@@ -208,8 +241,7 @@ impl Model {
         if self.marker.is_some() {
             return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
         }
-        let at = self.doc.timeline.len();
-        self.change(at, |doc| {
+        let add = |doc: &mut Document| {
             let id = format!("f{}", doc.count("feature"));
             doc.name_quantities(&mut what);
             let word = what.word();
@@ -227,10 +259,11 @@ impl Model {
                 what,
             });
             Ok(id)
-        })
+        };
+        self.attempt(self.doc.timeline.len(), add, |id| Some(id.clone()))
     }
 
-    /// Takes a feature out. What is built on it has to do without, or this fails.
+    /// Takes a feature out. What is built on it has to do without.
     pub fn remove(&mut self, id: &str) -> Result<()> {
         let Some(at) = self.doc.position(id) else { return Ok(()) };
         self.change(at, |doc| {
@@ -357,10 +390,7 @@ impl Model {
         for _ in 0..6 {
             self.registry.stale = false;
             for i in self.steps.len()..self.doc.timeline.len() {
-                let step = self.step(i).map_err(|e| ModelError {
-                    feature: e.feature.or_else(|| Some(self.doc.feature_name(&self.doc.timeline[i]))),
-                    ..e
-                })?;
+                let step = self.step(i);
                 self.steps.push(step);
             }
             if !self.registry.stale {
@@ -382,19 +412,26 @@ impl Model {
         Work { model: self, step, component: component.to_owned(), feature: String::new() }
     }
 
-    fn step(&mut self, i: usize) -> Result<Step> {
-        let mut step = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
-        step.output = Output::default();
-        if self.doc.timeline[i].suppressed {
-            return Ok(step);
-        }
+    fn step(&mut self, i: usize) -> Step {
+        let before = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
+        let before = Step { output: Output::default(), issue: None, ..before };
         let mut feature = self.doc.timeline[i].clone();
-        let mut work = Work { step, feature: feature.id.clone(), ..self.work(&feature.component) };
-        work.run(&mut feature.what)?;
-        let step = work.step;
-        // References found again are written back with where they are now.
-        self.doc.timeline[i] = feature;
-        Ok(step)
+        if feature.suppressed {
+            return before;
+        }
+        let mut work = Work { step: before.clone(), feature: feature.id.clone(), ..self.work(&feature.component) };
+        match work.run(&mut feature.what) {
+            Ok(()) => {
+                let step = work.step;
+                // References found again are written back with where they are now.
+                self.doc.timeline[i] = feature;
+                step
+            }
+            Err(e) => {
+                let name = e.feature.clone().unwrap_or_else(|| self.doc.feature_name(&self.doc.timeline[i]));
+                Step { issue: Some(ModelError { feature: Some(name), ..e }), ..before }
+            }
+        }
     }
 }
 

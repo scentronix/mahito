@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Job, Options, execute};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use super::*;
 
@@ -18,6 +18,11 @@ fn run(host: &Arc<Headless>, script: &str) -> Json {
     let report = execute(&host, Job::Script(script), &options);
     assert!(report["ok"] == true, "{}", report["error"]);
     report["result"].clone()
+}
+
+/// Runs a script after the short builders that the parity cases use.
+fn built(host: &Arc<Headless>, script: &str) -> Json {
+    run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
 /// Something of everything, and all of it returned.
@@ -123,4 +128,27 @@ fn every_member_has_code() {
     problems.sort();
     problems.dedup();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// As in Fusion: a change that takes the ground from under a feature goes through, the feature does
+/// nothing and says why, and it is back once the ground is.
+#[test]
+fn what_no_longer_works_out_is_told_and_kept() {
+    let host = open();
+    built(
+        &host,
+        r#"
+        box(0, 0, 4, 4, "10 mm"); rod(2, 2, 1, "20 mm", JOIN).name = "Boss"
+        fillet(body().edges.toArray().filter((e) => !isLine(e) && Math.abs(e.pointOnEdge.z - 2) < 1e-6), "2 mm").name = "Round""#,
+    );
+    let state = r#"const f = root.features.filletFeatures.item(0)
+        return { volume: body().volume, state: f.healthState, says: f.errorOrWarningMessage }"#;
+    let before = built(&host, state);
+    assert_eq!((&before["state"], &before["says"]), (&json!(0), &json!("")));
+    let suppress = |on: bool| built(&host, &format!("root.features.itemByName('Boss').isSuppressed = {on}\n{state}"));
+    let without = suppress(true);
+    assert_eq!(without["state"], 2);
+    assert!((without["volume"].as_f64().unwrap() - 16.0).abs() < 1e-9, "{without}");
+    assert!(!without["says"].as_str().unwrap().is_empty());
+    assert_eq!(suppress(false), before);
 }

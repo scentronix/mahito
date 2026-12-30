@@ -166,6 +166,33 @@ fn mistakes_are_explained() {
     assert!(String::from_utf8_lossy(&shown.stderr).starts_with("error[SCRIPT_ERROR]: "));
 }
 
+/// A change goes through even if a feature loses what it stands on. That is told every time after,
+/// and such a document is not pushed.
+#[test]
+fn a_feature_that_lost_its_ground_is_an_issue() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    here.ma(&[
+        "run",
+        "-e",
+        "const s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchCircles.addByCenterRadius(point(1, 0.5, 0), 0.2)
+        const X = root.features.extrudeFeatures
+        X.addSimple(s.profiles.item(0), value('10 mm'), adsk.fusion.FeatureOperations.CutFeatureOperation).name = 'Hole'
+        const rim = root.bRepBodies.item(0).edges.toArray().filter((e) => e.geometry.curveType === adsk.core.Curve3DTypes.Circle3DCurveType)
+        const input = root.features.chamferFeatures.createInput2()
+        input.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection(rim), value('0.5 mm'), true)
+        root.features.chamferFeatures.add(input)",
+    ]);
+    let changed = here.ma(&["run", "-e", "root.features.itemByName('Hole').isSuppressed = true"]);
+    assert_eq!((&changed["issues"][0]["name"], &changed["issues"][0]["state"]), (&json!("Chamfer1"), &json!("error")));
+    assert_eq!(here.ma(&["inspect", "issues"])["issues"]["count"], 1);
+    assert_eq!(here.fails(&["push"])["code"], "MODEL_ERROR");
+    let mended = here.ma(&["run", "-e", "root.features.itemByName('Hole').isSuppressed = false"]);
+    assert_eq!(mended["issues"], json!([]));
+}
+
 /// The guide's recipes, one after another, as somebody following them would.
 #[test]
 fn the_recipes_work() {
