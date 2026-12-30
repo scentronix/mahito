@@ -93,7 +93,11 @@ fn a_document_is_made_changed_and_taken_back() {
     // A file somebody broke is reported, and is one step back from whole.
     std::fs::write(here.0.join("plate.mahito"), "{}").unwrap();
     assert_eq!(here.fails(&["inspect"])["code"], "BAD_DOCUMENT");
-    assert_eq!(here.ma(&["undo"])["steps"], 1);
+    here.ma(&["history"]); // which notices it
+    std::fs::write(here.0.join("plate.mahito"), "[]").unwrap();
+    let undone = here.ma(&["undo"]);
+    assert_eq!((&undone["steps"], &undone["issues"][0]["state"]), (&json!(1), &json!("error")), "still broken");
+    assert_eq!(here.ma(&["undo"])["issues"], json!([]));
     assert_eq!(here.ma(&["inspect", "bodies"])["bodies"]["count"], 1);
 
     here.ma(&["new", "parts/lid", "--units", "in"]);
@@ -246,7 +250,19 @@ fn a_feature_that_lost_its_ground_is_an_issue() {
     let changed = here.ma(&["run", "-e", "root.features.itemByName('Hole').isSuppressed = true"]);
     assert_eq!((&changed["issues"][0]["name"], &changed["issues"][0]["state"]), (&json!("Chamfer1"), &json!("error")));
     assert_eq!(here.ma(&["inspect", "issues"])["issues"]["count"], 1);
+    for args in [&["export", "part.step"][..], &["measure"], &["preview"]] {
+        assert_eq!(here.ma(args)["issues"], changed["issues"], "{args:?}");
+    }
+    assert!(here.0.join("part.step").is_file());
+    assert_eq!(here.ma(&["undo"])["issues"], json!([]));
+    assert_eq!(here.ma(&["redo"])["issues"], changed["issues"]);
     assert_eq!(here.fails(&["push"])["code"], "MODEL_ERROR");
+    // With nothing left to write, it still says why.
+    here.ma(&["run", "-e", "root.features.extrudeFeatures.item(0).isSuppressed = true"]);
+    let nothing = here.fails(&["export", "none.step"]);
+    assert_eq!(nothing["code"], "MODEL_ERROR");
+    assert!(nothing["hint"].as_str().is_some_and(|says| says.contains("Chamfer1: ")), "{nothing:#}");
+    here.ma(&["undo"]);
     let mended = here.ma(&["run", "-e", "root.features.itemByName('Hole').isSuppressed = false"]);
     assert_eq!(mended["issues"], json!([]));
 }

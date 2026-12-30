@@ -1056,7 +1056,8 @@ impl Bridge {
 }
 
 /// The error codes a built-in script can fail with.
-const CODES: &[&str] = &["BAD_PARAMS", "NO_DESIGN", "NO_CAM", "NO_TOOLPATH", "NEEDS_FUSION", "FUSION_ERROR", "LIMIT"];
+const CODES: &[&str] =
+    &["BAD_PARAMS", "NO_DESIGN", "NO_CAM", "NO_TOOLPATH", "MODEL_ERROR", "NEEDS_FUSION", "FUSION_ERROR", "LIMIT"];
 
 fn about(path: &Path, file: &std::fs::Metadata) -> Value {
     let modified = file.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());

@@ -163,10 +163,21 @@ fn travel(context: &Context, steps: i64) -> Result<Json, Failure> {
     let before = digest(store.text()); // which may not work out: that is what undo is for
     let done = store.travel(steps)?;
     let mut out = json!({ "document": name_of(&path), "steps": done });
-    if let Ok(before) = before {
-        let model = context.model(&path, &store.text()?)?;
-        out["changed"] = context.builtin(&model, "changes", json!({ "before": before }), "")?["changed"].take();
+    let model = match store.text().and_then(|text| context.model(&path, &text)) {
+        Ok(model) => model,
+        // From one broken state to another: there is more to undo, and no features to tell of.
+        Err(e) if before.is_err() => {
+            out["issues"] = json!([{ "state": "error", "message": e.message }]);
+            return Ok(out);
+        }
+        Err(e) => return Err(e),
+    };
+    let known = before.is_ok();
+    let mut after = context.builtin(&model, "changes", json!({ "before": before.ok() }), "")?;
+    if known {
+        out["changed"] = after["changed"].take();
     }
+    out["issues"] = after["issues"].take();
     Ok(out)
 }
 

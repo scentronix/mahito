@@ -151,7 +151,6 @@ pub fn unwrap(mut outcome: Json, document: &str) -> Result<Json, Failure> {
                 out[key] = value;
             }
         }
-        Json::Array(list) => out["bodies"] = json!(list), // measure answers with the bodies
         other => out["result"] = other,
     }
     Ok(out)

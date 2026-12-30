@@ -231,7 +231,8 @@ pub const COMMANDS: &[Command] = &[
         name: "measure",
         places: BOTH,
         summary: "Measure every body: volume, area, centre of mass, extent, and its faces and edges by kind.",
-        details: "The same in both programs for the same shape, which is how `verify` compares them.",
+        details: "The same in both programs for the same shape, which is how `verify` compares them. `issues` lists the \
+                  features with a warning or an error: one with an error is not in the bodies.",
         params: &[],
         examples: &["measure"],
     },
@@ -242,7 +243,8 @@ pub const COMMANDS: &[Command] = &[
         details: "It goes to .mahito/previews in the project folder unless `out` says otherwise, where the next one \
                   of the same view replaces it. The axes in the corner are X red, Y green, Z blue. The bar \
                   at the bottom right is a length to measure by: Fusion's pictures have none, nor have those of less \
-                  than 180 x 120 pixels.",
+                  than 180 x 120 pixels. `issues` lists the features with a warning or an error: one with an error \
+                  is not in the picture.",
         params: &[
             param("view", Kind::Text, "The side to look from.").one_of(VIEWS).default("iso")
                 .and_ours("all", "front, top, right and iso in one picture, laid out like a drawing, the three flat ones at one scale. Under 360 x 240 pixels they have no names and no bar."),
@@ -259,7 +261,9 @@ pub const COMMANDS: &[Command] = &[
         places: BOTH,
         summary: "Write the design, or one component of it, to a file.",
         details: "Mahito's own modeller writes step, stl and 3mf. Fusion also writes f3d (its own archive, with the \
-                  timeline), iges, sat, smt, obj and usdz: `ma push` first, then `ma fusion export`.",
+                  timeline), iges, sat, smt, obj and usdz: `ma push` first, then `ma fusion export`. `issues` lists the \
+                  features with a warning or an error. The file is written all the same, without those that have \
+                  an error.",
         params: &[
             param("out", Kind::Text, "The file to write, inside the project folder.").subject().required(),
             param("format", Kind::Text, "The format, if the file's name does not say it.")
@@ -285,7 +289,7 @@ pub const COMMANDS: &[Command] = &[
         places: BOTH,
         summary: "Take the last steps back.",
         details: "Each `run` that changed something is one step. In Fusion the person's own steps count too: it has \
-                  one history for each document.",
+                  one history for each document. The answer has what `changed`, and `issues` as `run` has them.",
         params: &[param("steps", Kind::Whole, "How many.").default("1")],
         examples: &["undo", "undo --steps 3"],
     },

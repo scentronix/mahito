@@ -85,5 +85,5 @@
     }
   }
   if (file === null) fail("FUSION_ERROR", `${path} was not written.`);
-  return { path, view, width, height, bytes: file.bytes, ...(inline ? { image_base64: S("base64", path) } : {}) };
+  return { path, view, width, height, bytes: file.bytes, issues: ma.issues(), ...(inline ? { image_base64: S("base64", path) } : {}) };
 }

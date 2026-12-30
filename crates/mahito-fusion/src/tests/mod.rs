@@ -272,6 +272,11 @@ fn what_fusion_warns_about_is_reported() {
     let out = fusion.ma(&["run", "-e", "root.sketches.add('warn')"]);
     assert_eq!(out["issues"][0]["state"], "warning");
     assert_eq!(out["issues"][0]["message"], "the profile is open");
+    for args in [&["preview"][..], &["export", "a.f3d"]] {
+        assert_eq!(fusion.ma(args)["issues"], out["issues"], "{args:?}");
+    }
+    assert_eq!(fusion.ma(&["undo"])["issues"], json!([]));
+    assert_eq!(fusion.ma(&["redo"])["issues"], out["issues"]);
 }
 
 #[test]
