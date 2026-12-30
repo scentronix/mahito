@@ -204,44 +204,60 @@ fn box_round(points: &[V2]) -> (V2, V2) {
     points.iter().fold(none, |(min, max), p| (v2(min.x.min(p.x), min.y.min(p.y)), v2(max.x.max(p.x), max.y.max(p.y))))
 }
 
+/// Which side of the line from `a` to `b` the point `c` is on: more than zero on the left, less on the
+/// right, by as much as it is away times the length of the line.
+fn side(a: V2, b: V2, c: V2) -> f64 {
+    (a - c).cross(b - c)
+}
+
+/// What is this close to a line may be on it: rounding puts it on either side. No two points are so near.
+const HAIR: f64 = WELD * 1e-3;
+
 /// Cuts simple loops with holes into triangles, by clipping ears after joining each hole to the
 /// boundary around it. Returns point numbers, counter-clockwise.
 pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
     let at = |v: u32| points[v as usize];
+    // From left to right, and upwards where that is the same.
+    let along = |a: V2, b: V2| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y));
+    let beside = |ring: &[u32], i: usize| [ring[(i + ring.len() - 1) % ring.len()], ring[(i + 1) % ring.len()]].map(at);
+    // Whether the region is seen from corner `i` of a loop when looking towards `to`.
+    let opens = |ring: &[u32], i: usize, to: V2| {
+        let ([a, b], q) = (beside(ring, i), at(ring[i]));
+        if side(a, q, b) >= 0.0 {
+            side(q, b, to) >= 0.0 && side(q, to, a) >= 0.0
+        } else {
+            !(side(q, a, to) > 0.0 && side(q, to, b) > 0.0)
+        }
+    };
     let mut ring = region.outer.clone();
-    let mut holes: Vec<&Vec<u32>> = region.holes.iter().collect();
-    let right = |hole: &Vec<u32>| hole.iter().map(|&v| at(v).x).fold(f64::MIN, f64::max);
-    holes.sort_by(|a, b| right(b).total_cmp(&right(a)));
-    for hole in holes {
-        // Bridge from the hole's rightmost point to the nearest visible point of the ring.
-        let Some(start) = (0..hole.len()).max_by(|&i, &j| at(hole[i]).x.total_cmp(&at(hole[j]).x)) else {
-            continue;
+    let mut holes: Vec<(V2, &Vec<u32>)> =
+        region.holes.iter().filter_map(|h| Some((h.iter().map(|&v| at(v)).max_by(|a, b| along(*a, *b))?, h))).collect();
+    holes.sort_by(|a, b| along(b.0, a.0));
+    for (p, hole) in holes {
+        // Bridge from the hole's rightmost point to the nearest visible point of the ring that is no
+        // further left. All holes still to come are further left, so the bridge crosses none of them.
+        let mut near: Vec<(f64, usize)> = (0..ring.len())
+            .filter(|&i| along(at(ring[i]), p).is_ge())
+            .map(|i| (at(ring[i]) - p, i))
+            .map(|(d, i)| (d.dot(d), i))
+            .collect();
+        let clear = |q: V2| {
+            let (low, high) = (p.y.min(q.y), p.y.max(q.y));
+            (0..ring.len()).all(|k| {
+                let (a, b) = (at(ring[k]), at(ring[(k + 1) % ring.len()]));
+                let apart = a.x.max(b.x) < p.x || a.x.min(b.x) > q.x || a.y.max(b.y) < low || a.y.min(b.y) > high;
+                apart || side(p, q, a) * side(p, q, b) >= 0.0 || side(a, b, p) * side(a, b, q) >= 0.0
+            })
         };
-        let p = at(hole[start]);
-        let mut order: Vec<usize> = (0..ring.len()).collect();
-        order.sort_by(|&i, &j| at(ring[i]).dist(p).total_cmp(&at(ring[j]).dist(p)));
-        let clear = |i: usize| {
-            let q = at(ring[i]);
-            let crosses = |a: V2, b: V2| {
-                let (d, e) = (q - p, b - a);
-                let (s1, s2) = (d.cross(a - p), d.cross(b - p));
-                let (t1, t2) = (e.cross(p - a), e.cross(q - a));
-                s1 * s2 < 0.0 && t1 * t2 < 0.0
-            };
-            let wedge = {
-                let (a, b) = (at(ring[(i + ring.len() - 1) % ring.len()]), at(ring[(i + 1) % ring.len()]));
-                let d = p - q;
-                if (q - a).cross(b - q) >= 0.0 {
-                    (b - q).cross(d) >= 0.0 && d.cross(a - q) >= 0.0
-                } else {
-                    !((a - q).cross(d) > 0.0 && d.cross(b - q) > 0.0)
-                }
-            };
-            wedge
-                && (0..ring.len()).all(|k| !crosses(at(ring[k]), at(ring[(k + 1) % ring.len()])))
-                && (0..hole.len()).all(|k| !crosses(at(hole[k]), at(hole[(k + 1) % hole.len()])))
-        };
-        let i = order.iter().copied().find(|&i| clear(i)).unwrap_or(order[0]);
+        let mut found = None;
+        while let Some(n) = (0..near.len()).min_by(|&a, &b| near[a].0.total_cmp(&near[b].0)) {
+            let (_, i) = near.swap_remove(n);
+            if opens(&ring, i, p) && clear(at(ring[i])) {
+                found = Some(i);
+                break;
+            }
+        }
+        let (Some(i), Some(start)) = (found, hole.iter().position(|&v| at(v) == p)) else { continue };
         let mut joined = Vec::with_capacity(ring.len() + hole.len() + 2);
         joined.extend_from_slice(&ring[..=i]);
         joined.extend((0..=hole.len()).map(|k| hole[(start + k) % hole.len()]));
@@ -256,42 +272,45 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
     }
     let mut next: Vec<usize> = (0..n).map(|i| (i + 1) % n).collect();
     let mut prev: Vec<usize> = (0..n).map(|i| (i + n - 1) % n).collect();
-    let turn = |a: usize, b: usize, c: usize| (at(ring[b]) - at(ring[a])).cross(at(ring[c]) - at(ring[b]));
+    // The reflex corners from left to right, for only those can be inside an ear. No ear that is cut
+    // off makes another corner one.
+    let reflex = |i: usize| side(at(ring[prev[i]]), at(ring[i]), at(ring[next[i]])) <= 0.0;
+    let mut spots: Vec<(V2, usize)> = (0..n).filter(|&i| reflex(i)).map(|i| (at(ring[i]), i)).collect();
+    spots.sort_by(|a, b| along(a.0, b.0));
+    let mut gone = vec![false; n];
     let mut left = n;
     let mut i = 0;
     let mut stuck = 0;
     while left > 3 {
         let (a, c) = (prev[i], next[i]);
-        let ear = turn(a, i, c) > 0.0 && {
-            let (pa, pb, pc) = (at(ring[a]), at(ring[i]), at(ring[c]));
-            let mut ok = true;
-            let mut k = next[c];
-            while k != a {
-                // Only a reflex corner can be inside.
-                if turn(prev[k], k, next[k]) <= 0.0 && ring[k] != ring[a] && ring[k] != ring[i] && ring[k] != ring[c] {
-                    let p = at(ring[k]);
-                    if (pb - pa).cross(p - pa) >= 0.0
-                        && (pc - pb).cross(p - pb) >= 0.0
-                        && (pa - pc).cross(p - pc) >= 0.0
-                    {
-                        ok = false;
-                        break;
-                    }
+        let (pa, pb, pc) = (at(ring[a]), at(ring[i]), at(ring[c]));
+        let turn = side(pa, pb, pc);
+        let ear = turn > 0.0 && {
+            let (low, high) = (pa.y.min(pb.y).min(pc.y) - HAIR, pa.y.max(pb.y).max(pc.y) + HAIR);
+            let (first, last) = (pa.x.min(pb.x).min(pc.x) - HAIR, pa.x.max(pb.x).max(pc.x) + HAIR);
+            let [ab, bc, ca] = [pb - pa, pc - pb, pa - pc].map(|d| -HAIR * (d.x.abs() + d.y.abs()));
+            let from = spots.partition_point(|(p, _)| p.x < first);
+            !spots[from..].iter().take_while(|(p, _)| p.x <= last).any(|&(p, k)| {
+                if p.y < low || p.y > high || gone[k] || p == pa || p == pb || p == pc {
+                    return false;
                 }
-                k = next[k];
-            }
-            ok
+                let (before, after) = (at(ring[prev[k]]), at(ring[next[k]]));
+                side(pa, pb, p) >= ab && side(pb, pc, p) >= bc && side(pc, pa, p) >= ca && side(before, p, after) <= 0.0
+            })
         };
-        // With nothing left that is clearly an ear, take what there is: a sliver at worst.
-        if ear || stuck > left {
-            if turn(a, i, c) != 0.0 || !ear {
-                out.push([ring[a], ring[i], ring[c]]);
-            }
+        let flat = !ear && turn.abs() <= HAIR * (pa - pb).len().max((pc - pb).len());
+        // With no ear left, what is flat covers nothing it should not. Anything else is a last resort.
+        if ear || (flat && stuck > left) || stuck > 2 * left {
             next[a] = c;
             prev[c] = a;
+            gone[i] = true;
             left -= 1;
             stuck = 0;
-            i = c;
+            out.push([ring[a], ring[i], ring[c]]);
+            i = next[a];
+            if spots.len() > 2 * left {
+                spots.retain(|(_, k)| !gone[*k]);
+            }
         } else {
             stuck += 1;
             i = c;
@@ -319,6 +338,24 @@ mod tests {
         let area: f64 =
             triangulate(&points, &found[1]).iter().map(|t| signed_area(t.iter().map(|&v| points[v as usize]))).sum();
         assert!((area - 12.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn triangles_stay_in_an_outline_with_corners_in_line() {
+        // At a slant rounding puts corners that are in line on either side of the line.
+        let (sin, cos) = 1.554f64.sin_cos();
+        let half_units = "0,2 1,1 2,2 3,3 4,2 2,2 2,0 3,1 4,0 5,1 6,0 8,0 8,2 7,1 6,2 5,3 6,4 5,5 4,4 2,4 1,3 0,4";
+        let half = |text: &str| text.parse::<f64>().unwrap() * 0.5;
+        let points: Vec<V2> = half_units
+            .split(' ')
+            .map(|corner| corner.split_once(',').unwrap())
+            .map(|(x, y)| (half(x), half(y)))
+            .map(|(x, y)| v2(x * cos - y * sin, x * sin + y * cos))
+            .collect();
+        let found = triangulate(&points, &Region { outer: (0..22).collect(), holes: Vec::new() });
+        let areas: Vec<f64> = found.iter().map(|t| signed_area(t.iter().map(|&v| points[v as usize]))).collect();
+        assert!(areas.iter().all(|area| *area > -1e-12), "{areas:?}");
+        assert!((areas.iter().sum::<f64>() - signed_area(points.iter().copied())).abs() < 1e-12);
     }
 
     #[test]
