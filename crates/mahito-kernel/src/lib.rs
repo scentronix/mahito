@@ -16,6 +16,7 @@ pub mod overlap;
 pub mod shell;
 pub mod solid;
 pub mod surface;
+pub mod sweep;
 mod tree;
 
 pub use blend::{Blend, blend, tangent_chain};
@@ -28,6 +29,7 @@ pub use overlap::{Overlap, overlap};
 pub use shell::shell;
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
 pub use surface::Surface;
+pub use sweep::{Leg, Path, sweep};
 
 #[cfg(test)]
 mod tests;

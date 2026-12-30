@@ -612,7 +612,13 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
     }
     let corner = |v: u32| {
         let list = &around[&v];
-        list.len() != 2 || border[list[0] as usize].2 != border[list[1] as usize].2
+        let halved = |f: &u32| {
+            let halves = &solid.faces[faces[*f as usize].source as usize].halves;
+            halves.iter().any(|p| p.dist(solid.points[v as usize]) < 1e-6)
+        };
+        list.len() != 2
+            || border[list[0] as usize].2 != border[list[1] as usize].2
+            || border[list[0] as usize].2.iter().all(halved)
     };
     let mut used = vec![false; border.len()];
     let mut vertices: Vec<V3> = Vec::new();
@@ -642,7 +648,8 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
         let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize]);
         let points = chain.iter().map(|&v| solid.points[v as usize]).collect();
         let edge = describe(points, pair, ends, &[one.surface, two.surface]);
-        let against = one.rank == two.rank && edge.heads().dot(one.run) < -1e-9;
+        let run = if one.run == V3::ZERO { two.run } else { one.run };
+        let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
         edges.push(if against { edge.reversed() } else { edge });
     };
     // Edges that end at corners first, from the end that runs forwards; what is left is closed.

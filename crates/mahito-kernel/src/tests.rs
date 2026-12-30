@@ -404,3 +404,467 @@ fn a_plate_with_a_hundred_holes_is_hollowed_out() {
     assert_eq!(b.faces.len(), 105 + 105 + 101);
     close(b.volume, 400.0 - 25.0 * PI - 0.9 * (19.8 * 19.8 - 36.0 * PI));
 }
+
+fn line(a: V3, b: V3) -> Leg {
+    Leg::Line { a, b }
+}
+
+fn path(pieces: &[Leg]) -> Result<Path> {
+    Path::new(pieces.iter().enumerate().map(|(i, p)| (*p, label(&format!("p{i}")))).collect())
+}
+
+/// A profile in the plane at `o` that looks along `z`, swept along a path.
+fn along(registry: &mut Registry, o: V3, z: V3, loops: Vec<Loop>, pieces: &[Leg]) -> Result<Brep> {
+    let plane = Frame::new(o, z, z.any_perpendicular());
+    let (path, at) = path(pieces)?.from_profile(&plane, o)?;
+    sweep(registry, &plane, &Profile::new(loops), &path, at, &ends()).map(|s| Brep::of(&s))
+}
+
+/// How many edges there are of a kind.
+fn of_kind(b: &Brep, kind: &str) -> usize {
+    b.edges.iter().filter(|e| e.kind() == kind).count()
+}
+
+/// 3 cm along x, a quarter turn of radius 2 and 1 cm along y.
+fn bend() -> [Leg; 3] {
+    let turn = Leg::Arc { c: v3(3.0, 2.0, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep: PI / 2.0 };
+    [line(V3::ZERO, v3(3.0, 0.0, 0.0)), line(v3(5.0, 3.0, 0.0), v3(5.0, 2.0, 0.0)), turn]
+}
+
+#[test]
+fn a_bent_pipe_measures_exactly() {
+    let long = 4.0 + PI;
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &bend()).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "Circle3D")), ((5, 4, 4), 4));
+    close(b.volume, PI * 0.25 * long);
+    close(b.area, PI * long + PI * 0.5);
+    let joint = v3(3.0, 0.0, 0.0);
+    let at_joint = |e: &&Edge| matches!(e.curve, EdgeCurve::Circle { frame, .. } if frame.o.dist(joint) < 1e-12);
+    assert_eq!(b.edges.iter().filter(at_joint).count(), 1);
+
+    let pipe = vec![disc(0.0, 0.0, 0.5), disc(0.0, 0.0, 0.4)];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, pipe, &bend()).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "Circle3D")), ((8, 8, 8), 8));
+    close(b.volume, PI * 0.09 * long);
+
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![rect(-0.5, -0.5, 0.5, 0.5)], &bend()).unwrap();
+    // The flat sides at the top and the bottom are one each.
+    assert_eq!(counts(&b), (10, 24, 16));
+    close(b.volume, long);
+}
+
+#[test]
+fn a_profile_beside_a_path_keeps_its_place() {
+    // Pappus: what counts is how far the middle of the profile goes.
+    let turn = [Leg::Arc { c: v3(0.0, 4.0, 0.0), z: V3::Z, a: V3::ZERO, sweep: 1.0 }];
+    for (o, r) in [(v3(0.0, 1.0, 0.7), 3.0), (v3(0.0, -1.0, 0.0), 5.0)] {
+        let b = along(&mut Registry::default(), o, V3::X, vec![disc(0.0, 0.0, 0.5)], &turn).unwrap();
+        close(b.volume, PI * 0.25 * r);
+    }
+}
+
+#[test]
+fn a_corner_is_mitred() {
+    let (far, up) = (v3(3.0, 0.0, 0.0), v3(3.0, 2.0, 0.0));
+    let corner = [line(V3::ZERO, far), line(far, up)];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &corner).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "EllipticalArc3D"), of_kind(&b, "Circle3D")), ((4, 4, 4), 2, 2));
+    close(b.volume, PI * 0.25 * 5.0);
+    // Off the path the outside of the corner is longer than the path is.
+    let b = along(&mut Registry::default(), v3(0.0, -1.0, 0.0), V3::X, vec![disc(0.0, 0.0, 0.5)], &corner).unwrap();
+    close(b.volume, PI * 0.25 * 7.0);
+    // Hardly a corner, but one.
+    let slight = [line(V3::ZERO, far), line(far, far + v3(0.01f64.cos(), 0.01f64.sin(), 0.0) * 3.0)];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &slight).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "EllipticalArc3D")), ((4, 4, 4), 2));
+    close(b.volume, PI * 0.25 * 6.0);
+    // Out of one plane, and with a corner in every direction.
+    let p = [V3::ZERO, v3(3.0, 0.0, 0.0), v3(4.0, 3.0, 1.0), v3(4.0, 3.0, 5.0), v3(0.0, 5.0, 6.0)];
+    let zigzag: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &zigzag).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "EllipticalArc3D")), ((6, 8, 8), 6));
+    close(b.volume, PI * 0.25 * p.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>());
+}
+
+#[test]
+fn a_closed_path_has_no_ends() {
+    let p = [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 2.0, 0.0), v3(0.0, 2.0, 0.0)];
+    let half = |c: V3, a: V3| Leg::Arc { c, z: V3::Z, a, sweep: PI };
+    let track = [line(p[0], p[1]), half(v3(4.0, 1.0, 0.0), p[1]), line(p[2], p[3]), half(v3(0.0, 1.0, 0.0), p[3])];
+    let start = v3(2.0, 0.0, 0.0);
+    let b = along(&mut Registry::default(), start, V3::X, vec![disc(0.0, 0.0, 0.3)], &track).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "Circle3D")), ((4, 4, 4), 4));
+    close(b.volume, PI * 0.09 * (8.0 + TAU));
+
+    let square: Vec<Leg> = (0..4).map(|i| line(p[i], p[(i + 1) % 4])).collect();
+    let b = along(&mut Registry::default(), start, V3::X, vec![disc(0.0, 0.0, 0.3)], &square).unwrap();
+    assert_eq!((counts(&b), of_kind(&b, "EllipticalArc3D")), ((4, 8, 8), 8));
+    close(b.volume, PI * 0.09 * 12.0);
+    // The two halves of each corner stay where they are when the solid is moved.
+    let moved = Brep::of(&b.solid.moved(&Frame::rotation(v3(1.0, 2.0, 3.0), v3(1.0, 1.0, 0.5), 0.7)));
+    assert_eq!(of_kind(&moved, "EllipticalArc3D"), 8);
+
+    let ring = [Leg::Arc { c: v3(0.0, 2.0, 0.0), z: V3::Z, a: V3::ZERO, sweep: TAU }];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &ring).unwrap();
+    assert_eq!(counts(&b), (1, 0, 0));
+    close(b.volume, 2.0 * PI * PI * 2.0 * 0.25);
+}
+
+#[test]
+fn a_sweep_starts_at_its_profile() {
+    let up = [line(V3::ZERO, v3(0.0, 0.0, 3.0))];
+    for (z, from) in [(0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (4.0, 1.0), (-1.0, -1.0)] {
+        for way in [V3::Z, -V3::Z] {
+            let o = v3(0.0, 0.0, z);
+            let b = along(&mut Registry::default(), o, way, vec![disc(0.0, 0.0, 0.5)], &up).unwrap();
+            assert!((b.bounds.min.z - from).abs() < 1e-9 && (b.bounds.max.z - from - 3.0).abs() < 1e-9, "{z}");
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_swept_is_refused() {
+    let mut r = Registry::default();
+    let mut refused = |radius: f64, pieces: &[Leg]| {
+        along(&mut r, V3::ZERO, V3::X, vec![disc(0.0, 0.0, radius)], pieces).map(|b| b.volume).unwrap_err()
+    };
+    let turn = |r: f64, sweep: f64| Leg::Arc { c: v3(3.0, r, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep };
+    let far = v3(3.0, 0.0, 0.0);
+    let first = line(V3::ZERO, far);
+    let impossible = |e: KernelError| matches!(e, KernelError::Impossible(_));
+    assert!(impossible(refused(0.6, &[first, turn(0.5, 1.0)])));
+    assert!(impossible(refused(0.5, &[first, line(far, v3(1.0, 0.0, 0.0))])));
+    assert!(impossible(refused(0.5, &[first, line(far, v3(4.0, 0.0, 0.0)), line(far, v3(3.0, 1.0, 0.0))])));
+    assert!(impossible(refused(0.5, &[first, line(v3(4.0, 0.0, 0.0), v3(5.0, 0.0, 0.0))])));
+    assert!(impossible(refused(
+        1.0,
+        &[first, line(far, v3(3.0, 0.5, 0.0)), line(v3(3.0, 0.5, 0.0), v3(0.0, 0.5, 0.0))]
+    )));
+    // A corner between a line and an arc, and a slanting path.
+    let unsupported = |e: KernelError| matches!(e, KernelError::Unsupported(_));
+    let aside = Leg::Arc { c: v3(3.5, 2.0, 0.0), z: V3::Z, a: far, sweep: 1.0 };
+    assert!(unsupported(refused(0.5, &[first, aside])));
+    assert!(unsupported(refused(0.5, &[line(V3::ZERO, v3(3.0, 1.0, 0.0))])));
+    // A round profile that the path does not reach, before an arc and before a line with a bend after it.
+    let past = |piece: &Leg| piece.moved(&Frame::translation(V3::X));
+    assert!(unsupported(refused(0.2, &[turn(2.0, 1.0).moved(&Frame::translation(v3(-2.0, 0.0, 0.0)))])));
+    assert!(unsupported(refused(0.2, &[past(&first), past(&turn(2.0, 1.0))])));
+}
+
+#[test]
+fn a_part_of_a_closed_path_starts_at_the_profile() {
+    let p = [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 4.0, 0.0), v3(0.0, 4.0, 0.0)];
+    let square: Vec<Leg> = (0..4).map(|i| line(p[i], p[(i + 1) % 4])).collect();
+    let ring = [Leg::Arc { c: v3(2.0, 2.0, 0.0), z: V3::Z, a: v3(4.0, 2.0, 0.0), sweep: TAU }];
+    let start = v3(2.0, 0.0, 0.0);
+    let part = |pieces: &[Leg], way: V3, from: f64, to: f64| {
+        let plane = Frame::new(start, way, V3::Z);
+        let (path, at) = path(pieces)?.from_profile(&plane, start)?;
+        let (part, profile) = (path.part(at - from, at + to), Profile::new(vec![disc(0.0, 0.0, 0.3)]));
+        sweep(&mut Registry::default(), &plane, &profile, &part, from, &ends()).map(|s| Brep::of(&s))
+    };
+    for (way, side) in [(V3::X, 1.0), (-V3::X, -1.0)] {
+        let b = part(&square, way, 0.0, 8.0).unwrap();
+        assert_eq!((counts(&b), of_kind(&b, "EllipticalArc3D")), ((5, 6, 6), 4));
+        close(b.volume, PI * 0.09 * 8.0);
+        assert!((b.centre.x - 2.0) * side > 1.0);
+        // Over the point where the path begins.
+        let b = part(&square, way, 3.0, 3.0).unwrap();
+        assert_eq!(counts(&b).0, 5);
+        close(b.volume, PI * 0.09 * 6.0);
+        close(b.centre.x, 2.0);
+        for (from, to) in [(0.0, PI), (1.0, 2.0)] {
+            let b = part(&ring, way, from, to).unwrap();
+            assert_eq!(counts(&b), (3, 2, 2));
+            close(b.volume, PI * 0.09 * (from + to));
+        }
+    }
+}
+
+/// A profile in the plane x = 0 and a path that begins at x = 1, as Fusion has it: the profile goes
+/// from where it is by as much as the path does, and turns about the centre of the arc.
+#[test]
+fn a_path_that_begins_past_the_profile_moves_it_from_where_it_is() {
+    let turn = Leg::Arc { c: v3(1.0, 5.0, 0.0), z: V3::Z, a: v3(1.0, 0.0, 0.0), sweep: PI / 2.0 };
+    let on = line(v3(6.0, 5.0, 0.0), v3(6.0, 9.0, 0.0));
+    let bar = || vec![rect(-0.2, -0.2, 0.2, 0.2)];
+    for (pieces, top) in [(&[turn][..], 4.0), (&[turn, on], 8.0)] {
+        let b = along(&mut Registry::default(), V3::ZERO, V3::X, bar(), pieces).unwrap();
+        close(b.volume, 0.16 * (2.5 * PI + top - 4.0));
+        close(b.bounds.max.y, top);
+        close(b.bounds.max.x, 6.2);
+        close(b.bounds.min.y, 5.0 - 1.0f64.hypot(5.2));
+    }
+    let before = [line(v3(1.0, 0.0, 0.0), v3(3.0, 0.0, 0.0)), turn.moved(&Frame::translation(v3(2.0, 0.0, 0.0)))];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, bar(), &before).unwrap();
+    close(b.volume, 0.16 * (2.5 * PI + 2.0));
+    close(b.bounds.min.x, 0.0);
+    close(b.bounds.max.y, 4.0);
+    // With a corner behind the first line that line begins at the profile, and the end stays.
+    for up in [3.0, 0.5] {
+        let corner = [line(v3(1.0, 0.0, 0.0), v3(4.0, 0.0, 0.0)), line(v3(4.0, 0.0, 0.0), v3(4.0, up, 0.0))];
+        let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.2)], &corner).unwrap();
+        close(b.volume, PI * 0.04 * (4.0 + up));
+        close(b.bounds.min.x, 0.0);
+        close(b.bounds.max.y, up);
+    }
+    // A part of such a path is taken first, and then is a path like any other.
+    let corner = [line(v3(1.0, 0.0, 0.0), v3(4.0, 0.0, 0.0)), line(v3(4.0, 0.0, 0.0), v3(4.0, 3.0, 0.0))];
+    let plane = Frame::new(V3::ZERO, V3::X, V3::Y);
+    let (whole, at) = path(&corner).unwrap().from_profile(&plane, V3::ZERO).unwrap();
+    for (one, long) in [(0.8, 5.8), (0.5, 3.0), (0.2, 1.2)] {
+        let (part, profile) = (whole.part(at, at + whole.len() * one), Profile::new(vec![disc(0.0, 0.0, 0.2)]));
+        let b = Brep::of(&sweep(&mut Registry::default(), &plane, &profile, &part, at, &ends()).unwrap());
+        close(b.volume, PI * 0.04 * long);
+        close(b.bounds.min.x, 0.0);
+    }
+}
+
+#[test]
+fn a_path_that_crosses_itself_is_one_solid() {
+    let p = [V3::ZERO, v3(10.0, 0.0, 0.0), v3(10.0, 5.0, 0.0), v3(5.0, 5.0, 0.0), v3(5.0, -5.0, 0.0)];
+    let pieces: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.2)], &pieces).unwrap();
+    // What Fusion says it is.
+    assert!((b.volume - 3.727245).abs() < 1e-6, "{}", b.volume);
+    assert_eq!(b.solid.lumps().len(), 1);
+    assert_eq!((0..b.faces.len()).filter(|&i| matches!(b.surface(i), Surface::Plane { .. })).count(), 2);
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![rect(-0.2, -0.2, 0.2, 0.2)], &pieces).unwrap();
+    close(b.volume, 0.16 * 30.0 - 0.064);
+    // An eight has no ends either.
+    let p = [V3::ZERO, v3(6.0, 0.0, 0.0), v3(6.0, 6.0, 0.0), v3(3.0, 6.0, 0.0), v3(3.0, -3.0, 0.0), v3(0.0, -3.0, 0.0)];
+    let eight: Vec<Leg> = (0..6).map(|i| line(p[i], p[(i + 1) % 6])).collect();
+    let b =
+        along(&mut Registry::default(), v3(1.0, 0.0, 0.0), V3::X, vec![rect(-0.2, -0.2, 0.2, 0.2)], &eight).unwrap();
+    close(b.volume, 0.16 * 30.0 - 0.064);
+    assert_eq!(b.solid.lumps().len(), 1);
+    // An arc that comes back through the line it follows on.
+    let turn = Leg::Arc { c: v3(3.0, 2.0, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep: 1.95 * PI };
+    let loops = vec![disc(0.0, 0.0, 0.2)];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, loops, &[line(V3::ZERO, v3(3.0, 0.0, 0.0)), turn]);
+    assert!(b.is_ok_and(|b| b.solid.lumps().len() == 1));
+}
+
+/// How many faces there are on a surface of a kind.
+fn on_kind(b: &Brep, kind: &str) -> usize {
+    (0..b.faces.len()).filter(|&i| b.surface(i).kind() == kind).count()
+}
+
+/// Volumes, areas and faces as Fusion has them.
+#[test]
+fn walls_that_lie_against_each_other_are_gone() {
+    let p = [(0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (2.0, 3.0), (2.0, 1.0), (4.0, 1.0)].map(|(x, y)| v3(x, y, 0.0));
+    let coil: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let bar = || vec![rect(-0.5, -0.5, 0.5, 0.5)];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, bar(), &coil).unwrap();
+    assert_eq!(on_kind(&b, "Plane"), 14);
+    close(b.volume, 15.0);
+    close(b.area, 57.0);
+    // A cut through where the walls were.
+    let cut = combine(&b.solid, &cuboid(v3(2.8, 0.3, -1.0), v3(3.2, 0.7, 1.0)), Op::Difference).unwrap();
+    close(Brep::of(&cut).volume, 15.0 - 0.16);
+
+    // The end of a bar on its own side: neither is on the outside any more.
+    let p = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (1.0, 3.0), (1.0, 0.5)].map(|(x, y)| v3(x, y, 0.0));
+    let loop_back: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, bar(), &loop_back).unwrap();
+    close(b.volume, 10.5);
+    close(b.area, 42.0);
+
+    let turn = Leg::Arc { c: v3(3.0, 0.5, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep: PI };
+    let back = [line(V3::ZERO, v3(3.0, 0.0, 0.0)), turn, line(v3(3.0, 1.0, 0.0), v3(0.0, 1.0, 0.0))];
+    let b = along(&mut Registry::default(), V3::ZERO, V3::X, bar(), &back).unwrap();
+    assert_eq!((on_kind(&b, "Plane"), on_kind(&b, "Cylinder")), (5, 1));
+    close(b.volume, 6.0 + PI / 2.0);
+    close(b.area, 26.283185307);
+}
+
+#[test]
+fn a_joint_on_a_line_or_a_circle_is_none() {
+    let arc = |from: f64, sweep: f64| {
+        let a = v3(2.0 * f64::sin(from), 2.0 - 2.0 * f64::cos(from), 0.0);
+        Leg::Arc { c: v3(0.0, 2.0, 0.0), z: V3::Z, a, sweep }
+    };
+    let lines = [line(V3::ZERO, v3(2.0, 0.0, 0.0)), line(v3(5.0, 0.0, 0.0), v3(2.0, 0.0, 0.0))];
+    let arcs = [arc(0.0, 0.7), arc(0.7, 1.1)];
+    let round = |pieces: &[Leg]| along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.3)], pieces);
+    let square =
+        |pieces: &[Leg]| along(&mut Registry::default(), V3::ZERO, V3::X, vec![rect(-0.3, -0.3, 0.3, 0.3)], pieces);
+    for (pieces, long) in [(lines, 5.0), (arcs, 3.6)] {
+        let (b, bar) = (round(&pieces).unwrap(), square(&pieces).unwrap());
+        assert_eq!((b.faces.len(), bar.faces.len()), (3, 6));
+        close(b.volume, PI * 0.09 * long);
+        close(bar.volume, 0.36 * long);
+    }
+    assert_eq!(on_kind(&square(&arcs).unwrap(), "Cylinder"), 2);
+    // Two halves make a whole ring, and a side that a closed path begins in the middle of is one.
+    assert_eq!(counts(&round(&[arc(0.0, PI), arc(PI, PI)]).unwrap()), (1, 0, 0));
+    let p = [v3(1.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 3.0, 0.0), v3(-1.0, 3.0, 0.0), v3(-1.0, 0.0, 0.0)];
+    let started: Vec<Leg> = (0..5).map(|i| line(p[i], p[(i + 1) % 5])).collect();
+    assert_eq!(counts(&round(&started).unwrap()), (4, 8, 8));
+    // A part of it that ends past where the joint was.
+    let plane = Frame::new(V3::ZERO, V3::X, V3::Y);
+    let (whole, at) = path(&arcs).unwrap().from_profile(&plane, V3::ZERO).unwrap();
+    let (part, profile) = (whole.part(at, at + 0.5 * whole.len()), Profile::new(vec![disc(0.0, 0.0, 0.3)]));
+    let b = Brep::of(&sweep(&mut Registry::default(), &plane, &profile, &part, at, &ends()).unwrap());
+    assert_eq!(b.faces.len(), 3);
+    close(b.volume, PI * 0.09 * 1.8);
+}
+
+#[test]
+fn a_profile_at_a_slanting_end_is_refused() {
+    let p = [(0.0, 0.0), (10.0, 10.0), (20.0, 1.0), (-3.0, 1.0)].map(|(x, y)| v3(x, y, 0.0));
+    let pieces: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let at = |y: f64| along(&mut Registry::default(), v3(0.0, y, 0.0), V3::X, vec![disc(0.0, 0.0, 0.2)], &pieces);
+    assert!(matches!(at(0.0), Err(KernelError::Unsupported(_))));
+    assert!(at(1.0).is_ok());
+    // The same with an arc that the plane cuts at a slant, 1 cm from the line it cuts at a right angle.
+    let turn = Leg::Arc { c: v3(-1.0, 2.0, 0.0), z: V3::Z, a: v3(-1.0, 0.0, 0.0), sweep: PI };
+    let pieces = [turn, line(v3(-1.0, 4.0, 0.0), v3(-5.0, 4.0, 0.0)), line(v3(-5.0, 4.0, 0.0), v3(-5.0, 6.0, 0.0))];
+    let pieces = [&pieces[..], &[line(v3(-5.0, 6.0, 0.0), v3(3.0, 6.0, 0.0))]].concat();
+    let at = |y: f64| along(&mut Registry::default(), v3(0.0, y, 0.0), V3::X, vec![disc(0.0, 0.0, 0.2)], &pieces);
+    assert!(matches!(at(3.7), Err(KernelError::Unsupported(_))));
+    assert!(at(6.0).is_ok());
+}
+
+/// Volumes as Fusion has them.
+#[test]
+fn a_leg_in_the_plane_of_the_profile() {
+    let p = |points: &[(f64, f64)]| points.iter().map(|&(x, y)| v3(x, y, 0.0)).collect::<Vec<V3>>();
+    let sides = |p: &[V3]| p.windows(2).map(|w| line(w[0], w[1])).collect::<Vec<Leg>>();
+    let round = |pieces: &[Leg], y: f64| {
+        along(&mut Registry::default(), v3(0.0, y, 0.0), V3::X, vec![disc(0.0, 0.0, 0.2)], pieces).map(|b| b.volume)
+    };
+    // Round a closed path it is never minded, whichever side the path begins with.
+    for first in 0..4 {
+        let mut ring = sides(&p(&[(0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0), (0.0, 0.0)]));
+        ring.rotate_left(first);
+        for (y, volume) in [
+            (-2.0, 4.021239),
+            (-0.3, 2.312212),
+            (0.0, 2.010619),
+            (0.3, 1.709026),
+            (1.0, 1.005310),
+            (2.8, 1.809557),
+            (3.0, 2.010619),
+            (3.3, 2.312212),
+        ] {
+            assert!((round(&ring, y).unwrap() - volume).abs() < 1e-6, "{first} {y}");
+        }
+        // The inner side would turn round.
+        for y in [1.4, 1.6] {
+            assert!(round(&ring, y).is_err(), "{first} {y}");
+        }
+    }
+    // An open one goes wrong when it is as near as where the profile could begin.
+    let last = sides(&p(&[(0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0), (0.0, 1.0)]));
+    for (y, volume) in [(-0.3, 2.111150), (0.0, 1.884956), (0.4, 1.583363), (0.49, 1.515504)] {
+        assert!((round(&last, y).unwrap() - volume).abs() < 1e-6, "{y}");
+    }
+    for y in [0.5, 0.51, 0.6, 1.0, 3.0, 3.3] {
+        assert!(matches!(round(&last, y), Err(KernelError::Unsupported(_))), "{y}");
+    }
+    let middle = sides(&p(&[(-3.0, 0.0), (0.0, 0.0), (0.0, 3.0), (5.0, 3.0)]));
+    let first = sides(&p(&[(0.0, 0.0), (0.0, 3.0), (5.0, 3.0)]));
+    for y in [-0.3, 0.0, 0.3, 1.4, 1.6, 2.8, 3.0, 3.3] {
+        for path in [&middle, &first] {
+            assert!(matches!(round(path, y), Err(KernelError::Unsupported(_))), "{y}");
+        }
+    }
+}
+
+/// Round walls against each other, with the volume and the area Fusion has.
+#[test]
+fn a_spiral_of_half_turns() {
+    let half = |y: f64, from: f64| Leg::Arc { c: v3(0.0, y, 0.0), z: V3::Z, a: v3(0.0, from, 0.0), sweep: PI };
+    let turns = [half(2.0, 0.0), half(1.5, 4.0), half(2.0, -1.0)];
+    let swept =
+        |n: usize| along(&mut Registry::default(), V3::ZERO, V3::X, vec![rect(-0.5, -0.5, 0.5, 0.5)], &turns[..n]);
+    let b = swept(3).unwrap();
+    close(b.volume, 7.5 * PI);
+    close(b.area, 25.0 * PI + 2.0);
+    // Two of them touch in one edge only, which Fusion can make.
+    assert!(matches!(swept(2), Err(KernelError::Unsupported(_))));
+}
+
+/// Smoothing it would move the joint by 2 micrometres.
+#[test]
+fn a_slight_corner_at_an_arc_is_a_corner() {
+    let slight = |angle: f64| {
+        let turn = Leg::Arc { c: v3(3.0, 2.0, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep: 1.0 };
+        let turned = turn.moved(&Frame::rotation(v3(3.0, 0.0, 0.0), V3::Z, angle));
+        let pieces = [line(V3::ZERO, v3(3.0, 0.0, 0.0)), turned];
+        along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.2)], &pieces)
+    };
+    assert!(slight(1e-8).is_ok());
+    for angle in [1e-4, 1e-5, 2e-6] {
+        assert!(matches!(slight(angle), Err(KernelError::Unsupported(_))), "{angle}");
+    }
+}
+
+#[test]
+fn a_bend_as_tight_as_the_profile_is_wide_works() {
+    let turn = Leg::Arc { c: v3(3.0, 0.5, 0.0), z: V3::Z, a: v3(3.0, 0.0, 0.0), sweep: PI / 2.0 };
+    let both = [line(V3::ZERO, v3(3.0, 0.0, 0.0)), turn, line(v3(3.5, 0.5, 0.0), v3(3.5, 3.0, 0.0))];
+    for profile in [disc(0.0, 0.0, 0.5), rect(-0.5, -0.5, 0.5, 0.5)] {
+        let area = Profile::new(vec![profile.clone()]).area();
+        let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![profile], &both).unwrap();
+        close(b.volume, area * (5.5 + PI / 4.0));
+    }
+}
+
+#[test]
+fn a_sweep_and_what_shares_its_surfaces_unite_without_slivers() {
+    let p = [v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0), v3(4.0, 3.0, 1.0), v3(4.0, 3.0, 5.0)];
+    let pieces: Vec<Leg> = p.windows(2).map(|w| line(w[0], w[1])).collect();
+    let mut registry = Registry::default();
+    for round in 0..4 {
+        registry.stale = false;
+        // The rods that lengthen both ends are divided before the sweep is.
+        let sleeve = |registry: &mut Registry, o: V3, z: V3| {
+            let profile = Profile::new(vec![disc(0.0, 0.0, 0.5)]);
+            prism(registry, &Frame::new(o, z, v3(0.3, 0.5, 0.2)), &profile, -0.5, 1.0, 0.0, &ends()).unwrap()
+        };
+        let (one, two) = (sleeve(&mut registry, p[0], -V3::X), sleeve(&mut registry, p[3], V3::Z));
+        let tube = along(&mut registry, V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], &pieces).unwrap();
+        if registry.stale {
+            assert!(round < 3, "the divisions do not settle");
+            continue;
+        }
+        let whole = combine(&combine(&tube.solid, &one, Op::Union).unwrap(), &two, Op::Union).unwrap();
+        let b = Brep::of(&whole);
+        assert_eq!(counts(&b).0, 5);
+        close(b.volume, PI * 0.25 * (2.0 + p.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>()));
+        return;
+    }
+}
+
+#[test]
+fn a_pipe_bends_in_every_direction() {
+    // Round bends of all sorts, each in a plane of its own, for a profile that is not round.
+    let mut at = Frame::new(V3::ZERO, V3::X, V3::Y);
+    let (mut pieces, mut long) = (Vec::new(), 0.0);
+    for (around, sweep) in [(0.3, 1.2), (2.0, 0.4), (4.0, 1.9), (5.5, 0.9), (1.1, 1.5)] {
+        let end = at.o + at.z * 3.0;
+        pieces.push(line(at.o, end));
+        let out = at.dir(v3(f64::cos(around), f64::sin(around), 0.0));
+        let axis = at.z.cross(out);
+        let c = end + out * 1.5;
+        pieces.push(Leg::Arc { c, z: axis, a: end, sweep });
+        at = Frame::rotation(c, axis, sweep).then(&Frame { o: end, ..at });
+        long += 3.0 + 1.5 * sweep;
+    }
+    let slot = vec![
+        (Curve::Line { a: v2(-0.4, -0.3), b: v2(0.4, -0.3) }, label("low")),
+        (Curve::Arc { c: v2(0.4, 0.0), r: 0.3, start: -PI / 2.0, sweep: PI }, label("right")),
+        (Curve::Line { a: v2(0.4, 0.3), b: v2(-0.4, 0.3) }, label("high")),
+        (Curve::Arc { c: v2(-0.4, 0.0), r: 0.3, start: PI / 2.0, sweep: PI }, label("left")),
+    ];
+    for (profile, faces) in [(slot, 42), (disc(0.0, 0.0, 0.5), 12)] {
+        let area = Profile::new(vec![profile.clone()]).area();
+        let b = along(&mut Registry::default(), V3::ZERO, V3::X, vec![profile], &pieces).unwrap();
+        assert_eq!(b.faces.len(), faces);
+        close(b.volume, area * long);
+        assert_eq!(of_kind(&b, "NurbsCurve3D"), 0);
+    }
+}
