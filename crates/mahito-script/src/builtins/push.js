@@ -373,10 +373,10 @@
     }
   }
   for (const [parameter, expression] of later) parameter.expression = expression;
-  for (const body of outline.bodies) {
-    const made = bodyAt(body);
-    if (made.name !== body.name) made.name = body.name;
-  }
+  // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
+  const misnamed = outline.bodies.map((body) => [bodyAt(body), body.name]).filter(([made, name]) => made.name !== name);
+  misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
+  for (const [made, name] of misnamed) made.name = name;
   if (stamp) design.attributes.add("Mahito", "document", stamp);
   return { features: outline.timeline.length, notes };
 }
