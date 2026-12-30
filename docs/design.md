@@ -64,9 +64,10 @@ surface: a plane, cylinder, cone, sphere or torus.
   then taken away outside or added inside.
 - **References say where a thing came from** ("the side of extrusion 2 made by line 3"), so that they
   still hold after a parameter has changed. Where a cut has left two pieces from the same place, they are
-  told apart by what is around them. A feature whose reference finds nothing any more, or that does not
-  work out for another reason, is left out of the model and reported as an issue, so that a change can be
-  made first and mended afterwards. Adding one that does not work out is an error.
+  told apart by what is around them, and if that is the same, by where they lie among each other. A feature
+  whose reference finds nothing any more, or that does not work out for another reason, is left out of the
+  model and reported as an issue, so that a change can be made first and mended afterwards. Adding one that
+  does not work out is an error.
 
 What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves and
 fillets that meet in a free-form corner.

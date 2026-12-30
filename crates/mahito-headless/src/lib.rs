@@ -41,6 +41,8 @@ pub(crate) struct Site {
     pub body: Arc<str>,
     /// The shape the number of the face or edge counts in.
     pub brep: Arc<Brep>,
+    /// The bodies of its component at that time, the body itself among them.
+    pub own: Arc<[Arc<mahito_model::Body>]>,
 }
 
 #[derive(Clone, Debug)]

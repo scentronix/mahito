@@ -140,8 +140,8 @@ impl What {
 
 // --- references --------------------------------------------------------------------------------
 
-/// A face, by where it came from. A face can be cut in two, and then both pieces came from there:
-/// what tells them apart is kept up to date for as long as there are several.
+/// A face, by where it came from. A face can be cut in two, and then both pieces came from there.
+/// What tells them apart stays when one of them goes, so that it is found again if it comes back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FaceRef {
     pub face: String,
@@ -150,6 +150,17 @@ pub struct FaceRef {
     /// The faces around it, if others came from the same place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beside: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub among: Option<Among>,
+}
+
+/// Where one of several things from the same place is among them. That tells those apart that have
+/// the same around them, also when all of them move.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Among {
+    pub of: usize,
+    /// From the middle of them all to this one.
+    pub off: [f64; 3],
 }
 
 /// An edge, by the faces it lies between, and likewise.
@@ -161,6 +172,8 @@ pub struct EdgeRef {
     /// The faces at its ends, if others lie between the same two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beside: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub among: Option<Among>,
     /// Which way it runs there, with the first of the two faces on its left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<[f64; 3]>,

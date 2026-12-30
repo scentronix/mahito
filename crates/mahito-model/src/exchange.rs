@@ -192,13 +192,15 @@ impl Model {
                 let (told, lost) = if map.contains_key("face") {
                     let r: FaceRef = serde_json::from_value(json!({ "face": "", "at": at })).map_err(bad)?;
                     (
-                        find_face([body].into_iter(), &r).map(|(b, f)| json!(face_ref([].into_iter(), b.brep(), f))),
+                        find_face([body].into_iter(), &r)
+                            .map(|(b, f)| json!(face_ref([].into_iter(), b.brep(), f, &Frame::WORLD))),
                         "face",
                     )
                 } else {
                     let r: EdgeRef = serde_json::from_value(json!({ "between": ["", ""], "at": at })).map_err(bad)?;
                     (
-                        find_edge([body].into_iter(), &r).map(|(b, e)| json!(edge_ref([].into_iter(), b.brep(), e))),
+                        find_edge([body].into_iter(), &r)
+                            .map(|(b, e)| json!(edge_ref([].into_iter(), b.brep(), e, &Frame::WORLD))),
                         "edge",
                     )
                 };

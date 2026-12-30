@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain, v3};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
-use mahito_model::eval::{edge_ref, face_ref, find_edge, find_face};
+use mahito_model::eval::{edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
@@ -56,20 +56,17 @@ impl State {
             let made = || (found.solid.clone(), Arc::new(Brep::of(&found.solid.moved(&frame))));
             self.placed.entry(key).or_insert_with(made).1.clone()
         };
-        Ok(Site { path: path.clone(), body: body.into(), brep })
+        let own = self.model.bodies().iter().filter(|b| b.component == found.component).cloned().collect();
+        Ok(Site { path: path.clone(), body: body.into(), brep, own })
     }
 
     /// The face as a feature refers to it, in its component's coordinates.
     pub fn face_of(&self, site: &Site, i: usize) -> FaceRef {
-        let r = face_ref(std::iter::once(&*site.brep), &site.brep, i);
-        FaceRef { at: self.frame_at(&site.path).inverse().point(r.at.into()).array(), ..r }
+        face_ref(site.own.iter(), &site.brep, i, &self.frame_at(&site.path).inverse())
     }
 
     pub fn edge_of(&self, site: &Site, i: usize) -> EdgeRef {
-        let r = edge_ref(std::iter::once(&*site.brep), &site.brep, i);
-        let home = self.frame_at(&site.path).inverse();
-        let heading = r.heading.map(|d| home.dir(d.into()).array());
-        EdgeRef { at: home.point(r.at.into()).array(), heading, ..r }
+        edge_ref(site.own.iter(), &site.brep, i, &self.frame_at(&site.path).inverse())
     }
 
     fn placed_brep(&self, path: &Path, body: &Arc<mahito_model::Body>) -> Arc<Brep> {
@@ -95,9 +92,9 @@ impl State {
             }
         }
         let lost = || Failure::new("LOST_REFERENCE", "The face is no longer in the design.");
-        let (body, f) = find_face(own, &self.face_of(site, i)).ok_or_else(lost)?;
+        let (body, f) = follow_face(&site.own, own.clone(), &self.face_of(site, i)).ok_or_else(lost)?;
         let brep = self.placed_brep(&site.path, body);
-        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, f))
+        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep, own: own.cloned().collect() }, f))
     }
 
     pub fn current_edge(&self, site: &Site, i: usize) -> Got<(Site, usize)> {
@@ -110,9 +107,9 @@ impl State {
             }
         }
         let lost = || Failure::new("LOST_REFERENCE", "The edge is no longer in the design.");
-        let (body, e) = find_edge(own, &self.edge_of(site, i)).ok_or_else(lost)?;
+        let (body, e) = follow_edge(&site.own, own.clone(), &self.edge_of(site, i)).ok_or_else(lost)?;
         let brep = self.placed_brep(&site.path, body);
-        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, e))
+        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep, own: own.cloned().collect() }, e))
     }
 
     /// A vertex a script has held on to: where the edges that met in it meet now. If no two of them

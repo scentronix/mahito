@@ -507,28 +507,97 @@ fn reversed([a, b]: &[String; 2]) -> [String; 2] {
     [b.clone(), a.clone()]
 }
 
+/// How badly something fits a reference: in what is around it, then in where it is.
+type Miss = (usize, f64);
+
+fn by_miss(p: &Miss, q: &Miss) -> std::cmp::Ordering {
+    p.0.cmp(&q.0).then(p.1.total_cmp(&q.1))
+}
+
+fn centre(places: &[V3]) -> V3 {
+    places.iter().fold(V3::ZERO, |s, p| s + *p) * (1.0 / places.len().max(1) as f64)
+}
+
+fn among(places: &[V3], place: V3) -> Among {
+    Among { of: places.len(), off: (place - centre(places)).array() }
+}
+
+/// How far one of several places is from where it was among them, if there are as many as then.
+fn astray(places: &[V3], place: V3, was: Option<Among>) -> Option<f64> {
+    was.filter(|was| was.of == places.len() && was.of > 1).map(|was| (place - centre(places)).dist(V3::from(was.off)))
+}
+
+/// The faces that came from one place.
+struct Faces<'a>(Vec<(&'a Arc<Body>, usize)>, Vec<V3>);
+
+impl<'a> Faces<'a> {
+    fn called(name: &str, bodies: impl Iterator<Item = &'a Arc<Body>>) -> Faces<'a> {
+        let all: Vec<_> = bodies
+            .flat_map(|b| (0..b.brep().faces.len()).map(move |f| (b, f)))
+            .filter(|(b, f)| **b.brep().label(*f) == *name)
+            .collect();
+        let places = all.iter().map(|(b, f)| b.brep().faces[*f].centroid).collect();
+        Faces(all, places)
+    }
+
+    fn miss(&self, r: &FaceRef, (b, f): (&Arc<Body>, usize)) -> Miss {
+        let (at, brep) = (V3::from(r.at), b.brep());
+        let far = astray(&self.1, brep.faces[f].centroid, r.among).unwrap_or_else(|| {
+            if brep.face_at(at, 1e-5) == Some(f) {
+                0.0
+            } else {
+                brep.faces[f].inside.dist(at).min(brep.faces[f].centroid.dist(at)) + 1e-6
+            }
+        });
+        (if r.beside.is_empty() { 0 } else { unlike(&around(brep, f), &r.beside) }, far)
+    }
+
+    fn best(&self, r: &FaceRef) -> Option<(&'a Arc<Body>, usize)> {
+        self.0.iter().map(|one| (self.miss(r, *one), *one)).min_by(|(p, _), (q, _)| by_miss(p, q)).map(|(_, one)| one)
+    }
+}
+
+/// The edges between two faces.
+struct Edges<'a>(Vec<(&'a Arc<Body>, usize)>, Vec<V3>);
+
+impl<'a> Edges<'a> {
+    fn between(names: &[String; 2], bodies: impl Iterator<Item = &'a Arc<Body>>) -> Edges<'a> {
+        let back = reversed(names);
+        let all: Vec<_> = bodies
+            .flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)))
+            .filter(|(b, e)| {
+                let these = edge_names(b.brep(), *e);
+                these == *names || these == back
+            })
+            .collect();
+        let places = all.iter().map(|(b, e)| b.brep().edges[*e].middle()).collect();
+        Edges(all, places)
+    }
+
+    fn miss(&self, r: &EdgeRef, (b, e): (&Arc<Body>, usize)) -> Miss {
+        let (brep, edge) = (b.brep(), &b.brep().edges[e]);
+        let ends = if r.beside.is_empty() { 0 } else { unlike(&at_ends(brep, e), &r.beside) };
+        let turned = r.heading.is_some_and(|heading| {
+            let way = V3::from(heading).dot(edge.heading());
+            (if edge_names(brep, e) == r.between { way } else { -way }) < 0.0
+        });
+        let far = astray(&self.1, edge.middle(), r.among).unwrap_or_else(|| edge.middle().dist(V3::from(r.at)));
+        (ends + usize::from(turned), far)
+    }
+
+    fn best(&self, r: &EdgeRef) -> Option<(&'a Arc<Body>, usize)> {
+        self.0.iter().map(|one| (self.miss(r, *one), *one)).min_by(|(p, _), (q, _)| by_miss(p, q)).map(|(_, one)| one)
+    }
+}
+
 /// Finds the face a reference means among bodies.
 pub fn find_face<'a>(
     bodies: impl Iterator<Item = &'a Arc<Body>> + Clone,
     r: &FaceRef,
 ) -> Option<(&'a Arc<Body>, usize)> {
-    let at = V3::from(r.at);
-    let miss = |(b, f): &(&Arc<Body>, usize)| {
-        let (brep, f) = (b.brep(), *f);
-        let near = if brep.face_at(at, 1e-5) == Some(f) {
-            0.0
-        } else {
-            brep.faces[f].inside.dist(at).min(brep.faces[f].centroid.dist(at)) + 1e-6
-        };
-        (if r.beside.is_empty() { 0 } else { unlike(&around(brep, f), &r.beside) }, near)
-    };
-    let named = bodies
-        .clone()
-        .flat_map(|b| (0..b.brep().faces.len()).map(move |f| (b, f)))
-        .filter(|(b, f)| **b.brep().label(*f) == *r.face)
-        .map(|one| (miss(&one), one))
-        .min_by(|(p, _), (q, _)| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
-    named.map(|(_, one)| one).or_else(|| bodies.into_iter().find_map(|b| Some((b, b.brep().face_at(at, 1e-5)?))))
+    Faces::called(&r.face, bodies.clone())
+        .best(r)
+        .or_else(|| bodies.into_iter().find_map(|b| Some((b, b.brep().face_at(V3::from(r.at), 1e-5)?))))
 }
 
 pub fn find_edge<'a>(
@@ -536,58 +605,103 @@ pub fn find_edge<'a>(
     r: &EdgeRef,
 ) -> Option<(&'a Arc<Body>, usize)> {
     let at = V3::from(r.at);
-    let edges = bodies.flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)));
-    let back = reversed(&r.between);
-    let miss = |(b, e): &(&Arc<Body>, usize)| {
-        let brep = b.brep();
-        let ends = if r.beside.is_empty() { 0 } else { unlike(&at_ends(brep, *e), &r.beside) };
-        let turned = r.heading.is_some_and(|heading| {
-            let way = V3::from(heading).dot(brep.edges[*e].heading());
-            (if edge_names(brep, *e) == r.between { way } else { -way }) < 0.0
-        });
-        (ends + usize::from(turned), brep.edges[*e].middle().dist(at))
-    };
-    let named = edges
-        .clone()
-        .filter(|(b, e)| {
-            let names = edge_names(b.brep(), *e);
-            names == r.between || names == back
-        })
-        .map(|one| (miss(&one), one))
-        .min_by(|(p, _), (q, _)| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
-    named.map(|(_, one)| one).or_else(|| {
+    Edges::between(&r.between, bodies.clone()).best(r).or_else(|| {
         let near = |(b, e): (&'a Arc<Body>, usize)| {
             let edge = &b.brep().edges[e];
             let round = matches!(edge.curve, EdgeCurve::Line | EdgeCurve::Circle { .. });
             let d = edge.distance(at);
             (d < if round { 1e-4 } else { 1e-2 * edge.length }).then_some((d, b, e))
         };
+        let edges = bodies.flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)));
         edges.filter_map(near).min_by(|p, q| p.0.total_cmp(&q.0)).map(|(_, b, e)| (b, e))
     })
 }
 
-/// How to refer to a face, among the boundaries it has to be told apart in.
-pub fn face_ref<'a>(among: impl Iterator<Item = &'a Brep>, brep: &Brep, f: usize) -> FaceRef {
-    let face = brep.label(f).to_string();
-    let several = among.flat_map(|b| (0..b.faces.len()).filter(|f| **b.label(*f) == *face)).nth(1).is_some();
-    let beside = if several { around(brep, f) } else { Vec::new() };
-    FaceRef { face, at: brep.faces[f].inside.array(), beside }
+/// Whether what was found for one of several is rather what became of another of them.
+fn taken(mine: Miss, others: impl Iterator<Item = Miss>) -> bool {
+    others.into_iter().any(|m| m.0 < mine.0 || (m.0 == mine.0 && m.1 < mine.1 - 1e-6))
 }
 
-pub fn edge_ref<'a>(among: impl Iterator<Item = &'a Brep>, brep: &Brep, e: usize) -> EdgeRef {
-    let between = edge_names(brep, e);
-    let back = reversed(&between);
-    let same = |b: &Brep, e: usize| {
-        let names = edge_names(b, e);
-        names == between || names == back
+/// What became of a face that somebody has held on to since the bodies were `was`. Of two that came
+/// from the same place only one may be left, and that need not be this one.
+pub fn follow_face<'a>(
+    was: &[Arc<Body>],
+    now: impl Iterator<Item = &'a Arc<Body>> + Clone,
+    r: &FaceRef,
+) -> Option<(&'a Arc<Body>, usize)> {
+    let left = Faces::called(&r.face, now.clone());
+    let Some(found) = left.best(r) else { return find_face(now, r) };
+    let old = Faces::called(&r.face, was.iter());
+    let others = old.0.iter().map(|(b, f)| left.miss(&old.refer(b.brep(), *f, &Frame::WORLD), found));
+    (!taken(left.miss(r, found), others)).then_some(found)
+}
+
+pub fn follow_edge<'a>(
+    was: &[Arc<Body>],
+    now: impl Iterator<Item = &'a Arc<Body>> + Clone,
+    r: &EdgeRef,
+) -> Option<(&'a Arc<Body>, usize)> {
+    let left = Edges::between(&r.between, now.clone());
+    let Some(found) = left.best(r) else { return find_edge(now, r) };
+    let old = Edges::between(&r.between, was.iter());
+    let others = old.0.iter().map(|(b, e)| left.miss(&old.refer(b.brep(), *e, &Frame::WORLD), found));
+    (!taken(left.miss(r, found), others)).then_some(found)
+}
+
+impl Faces<'_> {
+    /// How to refer to a face, which these are to be told apart from. `home` leads from where the
+    /// face is seen to where they are.
+    fn refer(&self, brep: &Brep, f: usize, home: &Frame) -> FaceRef {
+        let (face, several) = (&brep.faces[f], self.0.len() > 1);
+        FaceRef {
+            face: brep.label(f).to_string(),
+            at: home.point(face.inside).array(),
+            beside: if several { around(brep, f) } else { Vec::new() },
+            among: several.then(|| among(&self.1, home.point(face.centroid))),
+        }
+    }
+}
+
+impl Edges<'_> {
+    fn refer(&self, brep: &Brep, e: usize, home: &Frame) -> EdgeRef {
+        let (edge, several) = (&brep.edges[e], self.0.len() > 1);
+        EdgeRef {
+            between: edge_names(brep, e),
+            at: home.point(edge.middle()).array(),
+            beside: if several { at_ends(brep, e) } else { Vec::new() },
+            among: several.then(|| among(&self.1, home.point(edge.middle()))),
+            heading: several.then(|| home.dir(edge.heading()).array()),
+        }
+    }
+}
+
+/// How to refer to a face, among the bodies it has to be told apart in. `home` leads from where the
+/// face is seen to where those are.
+pub fn face_ref<'a>(bodies: impl Iterator<Item = &'a Arc<Body>>, brep: &Brep, f: usize, home: &Frame) -> FaceRef {
+    Faces::called(brep.label(f), bodies).refer(brep, f, home)
+}
+
+pub fn edge_ref<'a>(bodies: impl Iterator<Item = &'a Arc<Body>>, brep: &Brep, e: usize, home: &Frame) -> EdgeRef {
+    Edges::between(&edge_names(brep, e), bodies).refer(brep, e, home)
+}
+
+/// Brings a reference up to date with what it was found to mean. While that has something else
+/// around it than it should, or nothing to be told apart from, it may be another piece than the one
+/// meant, and the reference stays as it is.
+fn renew_face(r: &mut FaceRef, now: FaceRef) {
+    if r.beside.is_empty() || now.face != r.face || now.beside == r.beside {
+        *r = now;
+    }
+}
+
+fn renew_edge(r: &mut EdgeRef, now: EdgeRef) {
+    let same = now.between == r.between;
+    let turned = match (now.heading, r.heading) {
+        (Some(p), Some(q)) => (V3::from(p).dot(V3::from(q)) < 0.0) == same,
+        _ => false,
     };
-    let several = among.flat_map(|b| (0..b.edges.len()).filter(|e| same(b, *e))).nth(1).is_some();
-    let edge = &brep.edges[e];
-    EdgeRef {
-        at: edge.middle().array(),
-        beside: if several { at_ends(brep, e) } else { Vec::new() },
-        heading: several.then(|| edge.heading().array()),
-        between,
+    if r.beside.is_empty() || !(same || now.between == reversed(&r.between)) || (now.beside == r.beside && !turned) {
+        *r = now;
     }
 }
 
@@ -636,7 +750,7 @@ impl Work<'_> {
         let (body, f) = find_face(self.own(), r)
             .ok_or_else(|| ModelError::new("LOST_REFERENCE", format!("The face '{}' is no longer there.", r.face)))?;
         let found = (body.clone(), f);
-        *r = face_ref(self.own().map(|b| &**b.brep()), found.0.brep(), f);
+        renew_face(r, face_ref(self.own(), found.0.brep(), f, &Frame::WORLD));
         Ok(found)
     }
 
@@ -648,7 +762,7 @@ impl Work<'_> {
             )
         })?;
         let found = (body.clone(), e);
-        *r = edge_ref(self.own().map(|b| &**b.brep()), found.0.brep(), e);
+        renew_edge(r, edge_ref(self.own(), found.0.brep(), e, &Frame::WORLD));
         Ok(found)
     }
 
@@ -1352,13 +1466,13 @@ impl Work<'_> {
         let (o, n) = match &mut end.on {
             Spot::Face(r) => {
                 let (body, f) = find_face(bodies.clone(), r).ok_or_else(|| lost("face"))?;
-                *r = face_ref(bodies.map(|b| &**b.brep()), body.brep(), f);
+                renew_face(r, face_ref(bodies, body.brep(), f, &Frame::WORLD));
                 face_spot(body.brep(), f)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on a face that is not flat"))?
             }
             Spot::Edge(r) => {
                 let (body, e) = find_edge(bodies.clone(), r).ok_or_else(|| lost("edge"))?;
-                *r = edge_ref(bodies.map(|b| &**b.brep()), body.brep(), e);
+                renew_edge(r, edge_ref(bodies, body.brep(), e, &Frame::WORLD));
                 edge_spot(body.brep(), e)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on an edge that is not round"))?
             }
@@ -1503,7 +1617,7 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
             }
         };
         let id = sketch.fresh("c");
-        let projected = Some(edge_ref(std::iter::once(brep), brep, *e as usize));
+        let projected = Some(edge_ref(std::iter::empty(), brep, *e as usize, &Frame::WORLD));
         sketch.curves.push(Entity { id, shape, construction: false, projected });
     }
 }
