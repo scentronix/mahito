@@ -720,3 +720,18 @@ fn nothing_to_repeat_says_why() {
         assert!(says[i].as_str().unwrap().ends_with(wanted), "{says}");
     }
 }
+
+/// No turn at all is refused, and an angle beyond a full one is kept as it is written.
+#[test]
+fn a_revolution_needs_an_angle() {
+    let says = built(
+        &open(),
+        r#"
+        const s = sketch(XZ); rect(s, 1, 0, 2, 1)
+        const turn = (angle) => { const i = root.features.revolveFeatures.createInput(prof(s), root.zConstructionAxis, NEW); i.setAngleExtent(false, value(angle)); return root.features.revolveFeatures.add(i) }
+        const f = turn("400 deg"), out = [f.extentDefinition.angle.expression, f.healthState]
+        try { turn("0 deg") } catch (e) { out.push(e.code) }
+        return out"#,
+    );
+    assert_eq!(says, json!(["400 deg", 0, "MODEL_ERROR"]));
+}

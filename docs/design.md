@@ -121,6 +121,8 @@ case through a push and a pull. Some of what that settled:
   between two of the profiles. One that has no such piece left is lost, and the feature goes on without
   it. If all of them are, each is what its own curves still bound on the sides it was on: all of a circle
   whose other half was left out by a line, once that line is gone.
+- A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for
+  each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
 - A name that is taken gets the lowest number that is free: `lid (1)`. Sketches, planes, joints and
   bodies only look at their own kind in the component, other features at all of its features, and
   components at the whole design with its root. Of the names Fusion gives out itself, only those of
