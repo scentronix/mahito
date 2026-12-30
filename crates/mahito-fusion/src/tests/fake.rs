@@ -19,13 +19,68 @@ type Args<'a, 'py> = &'a Bound<'py, PyTuple>;
 /// The features of a document: the name of each, and whether Fusion warns about it.
 pub type Features = Vec<(String, bool)>;
 
+/// What a command that fails puts back, and an undo too.
+type Design = (Features, Option<Cam>);
+
 #[derive(Default)]
 pub struct Document {
     pub open: bool,
     pub features: Features,
+    /// There is none until the Manufacture workspace was opened.
+    pub cam: Option<Cam>,
     pub units: i64,
-    past: Vec<Features>,
-    future: Vec<Features>,
+    past: Vec<Design>,
+    future: Vec<Design>,
+}
+
+/// The manufacturing data of a document.
+#[derive(Clone, Default, PartialEq)]
+pub struct Cam {
+    pub setups: Vec<String>,
+    pub operations: Vec<Operation>,
+    pub programs: Vec<String>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Operation {
+    pub name: String,
+    setup: usize,
+    /// What computing its toolpath will come to, if that is an error.
+    pub error: &'static str,
+    /// Whether it has a toolpath, and whether that fits the design as it is now.
+    pub toolpath: Option<bool>,
+    /// How often the event loop has to turn before its toolpath is there.
+    pub takes: usize,
+    /// How many of those turns are left. It has none while it does not compute.
+    left: usize,
+}
+
+impl Cam {
+    pub fn add_setup(&mut self, name: &str) -> usize {
+        self.setups.push(free(name, |name| self.setups.contains(name), |n| format!("{name}{n}"), 1));
+        self.setups.len() - 1
+    }
+
+    pub fn add_operation(&mut self, setup: usize, name: &str) -> &mut Operation {
+        let name = free(name, |name| self.has(name), |n| format!("{name} ({n})"), 2);
+        self.operations.push(Operation { name, setup, takes: 3, ..Operation::default() });
+        self.operations.last_mut().unwrap()
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.operations.iter().any(|operation| operation.name == name)
+    }
+
+    /// The operations of a setup, or all of them.
+    fn within(&self, setup: Option<usize>) -> Vec<usize> {
+        (0..self.operations.len()).filter(|at| setup.is_none_or(|setup| self.operations[*at].setup == setup)).collect()
+    }
+}
+
+/// The name something gets in the end: Fusion gives no two setups of a document the same, and no
+/// two operations.
+fn free(name: &str, taken: impl Fn(&String) -> bool, other: impl Fn(usize) -> String, first: usize) -> String {
+    std::iter::once(name.to_owned()).chain((first..).map(other)).find(|name| !taken(name)).unwrap()
 }
 
 #[derive(Default)]
@@ -34,6 +89,8 @@ pub struct World {
     pub documents: Vec<Document>,
     pub active: Option<usize>,
     pub active_command: String,
+    /// The id of the workspace that is open.
+    pub workspace: String,
     /// A dialog is open, and the event loop does not turn.
     pub stuck: bool,
     /// What Fusion told the person about commands that failed.
@@ -76,6 +133,7 @@ pub fn restart(_: Python<'_>) {
     let old = with(|world| {
         let old = std::mem::take(world);
         world.active_command = "SelectCommand".to_owned();
+        world.workspace = "FusionSolidEnvironment".to_owned();
         world.add();
         old
     });
@@ -90,6 +148,19 @@ pub fn pump(py: Python<'_>) {
             fire(event.bind(py), py.None().bind(py)).expect("an event handler must not raise");
         }
     }
+}
+
+/// What `adsk.doEvents` lets go on: the toolpaths, one after the other.
+fn compute() {
+    with(|world| {
+        let operations = world.documents.iter_mut().filter_map(|document| document.cam.as_mut());
+        if let Some(next) = operations.flat_map(|cam| &mut cam.operations).find(|operation| operation.left > 0) {
+            next.left -= 1;
+            if next.left == 0 {
+                next.toolpath = next.error.is_empty().then_some(true);
+            }
+        }
+    });
 }
 
 fn fire(event: &Object<'_>, args: &Object<'_>) -> PyResult<()> {
@@ -200,6 +271,16 @@ impl<'py> Class<'py> {
         self.property(name, kind, get, None::<fn(Args<'_, '_>) -> PyResult<Py<PyAny>>>)
     }
 
+    /// A property that is only kept, for something else to look at.
+    fn keeps(self, name: &'static str) -> Self {
+        let own = move |args: Args<'_, '_>| args.get_item(0)?.getattr(format!("_{name}")).map(Bound::unbind);
+        let set = move |args: Args<'_, '_>| {
+            args.get_item(0)?.setattr(format!("_{name}"), args.get_item(1)?)?;
+            Ok(args.py().None())
+        };
+        self.property(name, "object", own, Some(set))
+    }
+
     fn property(
         self,
         name: &str,
@@ -249,9 +330,13 @@ pub fn install(py: Python<'_>) {
     let known = py.import("sys").unwrap().getattr("modules").unwrap();
     let package = PyModule::new(py, "adsk").unwrap();
     package.add("__path__", PyList::empty(py)).unwrap();
-    package.add("doEvents", function(py, "doEvents", "", "", |args| Ok(args.py().None()))).unwrap();
+    let events = function(py, "doEvents", "", "", |args| {
+        compute();
+        Ok(args.py().None())
+    });
+    package.add("doEvents", events).unwrap();
     known.set_item("adsk", &package).unwrap();
-    for (name, fill) in [("core", core as fn(&Bound<'_, PyModule>)), ("fusion", fusion)] {
+    for (name, fill) in [("core", core as fn(&Bound<'_, PyModule>)), ("fusion", fusion), ("cam", cam)] {
         let module = PyModule::new(py, &format!("adsk.{name}")).unwrap();
         known.set_item(format!("adsk.{name}"), &module).unwrap();
         package.add(name, &module).unwrap();
@@ -328,7 +413,36 @@ fn core(core: &Bound<'_, PyModule>) {
     Class::new(core, "UserInterface", "core.Base")
         .get("activeCommand", "str", |args| give(args.py(), with(|world| world.active_command.clone())))
         .get("commandDefinitions", "'CommandDefinitions'", |args| object(args.py(), "core.CommandDefinitions", (0, 0)))
+        .get("workspaces", "'Workspaces'", |args| object(args.py(), "core.Workspaces", (0, 0)))
+        .get("activeWorkspace", "'Workspace'", |args| workspace(args.py(), &with(|world| world.workspace.clone())))
         .method("messageBox", "self, text: str", "", |_| panic!("a message box would block Fusion"))
+        .done();
+
+    Class::new(core, "Workspaces", "core.Base")
+        .method("itemById", "self, id: str", "", |args| workspace(args.py(), &args.get_item(1)?.extract::<String>()?))
+        .done();
+    Class::new(core, "Workspace", "core.Base")
+        .get("id", "str", move |args| own(args, "_id"))
+        .method("activate", "self", "", move |args| {
+            let id: String = own(args, "_id")?.extract(args.py())?;
+            with(|world| {
+                if let (MANUFACTURE, Some(at)) = (id.as_str(), world.active) {
+                    world.documents[at].cam.get_or_insert_default();
+                }
+                world.workspace = id;
+            });
+            give(args.py(), true)
+        })
+        .done();
+    Class::new(core, "ObjectCollection", "core.Base")
+        .fixed("create", " -> 'ObjectCollection'", "", |args| collected(args.py(), Vec::new()))
+        .get("count", "int", move |args| give(args.py(), own(args, "_items")?.bind(args.py()).len()?))
+        .method("item", "self, index: int", "", move |args| {
+            own(args, "_items")?.call_method1(args.py(), "__getitem__", (args.get_item(1)?,))
+        })
+        .method("add", "self, item: 'Base'", "", move |args| {
+            own(args, "_items")?.call_method1(args.py(), "append", (args.get_item(1)?,))
+        })
         .done();
 
     // Documents.
@@ -352,10 +466,13 @@ fn core(core: &Bound<'_, PyModule>) {
     Class::new(core, "FusionDocument", "core.Document").done();
     Class::new(core, "Products", "core.Base")
         .method("itemByProductType", "self, productType: str", "", |args| {
-            if args.get_item(1)?.extract::<String>()? != "DesignProductType" {
-                return Err(no("object does not exist"));
+            match args.get_item(1)?.extract::<String>()?.as_str() {
+                "DesignProductType" => object(args.py(), "fusion.Design", at(args)),
+                "CAMProductType" if with(|world| world.documents[at(args).0].cam.is_some()) => {
+                    object(args.py(), "cam.CAM", at(args))
+                }
+                _ => Err(no("object does not exist")),
             }
-            object(args.py(), "fusion.Design", at(args))
         })
         .done();
     Class::new(core, "Documents", "core.Base")
@@ -438,6 +555,20 @@ fn core(core: &Bound<'_, PyModule>) {
         .done();
 }
 
+const MANUFACTURE: &str = "CAMEnvironment";
+
+fn workspace(py: Python<'_>, id: &str) -> PyResult<Py<PyAny>> {
+    let made = object(py, "core.Workspace", (0, 0))?;
+    made.setattr(py, "_id", id)?;
+    Ok(made)
+}
+
+fn collected(py: Python<'_>, items: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    let made = object(py, "core.ObjectCollection", (0, 0))?;
+    made.setattr(py, "_items", PyList::new(py, items)?)?;
+    Ok(made)
+}
+
 fn new_event(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let event = object(py, "core.Event", (0, 0))?;
     event.setattr(py, "_handlers", PyList::empty(py))?;
@@ -455,14 +586,16 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
     let document = with(|world| world.active).ok_or_else(|| no("no document"))?;
     if name == "UndoCommand" || name == "RedoCommand" {
         let moved = with(|world| {
-            let Document { features, past, future, .. } = &mut world.documents[document];
+            let Document { features, cam, past, future, .. } = &mut world.documents[document];
             let (take, give) = if name == "UndoCommand" { (past, future) } else { (future, past) };
-            take.pop().map(|other| give.push(std::mem::replace(features, other)))
+            let (other, made) = take.pop()?;
+            give.push((std::mem::replace(features, other), std::mem::replace(cam, made)));
+            Some(())
         });
         return moved.ok_or_else(|| no("the command is not enabled"));
     }
-    let features = || with(|world| world.documents[document].features.clone());
-    let (definition, before) = (with(|world| world.definitions.get(name).map(|found| found.clone_ref(py))), features());
+    let design = || with(|world| (world.documents[document].features.clone(), world.documents[document].cam.clone()));
+    let (definition, before) = (with(|world| world.definitions.get(name).map(|found| found.clone_ref(py))), design());
     let definition = definition.ok_or_else(|| no("there is no such command"))?;
     let args = |command: Option<&Py<PyAny>>| {
         let args = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
@@ -478,12 +611,12 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
     if args.getattr("executeFailed")?.is_truthy()? {
         let why: String = args.getattr("executeFailedMessage")?.extract()?;
         with(|world| {
-            world.documents[document].features = before;
+            (world.documents[document].features, world.documents[document].cam) = before;
             world.notes.push(why.clone());
         });
         return Err(no(&why));
     }
-    if features() != before {
+    if design() != before {
         with(|world| {
             world.documents[document].past.push(before);
             world.documents[document].future.clear();
@@ -612,4 +745,185 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
         Ok(if given.is_instance(&design)? { given.unbind() } else { args.py().None() })
     });
     fusion.getattr("Design").unwrap().setattr("cast", cast).unwrap();
+}
+
+// --- manufacturing -----------------------------------------------------------------------------
+
+/// The posts of Fusion's library: the name of each, who made it, and what it is for.
+const POSTS: [(&str, &str, i32); 3] = [("FANUC", "Fanuc", 1), ("FANUC Turning", "Fanuc", 2), ("Grbl", "Grbl", 1)];
+
+fn cam(cam: &Bound<'_, PyModule>) {
+    /// Something of the manufacturing data an object belongs to.
+    fn data<T>(args: Args<'_, '_>, work: impl FnOnce(&mut Cam) -> T) -> T {
+        with(|world| work(world.documents[at(args).0].cam.as_mut().expect("the document has manufacturing data")))
+    }
+    fn operation<T>(args: Args<'_, '_>, work: impl FnOnce(&mut Operation) -> T) -> T {
+        data(args, |cam| work(&mut cam.operations[at(args).1]))
+    }
+    fn operations(args: Args<'_, '_>, setup: Option<usize>) -> PyResult<Py<PyAny>> {
+        let (py, document) = (args.py(), at(args).0);
+        let found = data(args, |cam| cam.within(setup)).into_iter();
+        collected(py, found.map(|i| object(py, "cam.Operation", (document, i))).collect::<PyResult<_>>()?)
+    }
+    Class::new(cam, "Setup", "core.Base")
+        .get("name", "str", |args| give(args.py(), data(args, |cam| cam.setups[at(args).1].clone())))
+        .get("allOperations", "'ObjectCollection'", |args| operations(args, Some(at(args).1)))
+        .done();
+    Class::new(cam, "Setups", "core.Base")
+        .holds(
+            |(document, _)| with(|world| world.documents[document].cam.as_ref().map_or(0, |cam| cam.setups.len())),
+            |py, (document, _), i| object(py, "cam.Setup", (document, i)),
+        )
+        .done();
+    Class::new(cam, "Operation", "core.Base")
+        .property(
+            "name",
+            "str",
+            |args| give(args.py(), operation(args, |own| own.name.clone())),
+            Some(|args: Args<'_, '_>| {
+                let name: String = args.get_item(1)?.extract()?;
+                let name = data(args, |cam| free(&name, |name| cam.has(name), |n| format!("{name}{n}"), 1));
+                operation(args, |own| own.name = name);
+                Ok(args.py().None())
+            }),
+        )
+        .get("parentSetup", "'Setup'", |args| {
+            object(args.py(), "cam.Setup", (at(args).0, operation(args, |own| own.setup)))
+        })
+        .get("isSuppressed", "bool", |args| give(args.py(), false))
+        .get("hasToolpath", "bool", |args| give(args.py(), operation(args, |own| own.toolpath.is_some())))
+        .get("isToolpathValid", "bool", |args| give(args.py(), operation(args, |own| own.toolpath == Some(true))))
+        .get("isGenerating", "bool", |args| give(args.py(), operation(args, |own| own.left > 0)))
+        .get("operationState", "int", |args| {
+            let state = |own: &mut Operation| own.toolpath.map_or(3, |valid| if valid { 0 } else { 1 });
+            give(args.py(), operation(args, state))
+        })
+        .get("hasError", "bool", |args| give(args.py(), operation(args, |own| !own.error.is_empty())))
+        .get("error", "str", |args| give(args.py(), operation(args, |own| own.error)))
+        .done();
+
+    // It says that it is done when the first of its operations is.
+    Class::new(cam, "GenerateToolpathFuture", "core.Base")
+        .get("isGenerationCompleted", "bool", |args| give(args.py(), operation(args, |own| own.left == 0)))
+        .done();
+    Class::new(cam, "MachiningTime", "core.Base")
+        .get("machiningTime", "float", |args| give(args.py(), 90.04))
+        .get("feedDistance", "float", |args| give(args.py(), 120.0))
+        .get("rapidDistance", "float", |args| give(args.py(), 30.0))
+        .get("toolChangeCount", "int", |args| give(args.py(), 1))
+        .done();
+    Class::new(cam, "CAM", "core.Base")
+        .get("setups", "'Setups'", |args| object(args.py(), "cam.Setups", at(args)))
+        .get("allOperations", "'ObjectCollection'", |args| operations(args, None))
+        .get("ncPrograms", "'NCPrograms'", |args| object(args.py(), "cam.NCPrograms", at(args)))
+        .method("generateToolpath", "self, operations: 'Base'", "", |args| {
+            let mut places = Vec::new();
+            for item in args.get_item(1)?.getattr("_items")?.try_iter()? {
+                places.push(item?.getattr("_at")?.extract::<(usize, usize)>()?);
+            }
+            data(args, |cam| {
+                for (_, i) in &places {
+                    cam.operations[*i].left = cam.operations[*i].takes;
+                }
+            });
+            object(args.py(), "cam.GenerateToolpathFuture", places[0])
+        })
+        .method("getMachiningTime", "self, operations, feedScale, rapidFeed, toolChangeTime", "", |args| {
+            object(args.py(), "cam.MachiningTime", (0, 0))
+        })
+        .done();
+
+    // Posting.
+    Class::new(cam, "LibraryLocations", "").set("LocalLibraryLocation", 0).set("Fusion360LibraryLocation", 2).done();
+    Class::new(cam, "PostCapabilities", "").set("Milling", 1).set("Turning", 2).done();
+    let post = |args: Args<'_, '_>| POSTS[at(args).0];
+    Class::new(cam, "PostConfiguration", "core.Base")
+        .get("description", "str", move |args| give(args.py(), post(args).0))
+        .get("vendor", "str", move |args| give(args.py(), post(args).1))
+        .get("extension", "str", |args| give(args.py(), "nc"))
+        .get("capability", "int", move |args| give(args.py(), post(args).2))
+        .done();
+    Class::new(cam, "PostConfigurationQuery", "core.Base")
+        .method("execute", "self", "", |args| {
+            let py = args.py();
+            let found = (0..POSTS.len()).map(|i| object(py, "cam.PostConfiguration", (i, 0)));
+            give(py, found.collect::<PyResult<Vec<_>>>()?)
+        })
+        .done();
+    Class::new(cam, "PostLibrary", "core.Base")
+        .method("createQuery", "self, location: int", "", |args| match args.get_item(1)?.extract()? {
+            2 => object(args.py(), "cam.PostConfigurationQuery", (0, 0)),
+            _ => Err(no("this account has no such library")),
+        })
+        .done();
+    Class::new(cam, "CAMLibraryManager", "core.Base")
+        .get("postLibrary", "'PostLibrary'", |args| object(args.py(), "cam.PostLibrary", (0, 0)))
+        .done();
+    Class::new(cam, "CAMManager", "core.Base")
+        .fixed("get", " -> 'CAMManager'", "", |args| object(args.py(), "cam.CAMManager", (0, 0)))
+        .get("libraryManager", "'CAMLibraryManager'", |args| object(args.py(), "cam.CAMLibraryManager", (0, 0)))
+        .done();
+    // A parameter and its value are of one class here.
+    Class::new(cam, "CAMParameter", "core.Base").keeps("value").done();
+    Class::new(cam, "CAMParameters", "core.Base")
+        .method("itemByName", "self, name: str", "", |args| {
+            args.get_item(0)?.getattr("_all")?.call_method1("get", (args.get_item(1)?,)).map(Bound::unbind)
+        })
+        .done();
+    Class::new(cam, "NCProgramInput", "core.Base").keeps("displayName").keeps("operations").keeps("parameters").done();
+    Class::new(cam, "NCProgramPostProcessOptions", "core.Base")
+        .fixed("create", "", "", |args| object(args.py(), "cam.NCProgramPostProcessOptions", (0, 0)))
+        .done();
+    Class::new(cam, "NCPrograms", "core.Base")
+        .holds(
+            |(document, _)| with(|world| world.documents[document].cam.as_ref().map_or(0, |cam| cam.programs.len())),
+            |py, (document, _), i| object(py, "cam.NCProgram", (document, i)),
+        )
+        .method("createInput", "self", "", |args| {
+            let (py, all) = (args.py(), PyDict::new(args.py()));
+            for name in ["name", "filename", "output_folder", "openInEditor"] {
+                let parameter = object(py, "cam.CAMParameter", (0, 0))?;
+                parameter.setattr(py, "_value", object(py, "cam.CAMParameter", (0, 0))?)?;
+                all.set_item(format!("nc_program_{name}"), parameter)?;
+            }
+            let (parameters, input) =
+                (object(py, "cam.CAMParameters", (0, 0))?, object(py, "cam.NCProgramInput", (0, 0))?);
+            parameters.setattr(py, "_all", all)?;
+            input.setattr(py, "_parameters", parameters)?;
+            Ok(input)
+        })
+        .method("add", "self, input: 'NCProgramInput'", "", |args| {
+            let (py, input) = (args.py(), args.get_item(1)?);
+            let name: String = input.getattr("displayName")?.extract()?;
+            let i = data(args, |cam| {
+                cam.programs.push(name);
+                cam.programs.len() - 1
+            });
+            let made = object(py, "cam.NCProgram", (at(args).0, i))?;
+            made.setattr(py, "_input", input)?;
+            Ok(made)
+        })
+        .done();
+    Class::new(cam, "NCProgram", "core.Base")
+        .get("name", "str", |args| give(args.py(), data(args, |cam| cam.programs[at(args).1].clone())))
+        .keeps("postConfiguration")
+        .method("postProcess", "self, options: 'NCProgramPostProcessOptions' -> bool", "", |args| {
+            let (me, input) = (args.get_item(0)?, args.get_item(0)?.getattr("_input")?);
+            let set = |name: &str| -> PyResult<String> {
+                let found = input.getattr("parameters")?.call_method1("itemByName", (format!("nc_program_{name}"),))?;
+                found.getattr("value")?.getattr("value")?.extract()
+            };
+            let mut lines =
+                vec![format!("O{}", set("name")?), me.getattr("postConfiguration")?.getattr("description")?.extract()?];
+            for setup in input.getattr("operations")?.try_iter()? {
+                let setup = setup?.getattr("_at")?.extract::<(usize, usize)>()?.1;
+                lines.extend(data(args, |cam| {
+                    cam.within(Some(setup)).iter().map(|i| cam.operations[*i].name.clone()).collect::<Vec<_>>()
+                }));
+            }
+            let file = std::path::Path::new(&set("output_folder")?).join(format!("{}.nc", set("filename")?));
+            std::fs::write(file, lines.join("\n"))?;
+            give(args.py(), true)
+        })
+        .done();
 }

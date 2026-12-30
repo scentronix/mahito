@@ -350,6 +350,150 @@ fn the_api_describes_itself() {
     assert_eq!(fusion.fails(&["describe", "nosuchthing"])["code"], "NO_MEMBER");
 }
 
+// --- manufacturing -----------------------------------------------------------------------------
+
+/// The manufacturing data of the document in front.
+fn cam<T>(work: impl FnOnce(&mut fake::Cam) -> T) -> T {
+    fake::with(|world| {
+        let front = world.active.expect("a document is open");
+        work(world.documents[front].cam.as_mut().expect("it has manufacturing data"))
+    })
+}
+
+/// A document with a setup `top` in which there are two operations, and nothing is computed.
+fn with_a_setup() -> Fusion {
+    let fusion = Fusion::new();
+    fusion.ma(&["cam", "enable"]);
+    cam(|cam| {
+        let top = cam.add_setup("top");
+        cam.add_operation(top, "face");
+        cam.add_operation(top, "drill");
+    });
+    fusion
+}
+
+/// One value of every operation in an answer.
+fn each<'a>(answer: &'a Json, key: &str) -> Vec<&'a Json> {
+    answer["operations"].as_array().unwrap().iter().map(|operation| &operation[key]).collect()
+}
+
+#[test]
+fn a_document_gets_its_manufacturing_data() {
+    let fusion = Fusion::new();
+    assert_eq!(fusion.fails(&["cam", "generate"])["code"], "NO_CAM");
+    assert_eq!(fusion.ma(&["cam", "enable"])["created"], true);
+    // The person is back where they were.
+    assert_eq!(fake::with(|world| world.workspace.clone()), "FusionSolidEnvironment");
+    assert_eq!(fusion.ma(&["cam", "enable"])["created"], false);
+    assert_eq!(fusion.ma(&["run", "-e", "return cam.setups.count"])["result"], 0);
+    assert!(text(&fusion.fails(&["cam", "post", "grbl"]), "message").contains("no setups"));
+}
+
+#[test]
+fn toolpaths_are_waited_for() {
+    let fusion = with_a_setup();
+    let out = fusion.ma(&["cam", "generate"]);
+    assert_eq!((&out["computed"], &out["already_valid"], &out["problems"]), (&json!(2), &json!(0), &json!(0)));
+    assert_eq!(each(&out, "name"), ["face", "drill"]);
+    assert_eq!(each(&out, "toolpath"), ["valid", "valid"]);
+    assert_eq!(
+        out["operations"][0]["machining"],
+        json!({ "seconds": 90, "feed_cm": 120, "rapid_cm": 30, "tool_changes": 1 })
+    );
+    cam(|cam| cam.operations[1].toolpath = Some(false)); // as when the design changed
+    let out = fusion.ma(&["cam", "generate"]);
+    assert_eq!((&out["computed"], &out["already_valid"]), (&json!(1), &json!(1)));
+    assert_eq!(each(&out, "toolpath"), ["valid", "valid"]);
+    assert_eq!(fusion.ma(&["cam", "generate", "--operation", "face", "--all"])["computed"], 1);
+    assert!(text(&fusion.fails(&["cam", "generate", "--operation", "bore"]), "hint").contains("'face', 'drill'"));
+}
+
+#[test]
+fn toolpaths_that_take_too_long_go_on() {
+    let fusion = with_a_setup();
+    cam(|cam| cam.operations[1].takes = usize::MAX);
+    let error = fusion.fails(&["cam", "generate", "--timeout-ms", "200"]);
+    assert_eq!(error["code"], "LIMIT", "{error:#}");
+    let state = |i: usize| fusion.ma(&["inspect", "cam"])["cam"]["setups"]["items"][0]["operations"]["items"][i].take();
+    assert_eq!((&state(0)["toolpath"], &state(1)["toolpath"]), (&json!("valid"), &json!("no toolpath")));
+    cam(|cam| cam.operations[1].takes = 3);
+    assert_eq!(fusion.ma(&["cam", "generate"])["computed"], 1);
+    assert_eq!(state(1)["toolpath"], "valid");
+}
+
+#[test]
+fn an_operation_that_fails_says_why() {
+    let fusion = with_a_setup();
+    let why = "Hole Faces: No faces selected for drill operation.";
+    cam(|cam| cam.operations[1].error = why);
+    let out = fusion.ma(&["cam", "generate"]);
+    assert_eq!((&out["computed"], &out["problems"]), (&json!(2), &json!(1)));
+    assert_eq!(each(&out, "toolpath"), ["valid", "no toolpath"]);
+    assert_eq!(each(&out, "error"), [&Json::Null, &json!(why)]);
+    assert_eq!(out["operations"][1]["machining"], Json::Null);
+}
+
+/// Each is told by its setup and its name.
+#[test]
+fn operations_are_not_mixed_up() {
+    let fusion = with_a_setup();
+    cam(|cam| {
+        let other = cam.add_setup("top");
+        cam.add_operation(other, "face").error = "nothing to face";
+        cam.add_operation(other, "bore");
+    });
+    fusion.ma(&["run", "-e", "cam.setups.item(1).allOperations.item(1).name = 'face'"]);
+    let out = fusion.ma(&["cam", "generate"]);
+    assert_eq!(each(&out, "setup"), ["top", "top", "top1", "top1"]);
+    assert_eq!(each(&out, "name"), ["face", "drill", "face (2)", "face1"]);
+    assert_eq!(each(&out, "toolpath"), ["valid", "valid", "no toolpath", "valid"]);
+    assert_eq!(fusion.ma(&["cam", "generate", "--setup", "top"])["already_valid"], 2);
+    assert!(text(&fusion.fails(&["cam", "post", "grbl"]), "hint").contains("'top', 'top1'"));
+}
+
+#[test]
+fn posts_are_found() {
+    let fusion = Fusion::new();
+    let out = fusion.ma(&["cam", "posts", "fanuc", "--limit", "1"]);
+    let post =
+        json!({ "name": "FANUC", "vendor": "Fanuc", "extension": "nc", "library": "fusion", "for": ["milling"] });
+    assert_eq!((&out["count"], &out["posts"]), (&json!(2), &json!([post])));
+    assert!(out["truncated"].is_string());
+    assert_eq!(fusion.ma(&["cam", "posts", "heidenhain"])["count"], 0);
+}
+
+#[test]
+fn posting_leaves_a_file_and_nothing_else() {
+    let fusion = with_a_setup();
+    let error = fusion.fails(&["cam", "post", "fanuc"]);
+    assert_eq!(error["code"], "NO_TOOLPATH");
+    fusion.ma(&["cam", "generate"]);
+    cam(|cam| cam.operations[1].toolpath = Some(false));
+    let error = fusion.fails(&["cam", "post", "fanuc"]);
+    assert_eq!(error["code"], "NO_TOOLPATH");
+    assert!(text(&error, "message").contains("1 of the 2") && text(&error, "message").contains("'drill'"), "{error:#}");
+    fusion.ma(&["cam", "generate"]);
+
+    let error = fusion.fails(&["cam", "post", "heidenhain"]);
+    assert!(text(&error, "message").contains("no post processor named 'heidenhain'"), "{error:#}");
+    let error = fusion.fails(&["cam", "post", "fan"]);
+    assert!(text(&error, "message").contains("2 post processors match"), "{error:#}");
+    assert!(text(&error, "hint").contains("'FANUC', 'FANUC Turning'"), "{error:#}");
+    assert_eq!(fusion.fails(&["cam", "post", "fanuc", "--name", "../1001"])["code"], "BAD_PARAMS");
+    assert_eq!(fusion.fails(&["cam", "post", "fanuc", "--out", "../nc"])["code"], "OUTSIDE_PROJECT");
+    assert!(!fusion.folder.join("nc").exists());
+
+    let before = cam(|cam| cam.clone());
+    let out = fusion.ma(&["cam", "post", "fanuc", "--name", "bracket"]);
+    let file = fusion.folder.join("nc").join("bracket.nc");
+    assert_eq!((&out["post"]["name"], &out["files"][0]["path"]), (&json!("FANUC"), &json!(file)));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "Obracket\nFANUC\nface\ndrill");
+    assert!(cam(|cam| *cam == before), "the program it posts through must not stay");
+    assert_eq!(fusion.ma(&["undo"])["steps"], 0);
+    // Part of a name is enough where only one has it.
+    assert_eq!(fusion.ma(&["cam", "post", "gr"])["post"]["name"], "Grbl");
+}
+
 // --- documents ---------------------------------------------------------------------------------
 
 #[test]
