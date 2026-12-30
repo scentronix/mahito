@@ -429,9 +429,12 @@ pub fn resolve_path(given: &str, project: Option<&Path>, caps: Caps) -> Result<P
     if caps.has(Cap::Fs) {
         return Ok(plain(real_path(&joined)));
     }
-    let Some(project) = project else {
-        return Err(PathError::NoProject);
-    };
+    inside(&joined, project.ok_or(PathError::NoProject)?)
+}
+
+/// The path with symlinks followed, if that is in the project folder. `path` is absolute.
+pub fn inside(path: &Path, project: &Path) -> Result<PathBuf, PathError> {
+    let joined = normalize(path);
     // Asked of the system, for which `link/..` is not where the link is.
     let project = project.canonicalize().unwrap_or_else(|_| real_path(&normalize(project)));
     #[cfg(windows)]

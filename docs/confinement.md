@@ -24,8 +24,8 @@ wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling
 
 ## How it is enforced
 
-1. **The language.** Scripts run in Psychoscript, which has no file, network, process or module
-   access. The only way out is what the engine provides.
+1. **The language.** Scripts run in Psychoscript, which has no file, network or process access. The
+   only way out is what the engine provides.
 2. **The objects.** A script only holds objects of the API's classes, wrapped by the engine.
    Module-level functions, private members and what Python adds are not reachable.
 3. **Rules on classes and members** (`crates/mahito-script/src/policy.rs`). A rule names a class and
@@ -37,8 +37,19 @@ wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling
    taken from the project folder and has to stay inside it, with symbolic links followed. Beyond
    names: any text that reads as an absolute path, a home-relative path, a `file:` URL or a path with
    `..` in it is refused wherever it is passed, unless it is an absolute path inside the project folder.
-5. **Limits.** Time, steps, memory, output size, and the number of objects touched.
-6. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
+5. **Imports** (`crates/mahito-script/src/modules.rs`). A script can import `.js`, `.mjs` and `.json`
+   files by a path that starts with `./` or `../`, and nothing else: no absolute paths, URLs or
+   packages. The path goes through the same check as in 4, and the ending is checked again on the file
+   a link leads to. On macOS and Linux the engine then opens each folder from the one before and
+   follows no links on the way, so what changes after the check cannot lead out of the project folder.
+   What is imported runs inside the same run, with the same capabilities and limits, once per run.
+   All imported files together may have 256 KiB, the size a script may have. An error names the file
+   and line and quotes no lines of it, but it can show a word or an expression: an unknown name, a
+   regular expression that is broken. So an import can show a piece of a file that is not code.
+   `fs` does not open other folders to imports: it is there for what Fusion's API reads and writes,
+   and running code from anywhere is something else.
+6. **Limits.** Time, steps, memory, output size, and the number of objects touched.
+7. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
    where its own settings say, can send to Fusion Team and can open an editor. `cam post` does the
    same job with the output folder forced inside the project folder and the editor off, through a
    temporary NC program that is discarded afterwards.
@@ -57,6 +68,11 @@ that no rule covers. A new version of Fusion can bring new ones.
 - **A post processor is a program in its own right.** `cam post` decides where the file goes; what
   the post itself does while it runs is not inspected. Posts come from Fusion's library or the
   person's own, never from a path a script supplies.
+- **A `.json` file in the project can be read** by importing it, and a `.js` file runs. Keep secrets
+  out of the project folder.
+- **On Windows another program can race an import.** There the engine only looks at the path once
+  more after opening, and a program that keeps swapping a folder for a link could get past that. It
+  has to run on the machine already, and a script cannot make links.
 - **Reading is open.** A script can read everything the API exposes about the open documents,
   including names of cloud projects and files, and return it. Confinement limits what a script
   changes and where data can go from inside Fusion, not what the agent learns.

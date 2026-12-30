@@ -44,6 +44,34 @@ It is the object model of Fusion's Python API, with the same names, odd capitals
 - **The same thing twice** is two objects in JavaScript: compare with `a.equals(b)`, not `===`.
 - Nothing is asynchronous, and there are no events and no dialogs.
 
+## Sharing code between scripts
+
+A script can import `.js`, `.mjs` and `.json` files from the project folder:
+
+```js
+import { hole, M3 } from "./lib/holes.js"
+import sizes from "./lib/sizes.json"
+```
+
+```js
+// lib/holes.js
+export const M3 = { through: "3.4 mm", head: "5.5 mm" }
+export function hole(sketch, at, size) { /* ... */ }
+```
+
+- **The path** starts with `./` or `../`. In a script it is taken from the project folder, also when the
+  script is a file in another folder; in an imported file it is taken from the folder of that file.
+- **`import ... from`** goes before everything else in a script. Further down there is
+  `await import("./lib/holes.js")`.
+- An imported file has `root`, `mm`, `ma.params` and the rest, too. It runs once per run, exports with
+  `export` instead of `return`, and cannot `await` outside a function.
+- `export` in front of a declaration takes one name: for more, write `export { a, b }`.
+- An imported name keeps the value it had at the import. If the file changes it later, read it from the
+  whole: `import * as holes from "./lib/holes.js"`, then `holes.count`.
+- Files cannot import each other in a circle, and together they may have 256 KiB.
+- **In Fusion** this works when Fusion runs on the same machine as `ma`. On another one your files are
+  not there, so the script has to contain what it needs.
+
 ## Picking faces, edges and profiles
 
 **Pick by what it is or where it is, never by number.** The order of faces and edges is nobody's
@@ -85,7 +113,8 @@ face's edges along, so it has a profile outside your circle as well as the one i
 
 ## When it fails
 
-The error has a `code`, a `message`, the script's `line` and often the `member` that failed.
+The error has a `code`, a `message`, the script's `line` and often the `member` that failed. With a
+`file`, the line is in that imported file.
 Everything the script did is taken back. `first_error` is the first call that failed even if the
 script caught it, so an error that was swallowed still shows.
 

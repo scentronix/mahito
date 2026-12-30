@@ -25,6 +25,9 @@ Every path a script gives (an export, a picture, an import) is taken from the pr
 to stay in it, links followed. Text that reads as an absolute path is checked wherever it is passed,
 because the API takes paths in places that do not say so.
 
+A script can import `.js`, `.mjs` and `.json` files of the project folder. They run under the same rules
+and limits as the script. `fs` does not open other folders to imports.
+
 ## Limits
 
 A run has a limit on time, steps, memory, output and the number of objects it holds. One that goes
