@@ -220,6 +220,31 @@ fn a_picture_of_a_probe_shows_what_it_made() {
 }
 
 #[test]
+fn what_a_picture_hides_comes_back() {
+    let fusion = Fusion::new();
+    // As it was opened, and with what someone may have done to it on the screen.
+    let ways: [&[(&str, bool)]; 4] =
+        [&[], &[("lid:1 isIsolated", true)], &[("lid:1 isLightBulbOn", false)], &[("knob isLightBulbOn", false)]];
+    for before in ways {
+        let before: fake::Switches = before.iter().map(|(what, on)| ((*what).to_owned(), *on)).collect();
+        fake::with(|world| world.documents[0].switches = before.clone());
+        let shown = |more: &[&str]| {
+            assert!(Path::new(text(&fusion.ma(&[&["preview"], more].concat()), "path")).is_file());
+            assert_eq!(fake::with(|world| world.documents[0].switches.clone()), before, "Fusion put it all back");
+            fake::with(|world| world.shown.pop()).expect("a picture")
+        };
+        assert_eq!(shown(&["--body", "block"]), ["block"], "{before:?}");
+        assert_eq!(shown(&["--body", "knob"]), ["knob", "knob"], "{before:?}");
+        assert_eq!(shown(&["--component", "lid", "--body", "plate"]), ["plate"], "{before:?}");
+        assert!(shown(&["--component", "lid"]).starts_with(&["plate"]), "{before:?}");
+        assert!(shown(&["--component", "(Unsaved)"]).starts_with(&["block"]), "{before:?}");
+        let isolated = before.contains_key("lid:1 isIsolated");
+        assert_eq!(shown(&[]).contains(&"block"), !isolated, "without a name it is what the screen shows");
+    }
+    assert!(text(&fusion.fails(&["preview", "--component", "nose"]), "hint").contains("(Unsaved), lid"));
+}
+
+#[test]
 fn four_views_are_refused_before_a_script_runs() {
     let fusion = Fusion::new();
     let error = fusion.fails(&["run", "--preview", "--view", "all", "-e", SKETCH]);
