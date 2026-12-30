@@ -103,6 +103,7 @@ pub enum What {
     Plane(Plane),
     Extrude(Extrude),
     Revolve(Revolve),
+    Sweep(Sweep),
     Hole(Hole),
     Fillet(Fillet),
     Chamfer(Chamfer),
@@ -124,6 +125,7 @@ impl What {
             What::Plane(_) => "Plane",
             What::Extrude(_) => "Extrude",
             What::Revolve(_) => "Revolve",
+            What::Sweep(_) => "Sweep",
             What::Hole(_) => "Hole",
             What::Fillet(_) => "Fillet",
             What::Chamfer(_) => "Chamfer",
@@ -304,6 +306,39 @@ pub struct Revolve {
     pub symmetric: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<String>,
+}
+
+/// Profiles that go along a path and keep their place beside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sweep {
+    pub profiles: Vec<ProfileRef>,
+    /// Lines and arcs that connect, in any order.
+    pub path: Vec<PathRef>,
+    pub operation: Operation,
+    /// How much of the path it takes: 1 for everything. With the profile in the middle of the path
+    /// that is of the side its plane looks to.
+    pub one: Quantity,
+    /// Whether the path only goes the other way. Fusion then calls its distance the one against.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub against: bool,
+    /// The same for the other side, where there is one. Of a closed path both are parts of all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two: Option<Quantity>,
+    pub twist: Quantity,
+    pub taper: Quantity,
+    /// Whether the profile keeps facing the way it did, instead of turning with the path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathRef {
+    /// A curve of a sketch: the sketch's feature and the curve.
+    Curve([String; 2]),
+    Edge(EdgeRef),
 }
 
 /// Holes at points of a sketch, going into the material behind it.
@@ -534,12 +569,29 @@ impl Document {
     /// Names the dimensions that have no name yet, as Fusion would: `d1`, `d2`, ...
     pub fn name_quantities(&mut self, what: &mut What) {
         let names = self.names_in_use();
-        what.visit(&mut |_, _, q| {
-            while q.name.is_empty() {
+        let mut next = || {
+            loop {
                 let name = format!("d{}", self.count("d"));
                 if !names.contains(&name) {
-                    q.name = name;
+                    return name;
                 }
+            }
+        };
+        // Fusion uses up six numbers for a sweep. Two of them no dimension has, and three if there is
+        // but one distance.
+        if let What::Sweep(s) = what
+            && s.one.name.is_empty()
+        {
+            let [one, two, _, _, twist, taper] = [(); 6].map(|()| next());
+            (s.twist.name, s.taper.name) = (twist, taper);
+            match &mut s.two {
+                Some(q) => (s.one.name, q.name) = (one, two),
+                None => s.one.name = if s.against { two } else { one },
+            }
+        }
+        what.visit(&mut |_, _, q| {
+            if q.name.is_empty() {
+                q.name = next();
             }
         });
     }
@@ -688,6 +740,15 @@ macro_rules! walk_quantities {
                 Extent::All { .. } => {}
             },
             What::Revolve(r) => visit("AlongAngle", Kind::Angle, & $($m)? r.angle),
+            What::Sweep(s) => {
+                let role = if s.against { "AgainstDistance" } else { "AlongDistance" };
+                visit(role, Kind::Scalar, & $($m)? s.one);
+                if let Some(two) = & $($m)? s.two {
+                    visit("AgainstDistance", Kind::Scalar, two);
+                }
+                visit("TwistAngle", Kind::Angle, & $($m)? s.twist);
+                visit("TaperAngle", Kind::Angle, & $($m)? s.taper);
+            }
             What::Hole(h) => {
                 if let Some(depth) = & $($m)? h.depth {
                     visit("HoleDepth", Kind::Length, depth);

@@ -2,7 +2,7 @@
 
 use mahito_kernel::V3;
 use mahito_model::ModelError;
-use mahito_model::doc::{Parameter, ROOT, What};
+use mahito_model::doc::{Parameter, PathRef, ROOT, What};
 use mahito_model::units::{self, Kind, Units};
 use mahito_script::{Failure, Value};
 
@@ -650,6 +650,10 @@ impl State {
             doc.timeline.iter().any(|f| match &f.what {
                 What::Extrude(e) => e.profiles.iter().any(|p| p.sketch == id),
                 What::Revolve(r) => r.profiles.iter().any(|p| p.sketch == id),
+                What::Sweep(s) => {
+                    s.profiles.iter().any(|p| p.sketch == id)
+                        || s.path.iter().any(|r| matches!(r, PathRef::Curve([sketch, _]) if sketch == id))
+                }
                 What::Hole(h) => h.sketch == id,
                 _ => false,
             })

@@ -11,7 +11,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::doc::{
     Component, Document, EdgeRef, Extrude, FORMAT, FaceRef, Feature, Operation, Parameter, PlaneRef, ProfileRef, ROOT,
-    Revolve, What,
+    Revolve, Sweep, What,
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
@@ -86,7 +86,10 @@ impl Model {
                 }
                 Ok(None)
             });
-            if let What::Extrude(Extrude { profiles, .. }) | What::Revolve(Revolve { profiles, .. }) = &feature.what {
+            if let What::Extrude(Extrude { profiles, .. })
+            | What::Revolve(Revolve { profiles, .. })
+            | What::Sweep(Sweep { profiles, .. }) = &feature.what
+            {
                 it["profiles"] = self.told(profiles);
             }
             // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and

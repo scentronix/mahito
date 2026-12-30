@@ -4,7 +4,7 @@ use serde_json::Value as Json;
 
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Mirror, Occurrence, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, What,
+    Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, What,
 };
 use crate::eval::Model;
 use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
@@ -149,6 +149,26 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Revolve(Revolve { profiles, axis, operation: _, angle: _, symmetric: _, bodies: _ }) => {
             self::axis(axis, visit);
             visit(Reference::Profiles(profiles), None);
+        }
+        What::Sweep(Sweep {
+            profiles,
+            path,
+            operation: _,
+            one: _,
+            against: _,
+            two: _,
+            twist: _,
+            taper: _,
+            parallel: _,
+            bodies: _,
+        }) => {
+            visit(Reference::Profiles(profiles), None);
+            for leg in path {
+                match leg {
+                    PathRef::Curve(_) => {}
+                    PathRef::Edge(edge) => visit(Reference::Edge(edge), None),
+                }
+            }
         }
         What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _ }) => {}
         What::Fillet(Fillet { sets }) | What::Chamfer(Chamfer { sets }) => {

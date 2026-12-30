@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::{Frame, Surface, V3};
+use mahito_kernel::{Frame, Surface, V3, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, Extent, Extrude, FaceRef, Fillet, Head, Hole,
-    Mirror, Motion, Operation, Plane, PlaneRef, ProfileRef, Quantity, Rectangular, Repeated, Revolve, Row, Shell, Side,
-    What,
+    Mirror, Motion, Operation, PathRef, Plane, PlaneRef, ProfileRef, Quantity, Rectangular, Repeated, Revolve, Row,
+    Shell, Side, Sweep, What,
 };
 use mahito_model::eval::{find_edge, find_face, origin_plane};
 use mahito_model::sketch::Shape;
@@ -19,9 +19,10 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 10] = [
+const KINDS: [(&str, &str, &str, &str); 11] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
+    ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
     ("fusion.HoleFeatures", "fusion.HoleFeature", "fusion.HoleFeatureInput", "Hole"),
     ("fusion.FilletFeatures", "fusion.FilletFeature", "fusion.FilletFeatureInput", "Fillet"),
     ("fusion.ChamferFeatures", "fusion.ChamferFeature", "fusion.ChamferFeatureInput", "Chamfer"),
@@ -42,8 +43,19 @@ const KINDS: [(&str, &str, &str, &str); 10] = [
     ),
 ];
 
-const ALL_WORDS: [&str; 10] =
-    ["Extrude", "Revolve", "Hole", "Fillet", "Chamfer", "Shell", "Combine", "Mirror", "R-Pattern", "C-Pattern"];
+const ALL_WORDS: [&str; 11] = [
+    "Extrude",
+    "Revolve",
+    "Sweep",
+    "Hole",
+    "Fillet",
+    "Chamfer",
+    "Shell",
+    "Combine",
+    "Mirror",
+    "R-Pattern",
+    "C-Pattern",
+];
 
 /// The words of the features a collection holds.
 pub(crate) fn words(class: Option<&'static str>) -> &'static [&'static str] {
@@ -321,6 +333,77 @@ impl State {
         if out.is_empty() { Err(args.wrong(i, wanted)) } else { Ok(out) }
     }
 
+    /// The curves an argument names to sweep along, with those one curve leads to if it is a chain.
+    fn new_path(&mut self, args: &Args, component: &str) -> Got<Obj> {
+        let wanted = "a sketch curve or an edge of the same component, or an ObjectCollection of them";
+        // Fusion follows a curve, and takes a collection as it is, whatever it is told.
+        let objs = self.objs(args, 0, wanted)?;
+        let one = matches!(args.get(0), Some(Value::Object(o)) if !matches!(self.at(o.handle), Ok(Obj::Group(_) | Obj::List(_))));
+        let chain = one && args.flag(1, true);
+        let mut path: Vec<PathRef> = Vec::new();
+        for obj in objs {
+            let more = match obj {
+                Obj::SketchCurve(s, id) if self.component_of(&s) == component => {
+                    let ids = if chain { self.chained(&s, &id)? } else { vec![id] };
+                    ids.into_iter().map(|id| PathRef::Curve([s.clone(), id])).collect()
+                }
+                Obj::Edge(site, e) if self.home(&site.body) == component => {
+                    let (site, e) = self.current_edge(&site, e)?;
+                    let edges = if chain { tangent_chain(&site.brep, &[e as u32]) } else { vec![e as u32] };
+                    edges.into_iter().map(|e| PathRef::Edge(self.edge_of(&site, e as usize))).collect::<Vec<_>>()
+                }
+                Obj::SketchCurve(..) | Obj::Edge(..) => {
+                    return Err(needs_fusion("A path along a curve of another component"));
+                }
+                _ => return Err(args.wrong(0, wanted)),
+            };
+            for r in more {
+                if !path.contains(&r) {
+                    path.push(r);
+                }
+            }
+        }
+        let closed = self.model.closes(component, &path).map_err(failure)?;
+        Ok(Obj::SweepPath(component.to_owned(), path.into(), closed))
+    }
+
+    /// A curve of a sketch and those that follow on it, in order. They follow on each other where they
+    /// share a point, and until a point where more than one goes on.
+    fn chained(&self, sketch: &str, id: &str) -> Got<Vec<String>> {
+        let drawing = self.sketch(sketch)?;
+        let ends = |id: &str| match &drawing.curve(id)?.shape {
+            Shape::Line { start, end } | Shape::Arc { start, end, .. } => Some([start, end]),
+            Shape::Circle { .. } => None,
+        };
+        let mut out = vec![id.to_owned()];
+        let Some(own) = ends(id) else { return Ok(out) };
+        for end in [1, 0] {
+            let (mut at, mut by) = (own[end], id);
+            loop {
+                // Also one that is in the chain already counts: there it comes back to itself.
+                let next = drawing.curves.iter().filter(|c| !c.construction && c.id != by);
+                let next: Vec<_> =
+                    next.filter_map(|c| Some((&c.id, ends(&c.id)?))).filter(|(_, ends)| ends.contains(&at)).collect();
+                let [(id, [start, end_of])] = next[..] else { break };
+                if out.contains(id) {
+                    break;
+                }
+                (at, by) = (if start == at { end_of } else { start }, id);
+                let place = if end == 1 { out.len() } else { 0 };
+                out.insert(place, id.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    fn path_refs(&self, args: &Args, i: usize, component: &str) -> Got<Vec<PathRef>> {
+        let wanted = "a Path of the same component, as features.createPath makes";
+        match self.obj(args, i, wanted)? {
+            Obj::SweepPath(c, path, _) if c == component => Ok(path.to_vec()),
+            _ => Err(args.wrong(i, wanted)),
+        }
+    }
+
     fn plane_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PlaneRef> {
         let wanted = "a flat face or a construction plane";
         let obj = self.obj(args, i, wanted)?;
@@ -506,6 +589,7 @@ impl State {
                 _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
                     "isSolid" | "isTangentChain" | "isRollingBallCorner" => true.into(),
                     "isFlipped" | "isKeepToolBodies" | "isSymmetric" => false.into(),
+                    "orientation" => 0.0.into(),
                     _ => Value::Null,
                 })),
             }),
@@ -544,6 +628,18 @@ impl State {
                 };
                 let points = hole.points.iter().map(|p| Obj::SketchPoint(hole.sketch.clone(), p.clone())).collect();
                 Ok((prop == "sketchPoints").then(|| self.fixed("core.ObjectCollection", points)))
+            }
+            Obj::SweepPath(_, path, closed) => Ok(match prop {
+                "count" => Some((path.len() as f64).into()),
+                "isClosed" => Some((*closed).into()),
+                _ => None,
+            }),
+            Obj::PathEntity(component, r) if prop == "entity" => {
+                let entity = match r {
+                    PathRef::Curve([sketch, curve]) => Some(Obj::SketchCurve(sketch.clone(), curve.clone())),
+                    PathRef::Edge(edge) => self.edge_obj(edge, component),
+                };
+                Ok(Some(entity.map_or(Value::Null, |e| self.put(e))))
             }
             Obj::Feature(id) => self.get_feature_itself(id, prop),
             _ => Ok(None),
@@ -660,6 +756,21 @@ impl State {
                 let angle = self.parameter(&r.angle);
                 Some(self.put(Obj::Extent(ExtentIn::Angle { angle, symmetric: r.symmetric })))
             }
+            (What::Sweep(s), _) => match prop {
+                "profile" => Some(self.profile_obj(&s.profiles)),
+                "path" => {
+                    let closed = self.model.sweep_closes(id, s).map_err(failure)?;
+                    Some(self.put(Obj::SweepPath(component, s.path.clone().into(), closed)))
+                }
+                "operation" => operation(s.operation),
+                "participantBodies" => Some(self.bodies_of(&s.bodies)),
+                "distanceOne" => Some(self.parameter(&s.one)),
+                "distanceTwo" => Some(s.two.as_ref().map_or(Value::Null, |two| self.parameter(two))),
+                "orientation" => Some(if s.parallel { 1.0 } else { 0.0 }.into()),
+                "taperAngle" => Some(self.parameter(&s.taper)),
+                "twistAngle" => Some(self.parameter(&s.twist)),
+                _ => None,
+            },
             (What::Hole(h), _) => {
                 let of = |state: &mut State, q: Option<&Quantity>| Some(q.map_or(Value::Null, |q| state.parameter(q)));
                 let (bore, sink) = match &h.head {
@@ -771,6 +882,25 @@ impl State {
                 match prop {
                     "profile" => drop(self.profile_refs(args, 0, &c)?),
                     "operation" => drop(self.operation(args, 0)?),
+                    "path" => drop(self.path_refs(args, 0, &c)?),
+                    "distanceOne" | "distanceTwo" if input.class == "fusion.SweepFeatureInput" => {
+                        drop(self.quantity(args, 0, Kind::Scalar)?);
+                    }
+                    "taperAngle" | "twistAngle" if input.class == "fusion.SweepFeatureInput" => {
+                        let angle = self.quantity(args, 0, Kind::Angle)?;
+                        if self.model.evaluate(&angle.expression, Kind::Angle).map_err(failure)? != 0.0 {
+                            let what =
+                                if prop == "taperAngle" { "A sweep with a taper" } else { "A sweep with a twist" };
+                            return Err(needs_fusion(what));
+                        }
+                    }
+                    "orientation" if args.index(0)? > 1 => {
+                        return Err(args.wrong(0, "one of adsk.fusion.SweepOrientationTypes"));
+                    }
+                    "guideRail" if args.get(0).is_some() => return Err(needs_fusion("A sweep with a guide rail")),
+                    "guideSurfaces" if args.get(0).is_some() => {
+                        return Err(needs_fusion("A sweep with a guide surface"));
+                    }
                     "participantBodies" | "toolBodies" => drop(self.body_ids(args, 0, &c)?),
                     "targetBody" => drop(self.body_ids(args, 0, &c)?),
                     "axis" => drop(self.axis_ref(args, 0, &c)?),
@@ -817,6 +947,16 @@ impl State {
                 let (from, offset) = input.plane.clone().ok_or_else(|| input.missing("definition"))?;
                 let id = self.add_feature(c, What::Plane(Plane { from, offset }))?;
                 Ok(Some(self.put(Obj::Plane(id))))
+            }
+            (Obj::List(List::Features(c, None)), "createPath") => {
+                let path = self.new_path(args, c)?;
+                Ok(Some(self.put(path)))
+            }
+            (Obj::SweepPath(component, path, _), "item") => {
+                let i = args.index(0)?;
+                let past = || Failure::new("FUSION_ERROR", format!("{}: there is no item {i}.", args.what));
+                let entity = path.get(i).cloned().ok_or_else(past)?;
+                Ok(Some(self.put(Obj::PathEntity(component.clone(), entity))))
             }
             (Obj::List(List::Features(c, Some(class))), _) => {
                 let Some(kind) = KINDS.iter().find(|k| k.0 == *class) else { return Ok(None) };
@@ -881,6 +1021,14 @@ impl State {
                 self.operation(args, 2)?;
                 keep("profile", 0);
                 keep("axis", 1);
+                keep("operation", 2);
+            }
+            ("Sweep", "createInput") => {
+                self.profile_refs(args, 0, c)?;
+                self.path_refs(args, 1, c)?;
+                self.operation(args, 2)?;
+                keep("profile", 0);
+                keep("path", 1);
                 keep("operation", 2);
             }
             ("Hole", "createSimpleInput" | "createCounterboreInput" | "createCountersinkInput") => {
@@ -1144,6 +1292,25 @@ impl State {
                 symmetric: flag("symmetric", false),
                 bodies: bodies(self, "participantBodies")?,
             }),
+            "fusion.SweepFeatureInput" => {
+                let mut sweep = Sweep {
+                    profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
+                    path: input.read("path", |a| self.path_refs(a, 0, &c))?,
+                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    one: quantity(self, "distanceOne", Kind::Scalar, Some("1"))?,
+                    against: false,
+                    two: Some(quantity(self, "distanceTwo", Kind::Scalar, Some("1"))?),
+                    twist: quantity(self, "twistAngle", Kind::Angle, Some(ZERO))?,
+                    taper: quantity(self, "taperAngle", Kind::Angle, Some(ZERO))?,
+                    parallel: flag("orientation", false),
+                    bodies: bodies(self, "participantBodies")?,
+                };
+                let [along, against] = self.model.sweep_sides(&c, &sweep).map_err(failure)?;
+                if !(along && against) {
+                    (sweep.two, sweep.against) = (None, against);
+                }
+                What::Sweep(sweep)
+            }
             "fusion.HoleFeatureInput" => {
                 let (sketch, points) = input.points.clone().ok_or_else(|| input.missing("position"))?;
                 let depth = match (&input.extent, &input.depth) {

@@ -155,3 +155,22 @@ const body = revolves.add(input).bodies.item(0)
 body.name = "knob"
 return { volume: body.volume, faces: body.faces.count }
 ```
+
+## A bent pipe
+
+The path is a sketch of lines and arcs that run into each other, and the profile looks along its
+first line. `createPath` with `true` follows a single curve until more than one goes on, and takes a
+collection as it is.
+
+```js
+const drawn = root.sketches.add(root.xYConstructionPlane), curves = drawn.sketchCurves
+const first = curves.sketchLines.addByTwoPoints(point(0, 0, 0), point(mm(40), 0, 0))
+const bend = curves.sketchArcs.addByCenterStartSweep(point(mm(40), mm(15), 0), first.endSketchPoint, deg(90))
+curves.sketchLines.addByTwoPoints(bend.endSketchPoint, point(mm(55), mm(50), 0))
+const section = root.sketches.add(root.yZConstructionPlane), rings = section.sketchCurves.sketchCircles
+rings.addByCenterRadius(point(0, 0, 0), mm(6)); rings.addByCenterRadius(point(0, 0, 0), mm(5))
+const wall = section.profiles.toArray().find((p) => p.profileLoops.count === 2)
+const sweeps = root.features.sweepFeatures, path = root.features.createPath(first, true)
+const pipe = sweeps.add(sweeps.createInput(wall, path, adsk.fusion.FeatureOperations.NewBodyFeatureOperation))
+return { volume: pipe.bodies.item(0).volume, faces: pipe.faces.count }
+```

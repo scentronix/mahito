@@ -62,6 +62,11 @@ make("extrudeFeatures", collection(slant.profiles.toArray()), CUT, (i) => i.setS
 const slab = root.sketches.add(root.xYConstructionPlane); slab.sketchCurves.sketchCircles.addByCenterRadius(P(50, 0, 0), 1); slab.sketchCurves.sketchCircles.addByCenterRadius(P(51, 0, 0), 1)
 const lean = features.extrudeFeatures.addSimple(slab.profiles.item(0), V("10 mm"), NEW), other = features.extrudeFeatures.addSimple(slab.profiles.item(1), V("10 mm"), NEW)
 make("combineFeatures", lean.bodies.item(0), all(other.bodies.item(0)), () => {})
+// along a path with a bend, for most of it
+const way = root.sketches.add(root.xYConstructionPlane), W = way.sketchCurves, straight = W.sketchLines.addByTwoPoints(P(0, 60, 0), P(3, 60, 0))
+W.sketchArcs.addByCenterStartSweep(P(3, 62, 0), straight.endSketchPoint, 1)
+const across = root.sketches.add(root.yZConstructionPlane), mid = across.modelToSketchSpace(P(0, 60, 0)); across.sketchCurves.sketchCircles.addByCenterRadius(mid, 0.5)
+make("sweepFeatures", across.profiles.item(0), features.createPath(straight, true), NEW, (i) => { i.distanceOne = V("0.8") })
 
 // an assembly with every joint
 const place = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 100, 0); return m }

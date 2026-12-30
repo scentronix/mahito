@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mahito_kernel::{Bounds, Brep, Frame, Nearest, Solid, Surface, V2, V3};
+use mahito_model::doc::PathRef;
 use mahito_model::sketch::Found;
 use mahito_model::{Model, ModelError};
 use mahito_script::{Class, Failure, Host, Kind, Method, Object, Prop, Value};
@@ -169,6 +170,9 @@ pub(crate) enum Obj {
     EdgeSet(String, usize),
     Extent(ExtentIn),
     HolePoints(String),
+    /// Curves of a component to sweep along, and whether they close.
+    SweepPath(String, Arc<[PathRef]>, bool),
+    PathEntity(String, PathRef),
     JointSide(assembly::Side),
     Motion(assembly::MotionOf),
     TimelineItem(String),
@@ -561,6 +565,8 @@ impl State {
             Obj::EdgeSet(feature, i) => self.edge_set_class(feature, *i),
             Obj::Extent(extent) => extent.class(),
             Obj::HolePoints(_) => "fusion.SketchPointsHolePositionDefinition",
+            Obj::SweepPath(..) => "fusion.Path",
+            Obj::PathEntity(..) => "fusion.PathEntity",
             Obj::JointSide(_) => "fusion.JointGeometry",
             Obj::Motion(motion) => self.motion_class(motion),
             Obj::TimelineItem(_) => "fusion.TimelineObject",
@@ -747,7 +753,9 @@ impl State {
             | Obj::EdgeSets(_)
             | Obj::EdgeSet(..)
             | Obj::Extent(_)
-            | Obj::HolePoints(_) => self.get_feature(handle, &obj, prop),
+            | Obj::HolePoints(_)
+            | Obj::SweepPath(..)
+            | Obj::PathEntity(..) => self.get_feature(handle, &obj, prop),
             Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::Measurer | Obj::List(_) => Ok(None),
         }
     }
@@ -859,6 +867,7 @@ impl State {
             | Obj::Feature(_)
             | Obj::Input(_)
             | Obj::EdgeSets(_)
+            | Obj::SweepPath(..)
             | Obj::List(List::Features(..) | List::Planes(_)) => self.call_feature(handle, &obj, name, args),
             _ => Ok(None),
         }

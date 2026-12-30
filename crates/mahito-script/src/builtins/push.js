@@ -207,7 +207,7 @@
     if (tilted > 0) {
       notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out. The sketch is on a tilted plane, where Mahito and Fusion lay the sketch's axes out differently.`);
     }
-    sketches.set(f.id, { sketch, lines, points });
+    sketches.set(f.id, { sketch, lines, points, curves });
     return sketch;
   }
 
@@ -269,6 +269,25 @@
         if (bodies.length > 0) input.participantBodies = bodies;
       });
       christen(made.extentDefinition.angle, f.angle);
+      return made;
+    },
+    sweep(component, f) {
+      const curves = f.path.map(({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge)));
+      const path = component.features.createPath(curves.length === 1 ? curves[0] : collection(curves), false), bodies = (f.bodies ?? []).map(bodyAt);
+      const made = feature(component, "sweep", [profiles(f), path, operation(f.operation)], (input) => {
+        if (f.one.value !== 1) input.distanceOne = amount(f.one);
+        if (f.two && f.two.value !== 1) input.distanceTwo = amount(f.two);
+        if (f.parallel) input.orientation = F.SweepOrientationTypes.ParallelOrientationType;
+        if (bodies.length > 0) input.participantBodies = bodies;
+      });
+      // How far it goes can only be asked for from before it.
+      made.timelineObject.rollTo(true);
+      const { distanceOne: one, distanceTwo: two, twistAngle: twist, taperAngle: taper } = made;
+      design.timeline.moveToEnd();
+      christen(one ?? two, f.one, f.one.value !== 1);
+      if (f.two && one && two) christen(two, f.two, f.two.value !== 1);
+      christen(twist, f.twist, f.twist.value !== 0);
+      christen(taper, f.taper, f.taper.value !== 0);
       return made;
     },
     hole(component, f) {
