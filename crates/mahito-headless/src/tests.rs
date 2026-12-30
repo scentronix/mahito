@@ -29,7 +29,7 @@ pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
 
 /// A square turned by 30 degrees on its way up, with a rod through it if asked. No feature makes
 /// such a body yet, so it is put in the hands of a script as it is.
-fn twisted(hole: bool) -> Site {
+pub(crate) fn twisted(hole: bool) -> Site {
     use mahito_kernel::surface::Flat;
     use mahito_kernel::{Cap, Curve, Ends, NurbsCurve, Op, Patch, Profile, Registry, combine, prism, sew};
     let corner = |z: f64, i: usize| {
