@@ -22,6 +22,9 @@ pub enum Blend {
     ChamferTwo(f64, f64),
 }
 
+/// The label of what a blend's piece is bounded by besides the new face.
+const WALL: &str = "blend:wall";
+
 /// An edge to blend, by its number in the boundary, and the label its new face gets.
 pub type Pick = (u32, Blend, Label);
 
@@ -211,7 +214,7 @@ fn section(brep: &Brep, edge: &Edge, track: &Track, blend: Blend, label: &Label)
         (Blend::Fillet(r), Some(c)) => arc(c, r, touch[0], touch[1]),
         _ => Curve::Line { a: touch[0], b: touch[1] },
     };
-    let wall: Label = "blend:wall".into();
+    let wall: Label = WALL.into();
     let mut curves = vec![
         (traces[0].piece(corner, touch[0]), wall.clone()),
         (new, label.clone()),
@@ -356,6 +359,12 @@ pub fn blend(registry: &mut Registry, brep: &Brep, picks: &[Pick]) -> Result<Sol
     let mut out = brep.solid.clone();
     for (tool, convex) in &parts {
         out = combine(&out, tool, if *convex { Op::Difference } else { Op::Union })?;
+    }
+    // The walls of a blend vanish against the faces they lie on. One that is left borders something
+    // that stands on such a face, or a hole in it, which the new face would have to be extended to.
+    let left = |facet: &Facet| *out.faces[facet.face as usize].label == *WALL;
+    if out.facets.iter().any(left) {
+        return Err(unsupported("A blend that runs into something next to its edge"));
     }
     // The edges a blend leaves run round the blend.
     let top = brep.solid.faces.iter().map(|f| f.rank).max().unwrap_or(0);
@@ -593,7 +602,7 @@ fn corner_piece(
         };
         let mut outline = vec![e];
         outline.extend(&ids);
-        wall(&mut solid, &pool, outline, plans[k].track.frame.z, "blend:wall".into());
+        wall(&mut solid, &pool, outline, plans[k].track.frame.z, WALL.into());
         arcs.push((on[0], on[1], ids));
     }
     for (f, &n) in faces.iter().zip(planes) {
@@ -603,7 +612,7 @@ fn corner_piece(
             .filter(|(k, _)| brep.edges[plans[*k].edge as usize].faces.contains(f))
             .map(|(_, e)| *e)
             .collect();
-        wall(&mut solid, &pool, vec![p, sides[0], t[i], sides[1]], n, "blend:wall".into());
+        wall(&mut solid, &pool, vec![p, sides[0], t[i], sides[1]], n, WALL.into());
     }
     // The border of the new face: the three arcs, end to end.
     let mut border: Vec<u32> = arcs[0].2.clone();
@@ -654,7 +663,7 @@ fn corner_label(label: &Label) -> Label {
 
 /// The blend of one edge, between its two stops.
 fn sweep(registry: &mut Registry, plan: &Planned) -> Result<Solid> {
-    let ends = Ends { start: "blend:wall".into(), end: "blend:wall".into(), ranks: [0; 2] };
+    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2] };
     let track = &plan.track;
     let Some((_, turn)) = track.round else {
         let at = |i: usize| {
