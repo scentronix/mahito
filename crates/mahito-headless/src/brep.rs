@@ -60,13 +60,15 @@ impl State {
 
     /// The face as a feature refers to it, in its component's coordinates.
     pub fn face_of(&self, site: &Site, i: usize) -> FaceRef {
-        let r = face_ref(&site.brep, i);
+        let r = face_ref(std::iter::once(&*site.brep), &site.brep, i);
         FaceRef { at: self.frame_at(&site.path).inverse().point(r.at.into()).array(), ..r }
     }
 
     pub fn edge_of(&self, site: &Site, i: usize) -> EdgeRef {
-        let r = edge_ref(&site.brep, i);
-        EdgeRef { at: self.frame_at(&site.path).inverse().point(r.at.into()).array(), ..r }
+        let r = edge_ref(std::iter::once(&*site.brep), &site.brep, i);
+        let home = self.frame_at(&site.path).inverse();
+        let heading = r.heading.map(|d| home.dir(d.into()).array());
+        EdgeRef { at: home.point(r.at.into()).array(), heading, ..r }
     }
 
     fn placed_brep(&self, path: &Path, body: &Arc<mahito_model::Body>) -> Arc<Brep> {

@@ -140,19 +140,30 @@ impl What {
 
 // --- references --------------------------------------------------------------------------------
 
-/// A face, by where it came from. `at` is a point on it, kept up to date, which tells apart the
-/// pieces of a face that was cut in two.
+/// A face, by where it came from. A face can be cut in two, and then both pieces came from there:
+/// what tells them apart is kept up to date for as long as there are several.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FaceRef {
     pub face: String,
+    /// A point on it.
     pub at: [f64; 3],
+    /// The faces around it, if others came from the same place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
 }
 
-/// An edge, by the faces it lies between, and its middle.
+/// An edge, by the faces it lies between, and likewise.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgeRef {
     pub between: [String; 2],
+    /// Its middle.
     pub at: [f64; 3],
+    /// The faces at its ends, if others lie between the same two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
+    /// Which way it runs there, with the first of the two faces on its left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

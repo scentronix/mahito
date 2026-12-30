@@ -75,6 +75,16 @@ impl Edge {
         }
     }
 
+    /// Which way the edge runs at its middle.
+    pub fn heading(&self) -> V3 {
+        let middle = self.middle();
+        let nearest = self.points.windows(2).min_by(|p, q| {
+            let d = |w: &[V3]| w[0].lerp(w[1], 0.5).dist(middle);
+            d(p).total_cmp(&d(q))
+        });
+        nearest.map_or(V3::ZERO, |w| (w[1] - w[0]).unit())
+    }
+
     /// The point half way along, or for a free-form edge the one nearest to that of those it is
     /// exactly known at.
     pub fn middle(&self) -> V3 {

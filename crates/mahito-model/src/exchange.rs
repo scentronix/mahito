@@ -176,10 +176,16 @@ impl Model {
                 let at = at.clone();
                 let (told, lost) = if map.contains_key("face") {
                     let r: FaceRef = serde_json::from_value(json!({ "face": "", "at": at })).map_err(bad)?;
-                    (find_face([body].into_iter(), &r).map(|(b, f)| json!(face_ref(b.brep(), f))), "face")
+                    (
+                        find_face([body].into_iter(), &r).map(|(b, f)| json!(face_ref([].into_iter(), b.brep(), f))),
+                        "face",
+                    )
                 } else {
                     let r: EdgeRef = serde_json::from_value(json!({ "between": ["", ""], "at": at })).map_err(bad)?;
-                    (find_edge([body].into_iter(), &r).map(|(b, e)| json!(edge_ref(b.brep(), e))), "edge")
+                    (
+                        find_edge([body].into_iter(), &r).map(|(b, e)| json!(edge_ref([].into_iter(), b.brep(), e))),
+                        "edge",
+                    )
                 };
                 let lost = || ModelError::new("LOST_REFERENCE", format!("There is no {lost} at {at} cm."));
                 return told.ok_or_else(lost).map(Some);

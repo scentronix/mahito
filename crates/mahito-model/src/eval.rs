@@ -437,26 +437,61 @@ fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
     Ok(done)
 }
 
+/// How much two lists of names differ.
+fn unlike(a: &[String], b: &[String]) -> usize {
+    a.iter().filter(|x| !b.contains(x)).count() + b.iter().filter(|x| !a.contains(x)).count()
+}
+
+fn names_of(brep: &Brep, faces: impl Iterator<Item = u32>, but: &[u32]) -> Vec<String> {
+    let mut out: Vec<String> = faces.filter(|f| !but.contains(f)).map(|f| brep.label(f as usize).to_string()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The faces around a face.
+fn around(brep: &Brep, f: usize) -> Vec<String> {
+    let edges = brep.faces[f].loops.iter().flatten().map(|(e, _)| &brep.edges[*e as usize]);
+    names_of(brep, edges.flat_map(|e| e.faces), &[f as u32])
+}
+
+/// The faces at the ends of an edge.
+fn at_ends(brep: &Brep, e: usize) -> Vec<String> {
+    let edge = &brep.edges[e];
+    let near = brep.edges.iter().filter(|other| other.vertices.iter().any(|v| edge.vertices.contains(v)));
+    names_of(brep, near.flat_map(|other| other.faces), &edge.faces)
+}
+
+fn edge_names(brep: &Brep, e: usize) -> [String; 2] {
+    brep.edges[e].faces.map(|f| brep.label(f as usize).to_string())
+}
+
+fn reversed([a, b]: &[String; 2]) -> [String; 2] {
+    [b.clone(), a.clone()]
+}
+
 /// Finds the face a reference means among bodies.
 pub fn find_face<'a>(
     bodies: impl Iterator<Item = &'a Arc<Body>> + Clone,
     r: &FaceRef,
 ) -> Option<(&'a Arc<Body>, usize)> {
     let at = V3::from(r.at);
-    let near = |b: &Arc<Body>, f: usize| {
-        let face = &b.brep().faces[f];
-        if b.brep().face_at(at, 1e-5) == Some(f) {
+    let miss = |(b, f): &(&Arc<Body>, usize)| {
+        let (brep, f) = (b.brep(), *f);
+        let near = if brep.face_at(at, 1e-5) == Some(f) {
             0.0
         } else {
-            face.inside.dist(at).min(face.centroid.dist(at)) + 1e-6
-        }
+            brep.faces[f].inside.dist(at).min(brep.faces[f].centroid.dist(at)) + 1e-6
+        };
+        (if r.beside.is_empty() { 0 } else { unlike(&around(brep, f), &r.beside) }, near)
     };
     let named = bodies
         .clone()
         .flat_map(|b| (0..b.brep().faces.len()).map(move |f| (b, f)))
         .filter(|(b, f)| **b.brep().label(*f) == *r.face)
-        .min_by(|p, q| near(p.0, p.1).total_cmp(&near(q.0, q.1)));
-    named.or_else(|| bodies.into_iter().find_map(|b| Some((b, b.brep().face_at(at, 1e-5)?))))
+        .map(|one| (miss(&one), one))
+        .min_by(|(p, _), (q, _)| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    named.map(|(_, one)| one).or_else(|| bodies.into_iter().find_map(|b| Some((b, b.brep().face_at(at, 1e-5)?))))
 }
 
 pub fn find_edge<'a>(
@@ -465,17 +500,25 @@ pub fn find_edge<'a>(
 ) -> Option<(&'a Arc<Body>, usize)> {
     let at = V3::from(r.at);
     let edges = bodies.flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)));
+    let back = reversed(&r.between);
+    let miss = |(b, e): &(&Arc<Body>, usize)| {
+        let brep = b.brep();
+        let ends = if r.beside.is_empty() { 0 } else { unlike(&at_ends(brep, *e), &r.beside) };
+        let turned = r.heading.is_some_and(|heading| {
+            let way = V3::from(heading).dot(brep.edges[*e].heading());
+            (if edge_names(brep, *e) == r.between { way } else { -way }) < 0.0
+        });
+        (ends + usize::from(turned), brep.edges[*e].middle().dist(at))
+    };
     let named = edges
         .clone()
         .filter(|(b, e)| {
             let names = edge_names(b.brep(), *e);
-            names == r.between || (names[0] == r.between[1] && names[1] == r.between[0])
+            names == r.between || names == back
         })
-        .min_by(|p, q| {
-            let d = |(b, e): &(&Arc<Body>, usize)| b.brep().edges[*e].middle().dist(at);
-            d(p).total_cmp(&d(q))
-        });
-    named.or_else(|| {
+        .map(|one| (miss(&one), one))
+        .min_by(|(p, _), (q, _)| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    named.map(|(_, one)| one).or_else(|| {
         let near = |(b, e): (&'a Arc<Body>, usize)| {
             let edge = &b.brep().edges[e];
             let round = matches!(edge.curve, EdgeCurve::Line | EdgeCurve::Circle { .. });
@@ -486,16 +529,29 @@ pub fn find_edge<'a>(
     })
 }
 
-fn edge_names(brep: &Brep, e: usize) -> [String; 2] {
-    brep.edges[e].faces.map(|f| brep.label(f as usize).to_string())
+/// How to refer to a face, among the boundaries it has to be told apart in.
+pub fn face_ref<'a>(among: impl Iterator<Item = &'a Brep>, brep: &Brep, f: usize) -> FaceRef {
+    let face = brep.label(f).to_string();
+    let several = among.flat_map(|b| (0..b.faces.len()).filter(|f| **b.label(*f) == *face)).nth(1).is_some();
+    let beside = if several { around(brep, f) } else { Vec::new() };
+    FaceRef { face, at: brep.faces[f].inside.array(), beside }
 }
 
-pub fn face_ref(brep: &Brep, f: usize) -> FaceRef {
-    FaceRef { face: brep.label(f).to_string(), at: brep.faces[f].inside.array() }
-}
-
-pub fn edge_ref(brep: &Brep, e: usize) -> EdgeRef {
-    EdgeRef { between: edge_names(brep, e), at: brep.edges[e].middle().array() }
+pub fn edge_ref<'a>(among: impl Iterator<Item = &'a Brep>, brep: &Brep, e: usize) -> EdgeRef {
+    let between = edge_names(brep, e);
+    let back = reversed(&between);
+    let same = |b: &Brep, e: usize| {
+        let names = edge_names(b, e);
+        names == between || names == back
+    };
+    let several = among.flat_map(|b| (0..b.edges.len()).filter(|e| same(b, *e))).nth(1).is_some();
+    let edge = &brep.edges[e];
+    EdgeRef {
+        at: edge.middle().array(),
+        beside: if several { at_ends(brep, e) } else { Vec::new() },
+        heading: several.then(|| edge.heading().array()),
+        between,
+    }
 }
 
 /// The frame of a sketch on a plane with this normal, laid out as Fusion lays out its own.
@@ -543,7 +599,7 @@ impl Work<'_> {
         let (body, f) = find_face(self.own(), r)
             .ok_or_else(|| ModelError::new("LOST_REFERENCE", format!("The face '{}' is no longer there.", r.face)))?;
         let found = (body.clone(), f);
-        *r = face_ref(found.0.brep(), f);
+        *r = face_ref(self.own().map(|b| &**b.brep()), found.0.brep(), f);
         Ok(found)
     }
 
@@ -555,7 +611,7 @@ impl Work<'_> {
             )
         })?;
         let found = (body.clone(), e);
-        *r = edge_ref(found.0.brep(), e);
+        *r = edge_ref(self.own().map(|b| &**b.brep()), found.0.brep(), e);
         Ok(found)
     }
 
@@ -1247,14 +1303,14 @@ impl Work<'_> {
             |what: &str| ModelError::new("LOST_REFERENCE", format!("The {what} a joint is on is no longer there."));
         let (o, n) = match &mut end.on {
             Spot::Face(r) => {
-                let (body, f) = find_face(bodies, r).ok_or_else(|| lost("face"))?;
-                *r = face_ref(body.brep(), f);
+                let (body, f) = find_face(bodies.clone(), r).ok_or_else(|| lost("face"))?;
+                *r = face_ref(bodies.map(|b| &**b.brep()), body.brep(), f);
                 face_spot(body.brep(), f)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on a face that is not flat"))?
             }
             Spot::Edge(r) => {
-                let (body, e) = find_edge(bodies, r).ok_or_else(|| lost("edge"))?;
-                *r = edge_ref(body.brep(), e);
+                let (body, e) = find_edge(bodies.clone(), r).ok_or_else(|| lost("edge"))?;
+                *r = edge_ref(bodies.map(|b| &**b.brep()), body.brep(), e);
                 edge_spot(body.brep(), e)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on an edge that is not round"))?
             }
@@ -1399,6 +1455,7 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
             }
         };
         let id = sketch.fresh("c");
-        sketch.curves.push(Entity { id, shape, construction: false, projected: Some(edge_ref(brep, *e as usize)) });
+        let projected = Some(edge_ref(std::iter::once(brep), brep, *e as usize));
+        sketch.curves.push(Entity { id, shape, construction: false, projected });
     }
 }
