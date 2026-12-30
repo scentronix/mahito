@@ -10,7 +10,7 @@ use mahito_script::{Host, Job, Options, builtins, edit, execute};
 use serde_json::{Map, Value as Json, json};
 
 use crate::context::{Context, picture, settle, unwrap};
-use crate::store::{self, Store};
+use crate::store::{self, Since, Store};
 use crate::{Failure, compare, fusion};
 
 type Params = Map<String, Json>;
@@ -81,7 +81,7 @@ pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Fa
             Ok(json!({ "document": name_of(&path), "steps": Store::open(&path)?.history()? }))
         }
         "push" => push(context),
-        "pull" => pull(context),
+        "pull" => pull(context, params.get("overwrite") == Some(&json!(true))),
         "verify" => verify(context),
         "preview" => {
             let (path, model) = context.open()?;
@@ -197,7 +197,9 @@ fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Resu
 }
 
 fn push(context: &Context) -> Result<Json, Failure> {
-    let (path, model) = context.open()?;
+    let path = context.document()?;
+    let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
+    let model = context.model(&path, &text)?;
     if let Some(issue) = model.first_issue() {
         return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
@@ -205,11 +207,14 @@ fn push(context: &Context) -> Result<Json, Failure> {
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
     let there = Context { session: Some(session.clone()), ..context.clone() };
-    let params = json!({ "outline": model.outline(), "stamp": name_of(&path) });
+    let stamp = json!({ "document": name_of(&path), "content": store::digest(&text) });
+    let params = json!({ "outline": model.outline(), "stamp": stamp });
     let pushed = fusion::builtin(&there, "push", params).map_err(|e| {
         let hint = format!("Nothing was kept: the design opened for it in Fusion ({}) is empty.", made["document"]);
         Failure { hint: Some(e.hint.as_ref().map_or(hint.clone(), |h| format!("{h} {hint}"))), ..e }
     })?;
+    // The stamp says the same. If this cannot be written, a pull still knows what was pushed.
+    let _ = Store::open(&path).and_then(|mut store| store.sync(&store::digest(&text), None));
     let mut out = json!({
         "document": name_of(&path), "session": session, "in_fusion": made["document"],
         "features": pushed["features"], "notes": pushed["notes"],
@@ -218,7 +223,94 @@ fn push(context: &Context) -> Result<Json, Failure> {
     Ok(out)
 }
 
-fn pull(context: &Context) -> Result<Json, Failure> {
+/// Whether there is nothing in a document yet, as `ma new` leaves it.
+fn is_empty(text: &str) -> bool {
+    Document::from_json(text).is_ok_and(|doc| doc.timeline.is_empty() && doc.parameters.is_empty())
+}
+
+/// Stops a pull that would replace what is only in the document. `text` is what it would write, and
+/// `out` its answer so far.
+///
+/// `known` says whether someone named the document, or the design is known to belong to it.
+fn check_loss(
+    store: &mut Store,
+    path: &Path,
+    known: bool,
+    stamp: &Json,
+    text: &str,
+    out: &mut Json,
+) -> Result<(), Failure> {
+    let now = store.text()?;
+    if now == text || is_empty(&now) {
+        return Ok(());
+    }
+    if !known {
+        let message = format!("{} is there already, and not known to be this design.", name_of(path));
+        return Err(Failure::new("WOULD_OVERWRITE", message).hint(
+            "Nothing was changed. Name the document to pull into with --document: this one or another. \
+             `ma pull --overwrite` replaces this one whatever is in it, as a step `ma undo` takes back.",
+        ));
+    }
+    let own = stamp["document"] == name_of(path).as_str();
+    // What of this document is known to be in Fusion, in this design or another one.
+    let (synced, pushed) = (store.synced().map(str::to_owned), stamp["content"].as_str());
+    let known: Vec<&str> = synced.as_deref().into_iter().chain(pushed).collect();
+    let (mut reasons, mut details) = (Vec::new(), json!({}));
+    // An older `ma` did not note what it pushed. Only that is no reason to stop.
+    let untold = own && known.is_empty();
+    if !untold && !known.contains(&&*store::digest(&now)) {
+        reasons.push(
+            match (&synced, own) {
+                (Some(_), _) => "It was changed since it was last pushed or pulled.",
+                (None, true) => "It is not what was pushed to this design, and there is no record of a later pull.",
+                (None, false) => "There is no record that it was ever pushed or pulled.",
+            }
+            .to_owned(),
+        );
+        match store.since(&known)? {
+            Since::Steps(steps) => details["changes"] = json!(steps),
+            Since::TakenBack(1) => reasons.push("The last step was taken back.".into()),
+            Since::TakenBack(steps) => reasons.push(format!("The last {steps} steps were taken back.")),
+            Since::Unknown if synced.is_some() || own => {
+                reasons.push(
+                    "What was pushed or pulled is no longer in its history, so what changed is not known.".into(),
+                );
+            }
+            Since::Unknown => {}
+        }
+    }
+    if out["same"] != true {
+        reasons.push("What Mahito makes of the design is not the same shape as in Fusion.".into());
+        details["differences"] = out["differences"].clone();
+    }
+    if !reasons.is_empty() {
+        let message = format!("The pull would replace what is in {}. {}", name_of(path), reasons.join(" "));
+        let failure = Failure::new("WOULD_OVERWRITE", message).hint(
+            "Nothing was changed. To keep both, pull into another document with --document. `ma pull --overwrite` \
+             replaces this one, as a step `ma undo` takes back.",
+        );
+        return Err(if details == json!({}) { failure } else { failure.details(details) });
+    }
+    if untold {
+        note(
+            out,
+            format!(
+                "The design was pushed by an older ma, which did not note what was in {}. If that was changed since, \
+                 `ma undo` brings it back.",
+                name_of(path)
+            ),
+        );
+    }
+    Ok(())
+}
+
+fn note(out: &mut Json, text: String) {
+    if let Some(notes) = out["notes"].as_array_mut() {
+        notes.push(json!(text));
+    }
+}
+
+fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
     let mut pulled = fusion::builtin(context, "pull", json!({}))?;
     let from = pulled["document"].as_str().unwrap_or_default().to_owned();
     if let Some(beyond) = pulled["beyond"].as_array().filter(|list| !list.is_empty()) {
@@ -235,27 +327,46 @@ fn pull(context: &Context) -> Result<Json, Failure> {
         list.extend(more.into_iter().map(Json::from));
     }
 
-    let stamped = pulled["stamp"].as_str().and_then(|name| context.inside(name).ok()).filter(|path| path.is_file());
+    let stamp = pulled["stamp"].take();
+    let pushed_from = stamp["document"].as_str();
+    let stamped = store::documents(&context.project).into_iter().find(|path| pushed_from == Some(&*name_of(path)));
+    let by_name = context.document.is_none() && stamped.is_none();
+    let lost = pushed_from.filter(|_| context.document.is_none() && stamped.is_none());
     let path = match (&context.document, stamped) {
         (Some(named), _) => store::with_ending(&context.project.join(named)),
         (None, Some(path)) => path,
         (None, None) => {
             let name: String = from.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
-            let path = context.project.join(format!("{}.{}", name.trim(), store::ENDING));
-            if path.exists() {
-                let message = format!("{} is there already, and not known to be this design.", name_of(&path));
-                return Err(
-                    Failure::new("BAD_PARAMS", message).hint("To pull into it anyway, name it with --document.")
-                );
-            }
-            path
+            context.project.join(format!("{}.{}", name.trim(), store::ENDING))
         }
     };
+    // Whoever names a document answers for it, and a server has checked that already. This one the
+    // design named, and it can be a link that leads out.
+    if context.document.is_none() {
+        context.inside(&path.to_string_lossy()).map_err(|e| {
+            e.hint("It is a link that leads out of it. Name the document to pull into with --document.")
+        })?;
+    }
     let mut out = json!({ "document": name_of(&path), "path": path, "from": from, "notes": notes });
+    if let Some(lost) = lost {
+        note(&mut out, format!("The design was pushed from {lost}, which is not in this folder."));
+    }
     compare_with_fusion(context, &model, &mut out)?;
     model.doc.name = store::stem(&path);
+    let text = model.doc.to_json();
+    let mut store = Store::open(&path)?; // held from the check until it is written
+    let design = pulled["design"].as_str();
+    if path.exists() {
+        // Also with --overwrite: what is not a document, `ma undo` may not bring back.
+        store::parse(&path, &store.text()?)?;
+        if !overwrite {
+            let known = !by_name || (design.is_some() && store.design() == design);
+            check_loss(&mut store, &path, known, &stamp, &text, &mut out)?;
+        }
+    }
     out["features"] = json!(model.doc.timeline.len());
-    out["step"] = json!(Store::open(&path)?.save(&model.doc, &format!("pulled from {from} in Fusion"))?);
+    out["step"] = json!(store.save(&model.doc, &format!("pulled from {from} in Fusion"))?);
+    store.sync(&store::digest(&text), design)?;
     Ok(out)
 }
 

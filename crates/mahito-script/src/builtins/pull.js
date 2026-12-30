@@ -359,9 +359,11 @@
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
   const bodies = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0).map((b) => ({ ...body(b), name: b.name })));
-  const units = design.fusionUnitsManager.defaultLengthUnits, stamp = read(read(design, "attributes")?.itemByName("Mahito", "document"), "value");
+  const units = design.fusionUnitsManager.defaultLengthUnits;
+  const stamped = (name) => read(read(design, "attributes")?.itemByName("Mahito", name), "value") ?? null;
+  const stamp = stamped("document") && { document: stamped("document"), content: stamped("content") };
   return {
     outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, bodies },
-    notes, beyond, ...(stamp ? { stamp } : {}),
+    design: root.id, notes, beyond, ...(stamp ? { stamp } : {}),
   };
 }

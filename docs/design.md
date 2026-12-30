@@ -83,10 +83,15 @@ script that builds it with Fusion's features; `pull` is a script that reads Fusi
 
 Then both sides are measured and compared, body by body: volume, area, centre and extent, and then every
 face by its surface (the axis and radius of a cylinder), area and centre, each paired with one of the
-other side. Totals alone miss a small hole
-in the wrong place. Edges are not compared, because Fusion divides some where they cross the seam of a
-cylinder or a torus. The answer says `same`, or what differs. A pull that finds something the
-document cannot hold changes nothing and lists it.
+other side. Totals alone miss a small hole in the wrong place. Edges are not compared, because Fusion
+divides some where they cross the seam of a cylinder or a torus. The answer says `same`, or what
+differs. A pull that finds something the document cannot hold changes nothing and lists it.
+
+A push leaves the document's name and a digest of its text in the design, and beside the document, where
+a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
+and stops instead of replacing it. A pull leaves the design as it is, also this note in it. Which design
+it read, by the id of the root component, it notes beside the document only. Every new design in Fusion
+is called Untitled, so without either note a document of that name is taken for another design's.
 
 ## What is right is what Fusion does
 

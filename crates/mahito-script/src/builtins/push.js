@@ -384,6 +384,7 @@
   const misnamed = outline.bodies.map((body) => [bodyAt(body), body.name]).filter(([made, name]) => made.name !== name);
   misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
   for (const [made, name] of misnamed) made.name = name;
-  if (stamp) design.attributes.add("Mahito", "document", stamp);
+  // Which document this is, and what was in it, for the pull that brings it back.
+  for (const [name, text] of Object.entries(stamp ?? {})) design.attributes.add("Mahito", name, text);
   return { features: outline.timeline.length, notes };
 }
