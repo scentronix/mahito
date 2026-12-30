@@ -1,0 +1,13 @@
+{
+	"autodeskProduct": "Fusion",
+	"type": "addin",
+	"id": "6f0a3c1e-7d0b-4c52-9d2e-3b7a51c4e9a1",
+	"author": "Mahito contributors",
+	"description": {
+		"": "Lets an agent work in this Fusion: run scripts as single undo steps, inspect the design, capture the viewport. Listens on this machine only unless configured otherwise."
+	},
+	"version": "0.1.0",
+	"runOnStartup": true,
+	"supportedOS": "windows|mac",
+	"editEnabled": true
+}
