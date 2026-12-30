@@ -27,6 +27,7 @@ return { body, volume: body.volume }
 | `ma.inspect({ what: ["bodies"] })`, `ma.measure()` | The reports of the commands with those names. |
 | `ma.interference()` | The bodies that overlap, two by two, as the command answers it. |
 | `ma.clearance(one, two)` | The smallest distance between two bodies, occurrences or their names (`"lid:1/Body1"`, `"lid:1"`). |
+| `ma.threads()` | What each thread is, how wide it makes its cylinder and where it is. |
 | `ma.describe(x)` | The members of an object, or what the API says about a name. |
 | `console.log(...)` | Goes into `logs`. |
 | `ui`, `cam`, `adsk.cam` | Only in Fusion; `null` or missing without it. |

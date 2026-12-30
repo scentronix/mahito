@@ -149,6 +149,22 @@
     return out;
   };
 
+  // A tapped hole's thread is a feature of its own there, that goes by the hole.
+  const threads = () => components().flatMap((c) => list(read(c, "features", "threadFeatures")).map((t) => {
+    const info = read(t, "threadInfo"), hole = read(t, "hole", "name"), axis = read(list(read(t, "faces"))[0], "geometry", "axis");
+    const out = {
+      name: read(t, "name"), component: read(c, "name"), ...(hole === undefined ? {} : { hole }),
+      type: read(info, "threadType"), designation: read(info, "threadDesignation"), class: read(info, "threadClass"),
+      inside: read(info, "isInternal"), diameter: round(read(info, read(info, "isInternal") ? "minorDiameter" : "majorDiameter")), hand: read(info, "isRightHanded") === false ? "left" : "right", full_length: read(t, "isFullLength"),
+    };
+    if (read(t, "isSuppressed") || read(t, "hole", "isSuppressed")) out.suppressed = true;
+    if (out.full_length) return out;
+    out.length = round(read(t, "threadLength", "value")); out.offset = round(read(t, "threadOffset", "value"));
+    // The way out of the end it starts at. A hole's is always at the top.
+    if (hole === undefined && axis !== undefined) out.from = [axis.x, axis.y, axis.z].map((v) => round(read(t, "threadLocation") === 1 ? -v : v) + 0);
+    return out;
+  }));
+
   const tool = (t) => {
     const parameters = read(t, "parameters");
     const value = (name) => {
@@ -228,6 +244,7 @@
         model: listing(model, limit, (p) => ({ ...parameter(p), role: read(p, "role") ?? "", feature: read(p, "createdBy", "name") })),
       };
     },
+    threads: (limit) => listing(threads(), limit, (t) => t),
     joints: (limit) => ({
       joints: listing(gathered("allJoints", "joints"), limit, joint),
       as_built: listing(gathered("allAsBuiltJoints", "asBuiltJoints"), limit, joint),
@@ -316,6 +333,30 @@
       const opens = -Math.sign(dot(normal, along) * dot(normal, out));
       return { at: add(at, along, (-opens * g.radius) / Math.tan(half)), along: along.map((v) => v * opens), sizes: [half] };
     };
+    // Which faces change when a thread gets wider, one entry for each edge: [the thread's radius, how much
+    // the area changes for each centimetre]. They are the thread itself and those next to it. A chamfer or
+    // fillet moves along with it, so those next to that change too.
+    const radii = each_face ? [...new Set(threads().map((t) => t.diameter / 2))] : [];
+    const beside = (faces, kind) => {
+      const out = faces.map(() => []);
+      const along = (e, one, other) => {
+        const [a, b] = [one, other].map((f) => xyz(f.evaluator.getNormalAtPoint(e.pointOnEdge)[1]));
+        const lean = Math.sqrt(Math.max(0, 1 - dot(a, b) ** 2));
+        return lean < 0.01 ? e.length : e.length / lean; // a fillet goes on without a bend
+      };
+      const over = (f) => list(f.edges).flatMap((e) => list(e.faces).filter((g) => !g.equals(f)).map((g) => [e, g]));
+      const at = (f) => out[faces.findIndex((g) => g.equals(f))];
+      for (const f of radii.length > 0 ? faces : []) {
+        const radius = kind(f) === "Cylinder" ? radii.find((r) => Math.abs(r - f.geometry.radius) < 2e-6) : undefined;
+        if (radius === undefined) continue;
+        for (const [e, g] of over(f)) {
+          const much = [radius, along(e, f, g)];
+          at(f)?.push(much); at(g)?.push(much);
+          if (["Cone", "Torus"].includes(kind(g))) for (const [e2, h] of over(g)) if (!h.equals(f)) at(h)?.push([radius, e2.length]);
+        }
+      }
+      return out;
+    };
     const each = (kind) => (f) => ({
       kind: kind(f), surface: surface(f, kind(f)), area: f.area, centre: xyz(f.centroid),
       free: list(f.edges).some((e) => e.geometry !== null && !EXACT.includes(curves[e.geometry.curveType])),
@@ -327,7 +368,7 @@
         body: path + b.name, volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
         centre: centre === undefined ? null : xyz(centre), min: box?.min, max: box?.max,
         faces: tally(faces.map(kind)),
-        ...(each_face ? { each_face: faces.map(each(kind)) } : {}),
+        ...(each_face ? { each_face: beside(faces, kind).map((beside, i) => ({ ...each(kind)(faces[i]), ...(beside.length > 0 ? { beside } : {}) })) } : {}),
         // A cone's tip counts as an edge in Fusion, one with no curve and no length.
         edges: tally(list(b.edges).filter((e) => e.geometry !== null).map((e) => curves[e.geometry.curveType])),
       };
@@ -460,5 +501,5 @@
     return { ...out, volume: overlaps.reduce((sum, r) => sum + r.volume, 0) };
   }
 
-  return { inspect, measure, interference, clearance, digest, changes, issues };
+  return { inspect, measure, threads, interference, clearance, digest, changes, issues };
 })()

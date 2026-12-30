@@ -251,7 +251,11 @@ fn diff(context: &Context, params: &Params) -> Result<Json, Failure> {
 fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Result<(), Failure> {
     let ours = context.builtin(model, "measure", json!({ "each_face": true }), "")?;
     let theirs = fusion::builtin(context, "measure", json!({ "each_face": true }))?;
-    let differences = compare::bodies(&ours["bodies"], &theirs["bodies"]);
+    let (here, there) =
+        (context.builtin(model, "threads", json!({}), "")?, fusion::builtin(context, "threads", json!({}))?);
+    let (here, there) = (&here["threads"], &there["threads"]);
+    let mut differences = compare::bodies(&ours["bodies"], &theirs["bodies"], &compare::widths(here, there));
+    differences.extend(compare::threads(here, there));
     out["bodies"] = json!(ours["bodies"].as_array().map_or(0, Vec::len));
     out["same"] = json!(differences.is_empty());
     if !differences.is_empty() {

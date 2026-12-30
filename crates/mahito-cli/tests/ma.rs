@@ -988,11 +988,12 @@ impl Design {
                 out["result"]["stamp"] = self.stamp.clone();
                 out["result"]["design"] = json!(format!("design {}", self.id));
             }
-            _ => {
+            "measure" => {
                 for face in out["result"]["bodies"][0]["each_face"].as_array_mut().into_iter().flatten() {
                     face["centre"][0] = json!(face["centre"][0].as_f64().unwrap() + self.off);
                 }
             }
+            _ => {}
         }
         out
     }
@@ -1100,11 +1101,15 @@ fn a_small_hole_of_another_size_is_found() {
 #[test]
 fn one_of_everything_is_the_same_there() {
     let here = Folder::new();
-    let _fusion = Fusion::new(&here);
+    let fusion = Fusion::new(&here);
     here.ma(&["new", "all"]);
     here.ma(&["run", "-e", include_str!("../../../parity/everything.js")]);
     let pushed = here.ma(&["push"]);
     assert_eq!(pushed["same"], true, "{pushed:#}");
+    // No shape shows how long a thread is.
+    fusion.change("root.features.threadFeatures.item(0).threadLength.expression = '15 mm'");
+    let line = &here.ma(&["verify"])["differences"];
+    assert_eq!(line, &json!(["Thread1: its length is 2 here and 1.5 in Fusion."]));
 }
 
 /// It says what is known of how the document came to be what it is.
