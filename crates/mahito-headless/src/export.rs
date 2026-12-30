@@ -71,7 +71,12 @@ pub fn stl(parts: &[Part], binary: bool) -> Vec<u8> {
 }
 
 fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    // XML has no way to write most control characters.
+    text.replace(char::is_control, " ")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// 3MF: a ZIP archive with each body as an object of its own.
@@ -431,5 +436,10 @@ mod tests {
         assert_eq!(real(3.0), "3.");
         assert_eq!(real(-1e-15), "0.");
         assert_eq!(real(0.25), "0.25");
+    }
+
+    #[test]
+    fn names_leave_a_3mf_well_formed() {
+        assert_eq!(escaped("a<b> & \"c\"\u{1}\u{b}d"), "a&lt;b&gt; &amp; &quot;c&quot;  d");
     }
 }
