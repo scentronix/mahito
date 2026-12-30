@@ -59,10 +59,9 @@ This installs `ma`, puts it on your path, and adds Mahito to Fusion's add-ins if
 
 ```sh
 npm install -g mahito
-ma install                # adds Mahito to Fusion's add-ins, if you have Fusion
 ```
 
-To upgrade, `npm install -g mahito@latest` and `ma install` again; on Windows, first quit Fusion and stop the MCP servers that run `ma`. Without installing, `npx -y mahito` is `ma`: `npx -y mahito guide`.
+If you have Fusion, also run `ma install`, which adds Mahito to its add-ins. To upgrade, `npm install -g mahito@latest` and `ma install` again; on Windows, first quit Fusion and stop the MCP servers that run `ma`. Without installing, `npx -y mahito` is `ma`: `npx -y mahito guide`.
 
 Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. If you install Fusion later, run `ma install`. What the add-in keeps is in `~/.mahito`.
 
@@ -149,22 +148,24 @@ Not there yet: pictures of toolpaths. The add-in has not been tried in a Fusion 
 
 ## Use
 
-```sh
-ma guide                 # the documentation: start, scripting, recipes, fusion, cam, confinement
-ma run plate.js          # a script against the document in this folder
-ma run plate.js --param width=60 --probe
-ma inspect bodies,parameters
-ma preview --view top
-ma undo
-ma describe ExtrudeFeatures.createInput
-ma export out/plate.step
+| On a document | What it does |
+| --- | --- |
+| `ma guide` | The documentation: start, scripting, recipes, fusion, cam, confinement |
+| `ma run plate.js` | Run a script against the document in this folder |
+| `ma run plate.js --param width=60 --probe` | Try it with another width, and keep nothing |
+| `ma inspect bodies,parameters` | Describe what is in it |
+| `ma preview --view top` | Take a picture |
+| `ma undo` | Take the last step back |
+| `ma describe ExtrudeFeatures.createInput` | Look something up in the API |
+| `ma export out/plate.step` | Write a STEP, STL or 3MF file |
 
-ma push                  # into a new design in Fusion
-ma verify                # do the two still have the same shapes?
-ma pull                  # back into the document, as one step
-ma fusion inspect        # what is open in Fusion
-ma fusion cam generate
-```
+| With Fusion | What it does |
+| --- | --- |
+| `ma push` | Rebuild the document in a new design in Fusion |
+| `ma verify` | Compare the shapes of the two |
+| `ma pull` | Bring the design back into the document, as one step |
+| `ma fusion inspect` | Describe what is open in Fusion |
+| `ma fusion cam generate` | Compute the toolpaths |
 
 Run `ma` in your project's folder: that folder is where scripts may write files. Documents are JSON meant to be read, compared and kept in version control. Their undo history is in `.mahito/` beside them, which ignores itself there.
 
@@ -193,12 +194,12 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 
 ## Development
 
-```sh
-nix develop               # or your own Rust, and a Python for the tests of the add-in
-scripts/test.sh           # format, lints and every test that needs no Fusion, in half a minute
-cargo run --example parity cycle    # with Fusion open: pushes and pulls every parity case and compares
-cargo run --example parity record   # with Fusion open: records what Fusion makes of them
-```
+| Command | What it does |
+| --- | --- |
+| `nix develop` | Opens a shell with Rust and Python. Without Nix, use your own Rust, and a Python for the tests of the add-in |
+| `scripts/test.sh` | Runs format, lints and every test that needs no Fusion, in half a minute |
+| `cargo run --example parity cycle` | Pushes and pulls every parity case and compares. Fusion has to be open |
+| `cargo run --example parity record` | Records what Fusion makes of them. Fusion has to be open |
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
