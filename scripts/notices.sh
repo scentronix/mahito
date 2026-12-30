@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 cargo fetch --locked --quiet
 crates=$(for target in aarch64-apple-darwin x86_64-pc-windows-msvc; do
-  cargo tree --workspace --locked --edges normal,no-proc-macro --target "$target" --prefix none --format '{p}'
+  cargo tree --workspace --locked --edges normal,no-proc-macro --target "$target" --prefix none --format '{p}' || exit 1
 done | awk 'NF && !/\(/ {print $1, substr($2, 2)}' | sort -u)
 
 echo "Mahito is under the MIT licence, in the file LICENSE. It has these libraries in it, each under"
