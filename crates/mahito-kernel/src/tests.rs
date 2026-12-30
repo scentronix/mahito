@@ -93,6 +93,101 @@ fn revolutions_measure_exactly() {
     close(b.volume, 0.75 * PI);
 }
 
+/// The kinds of the edges between the slope of a cone and a plane that cuts it.
+fn cone_cut_by(cut: &Solid) -> Vec<&'static str> {
+    let slope = Profile::new(vec![vec![
+        (Curve::Line { a: v2(0.0, 0.0), b: v2(1.5, 0.0) }, label("base")),
+        (Curve::Line { a: v2(1.5, 0.0), b: v2(0.4, 2.0) }, label("slope")),
+        (Curve::Line { a: v2(0.4, 2.0), b: v2(0.0, 2.0) }, label("top")),
+        (Curve::Line { a: v2(0.0, 2.0), b: v2(0.0, 0.0) }, label("axis")),
+    ]]);
+    let cone = revolve(&mut Registry::default(), &Frame::WORLD, &slope, 0.0, TAU, &ends()).unwrap();
+    let b = Brep::of(&combine(&cone, cut, Op::Difference).unwrap());
+    let own = |f: &u32| ["slope", "base", "top"].contains(&&**b.label(*f as usize));
+    let mut kinds: Vec<_> = b.edges.iter().filter(|e| e.faces.iter().filter(|f| own(f)).count() == 1).collect();
+    kinds.retain(|e| e.faces.iter().any(|f| &**b.label(*f as usize) == "slope"));
+    kinds.iter().map(|e| e.kind()).collect()
+}
+
+#[test]
+fn a_curve_close_to_a_circle_is_none() {
+    // Along its axis a plane cuts a cone in hyperbolas, however straight or short they are.
+    for off in [0.003, 0.01, 0.06, 0.3, 0.7, 1.2, 1.45, 1.49] {
+        let kinds = cone_cut_by(&cuboid(v3(-5.0, -5.0, -1.0), v3(off, 5.0, 5.0)));
+        assert!(!kinds.is_empty() && kinds.iter().all(|kind| *kind == "NurbsCurve3D"), "{off}: {kinds:?}");
+    }
+    assert_eq!(cone_cut_by(&cuboid(v3(-5.0, -5.0, -1.0), v3(0.0, 5.0, 5.0))), ["Line3D"; 2]);
+    assert_eq!(cone_cut_by(&cuboid(v3(-5.0, -5.0, 1.0), v3(5.0, 5.0, 5.0))), ["Circle3D"]);
+    // What is left of a circle is an arc, also when that is very little.
+    for off in [0.0, 0.5, 0.94, 0.9499] {
+        let kinds = cone_cut_by(&cuboid(v3(off, -5.0, 1.0), v3(5.0, 5.0, 5.0)));
+        assert_eq!(kinds.iter().filter(|kind| **kind == "Arc3D").count(), 1, "{off}: {kinds:?}");
+    }
+}
+
+#[test]
+fn an_arc_is_one_however_it_lies() {
+    let arcs = |b: &Brep| b.edges.iter().filter(|e| e.kind() == "Arc3D").count();
+    let mut r = Registry::default();
+    let plate = blended(&mut r, &cuboid(V3::ZERO, v3(4.0, 3.0, 1.5)), Blend::Fillet(0.5), upright);
+    // At the corners the tube of this fillet reaches over its own axis.
+    let domed = blended(&mut r, &plate, Blend::Fillet(0.3), |e| e.points.iter().all(|p| p.z > 1.49));
+    let b = Brep::of(&domed);
+    assert_eq!((b.edges.len(), arcs(&b)), (40, 20));
+    // Little is left of two corners, and the cut itself is no arc.
+    for off in [0.1, 0.3, 0.49, 0.499] {
+        let b = Brep::of(&combine(&domed, &cuboid(v3(off, -1.0, -1.0), v3(5.0, 4.0, 3.0)), Op::Intersection).unwrap());
+        let odd = b.edges.iter().filter(|e| !["Arc3D", "Line3D"].contains(&e.kind()));
+        let odd: Vec<_> = odd.map(|e| e.points[0].x).collect();
+        assert_eq!(odd, [off; 2]);
+    }
+}
+
+/// The circle of the only edge between two kinds of surfaces: its radius, centre and length.
+fn circle_between(b: &Brep, kinds: [&str; 2], centre: V3) -> (f64, f64, f64) {
+    let between = |e: &&Edge| {
+        let has = e.faces.map(|f| b.surface(f as usize).kind());
+        (has == kinds || has == [kinds[1], kinds[0]]) && e.points.iter().all(|p| p.dist(centre) < 1.1)
+    };
+    let found: Vec<_> = b.edges.iter().filter(between).collect();
+    match found[..] {
+        [Edge { curve: EdgeCurve::Circle { frame, r, .. }, length, .. }] => (*r, frame.o.dist(centre), *length),
+        _ => panic!("{:?}", found.iter().map(|e| (e.kind(), e.length)).collect::<Vec<_>>()),
+    }
+}
+
+/// Where faces only touch, points on both can be far off the line they touch along.
+#[test]
+fn an_arc_where_faces_touch_is_exact() {
+    let mut r = Registry::default();
+    let post = rod(&mut r, 0.0, 0.0, 3.0, 0.0, 6.0);
+    let round = blended(&mut r, &post, Blend::Fillet(2.5), |e| e.points[0].z > 5.0);
+    let half = |n: V3, at: V3| {
+        let square = Profile::new(vec![rect(-20.0, -20.0, 20.0, 20.0)]);
+        prism(&mut Registry::default(), &Frame::from_normal(at, n), &square, 0.0, 20.0, 0.0, &ends()).unwrap()
+    };
+    for (turn, off) in [(4.289f64, 0.475), (0.3, 0.0), (1.0, 0.35)] {
+        let n = v3(turn.cos(), turn.sin(), 0.0);
+        let b = Brep::of(&combine(&round, &half(n, n * off), Op::Intersection).unwrap());
+        let (radius, away, length) = circle_between(&b, ["Plane", "Torus"], v3(0.0, 0.0, 6.0));
+        assert!((radius - 0.5).abs() < 1e-12 && away < 1e-12, "{turn}: {radius} {away}");
+        assert!((length - 2.0 * 0.5 * f64::acos(off / 0.5)).abs() < 1e-3, "{turn}: {length}");
+    }
+
+    // A straight pipe goes on into a bend, and the end of the joint is cut off aslant.
+    let turn = Profile::new(vec![disc(3.0, 0.0, 1.0)]);
+    let bend = revolve(&mut r, &Frame::WORLD, &turn, 0.0, PI / 2.0, &ends()).unwrap();
+    let across = Frame::new(v3(3.0, 0.0, 0.0), -V3::Y, V3::X);
+    let pipe = prism(&mut r, &across, &Profile::new(vec![disc(0.0, 0.0, 1.0)]), 0.0, 2.0, 0.0, &ends()).unwrap();
+    let elbow = combine(&bend, &pipe, Op::Union).unwrap();
+    for n in [v3(0.9530, 0.2873, 0.0956).unit(), v3(0.1, 0.3, 1.0).unit(), v3(-0.6, 0.2, 0.3).unit()] {
+        let joint = v3(3.0, 0.0, 0.0);
+        let b = Brep::of(&combine(&elbow, &half(n, joint), Op::Intersection).unwrap());
+        let (radius, away, length) = circle_between(&b, ["Cylinder", "Torus"], joint);
+        assert!((radius - 1.0).abs() < 1e-12 && away < 1e-12 && (length - PI).abs() < 1e-2, "{radius} {away} {length}");
+    }
+}
+
 #[test]
 fn booleans_of_boxes() {
     let a = cuboid(v3(0.0, 0.0, 0.0), v3(3.0, 2.0, 1.0));

@@ -86,6 +86,16 @@ impl Surface {
         }
     }
 
+    /// Whether a point is on the surface. Unlike `dist` this knows both sides of a tube that reaches
+    /// over its own axis.
+    pub fn has(&self, p: V3, near: f64) -> bool {
+        self.dist(p).abs() < near
+            || matches!(*self, Torus { o, axis, major, minor } if {
+                let (h, out) = split(p, o, axis);
+                ((out.len() + major).hypot(h) - minor).abs() < near
+            })
+    }
+
     /// The unit normal at (the point of the surface nearest) `p`: away from the axis or centre.
     pub fn normal(&self, p: V3) -> V3 {
         match *self {
@@ -173,6 +183,111 @@ impl Surface {
         };
         Chart { surface: *self, frame, v0 }
     }
+}
+
+/// What a surface of revolution turns round its axis to make itself, in the plane of height along the
+/// axis (x) and distance from it (y).
+enum Outline {
+    /// The points with `n · p = d`.
+    Line {
+        n: V2,
+        d: f64,
+    },
+    Circle {
+        c: V2,
+        r: f64,
+    },
+}
+
+fn outlines(surface: &Surface, o: V3, axis: V3) -> Vec<Outline> {
+    match *surface {
+        Plane { o: at, .. } => vec![Outline::Line { n: v2(1.0, 0.0), d: (at - o).dot(axis) }],
+        Cylinder { r, .. } => vec![Outline::Line { n: v2(0.0, 1.0), d: r }],
+        Cone { o: apex, axis: up, half } => {
+            let n = v2(-half.sin() * up.dot(axis).signum(), half.cos());
+            vec![Outline::Line { n, d: n.x * (apex - o).dot(axis) }]
+        }
+        Sphere { o: c, r } => vec![Outline::Circle { c: v2((c - o).dot(axis), 0.0), r }],
+        Torus { o: c, major, minor, .. } => {
+            let h = (c - o).dot(axis);
+            [major, -major].map(|y| Outline::Circle { c: v2(h, y), r: minor }).into()
+        }
+    }
+}
+
+/// Where two outlines meet. Where they touch that is one place, whatever the rounding.
+fn meetings(a: &Outline, b: &Outline) -> Vec<V2> {
+    // Both ways from `foot` along the unit `way`, as far as leaves `r` from what is `away` from it.
+    let both = |foot: V2, way: V2, r: f64, away: f64| {
+        let square = r * r - away * away;
+        if square < -1e-9 * r * r {
+            return vec![];
+        }
+        let half = if square < 1e-12 * r * r { 0.0 } else { square.sqrt() };
+        vec![foot + way * half, foot - way * half]
+    };
+    match (a, b) {
+        (Outline::Line { n, d }, Outline::Line { n: m, d: e }) => {
+            let det = n.x * m.y - n.y * m.x;
+            if det.abs() < 1e-12 { vec![] } else { vec![v2(d * m.y - e * n.y, n.x * e - m.x * d) * (1.0 / det)] }
+        }
+        (Outline::Line { n, d }, Outline::Circle { c, r }) | (Outline::Circle { c, r }, Outline::Line { n, d }) => {
+            let away = d - n.dot(*c);
+            both(*c + *n * away, v2(-n.y, n.x), *r, away)
+        }
+        (Outline::Circle { c, r }, Outline::Circle { c: c2, r: r2 }) => {
+            let between = *c2 - *c;
+            let apart = between.len();
+            if apart < 1e-9 {
+                return vec![];
+            }
+            let way = between * (1.0 / apart);
+            let away = (r * r - r2 * r2 + apart * apart) / (2.0 * apart);
+            both(*c + way * away, v2(-way.y, way.x), *r, away)
+        }
+    }
+}
+
+/// The circles that two surfaces may have in common, as centre, axis and radius: those round an axis
+/// that both have, and those round the tube of a torus. They are worked out from the surfaces alone,
+/// because where surfaces only touch a point can be on both and still be well off the circle. Whether
+/// both surfaces have all of it is for the caller to see.
+pub fn circles_shared(surfaces: &[Surface; 2]) -> Vec<(V3, V3, f64)> {
+    let [a, b] = surfaces;
+    let axis = a.axis().or(b.axis()).or(match (*a, *b) {
+        (Sphere { o, .. }, Plane { n, .. }) | (Plane { n, .. }, Sphere { o, .. }) => Some((o, n)),
+        (Sphere { o, .. }, Sphere { o: o2, .. }) if o.dist(o2) > 1e-9 => Some((o, (o2 - o).unit())),
+        _ => None,
+    });
+    let mut out = Vec::new();
+    if let Some((o, axis)) = axis {
+        for (one, two) in
+            outlines(a, o, axis).iter().flat_map(|p| outlines(b, o, axis).into_iter().map(move |q| (p, q)))
+        {
+            out.extend(meetings(one, &two).into_iter().map(|p| (o + axis * p.x, axis, p.y.abs())));
+        }
+    }
+    for (torus, other) in [(a, b), (b, a)] {
+        let Torus { o, axis, major, minor } = *torus else { continue };
+        // The ways from the middle of the torus to where the other surface has a tube circle too.
+        let ways = match *other {
+            Plane { n, .. } => vec![axis.cross(n)],
+            Cylinder { o: at, axis: along, .. } | Cone { o: at, axis: along, .. } => vec![split(o, at, along).1],
+            Sphere { o: c, .. } => {
+                let (to, far) = ((c - o).unit(), c.dist(o));
+                let cos = major / far;
+                let sin = if cos * cos > 1.0 - 1e-12 { 0.0 } else { (1.0 - cos * cos).sqrt() };
+                [sin, -sin].map(|sin| to * cos + axis.cross(to) * sin).into()
+            }
+            Torus { o: c, axis: up, .. } if parallel(axis, up) => vec![c - o],
+            Torus { axis: up, .. } => vec![axis.cross(axis.cross(up))],
+        };
+        for way in ways.into_iter().filter(|way| way.len() > 1e-9).map(V3::unit) {
+            out.extend([major, -major].map(|major| (o + way * major, axis.cross(way), minor)));
+        }
+    }
+    out.retain(|(c, _, r)| *r > 1e-9 && c.len().is_finite());
+    out
 }
 
 /// Coordinates on a patch of a surface: `u` round the axis (or along x), `v` along it. Their
