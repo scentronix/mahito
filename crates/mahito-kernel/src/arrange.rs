@@ -214,7 +214,7 @@ fn side(a: V2, b: V2, c: V2) -> f64 {
 const HAIR: f64 = WELD * 1e-3;
 
 /// Cuts simple loops with holes into triangles, by clipping ears after joining each hole to the
-/// boundary around it. Returns point numbers, counter-clockwise.
+/// boundary around it. Loops may touch at corners. Returns point numbers, counter-clockwise.
 pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
     let at = |v: u32| points[v as usize];
     // From left to right, and upwards where that is the same.
@@ -241,6 +241,17 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
             .map(|i| (at(ring[i]) - p, i))
             .map(|(d, i)| (d.dot(d), i))
             .collect();
+        // Where holes touch, their outline comes by that point more than once.
+        let tips: Vec<usize> = (0..hole.len()).filter(|&k| at(hole[k]) == p).collect();
+        let fits = |i: usize, k: usize| {
+            let q = at(ring[i]);
+            if q != p {
+                return opens(&ring, i, p) && opens(hole, k, q);
+            }
+            // The hole touches the ring, so each has to be where the other one opens.
+            beside(hole, k).iter().all(|&to| opens(&ring, i, to))
+                && beside(&ring, i).iter().all(|&to| opens(hole, k, to))
+        };
         let clear = |q: V2| {
             let (low, high) = (p.y.min(q.y), p.y.max(q.y));
             (0..ring.len()).all(|k| {
@@ -252,15 +263,22 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
         let mut found = None;
         while let Some(n) = (0..near.len()).min_by(|&a, &b| near[a].0.total_cmp(&near[b].0)) {
             let (_, i) = near.swap_remove(n);
-            if opens(&ring, i, p) && clear(at(ring[i])) {
-                found = Some(i);
+            if let Some(&k) = tips.iter().find(|&&k| fits(i, k))
+                && clear(at(ring[i]))
+            {
+                found = Some((i, k));
                 break;
             }
         }
-        let (Some(i), Some(start)) = (found, hole.iter().position(|&v| at(v) == p)) else { continue };
+        // A hole that touches an edge can be a hair past it, and then sees nothing.
+        let far = |i: &usize| at(ring[*i]).dist(p);
+        let nearest = || Some(((0..ring.len()).min_by(|i, j| far(i).total_cmp(&far(j)))?, *tips.first()?));
+        let Some((i, start)) = found.or_else(nearest) else { continue };
         let mut joined = Vec::with_capacity(ring.len() + hole.len() + 2);
         joined.extend_from_slice(&ring[..=i]);
-        joined.extend((0..=hole.len()).map(|k| hole[(start + k) % hole.len()]));
+        // A bridge without length needs no ends of its own.
+        let ends = usize::from(at(ring[i]) == p);
+        joined.extend((ends..=hole.len() - ends).map(|k| hole[(start + k) % hole.len()]));
         joined.extend_from_slice(&ring[i..]);
         ring = joined;
     }
@@ -291,22 +309,38 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
             let [ab, bc, ca] = [pb - pa, pc - pb, pa - pc].map(|d| -HAIR * (d.x.abs() + d.y.abs()));
             let from = spots.partition_point(|(p, _)| p.x < first);
             !spots[from..].iter().take_while(|(p, _)| p.x <= last).any(|&(p, k)| {
-                if p.y < low || p.y > high || gone[k] || p == pa || p == pb || p == pc {
+                if p.y < low || p.y > high || gone[k] || k == i || p == pa || p == pc {
                     return false;
                 }
                 let (before, after) = (at(ring[prev[k]]), at(ring[next[k]]));
+                if p == pb {
+                    // The ring comes by this corner again: what it is round there may be in the ear.
+                    let [(l, r), (m, o)] = [before, after].map(|to| (side(pb, pc, to), side(pb, to, pa)));
+                    return l > 0.0 && r > 0.0 || m > 0.0 && o > 0.0 || l.min(r).min(m).min(o) >= 0.0;
+                }
                 side(pa, pb, p) >= ab && side(pb, pc, p) >= bc && side(pc, pa, p) >= ca && side(before, p, after) <= 0.0
             })
         };
+        // Where loops touch, the ring can fold back on itself, with nothing in between.
         let flat = !ear && turn.abs() <= HAIR * (pa - pb).len().max((pc - pb).len());
+        let folded = flat && (pa - pb).dot(pc - pb) > 0.0;
         // With no ear left, what is flat covers nothing it should not. Anything else is a last resort.
-        if ear || (flat && stuck > left) || stuck > 2 * left {
+        if ear || folded || (flat && stuck > left) || stuck > 2 * left {
             next[a] = c;
             prev[c] = a;
             gone[i] = true;
             left -= 1;
             stuck = 0;
-            out.push([ring[a], ring[i], ring[c]]);
+            if pa == pc {
+                next[a] = next[c];
+                prev[next[c]] = a;
+                // What two corners were round is now round one, which can be reflex.
+                spots.insert(spots.partition_point(|(p, _)| p.x < pa.x), (pa, a));
+                gone[c] = true;
+                left -= 1;
+            } else {
+                out.push([ring[a], ring[i], ring[c]]);
+            }
             i = next[a];
             if spots.len() > 2 * left {
                 spots.retain(|(_, k)| !gone[*k]);
@@ -316,7 +350,9 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
             i = c;
         }
     }
-    out.push([ring[prev[i]], ring[i], ring[next[i]]]);
+    if left == 3 {
+        out.push([ring[prev[i]], ring[i], ring[next[i]]]);
+    }
     out
 }
 

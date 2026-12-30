@@ -918,3 +918,33 @@ fn triangles_stay_in_a_plate_with_its_holes_in_line() {
     loops.extend([0.5, 1.5, 2.5].map(|y| turned(slant, &[(0.6, y + 0.2), (0.6, y - 0.2), (0.3, y)])));
     check_triangles(&plate(loops, 0.0));
 }
+
+#[test]
+fn triangles_leave_holes_open_whose_tips_meet_at_the_top() {
+    let mut loops = vec![rect(0.0, 0.0, 3.0, 2.0)];
+    loops.extend([1.0, 2.0].map(|x| polygon(&[v2(x + 0.3, 1.0), v2(x, 1.3), v2(x - 0.3, 1.0), v2(x, 0.7)])));
+    check_triangles(&plate(loops, -(0.2 / 2f64.sqrt()).atan()));
+}
+
+#[test]
+fn triangles_leave_pits_open_that_share_a_tip() {
+    // Pairs of pits in rows with some left out, so that much is in line. They narrow away from the
+    // plane they are drawn on, which leaves only their rims touching.
+    for turn in 0..4 {
+        let (sin, cos) = (PI / 2.0 * f64::from(turn)).sin_cos();
+        let plane = Frame::new(V3::ZERO, -V3::Z, v3(cos, sin, 0.0));
+        let mut r = Registry::default();
+        let mut cut = |shape: Loop, depth: f64, taper: f64| {
+            prism(&mut r, &plane, &Profile::new(vec![shape]), 0.0, depth, taper, &ends()).unwrap()
+        };
+        let mut s = cut(rect(0.0, 0.0, 4.0, 4.0), 1.0, 0.0);
+        for i in (0..16).filter(|i| 0b1110_0000_1000_0011 >> i & 1 == 1) {
+            let (x, y) = (f64::from(i % 4) + 0.5, f64::from(i / 4) + 0.5);
+            for side in [1.0, -1.0] {
+                let p = [v2(x + 0.4, y), v2(x - 0.2, y + 0.1 * side), v2(x, y + 0.4 * side)];
+                s = combine(&s, &cut(polygon(&p), 0.1, -0.3), Op::Difference).unwrap();
+            }
+        }
+        check_triangles(&s);
+    }
+}
