@@ -159,10 +159,6 @@ impl Server {
         self.shared.changed.notify_all();
     }
 
-    pub fn log(&self, line: &str) {
-        self.shared.log(line);
-    }
-
     pub fn stop(&self) {
         self.shared.state().closing = true;
         self.shared.changed.notify_all();

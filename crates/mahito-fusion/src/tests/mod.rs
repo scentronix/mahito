@@ -1,0 +1,475 @@
+//! The add-in as Fusion runs it, but on the stand-in in `fake.rs`: `ma` is started as a program,
+//! talks to the add-in over its real port, and the test plays Fusion's main thread.
+//!
+//! Needs `cargo build --workspace` first, for `ma` and the module, and a Python to run in. What only
+//! Fusion can show (that a command really rolls back, that the shapes are right) is checked by hand
+//! and by `examples/parity.rs`.
+
+mod fake;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use pyo3::prelude::*;
+use pyo3::types::PyModule;
+use serde_json::{Value as Json, json};
+
+use crate::_mahito;
+
+const MA: &str = if cfg!(windows) { "ma.exe" } else { "ma" };
+
+/// What `cargo build` made: `ma`, and the module.
+static BUILT: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("MAHITO_BUILT") {
+    Some(folder) => folder.into(),
+    // This runs from somewhere below target/debug, where they are.
+    None => {
+        let own = std::env::current_exe().unwrap();
+        let found = own.ancestors().find(|folder| folder.join(MA).is_file());
+        found.expect("run `cargo build --workspace` first").to_owned()
+    }
+});
+
+/// Mahito's folder, for all the tests. The first to ask for it starts Python.
+static HOME: LazyLock<PathBuf> = LazyLock::new(|| {
+    let home = BUILT.join("mahito-home"); // the same each time, so that none are left lying about
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let home = mahito_script::policy::canonical(&home).unwrap();
+    // SAFETY: every test asks for this before it does anything else, and waits here for it.
+    unsafe { std::env::set_var("MAHITO_HOME", &home) };
+    pyo3::append_to_inittab!(_mahito);
+    Python::initialize();
+    Python::attach(fake::install);
+    home
+});
+
+/// There is one Fusion, so one test at a time.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn folder(what: &str) -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let name = format!("mahito-{what}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let path = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    mahito_script::policy::canonical(&path).unwrap()
+}
+
+/// Fusion with the add-in in it, and a project folder to call it from.
+struct Fusion {
+    /// Goes with this.
+    folder: PathBuf,
+    /// Where `ma` is started, if not in `folder`.
+    elsewhere: Option<PathBuf>,
+    /// What is set for `ma`, besides Mahito's folder.
+    env: Vec<(&'static str, String)>,
+    addin: Py<PyModule>,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Fusion {
+    fn new() -> Fusion {
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        LazyLock::force(&HOME);
+        // As Fusion loads it.
+        let code = c_str(include_str!("../../../../addin/Mahito/Mahito.py"));
+        let addin = Python::attach(|py| {
+            fake::restart(py);
+            PyModule::from_code(py, &code, c"Mahito.py", c"Mahito").unwrap().unbind()
+        });
+        let fusion = Fusion { folder: folder("project"), elsewhere: None, env: Vec::new(), addin, _turn: turn };
+        fusion.configure(json!({}));
+        assert_eq!(fusion.note(), None);
+        fusion
+    }
+
+    /// Starts the add-in again, as its owner configured it.
+    fn configure(&self, config: Json) {
+        self.call("stop");
+        std::fs::write(HOME.join("config.json"), config.to_string()).unwrap();
+        self.call("run");
+    }
+
+    fn call(&self, name: &str) {
+        Python::attach(|py| self.addin.call_method1(py, name, (py.None(),)).map(drop)).unwrap();
+    }
+
+    fn note(&self) -> Option<String> {
+        std::fs::read_to_string(HOME.join("addin-error.txt")).ok()
+    }
+
+    fn start(&self, args: &[&str]) -> Child {
+        let mut command = Command::new(BUILT.join(MA));
+        for name in ["MAHITO_HOST", "MAHITO_PORT", "MAHITO_TOKEN", "MAHITO_SESSION", "MAHITO_DOCUMENT"] {
+            command.env_remove(name);
+        }
+        command.env("MAHITO_HOME", &*HOME).envs(self.env.iter().map(|(name, value)| (name, value)));
+        command.arg("fusion").args(args).arg("--json").current_dir(self.elsewhere.as_ref().unwrap_or(&self.folder));
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap()
+    }
+
+    /// Plays Fusion's event loop until `ma` has its answer.
+    fn finish(&self, mut ma: Child) -> Json {
+        while ma.try_wait().unwrap().is_none() {
+            Python::attach(fake::pump);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        serde_json::from_slice(&ma.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    fn ma(&self, args: &[&str]) -> Json {
+        let mut answer = self.finish(self.start(args));
+        assert_eq!(answer["ok"], true, "{args:?}: {answer:#}");
+        answer["result"].take()
+    }
+
+    fn fails(&self, args: &[&str]) -> Json {
+        let mut answer = self.finish(self.start(args));
+        assert_eq!(answer["ok"], false, "{args:?} should fail: {answer:#}");
+        answer["error"].take()
+    }
+}
+
+impl Drop for Fusion {
+    fn drop(&mut self) {
+        self.call("stop");
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn c_str(text: &str) -> std::ffi::CString {
+    std::ffi::CString::new(text).unwrap()
+}
+
+/// The names of the features in the document in front.
+fn names() -> Vec<String> {
+    fake::with(|world| {
+        let front = &world.documents[world.active.expect("a document is open")];
+        front.features.iter().map(|(name, _)| name.clone()).collect()
+    })
+}
+
+/// How many features each open document has.
+fn counts() -> Vec<usize> {
+    fake::with(|world| world.open().into_iter().map(|at| world.documents[at].features.len()).collect())
+}
+
+fn text<'a>(answer: &'a Json, key: &str) -> &'a str {
+    answer[key].as_str().unwrap_or_else(|| panic!("no {key} in {answer:#}"))
+}
+
+const SKETCH: &str = "root.sketches.add('XY')";
+
+// --- scripts -----------------------------------------------------------------------------------
+
+#[test]
+fn a_script_is_one_step() {
+    let fusion = Fusion::new();
+    let script = "const a = root.sketches.add('XY'); a.name = ma.params.name; root.sketches.add('XY'); return a";
+    let out = fusion.ma(&["run", "-e", script, "--param", "name=outline"]);
+    assert_eq!(out["result"], json!({ "$type": "adsk.fusion.Sketch", "name": "outline" }));
+    assert_eq!((&out["document"], &out["changed"]["timeline"]), (&json!("Untitled"), &json!("+2")));
+    assert_eq!(names(), ["outline", "Sketch2"]);
+    assert_eq!(fusion.ma(&["undo"])["changed"]["removed"], json!(["outline", "Sketch2"]));
+    assert!(names().is_empty());
+    assert_eq!(fusion.ma(&["undo"])["steps"], 0);
+    assert_eq!(fusion.ma(&["redo"])["changed"]["timeline"], "+2");
+    assert_eq!(fusion.ma(&["undo", "--steps", "0"])["steps"], 0);
+    assert_eq!(names(), ["outline", "Sketch2"]);
+}
+
+#[test]
+fn a_script_that_fails_leaves_nothing() {
+    let fusion = Fusion::new();
+    let script = "root.sketches.add('XY')\nconsole.log('here')\nroot.sketches.item(0).name = ''";
+    let error = fusion.fails(&["run", "-e", script]);
+    assert_eq!((&error["code"], &error["details"]["line"]), (&json!("FUSION_ERROR"), &json!(3)));
+    assert_eq!((&error["details"]["rolled_back"], &error["details"]["logs"]), (&json!(true), &json!(["here"])));
+    assert!(names().is_empty());
+    let note = fake::with(|world| world.notes[0].clone());
+    assert!(note.contains("a name cannot be empty"), "{note}");
+    let error = fusion.fails(&["run", "--no-atomic", "-e", "root.sketches.add('XY'); throw new Error('no')"]);
+    assert_eq!(error["details"]["rolled_back"], false);
+    assert_eq!(names(), ["Sketch1"]);
+}
+
+#[test]
+fn a_probe_is_thrown_away() {
+    let fusion = Fusion::new();
+    let out = fusion.ma(&["run", "--probe", "-e", "root.sketches.add('XY'); return root.sketches.count"]);
+    assert_eq!((&out["result"], &out["would_change"]["timeline"]), (&json!(1), &json!("+1")));
+    assert!(names().is_empty());
+}
+
+#[test]
+fn a_picture_of_a_probe_shows_what_it_made() {
+    let fusion = Fusion::new();
+    let out = fusion.ma(&["run", "--probe", "--preview", "-e", SKETCH]);
+    assert!(Path::new(text(&out["preview"], "path")).is_file());
+    assert_eq!(fake::with(|world| world.seen.clone()), [[("Sketch1".to_owned(), false)]]);
+    assert!(names().is_empty());
+}
+
+#[test]
+fn what_fusion_warns_about_is_reported() {
+    let fusion = Fusion::new();
+    let out = fusion.ma(&["run", "-e", "root.sketches.add('warn')"]);
+    assert_eq!(out["issues"][0]["state"], "warning");
+    assert_eq!(out["issues"][0]["message"], "the profile is open");
+}
+
+#[test]
+fn values_cross_as_what_they_are() {
+    let fusion = Fusion::new();
+    let script = r#"
+        const p = adsk.core.Point3D.create(1, 2.5, -3), a = root.sketches.add('XY'), b = root.sketches[0]
+        return { p, list: root.allJoints, same: a.equals(b), none: root.sketches["nope"],
+                 cast: adsk.fusion.Design.cast(root), cam, many: root.sketches.map((s) => s.name) }"#;
+    assert_eq!(
+        fusion.ma(&["run", "-e", script])["result"],
+        json!({
+            "p": { "$type": "adsk.core.Point3D", "x": 1, "y": 2.5, "z": -3 },
+            "list": [1, 2], "same": true, "none": null, "cast": null, "cam": null, "many": ["Sketch1"],
+        })
+    );
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let fusion = Fusion::new();
+    for (script, code, says) in [
+        ("root.sketchs", "NO_MEMBER", "'sketches'"),
+        ("root.sketches.add(3)", "TYPE_ERROR", "(planarEntity, occurrenceForCreation)"),
+        ("design.rootComponent = 1", "READ_ONLY", "read-only"),
+        ("adsk.fusion.Nope", "NO_MEMBER", "no class 'Nope'"),
+        ("root.__class__", "NO_MEMBER", "__class__"),
+        ("adsk.fusion.os", "NO_MEMBER", "no class 'os'"),
+    ] {
+        let error = fusion.fails(&["run", "-e", script]);
+        assert_eq!(error["code"], code, "{error:#}");
+        assert!(error.to_string().contains(says), "{says}: {error:#}");
+    }
+}
+
+// --- confinement -------------------------------------------------------------------------------
+
+#[test]
+fn a_script_stays_inside() {
+    let fusion = Fusion::new();
+    for (script, capability) in [
+        ("app.executeTextCommand('x')", "text-commands"),
+        ("ui.messageBox('hello')", "ui"),
+        ("ui.commandDefinitions", "addins"),
+        ("doc.close(false)", "cloud"),
+        ("adsk.core.HttpRequest.create('http://x', 0)", "net"),
+        ("root.sketches.add('XY').importSVG('/etc/hosts', 1)", "fs"),
+        ("root.sketches.add('XY').importSVG('../x.svg', 1)", "fs"),
+    ] {
+        let error = fusion.fails(&["run", "-e", script]);
+        assert_eq!(error["details"]["capability"], capability, "{script}: {error:#}");
+        assert!(["DENIED", "OUTSIDE_PROJECT"].contains(&text(&error, "code")), "{error:#}");
+    }
+    fusion.ma(&["run", "-e", "root.sketches.add('XY').importSVG('/etc/hosts', 1)", "--allow", "fs"]);
+    fusion.ma(&["run", "--no-atomic", "-e", "doc.close(false)", "--allow", "cloud"]);
+    assert_eq!(fake::with(|world| world.active), None);
+    assert_eq!(fusion.fails(&["inspect"])["code"], "NO_DOCUMENT");
+}
+
+#[test]
+fn another_machine_gets_a_folder_of_its_own() {
+    let mut fusion = Fusion::new();
+    let endpoint: Json = serde_json::from_slice(&std::fs::read(HOME.join("endpoint.json")).unwrap()).unwrap();
+    let there = [
+        ("MAHITO_HOST", "localhost".to_owned()),
+        ("MAHITO_PORT", endpoint["port"].to_string()),
+        ("MAHITO_TOKEN", text(&endpoint, "token").to_owned()),
+    ];
+    fusion.env = there.to_vec();
+    let file = HOME.join("files").join("a.f3d");
+    assert_eq!(fusion.ma(&["export", "a.f3d"])["path"], json!(file));
+    let own = fusion.folder.join("a.f3d");
+    assert_eq!(fusion.fails(&["export", &own.to_string_lossy()])["code"], "OUTSIDE_PROJECT");
+    fusion.env[2].1 = "guess".to_owned();
+    assert_eq!(fusion.fails(&["inspect"])["code"], "UNAUTHORIZED");
+    for missing in [1, 2] {
+        // It must not end up at the Fusion on this machine.
+        fusion.env = there.to_vec();
+        fusion.env[missing].1 = String::new();
+        let error = fusion.fails(&["status"]);
+        assert!(text(&error, "message").contains(there[missing].0), "{error:#}");
+    }
+}
+
+#[test]
+fn the_owner_has_the_last_word() {
+    let mut fusion = Fusion::new();
+    fusion.configure(json!({ "allow_ceiling": ["fs"] }));
+    assert_eq!(fusion.fails(&["run", "-e", "1", "--allow", "cloud"])["code"], "DENIED");
+    fusion.ma(&["run", "-e", "1", "--allow", "fs"]);
+    fusion.configure(json!({ "project_ceiling": fusion.folder }));
+    fusion.ma(&["run", "-e", "1"]);
+    fusion.elsewhere = Some(std::env::temp_dir());
+    assert_eq!(fusion.fails(&["run", "-e", "1"])["code"], "DENIED");
+}
+
+// --- looking and writing -----------------------------------------------------------------------
+
+#[test]
+fn reports_and_files() {
+    let fusion = Fusion::new();
+    fusion.ma(&["run", "-e", SKETCH]);
+    assert_eq!(fusion.ma(&["inspect", "timeline"])["timeline"]["count"], 1);
+    let shot = fusion.folder.join(".mahito").join("previews").join("fusion-top.png");
+    assert_eq!(fusion.ma(&["preview", "--view", "top"])["path"], json!(shot));
+    assert!(shot.is_file());
+    assert_eq!(fusion.ma(&["export", "out/a.f3d"])["bytes"], "archive".len());
+    assert_eq!(fusion.fails(&["export", "../a.f3d"])["code"], "OUTSIDE_PROJECT");
+    let saved = fusion.ma(&["snapshot", "save", "first try"]);
+    assert!(fusion.folder.join(text(&saved, "file")).is_file());
+    let list = fusion.ma(&["snapshot", "list"]);
+    assert_eq!((&list["snapshots"][0]["name"], &list["snapshots"][1]), (&json!("first try"), &Json::Null));
+    assert!(text(&fusion.fails(&["snapshot", "restore", "nope"]), "hint").contains("first try"));
+    fake::with(|world| world.close(0)); // as in a Fusion that was just started
+    fusion.ma(&["snapshot", "restore", "latest", "-s", "again"]);
+    assert_eq!(fusion.ma(&["status"])["documents"][0]["sessions"], json!(["again"]));
+}
+
+#[test]
+fn the_api_describes_itself() {
+    let fusion = Fusion::new();
+    fake::with(|world| world.close(0)); // it takes none
+    let found = fusion.ma(&["describe", "Sketches"]);
+    let has = |list: &Json, line: &str| list.as_array().unwrap().iter().any(|each| each == line);
+    let add = "add(planarEntity, occurrenceForCreation) -> Sketch // Creates a sketch";
+    assert!(has(&found["methods"], add) && has(&found["properties"], "count: int (read-only)"), "{found:#}");
+    let member = fusion.ma(&["describe", "adsk.core.Point3D.create"]);
+    assert_eq!(member["signature"], "create(x: float, y: float, z: float) -> Point3D");
+    assert!(has(&fusion.ma(&["describe", "sketc"])["matches"], "adsk.fusion.Sketches"));
+    assert_eq!(fusion.fails(&["describe", "nosuchthing"])["code"], "NO_MEMBER");
+}
+
+// --- documents ---------------------------------------------------------------------------------
+
+#[test]
+fn a_session_keeps_to_its_document() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "new", "bracket", "--units", "in"]);
+    assert_eq!(fake::with(|world| world.documents[1].units), 3);
+    fake::with(|world| world.active = Some(0)); // the person clicks another tab
+    fusion.ma(&["run", "-e", SKETCH, "-s", "bracket"]);
+    assert_eq!(counts(), [0, 1]);
+    let status = fusion.ma(&["status"]);
+    let sessions: Vec<_> = status["documents"].as_array().unwrap().iter().map(|d| &d["sessions"]).collect();
+    assert_eq!(sessions, [&json!([]), &json!(["bracket"])]);
+    assert_eq!(fusion.ma(&["session", "attach", "first", "--document", "#1"])["document"], "Untitled");
+    assert_eq!(fusion.fails(&["session", "attach", "x", "--document", "Untitled"])["code"], "NO_DOCUMENT");
+    fake::with(|world| world.close(1));
+    assert!(text(&fusion.fails(&["inspect", "-s", "bracket"]), "message").contains("closed"));
+    assert_eq!(fusion.ma(&["status"])["closed_sessions"], json!(["bracket"]));
+    fusion.ma(&["session", "close", "bracket"]);
+    fusion.ma(&["run", "--no-atomic", "-e", "app.documents.add(0)", "--allow", "cloud", "-s", "first"]);
+    fusion.ma(&["run", "-e", SKETCH, "-s", "first"]);
+    assert_eq!(counts(), [0, 1]);
+    fusion.ma(&["run", "--no-atomic", "-e", "doc.close(false)", "--allow", "cloud", "-s", "first"]);
+    // It must not move to what is left.
+    assert!(text(&fusion.fails(&["inspect", "-s", "first"]), "message").contains("closed"));
+    assert_eq!(fusion.fails(&["inspect", "-s", "bracket"])["code"], "NO_DOCUMENT");
+}
+
+#[test]
+fn the_person_goes_first() {
+    let fusion = Fusion::new();
+    fake::with(|world| world.active_command = "Extrude".to_owned());
+    let error = fusion.fails(&["run", "-e", SKETCH]);
+    assert_eq!((&error["code"], &error["retryable"]), (&json!("USER_BUSY"), &json!(true)));
+    assert!(names().is_empty());
+    assert_eq!(fusion.ma(&["status"])["user_command"], "Extrude");
+    fusion.ma(&["inspect"]); // looking does not disturb
+    fusion.ma(&["run", "-e", SKETCH, "--force"]);
+}
+
+// --- the line ----------------------------------------------------------------------------------
+
+#[test]
+fn one_at_a_time_and_never_left_hanging() {
+    let fusion = Fusion::new();
+    fake::with(|world| world.stuck = true); // a dialog is open
+    let first = fusion.start(&["run", "-e", SKETCH, "--wait-ms", "1500"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(fusion.fails(&["run", "-e", "1"])["code"], "BUSY");
+    let status = fusion.ma(&["status"]);
+    assert_eq!((&status["responsive"], &status["busy"]["cmd"]), (&json!(false), &json!("run")));
+    assert_eq!(fusion.finish(first)["error"]["code"], "UNRESPONSIVE");
+    fake::with(|world| world.stuck = false);
+    Python::attach(fake::pump);
+    assert!(names().is_empty(), "what was given up on must not run later");
+}
+
+#[test]
+fn starting_and_stopping() {
+    let fusion = Fusion::new();
+    assert_eq!(fusion.ma(&["status"])["fusion"], "9.9.9");
+    fusion.call("stop");
+    assert_eq!(fusion.fails(&["status"])["code"], "NOT_RUNNING");
+    assert!(fake::with(|world| world.definitions.is_empty()));
+    std::fs::write(HOME.join("config.json"), "{").unwrap();
+    fusion.call("run");
+    let error = fusion.fails(&["status"]);
+    assert!(text(&error, "hint").contains("config.json is not JSON"), "{error:#}");
+    assert!(fake::with(|world| world.definitions.is_empty()), "what does not start leaves nothing");
+}
+
+/// After an upgrade, a Fusion that was not restarted still has the module from before.
+#[test]
+fn what_goes_wrong_is_noted_and_not_raised() {
+    let fusion = Fusion::new();
+    fusion.call("stop");
+    fn modules(py: Python<'_>) -> Bound<'_, PyAny> {
+        py.import("sys").unwrap().getattr("modules").unwrap()
+    }
+    let own = Python::attach(|py| {
+        let own = modules(py).get_item("_mahito").unwrap().unbind();
+        modules(py).set_item("_mahito", PyModule::new(py, "_mahito").unwrap()).unwrap();
+        own
+    });
+    for name in ["run", "stop"] {
+        fusion.call(name);
+        assert!(fusion.note().is_some_and(|note| note.contains("AttributeError")));
+        std::fs::remove_file(HOME.join("addin-error.txt")).unwrap();
+    }
+    Python::attach(|py| modules(py).set_item("_mahito", own).unwrap());
+}
+
+/// The rest runs the module as part of this program. This loads the file, or the one that
+/// `MAHITO_MODULE` names: CI has the one that is shipped loaded.
+#[test]
+fn python_loads_the_module() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    LazyLock::force(&HOME);
+    let (built, name) = if cfg!(windows) {
+        ("mahito_fusion.dll", "_mahito.pyd")
+    } else if cfg!(target_os = "macos") {
+        ("libmahito_fusion.dylib", "_mahito.abi3.so")
+    } else {
+        ("libmahito_fusion.so", "_mahito.abi3.so")
+    };
+    let module = std::env::var_os("MAHITO_MODULE").map_or_else(
+        || {
+            let module = BUILT.join(name);
+            std::fs::copy(BUILT.join(built), &module).expect("run `cargo build --workspace` first");
+            module
+        },
+        PathBuf::from,
+    );
+    let version: String = Python::attach(|py| {
+        let util = py.import("importlib.util")?;
+        let spec = util.call_method1("spec_from_file_location", ("_mahito", &module))?;
+        let loaded = util.call_method1("module_from_spec", (&spec,))?;
+        spec.getattr("loader")?.call_method1("exec_module", (&loaded,))?;
+        loaded.getattr("__version__")?.extract()
+    })
+    .unwrap_or_else(|e: PyErr| panic!("{e}"));
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+}

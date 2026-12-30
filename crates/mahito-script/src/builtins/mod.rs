@@ -17,17 +17,6 @@ pub enum Mode {
     Direct,
 }
 
-impl Mode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Mode::Read => "read",
-            Mode::Edit => "edit",
-            Mode::Probe => "probe",
-            Mode::Direct => "direct",
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct Builtin {
     pub name: &'static str,
