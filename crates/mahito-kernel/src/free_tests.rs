@@ -92,6 +92,15 @@ fn squircle() -> Solid {
     loft(&[flat, round], 1, &[])
 }
 
+/// The twisted square and the vase, half as large.
+pub fn lofts(registry: &mut Registry) -> [Solid; 2] {
+    let rows = [(0.0, 1.0), (0.96100935, 0.41972595), (1.96100935, 0.3363926), (3.0, 0.75)];
+    [
+        try_loft(registry, &[square(0.0, 1.0, 0.0), square(1.5, 1.0, PI / 6.0)], 1, &[]).unwrap(),
+        try_loft(registry, &rows.map(|(z, r)| circle(z, r)), 3, &[]).unwrap(),
+    ]
+}
+
 fn vase() -> Solid {
     let rows = [(0.0, 2.0), (1.9220187, 0.8394519), (3.9220187, 0.6727852), (6.0, 1.5)];
     loft(&rows.map(|(z, r)| circle(z, r)), 3, &[])
@@ -759,6 +768,27 @@ fn a_cylinder_of_a_free_form_body_gets_another_radius() {
         }
     }
     assert!((3..10).contains(&out), "{out}");
+}
+
+#[test]
+fn distances_and_overlaps_of_free_form_bodies() {
+    use crate::clearance::tests::{at, common, far};
+    let plate = cuboid(v3(-6.0, -6.0, -2.0), v3(6.0, 6.0, 0.0));
+    let block = cuboid(v3(-6.0, -6.0, -1.0), v3(6.0, 6.0, 2.5));
+    for (body, base) in [(twist(), 16.0), (vase(), 4.0 * PI)] {
+        // It stands on the plate, hangs over it, or is pressed into it a little.
+        assert_eq!(common(&plate, &body), None);
+        near(far(&plate, &at(&body, 0.0, 0.0, 0.3)).distance, 0.3, 1e-11);
+        near(common(&plate, &at(&body, 0.0, 0.0, -0.001)).unwrap().unwrap(), 0.001 * base, 1e-6 * base);
+        // It fits in the hole it makes, and in itself.
+        let hole = combine(&block, &body, Op::Difference).unwrap();
+        near(far(&hole, &body).distance, 0.0, 1e-12);
+        assert_eq!(common(&hole, &body), None);
+        let volume = Brep::of(&body).volume;
+        near(common(&body, &body).unwrap().unwrap(), volume, 1e-9 * volume);
+        let above = Brep::of(&combine(&body, &block, Op::Difference).unwrap()).volume;
+        near(common(&block, &body).unwrap().unwrap() + above, volume, 1e-7);
+    }
 }
 
 /// A full circle on every row, in as many arcs as asked: a height and a radius each.
