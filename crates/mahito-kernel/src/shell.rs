@@ -48,7 +48,8 @@ pub fn offset(brep: &Brep, by: impl Fn(usize) -> f64) -> Result<Solid> {
         record.label = format!("{}:inner", record.label).into();
         out.faces.push(record);
     }
-    let folded = || KernelError::Impossible("That thickness is more than the solid has room for.".to_owned());
+    let folded =
+        || KernelError::Unsupported("Hollowing out a solid that is thinner somewhere than its walls would be".into());
     for (i, facet) in solid.facets.iter().enumerate() {
         let ids: Vec<Vec<u32>> =
             facet.loops.iter().map(|l| l.iter().map(|&v| pool.add(points[v as usize])).collect()).collect();

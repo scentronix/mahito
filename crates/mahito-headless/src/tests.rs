@@ -170,6 +170,12 @@ fn what_cannot_be_right_is_refused() {
             "run into each other",
         ),
         (
+            r#"box(0, 0, 4, 4, "10 mm"); box(1.8, 0, 2.1, 4, "20 mm", JOIN); const f = root.features.shellFeatures, i = f.createInput(collection([flat(body(), "z", false)]))
+               i.insideThickness = value("2 mm"); return f.add(i)"#,
+            "NEEDS_FUSION",
+            "thinner",
+        ),
+        (
             r#"box(0, 0, 1, 1, "10 mm"); box(3, 0, 4, 1, "10 mm"); return rod(9, 0, 1, "10 mm", INTERSECT)"#,
             "MODEL_ERROR",
             "no body there",
