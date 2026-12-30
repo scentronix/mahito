@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use crate::math::{Frame, V3, v3};
-use crate::solid::{Bounds, FxMap, Sets, Solid, edge_key, edges_of};
+use crate::solid::{Bounds, FxMap, Sets, Solid, edges_of};
 use crate::surface::{Surface, settle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -763,12 +763,4 @@ fn richer(points: &[V3]) -> f64 {
 /// The faces round a vertex of the boundary, and the edges.
 pub fn edges_at(brep: &Brep, vertex: u32) -> Vec<u32> {
     (0..brep.edges.len() as u32).filter(|&e| brep.edges[e as usize].vertices.contains(&vertex)).collect()
-}
-
-pub fn shared_vertex(a: &Edge, b: &Edge) -> Option<u32> {
-    a.vertices.iter().copied().find(|v| b.vertices.contains(v))
-}
-
-pub fn pair_key(edge: &Edge) -> (u32, u32) {
-    edge_key(edge.faces[0], edge.faces[1])
 }
