@@ -3,7 +3,7 @@
 use std::f64::consts::{PI, TAU};
 
 use mahito_kernel::arrange;
-use mahito_kernel::build::{Curve, profile_contains, tangents};
+use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::{Loop, Profile, V2, v2};
 use serde::{Deserialize, Serialize};
 
@@ -1266,13 +1266,10 @@ pub fn pick<'a>(found: &'a [Found], curves: &[String], at: V2) -> Option<&'a Fou
     }
 }
 
-/// Whether two curves meet smoothly where the first ends and the second begins.
-pub fn smooth(a: &Curve, b: &Curve) -> bool {
-    tangents(a).1.dist(tangents(b).0) < 1e-6
-}
-
 #[cfg(test)]
 mod tests {
+    use mahito_kernel::build::tangents;
+
     use super::*;
 
     fn sketch() -> Sketch {
@@ -1380,6 +1377,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         let curves: Vec<_> = found[0].profile.curves().map(|(c, _)| *c).collect();
         assert_eq!(curves.len(), 4);
+        let smooth = |a: &Curve, b: &Curve| tangents(a).1.dist(tangents(b).0) < 1e-6;
         assert!((0..4).all(|i| smooth(&curves[i], &curves[(i + 1) % 4])));
         assert!((found[0].profile.area() - 6.0 - PI).abs() < 1e-9);
     }

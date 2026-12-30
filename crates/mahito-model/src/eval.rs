@@ -348,30 +348,6 @@ impl Model {
         self.now().and_then(|s| s.places.get(occurrence)).copied().unwrap_or(Frame::WORLD)
     }
 
-    /// Every body in the whole assembly, with where it is and the occurrences that lead to it.
-    pub fn placed(&self) -> Vec<(Arc<Body>, Frame, Vec<String>)> {
-        fn visit(
-            m: &Model,
-            component: &str,
-            at: Frame,
-            path: &[String],
-            out: &mut Vec<(Arc<Body>, Frame, Vec<String>)>,
-        ) {
-            for body in m.bodies().iter().filter(|b| b.component == component) {
-                out.push((body.clone(), at, path.to_vec()));
-            }
-            for f in m.doc.timeline.iter().filter(|f| f.component == component && !f.suppressed) {
-                if let What::Occurrence(o) = &f.what {
-                    let path: Vec<String> = path.iter().chain([&f.id]).cloned().collect();
-                    visit(m, &o.places, at.then(&m.place(&f.id)), &path, out);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        visit(self, ROOT, Frame::WORLD, &[], &mut out);
-        out
-    }
-
     pub fn profiles(&self, sketch: &str) -> Vec<Found> {
         self.doc.sketch(sketch).map_or_else(Vec::new, |s| s.profiles(|curve| format!("{sketch}.{curve}")))
     }
