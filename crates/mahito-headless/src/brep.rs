@@ -115,11 +115,14 @@ impl State {
         Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, e))
     }
 
-    /// A vertex a script has held on to: where the edges that met in it meet now.
+    /// A vertex a script has held on to: where the edges that met in it meet now. If no two of them
+    /// still do, it is gone.
     pub fn current_vertex(&self, site: &Site, v: usize) -> Got<(Site, usize)> {
         let was = site.brep.vertices[v];
         let mut met: Vec<(Site, u32, usize)> = Vec::new();
-        for e in edges_at(&site.brep, v as u32) {
+        let edges = edges_at(&site.brep, v as u32);
+        let enough = edges.len().min(2);
+        for e in edges {
             let Ok((now, i)) = self.current_edge(site, e as usize) else { continue };
             if Arc::ptr_eq(&now.brep, &site.brep) {
                 return Ok((site.clone(), v));
@@ -135,6 +138,7 @@ impl State {
         }
         let far = |(s, w, _): &(Site, u32, usize)| s.brep.vertices[*w as usize].dist(was);
         met.into_iter()
+            .filter(|(_, _, n)| *n >= enough)
             .min_by(|p, q| q.2.cmp(&p.2).then(far(p).total_cmp(&far(q))))
             .map(|(site, w, _)| (site, w as usize))
             .ok_or_else(|| Failure::new("LOST_REFERENCE", "The vertex is no longer in the design."))

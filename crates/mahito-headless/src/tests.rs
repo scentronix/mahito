@@ -195,6 +195,15 @@ fn a_held_corner_moves_with_its_body() {
         return top.geometry.z"#,
     );
     assert!((there.as_f64().unwrap() - 3.0).abs() < 1e-12);
+    let gone = built(
+        &open(),
+        r#"
+        box(0, 0, 4, 4, "10 mm")
+        const corner = body().vertices.toArray().filter((v) => v.geometry.x > 3 && v.geometry.y > 3 && v.geometry.z > 0.5)[0]
+        fillet(body().edges.toArray().filter((e) => e.pointOnEdge.x > 3.9 && e.pointOnEdge.y > 3.9), "5 mm")
+        return corner.isValid"#,
+    );
+    assert_eq!(gone, false);
 }
 
 #[test]
