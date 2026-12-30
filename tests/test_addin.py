@@ -1,441 +1,264 @@
-"""The real add-in on the fake Fusion, driven over its real socket: no Fusion needed."""
+"""Mahito's add-in as Fusion runs it, but on the stand-in in `fake/`: `ma` is started as a program,
+talks to the add-in over its real port, and this thread plays Fusion's main thread.
 
-import base64
+Needs `cargo build` first. What only Fusion can show (that a command really rolls back, that the
+shapes are right) is checked by hand and by `parity/`.
+"""
+
 import json
 import os
-import stat
-import threading
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 import unittest
+import unittest.mock
 
-import client
-from harness import Addin
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILT = os.path.join(ROOT, "target", os.environ.get("MAHITO_PROFILE", "debug"))
+MA = os.path.join(BUILT, "ma")
 
-BOX = """
-const sketch = root.sketches.add(root.xYConstructionPlane)
-sketch.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(4, 3, 0))
-const extrudes = root.features.extrudeFeatures
-const input = extrudes.createInput(sketch.profiles.item(0), adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
-input.setDistanceExtent(false, value(2))
-const feature = extrudes.add(input)
-return { volume: feature.bodies.item(0).volume }
-"""
+HOME = os.path.realpath(tempfile.mkdtemp(prefix="mahito-home-"))
+os.environ["MAHITO_HOME"] = HOME
+for _name in ("MAHITO_HOST", "MAHITO_SESSION", "MAHITO_DOCUMENT"):
+    os.environ.pop(_name, None)
+# Python finds an extension module by its file's name, which is not the one cargo gives it.
+shutil.copyfile(os.path.join(BUILT, "libmahito_fusion" + (".dylib" if sys.platform == "darwin" else ".so")),
+                os.path.join(HOME, "_mahito.abi3.so"))
+sys.path[:0] = [HOME, os.path.join(ROOT, "tests", "fake"), os.path.join(ROOT, "addin", "Mahito")]
+
+import _mahito  # noqa: E402,F401  (before the add-in, which would take the one in its own `lib`)
+import adsk.core  # noqa: E402
+import adsk.fusion  # noqa: E402
+import Mahito  # noqa: E402
 
 
-class AddinCase(unittest.TestCase):
-    config = None
+def tearDownModule():
+    shutil.rmtree(HOME)
 
+
+class Addin(unittest.TestCase):
     def setUp(self):
-        self.addin = Addin(self.config)
-        self.addCleanup(self.addin.stop)
+        adsk.core.Application._one = None
+        self.app = adsk.core.Application.get()
+        self.app.documents.add(0)
+        self.folder = os.path.realpath(tempfile.mkdtemp(prefix="mahito-project-"))
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.configure()
 
-    def bodies(self):
-        return self.addin.design.rootComponent.bRepBodies.count
+    def configure(self, **config):
+        Mahito.stop(None)
+        with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as out:
+            json.dump(config, out)
+        Mahito.run(None)
+        self.assertIsNotNone(Mahito._addin, self.note())
+        self.addCleanup(Mahito.stop, None)
 
+    def note(self):
+        try:
+            with open(os.path.join(HOME, "addin-error.txt"), encoding="utf-8") as note:
+                return note.read()
+        except OSError:
+            return None
 
-class Running(AddinCase):
-    def test_status_shows_fusion_documents_and_sessions(self):
-        status = self.addin.ok("status")
-        self.assertTrue(status["responsive"])
-        self.assertEqual(status["fusion"], "2707.1.38-fake")
-        self.assertEqual([d["name"] for d in status["documents"]], ["Untitled"])
-        self.assertEqual(status["sessions"][0]["name"], "default")
-        self.assertIn("libraries", status["capabilities"]["available"])
+    def start(self, *args):
+        return subprocess.Popen([MA, *args, "--json"], cwd=self.folder, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, text=True)
 
-    def test_status_answers_with_no_document_open(self):
-        self.addin.app.activeDocument.close(False)
-        status = self.addin.ok("status")
-        self.assertEqual((status["documents"], status["workspace"]), ([], None))
-        self.assertEqual(self.addin.error("inspect")["code"], "NO_DOCUMENT")
-        self.addin.ok("session.new", {"name": "fresh"})
-        self.assertEqual(self.addin.ok("status")["workspace"], "Design")
+    def finish(self, process):
+        """Plays Fusion's event loop until `ma` has its answer."""
+        while process.poll() is None:
+            self.app._pump()
+            time.sleep(0.002)
+        return json.loads(process.communicate()[0])
 
-    def test_the_endpoint_file_is_private_and_removed_on_stop(self):
-        path = os.path.join(self.addin.home, "endpoint.json")
-        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        self.addin.host.stop()
-        self.assertFalse(os.path.exists(path))
+    def ma(self, *args):
+        answer = self.finish(self.start("fusion", *args))
+        self.assertTrue(answer["ok"], answer)
+        return answer["result"]
 
-    def test_a_wrong_token_or_protocol_is_refused(self):
-        where = client.endpoint(self.addin.home)
-        for change, code in (({"token": "nope"}, "UNAUTHORIZED"), ({"protocol": 99}, "PROTOCOL")):
-            message = {"id": 1, "protocol": where["protocol"], "token": where["token"], "cmd": "status", "params": {}}
-            message.update(change)
-            import socket
+    def fails(self, *args):
+        answer = self.finish(self.start("fusion", *args))
+        self.assertFalse(answer["ok"], answer)
+        return answer["error"]
 
-            with socket.create_connection((where["host"], where["port"])) as connection:
-                connection.sendall(json.dumps(message).encode() + b"\n")
-                response = json.loads(connection.makefile().readline())
-            self.assertEqual(response["error"]["code"], code)
+    def names(self):
+        return [feature["name"] for feature in self.app.activeDocument.data["features"]]
 
-    def test_unknown_commands_and_parameters_are_explained(self):
-        self.assertEqual(self.addin.error("nope")["code"], "UNKNOWN_COMMAND")
-        error = self.addin.error("inspect", {"wat": 1})
-        self.assertEqual(error["code"], "BAD_PARAMS")
-        self.assertIn("'what'", error["hint"])
-        self.assertEqual(self.addin.error("run", {})["code"], "BAD_PARAMS")
-        self.assertEqual(self.addin.error("preview", {"view": "sideways"})["code"], "BAD_PARAMS")
-        self.assertEqual(self.addin.error("inspect", {"limit": "many"})["code"], "BAD_PARAMS")
+    # -- scripts --------------------------------------------------------------------------------
 
+    def test_a_script_is_one_step(self):
+        script = "const a = root.sketches.add('XY'); a.name = ma.params.name; root.sketches.add('XY'); return a"
+        out = self.ma("run", "-e", script, "--param", "name=outline")
+        self.assertEqual(out["result"], {"$type": "adsk.fusion.Sketch", "name": "outline"})
+        self.assertEqual((out["document"], out["changed"]["timeline"]), ("Untitled", "+2"))
+        self.assertEqual(self.names(), ["outline", "Sketch2"])
+        self.assertEqual(self.ma("undo")["changed"]["removed"], ["outline", "Sketch2"])
+        self.assertEqual(self.names(), [])
+        self.assertEqual(self.ma("undo")["steps"], 0)
+        self.assertEqual(self.ma("redo")["changed"]["timeline"], "+2")
 
-class Scripts(AddinCase):
-    def test_a_run_is_kept_and_reports_what_changed(self):
-        result = self.addin.ok("run", {"code": BOX})
-        self.assertEqual(result["result"], {"volume": 24.0})
-        self.assertEqual(result["changed"], {"bodies": "+1", "sketches": "+1", "timeline": "+2", "added": ["Sketch1", "Extrude1"]})
-        self.assertEqual(result["issues"], [])
-        self.assertEqual(self.bodies(), 1)
-
-    def test_a_failed_run_changes_nothing(self):
-        error = self.addin.error("run", {"code": BOX.replace("return {", "root.sketchs\nreturn {")})
-        self.assertEqual(error["code"], "NO_MEMBER")
-        self.assertTrue(error["details"]["rolled_back"])
-        self.assertEqual(error["details"]["line"], 8)
-        self.assertEqual(self.bodies(), 0)
-        self.assertEqual(self.addin.design.timeline.count, 0)
-
-    def test_a_probe_returns_its_result_and_keeps_nothing(self):
-        result = self.addin.ok("run", {"code": BOX, "probe": True})
-        self.assertEqual(result["result"], {"volume": 24.0})
-        self.assertEqual(result["would_change"]["bodies"], "+1")
-        self.assertNotIn("changed", result)
-        self.assertEqual(self.bodies(), 0)
-
-    def test_each_run_is_one_undo_step(self):
-        self.addin.ok("run", {"code": BOX})
-        self.addin.ok("run", {"code": BOX})
-        self.assertEqual(self.bodies(), 2)
-        undone = self.addin.ok("undo")
-        self.assertEqual((undone["undone"], undone["changed"]["bodies"]), (1, "-1"))
-        self.assertEqual(self.bodies(), 1)
-        self.assertEqual(self.addin.ok("undo", {"steps": 5})["undone"], 1)
-        self.assertEqual(self.bodies(), 0)
-
-    def test_a_run_that_is_not_atomic_keeps_what_it_did_before_failing(self):
-        error = self.addin.error("run", {"code": BOX.replace("return {", "root.sketchs\nreturn {"), "atomic": False})
+    def test_a_script_that_fails_leaves_nothing(self):
+        error = self.fails("run", "-e", "root.sketches.add('XY')\nconsole.log('here')\nroot.sketches.item(0).name = ''")
+        self.assertEqual((error["code"], error["details"]["line"]), ("FUSION_ERROR", 3))
+        self.assertEqual((error["details"]["rolled_back"], error["details"]["logs"]), (True, ["here"]))
+        self.assertEqual(self.names(), [])
+        self.assertIn("a name cannot be empty", self.app.notes[0])
+        error = self.fails("run", "--no-atomic", "-e", "root.sketches.add('XY'); throw new Error('no')")
         self.assertFalse(error["details"]["rolled_back"])
-        self.assertIn("not atomic", error["hint"])
-        self.assertEqual(self.bodies(), 1)
-        self.assertEqual(self.addin.error("run", {"code": "return 1", "atomic": False, "probe": True})["code"], "BAD_PARAMS")
+        self.assertEqual(self.names(), ["Sketch1"])
 
-    def test_parameters_and_commands_reach_the_script(self):
-        self.addin.ok("run", {"code": BOX})
-        result = self.addin.ok("run", {"code": "return [ma.params.n, ma.inspect().summary.counts.bodies, ma.inspect('timeline').timeline.count, ma.describe('Sketches.add').signature]", "params": {"n": 3}})
-        self.assertEqual(result["result"][:3], [3, 1, 2])
-        self.assertIn("planarEntity", result["result"][3])
+    def test_a_probe_is_thrown_away(self):
+        out = self.ma("run", "--probe", "-e", "root.sketches.add('XY'); return root.sketches.count")
+        self.assertEqual((out["result"], out["would_change"]["timeline"], self.names()), (1, "+1", []))
 
-    def test_warnings_and_errors_in_the_timeline_are_reported(self):
-        self.addin.ok("run", {"code": BOX})
-        item = self.addin.design.timeline.item(1)
-        item._health, item._message = 2, "The profile is gone."
-        result = self.addin.ok("run", {"code": "return 1"})
-        self.assertEqual(result["issues"], [{"index": 1, "name": "Extrude1", "state": "error", "message": "The profile is gone."}])
-        self.assertEqual(self.addin.ok("inspect")["summary"]["issues"], 1)
+    def test_what_fusion_warns_about_is_reported(self):
+        issues = self.ma("run", "-e", "root.sketches.add('warn')")["issues"]
+        self.assertEqual((issues[0]["state"], issues[0]["message"]), ("warning", "the profile is open"))
 
-    def test_a_preview_after_the_run(self):
-        result = self.addin.ok("run", {"code": BOX, "preview": True, "view": "top", "inline": True})
-        self.assertTrue(result["preview"]["path"].startswith(os.path.join(self.addin.project, ".mahito", "previews")))
-        self.assertIn(b"view 10", base64.b64decode(result["preview"]["image_base64"]))
+    def test_values_cross_as_what_they_are(self):
+        out = self.ma("run", "-e", """
+            const p = adsk.core.Point3D.create(1, 2.5, -3), a = root.sketches.add('XY'), b = root.sketches[0]
+            return { p, list: root.allJoints, same: a.equals(b), none: root.sketches["nope"], cast: adsk.fusion.Design.cast(root),
+                     cam, many: root.sketches.map((s) => s.name) }""")["result"]
+        self.assertEqual(out["p"], {"$type": "adsk.core.Point3D", "x": 1, "y": 2.5, "z": -3})
+        self.assertEqual((out["list"], out["same"], out["none"], out["cast"], out["cam"], out["many"]),
+                         ([1, 2], True, None, None, None, ["Sketch1"]))
 
+    def test_mistakes_are_explained(self):
+        for script, code, says in [
+            ("root.sketchs", "NO_MEMBER", "'sketches'"),
+            ("root.sketches.add(3)", "TYPE_ERROR", "(planarEntity, occurrenceForCreation)"),
+            ("design.rootComponent = 1", "READ_ONLY", "read-only"),
+            ("adsk.fusion.Nope", "NO_MEMBER", "no class 'Nope'"),
+            ("root.__class__", "NO_MEMBER", "__class__"),
+            ("adsk.fusion.os", "NO_MEMBER", "no class 'os'"),
+        ]:
+            error = self.fails("run", "-e", script)
+            self.assertEqual(error["code"], code, error)
+            self.assertIn(says, json.dumps(error))
 
-class Confinement(AddinCase):
-    def test_capabilities_come_from_the_request_never_from_the_script(self):
-        self.assertEqual(self.addin.error("run", {"code": "ui.messageBox('hi')"})["code"], "DENIED")
-        self.addin.ok("run", {"code": "ui.messageBox('hi')"}, allow=["ui"])
-        self.assertEqual(self.addin.app.userInterface._boxes, ["hi"])
-        self.assertEqual(self.addin.error("status", allow=["everything"])["code"], "BAD_PARAMS")
-        self.assertEqual(self.addin.error("run", {"code": "return 1", "allow": ["ui"]})["code"], "BAD_PARAMS")
+    # -- confinement ------------------------------------------------------------------------------
 
-    def test_files_stay_in_the_project_folder(self):
-        code = "const o = design.exportManager.createSTEPExportOptions(%r); return design.exportManager.execute(o)"
-        self.assertEqual(self.addin.error("run", {"code": code % "/tmp/mahito-test-escape.step"})["code"], "OUTSIDE_PROJECT")
-        self.assertFalse(os.path.exists("/tmp/mahito-test-escape.step"))
-        self.addin.ok("run", {"code": code % "out/part.step"})
-        self.assertTrue(os.path.exists(os.path.join(self.addin.project, "out", "part.step")))
-        self.assertEqual(self.addin.error("preview", {"out": "../shot.png"})["code"], "OUTSIDE_PROJECT")
-        self.assertEqual(self.addin.error("export", {"out": "/tmp/mahito-test-escape.step"})["code"], "OUTSIDE_PROJECT")
-        self.assertEqual(self.addin.error("run", {"code": code % "part.step"}, project=None)["code"], "OUTSIDE_PROJECT")
+    def test_a_script_stays_inside(self):
+        for script, capability in [
+            ("app.executeTextCommand('x')", "text-commands"),
+            ("ui.messageBox('hello')", "ui"),
+            ("ui.commandDefinitions", "addins"),
+            ("doc.close(false)", "cloud"),
+            ("adsk.core.HttpRequest.create('http://x', 0)", "net"),
+            ("root.sketches.add('XY').importSVG('/etc/hosts', 1)", "fs"),
+            ("root.sketches.add('XY').importSVG('../x.svg', 1)", "fs"),
+        ]:
+            error = self.fails("run", "-e", script)
+            self.assertEqual(error.get("details", {}).get("capability"), capability, (script, error))
+            self.assertIn(error["code"], ("DENIED", "OUTSIDE_PROJECT"))
+        self.ma("run", "-e", "root.sketches.add('XY').importSVG('/etc/hosts', 1)", "--allow", "fs")
+        self.ma("run", "--no-atomic", "-e", "doc.close(false)", "--allow", "cloud")
+        self.assertIsNone(self.app.activeDocument)
+        self.assertEqual(self.fails("inspect")["code"], "NO_DOCUMENT")
 
-    def test_commands_write_inside_the_project(self):
-        shot = self.addin.ok("preview", {"out": "shots/top", "view": "top", "width": 320, "height": 240})
-        self.assertEqual(shot["path"], os.path.join(self.addin.project, "shots", "top.png"))
-        with open(shot["path"], "rb") as picture:
-            self.assertIn(b"320x240 view 10", picture.read())
-        self.assertEqual(self.addin.app.activeViewport._orientation, 0, "the camera is put back")
-        exported = self.addin.ok("export", {"out": "out/part.step"})
-        self.assertEqual((exported["format"], os.path.exists(exported["path"])), ("step", True))
-        self.assertEqual(self.addin.error("export", {"out": "part.xyz"})["code"], "BAD_PARAMS")
+    def test_another_machine_gets_a_folder_of_its_own(self):
+        with open(os.path.join(HOME, "endpoint.json"), encoding="utf-8") as note:
+            endpoint = json.load(note)
+        there = {"MAHITO_HOST": "localhost", "MAHITO_PORT": str(endpoint["port"]), "MAHITO_TOKEN": endpoint["token"]}
+        with unittest.mock.patch.dict(os.environ, there):
+            self.assertEqual(self.ma("export", "a.f3d")["path"], os.path.join(HOME, "files", "a.f3d"))
+            self.assertEqual(self.fails("export", os.path.join(self.folder, "a.f3d"))["code"], "OUTSIDE_PROJECT")
+        with unittest.mock.patch.dict(os.environ, {**there, "MAHITO_TOKEN": "guess"}):
+            self.assertEqual(self.fails("inspect")["code"], "UNAUTHORIZED")
 
+    def test_the_owner_has_the_last_word(self):
+        self.configure(allow_ceiling=["fs"])
+        self.assertEqual(self.fails("run", "-e", "1", "--allow", "cloud")["code"], "DENIED")
+        self.ma("run", "-e", "1", "--allow", "fs")
 
-class Ceiling(AddinCase):
-    config = {"allow_ceiling": ["fs"]}
+    # -- looking and writing --------------------------------------------------------------------------
 
-    def test_the_fusion_side_can_cap_what_is_handed_out(self):
-        self.assertEqual(self.addin.error("run", {"code": "ui.messageBox('hi')"}, allow=["ui"])["code"], "DENIED")
-        self.assertEqual(self.addin.app.userInterface._boxes, [])
-        self.addin.ok("run", {"code": "return 1"}, allow=["fs"])
+    def test_reports_and_files(self):
+        self.ma("run", "-e", "root.sketches.add('XY')")
+        self.assertEqual(self.ma("inspect", "timeline")["timeline"]["count"], 1)
+        shot = self.ma("preview", "--view", "top")
+        self.assertEqual(shot["path"], os.path.join(self.folder, ".mahito", "previews", "fusion-top.png"))
+        self.assertTrue(os.path.isfile(shot["path"]))
+        self.assertEqual(self.ma("export", "out/a.f3d")["bytes"], len("archive"))
+        self.assertEqual(self.fails("export", "../a.f3d")["code"], "OUTSIDE_PROJECT")
+        saved = self.ma("snapshot", "save", "first try")
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, saved["file"])))
+        self.assertEqual([s["name"] for s in self.ma("snapshot", "list")["snapshots"]], ["first try"])
+        self.assertIn("first try", self.fails("snapshot", "restore", "nope")["hint"])
+        self.app.activeDocument.close(False)  # as in a Fusion that was just started
+        self.ma("snapshot", "restore", "latest", "-s", "again")
+        self.assertEqual(self.ma("status")["documents"][0]["sessions"], ["again"])
 
+    def test_the_api_describes_itself(self):
+        self.app.activeDocument.close(False)  # it takes none
+        found = self.ma("describe", "Sketches")
+        self.assertIn("add(planarEntity, occurrenceForCreation) -> Sketch // Creates a sketch", found["methods"])
+        self.assertIn("count: int (read-only)", found["properties"])
+        member = self.ma("describe", "adsk.core.Point3D.create")
+        self.assertEqual(member["signature"], "create(x: float, y: float, z: float) -> Point3D")
+        self.assertIn("adsk.fusion.Sketches", self.ma("describe", "sketc")["matches"])
+        self.assertEqual(self.fails("describe", "nosuchthing")["code"], "NO_MEMBER")
 
-class Busy(AddinCase):
-    def test_a_second_request_is_told_busy_at_once(self):
-        first = {}
-        thread = threading.Thread(target=lambda: first.update(self.addin.call("run", {"code": BOX}, pump=False)))
-        thread.start()
-        time.sleep(0.1)  # the first request is now waiting for Fusion's main thread
-        started = time.monotonic()
-        error = self.addin.error("run", {"code": "return 1"}, pump=False)
-        self.assertEqual((error["code"], error["retryable"], error["details"]["cmd"]), ("BUSY", True, "run"))
-        self.assertLess(time.monotonic() - started, 0.5)
-        status = self.addin.ok("status", pump=False)
-        self.assertEqual((status["responsive"], status["busy"]["state"]), (False, "waiting"))
-        while thread.is_alive():
-            self.addin.app._pump(0.01)
-        self.assertTrue(first["ok"])
-        self.assertEqual(self.bodies(), 1)
+    # -- documents ------------------------------------------------------------------------------------
 
-    def test_a_request_fusion_never_picks_up_is_given_up_and_never_runs(self):
-        error = self.addin.error("run", {"code": BOX}, pump=False, wait_ms=80)
-        self.assertEqual((error["code"], error["retryable"]), ("UNRESPONSIVE", True))
-        self.addin.app._pump(0.05)  # Fusion comes back: the abandoned request must not run now
-        self.assertEqual(self.bodies(), 0)
-        self.assertEqual(self.addin.ok("run", {"code": "return 1"})["result"], 1)
+    def test_a_session_keeps_to_its_document(self):
+        self.ma("session", "new", "bracket", "--units", "in")
+        design = self.app.activeDocument._design
+        self.assertEqual(design.fusionUnitsManager.distanceDisplayUnits, adsk.fusion.DistanceUnits.InchDistanceUnits)
+        self.app._documents[0].activate()  # the person clicks another tab
+        self.ma("run", "-e", "root.sketches.add('XY')", "-s", "bracket")
+        self.assertEqual([len(d.data["features"]) for d in self.app._documents], [0, 1])
+        status = self.ma("status")
+        self.assertEqual([d["sessions"] for d in status["documents"]], [[], ["bracket"]])
+        self.assertEqual(self.ma("session", "attach", "first", "--document", "#1")["document"], "Untitled")
+        self.assertEqual(self.fails("session", "attach", "x", "--document", "Untitled")["code"], "NO_DOCUMENT")
+        self.app._documents[1].close(False)
+        self.assertIn("closed", self.fails("inspect", "-s", "bracket")["message"])
+        self.assertEqual(self.ma("status")["closed_sessions"], ["bracket"])
+        self.ma("session", "close", "bracket")
+        self.ma("run", "--no-atomic", "-e", "app.documents.add(0)", "--allow", "cloud", "-s", "first")
+        self.ma("run", "-e", "root.sketches.add('XY')", "-s", "first")
+        self.assertEqual([len(d.data["features"]) for d in self.app._documents], [0, 1])
+        self.ma("run", "--no-atomic", "-e", "doc.close(false)", "--allow", "cloud", "-s", "first")
+        self.assertIn("closed", self.fails("inspect", "-s", "first")["message"], "it must not move to what is left")
+        self.assertEqual(self.fails("inspect", "-s", "bracket")["code"], "NO_DOCUMENT")
 
-    def test_the_person_in_the_middle_of_a_command_is_not_interrupted(self):
-        self.addin.app.userInterface._active_command = "SketchCreate"
-        error = self.addin.error("run", {"code": BOX})
-        self.assertEqual((error["code"], error["details"]["command"]), ("USER_BUSY", "SketchCreate"))
-        self.assertEqual(self.bodies(), 0)
-        self.addin.ok("inspect")  # looking is always fine
-        self.addin.ok("run", {"code": BOX}, force=True)
-        self.assertEqual(self.bodies(), 1)
+    def test_the_person_goes_first(self):
+        self.app.userInterface.activeCommand = "Extrude"
+        error = self.fails("run", "-e", "root.sketches.add('XY')")
+        self.assertEqual((error["code"], error["retryable"], self.names()), ("USER_BUSY", True, []))
+        self.assertEqual(self.ma("status")["user_command"], "Extrude")
+        self.ma("inspect")  # looking does not disturb
+        self.ma("run", "-e", "root.sketches.add('XY')", "--force")
 
+    # -- the line -------------------------------------------------------------------------------------
 
-class Sessions(AddinCase):
-    def test_a_named_session_stays_on_its_document(self):
-        first = self.addin.app.activeDocument
-        first._name = "First"
-        self.addin.ok("session.attach", {"name": "one", "document": "First"})
-        made = self.addin.ok("session.new", {"name": "two"})
-        self.assertEqual(made["document"], "Untitled")
-        self.assertIsNot(self.addin.app.activeDocument, first)
-        # "two" is in front; a run in "one" goes to the first document all the same.
-        result = self.addin.ok("run", {"code": BOX}, session="one")
-        self.assertEqual(result["document"], "First")
-        self.assertEqual(first._design.rootComponent.bRepBodies.count, 1)
-        listing = {entry["name"]: entry for entry in self.addin.ok("session.list")["sessions"]}
-        self.assertEqual(set(listing), {"default", "one", "two"})
-        self.assertEqual(self.addin.ok("inspect", session="two")["summary"]["counts"]["bodies"], 0)
+    def test_one_at_a_time_and_never_left_hanging(self):
+        self.app.stuck = True  # a dialog is open
+        first = self.start("fusion", "run", "-e", "root.sketches.add('XY')", "--wait-ms", "1500")
+        time.sleep(0.5)
+        self.assertEqual(self.fails("run", "-e", "1")["code"], "BUSY")
+        status = self.ma("status")
+        self.assertEqual((status["responsive"], status["busy"]["cmd"]), (False, "run"))
+        answer = self.finish(first)
+        self.assertEqual(answer["error"]["code"], "UNRESPONSIVE")
+        self.app.stuck = False
+        self.app._pump()
+        self.assertEqual(self.names(), [], "what was given up on must not run later")
 
-    def test_a_session_without_a_document_says_so(self):
-        self.assertEqual(self.addin.error("inspect", session="ghost")["code"], "NO_DOCUMENT")
-        self.addin.ok("session.new", {"name": "gone"})
-        self.addin.app.activeDocument.close(False)
-        error = self.addin.error("inspect", session="gone")
-        self.assertEqual(error["code"], "NO_DOCUMENT")
-        self.assertIn("session attach gone", error["hint"])
-        self.addin.ok("session.close", {"name": "gone"})
-        self.assertEqual(self.addin.error("session.close", {"name": "gone"})["code"], "BAD_PARAMS")
-        self.assertEqual(self.addin.error("session.attach", {"name": "default"})["code"], "BAD_PARAMS")
-        self.assertEqual(self.addin.error("session.attach", {"name": "x", "document": "Nope"})["code"], "NO_DOCUMENT")
-
-    def test_documents_with_the_same_name_are_told_apart_by_position(self):
-        self.addin.ok("session.new", {"name": "second"})
-        self.assertEqual([d["index"] for d in self.addin.ok("status")["documents"]], [1, 2])
-        error = self.addin.error("session.attach", {"name": "x", "document": "Untitled"})
-        self.assertEqual(error["code"], "BAD_PARAMS")
-        self.assertIn("#2 'Untitled'", error["hint"])
-        self.addin.ok("session.attach", {"name": "first", "document": "#1"})
-        self.addin.ok("run", {"code": BOX}, session="first")
-        self.assertEqual(self.addin.ok("inspect", session="first")["summary"]["counts"]["bodies"], 1)
-        self.assertEqual(self.addin.ok("inspect", session="second")["summary"]["counts"]["bodies"], 0)
-        self.assertEqual(self.addin.error("session.attach", {"name": "x", "document": "#3"})["code"], "NO_DOCUMENT")
-
-
-class Snapshots(AddinCase):
-    def test_a_snapshot_is_a_local_file_that_opens_as_a_new_document(self):
-        self.addin.ok("run", {"code": BOX})
-        saved = self.addin.ok("snapshot.save", {"name": "one box", "note": "before the second"})
-        self.assertTrue(saved["path"].startswith(os.path.join(self.addin.project, ".mahito", "snapshots")))
-        self.assertEqual((saved["name"], saved["counts"]["bodies"]), ("one box", 1))
-        self.addin.ok("run", {"code": BOX})
-        self.addin.ok("snapshot.save")
-        listing = self.addin.ok("snapshot.list")["snapshots"]
-        self.assertEqual([entry["counts"]["bodies"] for entry in listing], [2, 1], "newest first")
-        original = self.addin.app.activeDocument
-        restored = self.addin.ok("snapshot.restore", {"name": "one box"})
-        self.assertEqual(restored["restored"], saved["id"])
-        self.assertIsNot(self.addin.app.activeDocument, original)
-        self.assertEqual(self.bodies(), 1, "the snapshot is in front")
-        self.assertEqual(original._design.rootComponent.bRepBodies.count, 2, "the document it came from is untouched")
-        self.assertEqual(self.addin.ok("snapshot.restore", {"name": "latest"})["restored"], listing[0]["id"])
-
-    def test_a_snapshot_that_is_not_there_names_the_ones_that_are(self):
-        self.addin.ok("snapshot.save", {"name": "start"})
-        error = self.addin.error("snapshot.restore", {"name": "strat"})
-        self.assertEqual(error["code"], "BAD_PARAMS")
-        self.assertIn("start", error["hint"])
-        self.assertEqual(self.addin.ok("snapshot.list", project=None)["snapshots"], [])
-
-    def test_a_named_session_moves_to_the_restored_document(self):
-        self.addin.ok("session.attach", {"name": "work"})
-        self.addin.ok("run", {"code": BOX}, session="work")
-        self.addin.ok("snapshot.save", {"name": "kept"}, session="work")
-        self.addin.ok("run", {"code": BOX}, session="work")
-        self.addin.ok("snapshot.restore", {"name": "kept"}, session="work")
-        self.assertEqual(self.addin.ok("inspect", session="work")["summary"]["counts"]["bodies"], 1)
-
-
-class Looking(AddinCase):
-    def test_inspect_reports_the_sections_asked_for(self):
-        self.addin.ok("run", {"code": BOX + "\n"})
-        report = self.addin.ok("inspect", {"what": "summary,bodies,sketches,timeline,parameters,components,joints,issues,selection"})
-        self.assertEqual(report["summary"]["counts"]["bodies"], 1)
-        self.assertEqual(report["summary"]["design_type"], "parametric")
-        self.assertEqual([body["name"] for body in report["bodies"]["items"]], ["Body1"])
-        self.assertEqual([item["name"] for item in report["timeline"]["items"]], ["Sketch1", "Extrude1"])
-        self.assertEqual(report["timeline"]["items"][1]["type"], "adsk.fusion.ExtrudeFeature")
-        self.assertEqual(report["components"]["count"], 1)
-        limited = self.addin.ok("inspect", {"what": ["timeline"], "limit": 1})
-        self.assertEqual([item["name"] for item in limited["timeline"]["items"]], ["Extrude1"])
-        self.assertIn("last 1 of 2", limited["timeline"]["truncated"])
-
-    def test_inspect_lists_the_joints_of_the_assembly(self):
-        self.addin.ok("run", {"code": BOX})
-        self.addin.ok("run", {"code": BOX})
-        made = self.addin.ok("run", {"code": """
-            const input = root.joints.createInput(root.bRepBodies.item(0), root.bRepBodies.item(1))
-            input.setAsRevoluteJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection)
-            const joint = root.joints.add(input)
-            joint.name = "pivot"
-            joint.jointMotion.rotationValue = deg(90)
-            return root.allJoints.map(each => each.name)
-        """})
-        self.assertEqual(made["result"], ["pivot"])  # a vector from Fusion is an array in a script
-        self.assertEqual(made["changed"]["added"], ["pivot"])
-        report = self.addin.ok("inspect", {"what": ["summary", "joints"]})
-        self.assertEqual(report["summary"]["counts"]["joints"], 1)
-        self.assertEqual(report["joints"]["joints"]["count"], 1)
-        joint = report["joints"]["joints"]["items"][0]
-        self.assertEqual((joint["name"], joint["type"], joint["health"]), ("pivot", "revolute", "healthy"))
-        self.assertAlmostEqual(joint["angle"], 1.570796, places=5)
-        self.assertEqual(report["joints"]["as_built"], {"count": 0, "items": []})
-
-    def test_describe_reads_the_api_that_is_loaded(self):
-        kind = self.addin.ok("describe", {"target": "adsk.fusion.Sketches"})
-        self.assertEqual(kind["type"], "adsk.fusion.Sketches")
-        self.assertIn("add", [method["name"] for method in kind["methods"]])
-        member = self.addin.ok("describe", {"target": "Sketches.add"})
-        self.assertEqual(member["signature"], "add(planarEntity, occurrenceForCreation = None)")
-        self.assertEqual(self.addin.ok("describe", {"target": "FeatureOperations"})["constants"]["NewBodyFeatureOperation"], 3)
-        found = self.addin.ok("describe", {"target": "extrude"})
-        self.assertIn("adsk.fusion.ExtrudeFeatures", [entry["type"] for entry in found["types"]])
-        self.assertEqual(self.addin.error("describe", {"target": "Sketches.ad"})["code"], "NO_MEMBER")
-        self.assertEqual(self.addin.error("describe", {"target": "zzzqqq"})["code"], "BAD_PARAMS")
-
-
-SETUP = """
-const input = cam.setups.createInput(adsk.cam.OperationTypes.MillingOperation)
-const setup = cam.setups.add(input)
-setup.name = "top"
-const face = setup.operations.createInput(ma.params.strategy ?? "face")
-face.displayName = "face top"
-setup.operations.add(face)
-return cam.setups.count
-"""
-
-
-class Manufacturing(AddinCase):
-    def cam(self):
-        return self.addin.ok("inspect", {"what": ["cam"]})["cam"]
-
-    def test_a_design_has_no_cam_data_until_it_is_enabled(self):
-        self.assertIsNone(self.addin.ok("run", {"code": "return cam"})["result"])
-        self.assertEqual(self.cam()["enabled"], False)
-        error = self.addin.error("cam.generate")
-        self.assertEqual(error["code"], "NO_CAM")
-        self.assertIn("cam enable", error["hint"])
-        self.assertEqual(self.addin.ok("cam.enable"), {"document": "Untitled", "enabled": True, "created": True})
-        self.assertEqual(self.addin.app.userInterface.activeWorkspace.id, "FusionSolidEnvironment", "back where the person was")
-        self.assertEqual(self.addin.ok("cam.enable")["created"], False)
-        self.assertEqual(self.addin.ok("run", {"code": "return cam.setups.count"})["result"], 0)
-
-    def test_a_script_builds_a_setup_as_one_undo_step(self):
-        self.addin.ok("cam.enable")
-        made = self.addin.ok("run", {"code": SETUP})
-        self.assertEqual(made["changed"], {"setups": "+1", "operations": "+1"})
-        setup = self.cam()["setups"]["items"][0]
-        self.assertEqual((setup["name"], setup["type"]), ("top", "milling"))
-        self.assertEqual(setup["operations"], [
-            {"name": "face top", "setup": "top", "strategy": "face", "toolpath": "no toolpath"}])
-        self.assertEqual(self.addin.error("run", {"code": SETUP.replace("return", "throw new Error('stop')\nreturn")})["code"], "SCRIPT_ERROR")
-        self.assertEqual(self.cam()["setups"]["count"], 1, "a failed run leaves the setups as they were")
-        self.addin.ok("undo")
-        self.assertEqual(self.cam()["setups"]["count"], 0)
-
-    def test_generate_computes_what_is_missing_and_waits_for_it(self):
-        self.addin.ok("cam.enable")
-        self.addin.ok("run", {"code": SETUP})
-        refused = self.addin.error("run", {"code": "return cam.generateAllToolpaths(false)"})
-        self.assertEqual(refused["code"], "DENIED")
-        self.assertIn("cam.generate", refused["hint"])
-        done = self.addin.ok("cam.generate")
-        self.assertEqual((done["computed"], done["already_valid"], done["problems"]), (1, 0, 0))
-        self.assertEqual(self.addin.ok("inspect")["summary"]["counts"]["toolpaths"], 1)
-        self.assertEqual(done["operations"][0]["toolpath"], "valid")
-        self.assertEqual(done["operations"][0]["machining"]["seconds"], 6.8)
-        again = self.addin.ok("cam.generate", {"setup": "top", "operation": "face top"})
-        self.assertEqual((again["computed"], again["already_valid"]), (0, 1))
-        self.assertEqual(self.addin.ok("cam.generate", {"all": True})["computed"], 1)
-        error = self.addin.error("cam.generate", {"setup": "bottom"})
-        self.assertEqual(error["code"], "BAD_PARAMS")
-        self.assertIn("'top'", error["hint"])
-        self.assertEqual(self.addin.error("cam.generate", {"operation": "bore"})["code"], "BAD_PARAMS")
-
-    def test_an_operation_fusion_cannot_compute_is_reported_and_not_posted(self):
-        self.addin.ok("cam.enable")
-        self.addin.ok("run", {"code": SETUP, "params": {"strategy": "broken"}})
-        self.assertEqual(self.addin.error("cam.post", {"post": "fanuc"})["code"], "NO_TOOLPATH")
-        done = self.addin.ok("cam.generate")
-        self.assertEqual(done["problems"], 1)
-        self.assertEqual((done["operations"][0]["toolpath"], done["operations"][0]["error"]), ("no toolpath", "No passes to link."))
-        error = self.addin.error("cam.post", {"post": "fanuc"})
-        self.assertEqual(error["code"], "NO_TOOLPATH")
-        self.assertIn("'face top'", error["message"])
-
-    def test_post_writes_nc_code_inside_the_project_and_adds_nothing_to_the_document(self):
-        self.addin.ok("cam.enable")
-        self.addin.ok("run", {"code": SETUP})
-        self.addin.ok("cam.generate")
-        posted = self.addin.ok("cam.post", {"post": "fanuc"})
-        path = os.path.join(self.addin.project, "nc", "1001.nc")
-        self.assertEqual([entry["path"] for entry in posted["files"]], [path])
-        with open(path) as source:
-            self.assertIn("O1001", source.read())
-        self.assertEqual((posted["setup"], posted["operations"], posted["post"]["name"]), ("top", 1, "FANUC"))
-        self.assertEqual(self.cam()["nc_programs"]["count"], 0)
-        named = self.addin.ok("cam.post", {"post": "grbl", "name": "bracket", "out": "nc/op1"})
-        self.assertEqual(named["files"][0]["path"], os.path.join(self.addin.project, "nc", "op1", "bracket.nc"))
-
-    def test_post_refuses_what_it_cannot_place_or_find(self):
-        self.addin.ok("cam.enable")
-        self.addin.ok("run", {"code": SETUP})
-        self.addin.ok("cam.generate")
-        self.assertEqual(self.addin.error("cam.post", {"post": "fanuc", "out": "../elsewhere"})["code"], "OUTSIDE_PROJECT")
-        self.assertEqual(self.addin.error("cam.post", {"post": "fanuc", "name": "../1001"})["code"], "BAD_PARAMS")
-        missing = self.addin.error("cam.post", {"post": "heidenhain"})
-        self.assertEqual(missing["code"], "BAD_PARAMS")
-        self.assertIn("cam posts", missing["hint"])
-        several = self.addin.error("cam.post", {"post": "fan"})
-        self.assertIn("2 post processors match", several["message"])
-        self.assertIn("'FANUC Turning'", several["hint"])
-        self.assertEqual(self.addin.error("cam.post", {"post": "fanuc", "setup": "bottom"})["code"], "BAD_PARAMS")
-        self.assertFalse(os.path.exists(os.path.join(self.addin.project, "nc")), "a refused post writes nothing")
-
-    def test_posts_searches_the_library(self):
-        self.addin.ok("cam.enable")
-        found = self.addin.ok("cam.posts", {"query": "grbl"})
-        self.assertEqual((found["count"], found["posts"][0]["name"], found["posts"][0]["extension"]), (1, "Grbl", ".nc"))
-        self.assertEqual(self.addin.ok("cam.posts", {"limit": 2})["truncated"], "showing 2 of 4; add a word or raise limit")
+    def test_starting_and_stopping(self):
+        self.assertIsNone(self.note())
+        self.assertEqual(self.ma("status")["fusion"], "9.9.9")
+        Mahito.stop(None)
+        self.assertEqual(self.fails("status")["code"], "NOT_RUNNING")
+        self.assertIsNone(self.app.userInterface.commandDefinitions.itemById("MahitoStep"))
+        with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as out:
+            out.write("{")
+        Mahito.run(None)
+        self.assertIn("config.json is not JSON", self.fails("status")["hint"])
 
 
 if __name__ == "__main__":

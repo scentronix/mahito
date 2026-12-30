@@ -1,11 +1,30 @@
 #!/usr/bin/env bash
-# Runs every check that does not need Fusion: formatting, lints, the Rust tests, and the Python
-# suites that drive the engine and the real add-in against the fake Fusion in fake/.
+# Every check that does not need Fusion: formatting, lints, the Rust tests, and the add-in's own
+# suite, which runs it on the stand-in for Fusion in tests/fake.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-# The Python suites load the engine as cargo test left it in target/debug.
-cargo build -p mahito-engine
-(cd tests && python3 -m unittest test_engine test_addin)
+cargo build --workspace --all-targets
+
+# What is left only runs, and nothing in it shares files or ports, so it runs side by side.
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+names=(); jobs=()
+start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
+start add-in python3 -m unittest discover -s tests
+for crate in crates/*/; do
+  crate=$(basename "$crate")
+  start "$crate" cargo test -q -p "$crate"
+done
+failed=0
+for i in "${!names[@]}"; do
+  if wait "${jobs[$i]}"; then
+    echo "ok      ${names[$i]}"
+  else
+    failed=1
+    echo "FAILED  ${names[$i]}"
+    cat "$logs/${names[$i]}"
+  fi
+done
+exit $failed

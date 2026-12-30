@@ -35,7 +35,7 @@
           packages = [
             # The toolchain is pinned in rust-toolchain.toml, so rustup users get the same one.
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-            # Runs the engine against the fake Fusion object model in tests. Fusion bundles its own Python.
+            # Runs the add-in's tests. Fusion brings its own Python.
             pkgs.python3
           ];
         };
