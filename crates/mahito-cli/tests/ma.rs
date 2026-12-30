@@ -789,3 +789,20 @@ fn a_document_that_is_a_link_keeps_its_changes() {
     here.ma(&["pull", "-d", "part"]);
     assert_ne!(text_of(&there, "real.mahito"), was);
 }
+
+/// The only document there is was not named by that.
+#[test]
+fn a_pull_over_mcp_has_to_be_named_too() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    fusion.change(BOX);
+    here.ma(&["new", "part"]);
+    here.ma(&["run", "-e", BOX, "--param", "width=6"]);
+    let was = text_of(&here, "part.mahito");
+    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "call", "arguments": { "command": "pull" } } });
+    let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    server.stdin.take().unwrap().write_all(format!("{ask}\n").as_bytes()).unwrap();
+    let out = String::from_utf8(server.wait_with_output().unwrap().stdout).unwrap();
+    assert!(out.contains("Untitled.mahito"), "{out}");
+    assert_eq!(text_of(&here, "part.mahito"), was);
+}

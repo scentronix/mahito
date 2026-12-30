@@ -81,7 +81,7 @@ fn common(schema: &mut Json) {
         ),
         (
             "document",
-            json!({ "type": "string", "description": "The document's file, inside the project folder. [default: the only one there]" }),
+            json!({ "type": "string", "description": "The document's file, inside the project folder. [default: the only one there; for `pull`, the one the design was pushed from]" }),
         ),
         (
             "session",
@@ -143,6 +143,8 @@ fn call(context: &Context, tool: &str, arguments: &Json) -> Result<Vec<Json>, Fa
         Json::Object(map) => map.clone(),
         _ => return Err(wrong("The arguments are an object.")),
     };
+    // A pull goes by the design: that there is only one document does not name it.
+    let by_design = arguments.get("command") == Some(&json!("pull"));
     let mut text = |name: &str| match arguments.remove(name) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(word)) => Ok(Some(word)),
@@ -160,7 +162,10 @@ fn call(context: &Context, tool: &str, arguments: &Json) -> Result<Vec<Json>, Fa
     let mut context = context.clone();
     // With its ending, and also the only one there is: either can be a link that leads out.
     let named = text("document")?.map(|name| store::with_ending(Path::new(&name)));
-    let only = || context.document().ok().filter(|_| context.document.is_none() && place == Place::Document);
+    let only = || {
+        let alone = context.document.is_none() && place == Place::Document && !by_design;
+        context.document().ok().filter(|_| alone)
+    };
     if let Some(document) = named.or_else(only) {
         context.document = Some(context.inside(&document.to_string_lossy())?);
     }
