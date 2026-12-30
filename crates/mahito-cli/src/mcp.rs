@@ -5,13 +5,14 @@
 //! tool can widen them.
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Map, Value as Json, json};
 
 use crate::commands::{COMMANDS, Place, find};
 use crate::context::Context;
-use crate::{Failure, guide};
+use crate::{Failure, guide, store};
 
 const PROTOCOL: &str = "2025-06-18";
 
@@ -157,8 +158,11 @@ fn call(context: &Context, tool: &str, arguments: &Json) -> Result<Vec<Json>, Fa
         Some(_) => return Err(wrong("`in` is document or fusion.")),
     };
     let mut context = context.clone();
-    if let Some(document) = text("document")? {
-        context.document = Some(context.inside(&document)?);
+    // With its ending, and also the only one there is: either can be a link that leads out.
+    let named = text("document")?.map(|name| store::with_ending(Path::new(&name)));
+    let only = || context.document().ok().filter(|_| context.document.is_none() && place == Place::Document);
+    if let Some(document) = named.or_else(only) {
+        context.document = Some(context.inside(&document.to_string_lossy())?);
     }
     context.session = text("session")?.or(context.session);
     let mut result = match tool {

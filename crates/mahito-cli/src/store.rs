@@ -25,7 +25,7 @@ pub fn cannot(what: &str, path: &Path) -> impl Fn(std::io::Error) -> Failure {
 }
 
 /// Writes a file whole: whoever reads it finds the old text or the new one, never a part. Where
-/// the path is a link, what it leads to is written.
+/// the path is a link to a file, that file is written.
 pub fn write(path: &Path, text: &[u8]) -> Result<(), Failure> {
     let path = &path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let scratch = path.with_extension(format!("{}.new", std::process::id()));

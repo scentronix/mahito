@@ -263,3 +263,20 @@ fn a_server_answers_over_standard_input() {
     assert_eq!(answers[3]["result"]["isError"], true);
     assert!(text(4).contains("\"bodies\": \"-1\""));
 }
+
+/// Over MCP a document that is a link to one outside the project is refused, named in full, by its
+/// first name, or not at all.
+#[cfg(unix)]
+#[test]
+fn a_server_stays_inside_the_project() {
+    let (here, there) = (Folder::new(), Folder::new());
+    there.ma(&["new", "secret"]);
+    std::os::unix::fs::symlink(there.0.join("secret.mahito"), here.0.join("link.mahito")).unwrap();
+    let ask = |document: Json| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "run", "arguments": { "code": BOX, "document": document } } });
+    let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let input: String = [json!("link.mahito"), json!("link"), Json::Null].map(|d| format!("{}\n", ask(d))).concat();
+    server.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = String::from_utf8(server.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!((out.lines().count(), out.matches("OUTSIDE_PROJECT").count()), (3, 3), "{out}");
+    assert_eq!(there.ma(&["history"])["steps"].as_array().unwrap().len(), 1);
+}
