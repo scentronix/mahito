@@ -1500,14 +1500,8 @@ impl Work<'_> {
             Repeated::Features(ids) => {
                 let mut tools = Vec::new();
                 for id in ids {
-                    let output = self.model.output(id).ok_or_else(|| {
-                        ModelError::new("LOST_REFERENCE", format!("The feature '{id}' is not there."))
-                    })?;
-                    if output.tools.is_empty() {
-                        return Err(ModelError::needs_fusion(
-                            "Repeating a feature that is not an extrusion, revolution or hole",
-                        ));
-                    }
+                    let output = self.model.output(id).filter(|o| !o.tools.is_empty());
+                    let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
                     for (k, by) in moves.iter().enumerate() {
                         tools.extend(output.tools.iter().map(|t| Tool {
                             shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
@@ -1517,6 +1511,25 @@ impl Work<'_> {
                 }
                 self.apply(tools)
             }
+        }
+    }
+
+    /// Why there is nothing of a feature to repeat.
+    fn nothing_to_repeat(&self, id: &str) -> ModelError {
+        let doc = &self.model.doc;
+        let lost = |why: String| ModelError::new("LOST_REFERENCE", why);
+        let Some(feature) = doc.feature(id) else {
+            return lost("A feature it repeats is no longer there.".into());
+        };
+        let name = doc.feature_name(feature);
+        if feature.suppressed {
+            lost(format!("'{name}' is suppressed, so there is nothing of it to repeat."))
+        } else if self.model.issue(id).is_some() {
+            lost(format!("'{name}' could not be worked out itself, so there is nothing of it to repeat."))
+        } else if self.model.output(id).is_none() {
+            lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
+        } else {
+            ModelError::needs_fusion(&format!("Repeating '{name}', which is not an extrusion, revolution or hole,"))
         }
     }
 

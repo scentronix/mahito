@@ -688,3 +688,35 @@ fn a_taken_name_gets_a_number() {
     assert_eq!(names["twice"], json!([["Rigid 3", "Rigid 3"], ["Plane2", "Plane2"], ["Extrude12", "Extrude12"]]));
     assert_eq!(names["empty"], "TYPE_ERROR");
 }
+
+/// A mirror says what is the matter with the feature it repeats, by the name that has.
+#[test]
+fn nothing_to_repeat_says_why() {
+    let says = built(
+        &open(),
+        r#"
+        box(1, 0, 2, 1, "5 mm").name = "Base"
+        const boss = box(1.5, 0, 2.5, 1, "9 mm", JOIN), mirrors = root.features.mirrorFeatures; boss.name = "Boss"
+        const mirror = (what) => mirrors.add(mirrors.createInput(collection([what]), YZ))
+        const m = mirror(boss), out = []
+        const say = () => out.push(m.errorOrWarningMessage)
+        boss.isSuppressed = true; say(); boss.isSuppressed = false; say()
+        const drawing = root.sketches.item(1).timelineObject
+        drawing.isSuppressed = true; say(); drawing.isSuppressed = false
+        const round = fillet(body().edges.toArray().filter(along("z")).slice(0, 1), "1 mm"); round.name = "Round"
+        try { mirror(round) } catch (e) { out.push(e.message) }
+        boss.deleteMe(); say()
+        return out"#,
+    );
+    assert_eq!(says[1], "", "{says}");
+    let wanted = [
+        "'Boss' is suppressed, so there is nothing of it to repeat.",
+        "",
+        "'Boss' could not be worked out itself, so there is nothing of it to repeat.",
+        "Repeating 'Round', which is not an extrusion, revolution or hole, is not something Mahito's own kernel can do.",
+        "A feature it repeats is no longer there.",
+    ];
+    for (i, wanted) in wanted.into_iter().enumerate() {
+        assert!(says[i].as_str().unwrap().ends_with(wanted), "{says}");
+    }
+}
