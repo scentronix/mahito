@@ -849,14 +849,16 @@ pub(crate) mod tests {
     }
 
     /// Shapes with every kind of face and edge, their circles divided into this many facets.
-    fn mixed(turn: usize) -> [Solid; 5] {
+    fn mixed(turn: usize) -> [Solid; 7] {
         let registry = &mut Registry::dividing(turn);
         let slab = cuboid(v3(-2.0, -2.0, 0.0), v3(2.0, 2.0, 1.0));
         let plate = combine(&slab, &at(&rod_of(registry, 0.7, -1.0, 2.0), 0.6, 0.4, 0.0), Op::Difference).unwrap();
         let plate = combine(&plate, &at(&ball_of(registry, 0.8), -1.0, -1.0, 1.0), Op::Difference).unwrap();
         let (one, two) = (rod_of(registry, 0.6, -2.0, 2.0), rod_of(registry, 0.5, -2.0, 2.0));
         let cross = combine(&tilted(&one, V3::X, 1.3), &two, Op::Union).unwrap();
-        [plate, cross, ring(registry, 1.5, 0.4), cone(registry, 1.0, 2.0), ball_of(registry, 1.0)]
+        let [twist, vase] = crate::free_tests::lofts(registry).map(|solid| at(&solid, 0.0, 0.0, -1.5));
+        let vase = combine(&vase, &tilted(&rod_of(registry, 0.3, -9.0, 9.0), V3::Y, 1.4), Op::Difference).unwrap();
+        [plate, cross, ring(registry, 1.5, 0.4), cone(registry, 1.0, 2.0), ball_of(registry, 1.0), twist, vase]
     }
 
     pub fn at(solid: &Solid, x: f64, y: f64, z: f64) -> Solid {
