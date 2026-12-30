@@ -1,0 +1,2 @@
+# The same bytes everywhere: scripts have to run, and tests compare what is compiled in.
+* text=auto eol=lf
