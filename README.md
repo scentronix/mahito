@@ -65,7 +65,7 @@ If you have Fusion, also run `ma install`, which adds Mahito to its add-ins. To 
 
 Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. If you install Fusion later, run `ma install`. What the add-in keeps is in `~/.mahito`.
 
-To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion. Then `npm uninstall -g mahito`, or delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
+To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion; on Windows, first quit Fusion and stop the MCP servers that run `ma`. Then `npm uninstall -g mahito`, or delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
 
 ### From source
 
