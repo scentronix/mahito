@@ -154,6 +154,9 @@ struct Line {
     breaks: Vec<f64>,
 }
 
+crate::keep!(struct Registry { lines, stale, turn });
+crate::keep!(struct Line { o, d, tag, breaks });
+
 fn settled_direction(d: V3) -> V3 {
     let d = d.unit();
     let lead = [d.x, d.y, d.z].into_iter().find(|c| c.abs() > 1e-7).unwrap_or(1.0);
