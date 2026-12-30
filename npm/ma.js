@@ -5,7 +5,7 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 
-const programs = { "darwin arm64": "macos-arm64/ma", "linux x64": "linux-x64/ma", "win32 x64": "windows-x64/ma.exe", "win32 arm64": "windows-x64/ma.exe" };
+const programs = { "darwin arm64": "macos-arm64/ma", "linux x64": "linux-x64/ma", "linux arm64": "linux-arm64/ma", "win32 x64": "windows-x64/ma.exe", "win32 arm64": "windows-x64/ma.exe" };
 const program = programs[`${process.platform} ${process.arch}`];
 if (!program) {
   console.error(`error: there is no ma for ${process.platform} ${process.arch} here. Build it from source: https://github.com/scentronix/mahito#from-source`);

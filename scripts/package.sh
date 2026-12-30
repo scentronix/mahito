@@ -14,7 +14,9 @@ case "$(uname -s) $(uname -m)" in
     # Attributes of this Mac's files are not part of a release.
     COPYFILE_DISABLE=1 tar --no-xattrs -czf dist/mahito-macos-arm64.tar.gz -C "$files" .
     ;;
-  "Linux x86_64")
+  "Linux x86_64" | "Linux aarch64")
+    arch=x64
+    [ "$(uname -m)" = x86_64 ] || arch=arm64
     # No add-in, because Fusion does not run on Linux.
     headers=$(readelf -l target/release/ma)
     if [[ $headers == *INTERP* ]]; then
@@ -22,7 +24,7 @@ case "$(uname -s) $(uname -m)" in
       exit 1
     fi
     cp target/release/ma "$files"
-    tar -czf dist/mahito-linux-x64.tar.gz -C "$files" .
+    tar -czf "dist/mahito-linux-$arch.tar.gz" -C "$files" .
     ;;
   MINGW* | MSYS*)
     cp target/release/ma.exe addin/Mahito/lib/_mahito.pyd "$files"

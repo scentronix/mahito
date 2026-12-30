@@ -8,7 +8,7 @@
   "bugs": "https://github.com/scentronix/mahito/issues",
   "repository": { "type": "git", "url": "git+https://github.com/scentronix/mahito.git" },
   "bin": { "ma": "ma.js" },
-  "files": ["ma.js", "macos-arm64", "linux-x64", "windows-x64", "THIRD-PARTY-NOTICES"],
+  "files": ["ma.js", "macos-arm64", "linux-x64", "linux-arm64", "windows-x64", "THIRD-PARTY-NOTICES"],
   "os": ["darwin", "linux", "win32"],
   "engines": { "node": ">=18" }
 }
