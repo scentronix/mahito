@@ -343,13 +343,15 @@ fn strips_make_one_picture() {
     let mut state = host.state();
     let parts = state.parts(&Obj::Component(ROOT.into())).expect("the block");
     let sketches = vec![vec![parts[0].brep.bounds.min, parts[0].brep.bounds.max]];
-    let scene = render::Scene { parts, sketches };
-    for perspective in [false, true] {
+    let change = render::Change { added: parts.clone(), removed: Vec::new() };
+    let plain = render::Scene { parts, sketches, change: None };
+    let changed = render::Scene { parts: Vec::new(), sketches: plain.sketches.clone(), change: Some(change) };
+    for (scene, perspective) in [(&plain, false), (&plain, true), (&changed, false), (&changed, true)] {
         let camera = Camera { perspective, ..state.camera };
         let view = render::View { camera, all: !perspective, width: 400, height: 300, units: Units::Millimetres };
-        let whole = render::png(&scene, &view, 600);
+        let whole = render::png(scene, &view, 600);
         for strip in [2, 14, 256] {
-            assert!(render::png(&scene, &view, strip) == whole, "in strips of {strip}");
+            assert!(render::png(scene, &view, strip) == whole, "in strips of {strip}");
         }
     }
 }

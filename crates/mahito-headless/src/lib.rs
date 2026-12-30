@@ -191,16 +191,25 @@ pub(crate) struct State {
     /// What Mahito's own preview asked for besides: every side at once, or some things alone.
     pub every_side: bool,
     pub alone: Option<Vec<Obj>>,
+    /// What pictures show the design with, since another state of it.
+    change: Option<render::Change>,
     pub saved: bool,
     pub modified: bool,
     /// Counts the model's changes, for what is kept to know when it is out of date.
     revision: u64,
     profiles: HashMap<String, (u64, Vec<Arc<Found>>)>,
-    placed: HashMap<Placed, (Arc<Solid>, Arc<Brep>)>,
+    placed: HashMap<Standing, (Arc<Solid>, Arc<Brep>)>,
 }
 
 /// A solid by its address, and where it stands by the bits of its matrix.
-type Placed = (usize, [u64; 16]);
+type Standing = (usize, [u64; 16]);
+
+/// A body by its id and the occurrences that lead to it, with its solid where they put it.
+pub struct Placed {
+    pub path: Arc<[String]>,
+    pub id: String,
+    pub solid: Arc<Solid>,
+}
 
 /// A document open for scripts to work on.
 pub struct Headless(Mutex<State>);
@@ -222,6 +231,7 @@ impl Headless {
             },
             every_side: false,
             alone: None,
+            change: None,
             saved,
             modified: false,
             revision: 0,
@@ -241,6 +251,26 @@ impl Headless {
 
     pub fn modified(&self) -> bool {
         self.state().modified
+    }
+
+    /// Every body where it stands, in the order `measure` has them.
+    pub fn bodies(&self) -> Result<Vec<Placed>, Failure> {
+        let mut state = self.state();
+        let all = state.solids(mahito_model::doc::ROOT, &brep::no_path())?;
+        let placed = |(path, id, _): (Path, String, Arc<Brep>)| {
+            let solid = &state.model.body(&id)?.solid;
+            let frame = state.frame_at(&path);
+            // As the modeller left it: a boolean needs its facets flat, and those of a `Brep` are not.
+            let solid = if frame == Frame::WORLD { solid.clone() } else { Arc::new(solid.moved(&frame)) };
+            Some(Placed { path, id, solid })
+        };
+        Ok(all.into_iter().filter_map(placed).collect())
+    }
+
+    /// Has pictures show the design faint, with these solids in the colours of what was added and removed.
+    pub fn show_change(&self, added: Vec<Arc<Brep>>, removed: Vec<Arc<Brep>>) {
+        let parts = |list: Vec<Arc<Brep>>| list.into_iter().map(|brep| export::Part { name: String::new(), brep });
+        self.state().change = Some(render::Change { added: parts(added).collect(), removed: parts(removed).collect() });
     }
 }
 
