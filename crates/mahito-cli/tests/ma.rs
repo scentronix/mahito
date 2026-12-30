@@ -216,6 +216,13 @@ fn the_recipes_work() {
     assert_eq!(results[7]["faces"], 5);
 }
 
+/// `ma install` gives this manifest to Fusion, so a release has to raise the version in it too.
+#[test]
+fn the_add_in_has_the_version_of_ma() {
+    let manifest: Json = serde_json::from_str(include_str!("../../../addin/Mahito/Mahito.manifest")).unwrap();
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+}
+
 /// What the readme shows, with the numbers it gives.
 #[test]
 fn the_readme_tells_the_truth() {
