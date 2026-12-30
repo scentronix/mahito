@@ -16,6 +16,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("confinement", "What scripts may not do, and how to let them.", include_str!("guide/confinement.md")),
     ("commands", "Every command and its parameters.", ""),
     ("errors", "Every error code, and what to do about it.", ""),
+    (
+        "skill",
+        "A skill file to save for your agent, so that it knows when to use ma.",
+        include_str!("../../../skills/mahito/SKILL.md"),
+    ),
 ];
 
 const ERRORS: &[(&str, &str)] = &[
@@ -149,7 +154,9 @@ mod tests {
     fn every_page_reads() {
         for topic in topics() {
             let text = page(topic).unwrap();
-            assert!(text.starts_with("# ") && text.len() > 500, "{topic}");
+            // The skill is a file of its own, which starts with its front matter.
+            let start = if topic == "skill" { "---\n" } else { "# " };
+            assert!(text.starts_with(start) && text.len() > 500, "{topic}");
         }
         assert!(page("nope").is_err());
     }

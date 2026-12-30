@@ -303,6 +303,18 @@ fn the_recipes_work() {
     assert_eq!(results[7]["faces"], 5);
 }
 
+/// Saved to a file, what `ma guide skill` prints has to be a skill, which an agent knows by its front matter.
+#[test]
+fn the_guide_prints_the_skill() {
+    let skill = include_str!("../../../skills/mahito/SKILL.md");
+    let out = Folder::new().command().args(["guide", "skill"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), skill);
+    let front = skill.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).expect("front matter").0;
+    assert!(front.lines().any(|line| line == "name: mahito"), "{front}");
+    let description = front.lines().find_map(|line| line.strip_prefix("description: ")).expect("a description");
+    assert!(!description.is_empty() && description.len() < 1024, "{front}");
+}
+
 /// `ma install` gives this manifest to Fusion, so a release has to raise the version in it too.
 #[test]
 fn the_add_in_has_the_version_of_ma() {
