@@ -1,0 +1,301 @@
+// Reading a design: what `ma inspect` and `ma measure` answer, and the digest an edit's report is
+// made from. Works on any host with the API's shape, and on a design in any state: whatever does
+// not apply is left out, because one odd object must not cost the whole report.
+(() => {
+  const H = __mh;
+  const nothing = (v) => v === undefined || v === null;
+  const read = (target, ...path) => {
+    for (const name of path) {
+      if (nothing(target) || target.__h === undefined) return undefined;
+      target = H.peek(target.__h, name);
+    }
+    return nothing(target) ? undefined : target;
+  };
+  const list = (c) => (nothing(c) ? [] : Array.isArray(c) ? c : c.toArray().filter((item) => item !== null));
+  const count = (c) => (nothing(c) ? 0 : c.length);
+  const text = (v) => (v === undefined ? "" : String(v).trim());
+  const round = (v, digits = 6) => (typeof v === "number" ? Number(v.toFixed(digits)) : v);
+  const names = (E, suffix) => Object.fromEntries(
+    Object.getOwnPropertyNames(Object.getPrototypeOf(E))
+      .filter((n) => n.endsWith(suffix)).map((n) => [E[n], n.slice(0, -suffix.length)]));
+  const C = adsk.core, F = adsk.fusion;
+  const HEALTH = ["healthy", "warning", "error", "suppressed", "rolled back", "unknown"];
+  const JOINTS = ["rigid", "revolute", "slider", "cylindrical", "pin-slot", "planar", "ball"];
+  const TOOLPATH = ["valid", "out of date", "suppressed", "no toolpath"];
+  const SETUPS = ["milling", "turning", "cutting", "additive"];
+
+  const need = () => {
+    if (nothing(design)) throw new Error("There is no design to look at.");
+    return design;
+  };
+  const components = () => list(read(need(), "allComponents"));
+  const timeline = () => (nothing(design) || read(design, "designType") !== 1 ? undefined : read(design, "timeline"));
+
+  const span = (box) => {
+    const low = read(box, "minPoint"), high = read(box, "maxPoint");
+    if (low === undefined || high === undefined || high.x < low.x) return null; // an empty design's box is inside out
+    const a = [low.x, low.y, low.z], b = [high.x, high.y, high.z];
+    return { min: a.map((v) => round(v)), max: b.map((v) => round(v)), size_mm: a.map((v, i) => round((b[i] - v) * 10, 4)) };
+  };
+  const listing = (items, limit, describe) => {
+    const out = { count: items.length, items: items.slice(0, limit).map(describe) };
+    if (items.length > limit) out.truncated = `showing ${limit} of ${items.length}; raise limit to see more`;
+    return out;
+  };
+
+  // --- what an edit is compared by ---------------------------------------------------------
+
+  function digest() {
+    if (nothing(design) || read(design, "isValid") === false) return null;
+    const all = components();
+    const sum = (what) => all.reduce((n, c) => n + count(read(c, what)), 0);
+    const out = {
+      components: all.length,
+      occurrences: count(read(design, "rootComponent", "allOccurrences")),
+      bodies: sum("bRepBodies"),
+      sketches: sum("sketches"),
+      parameters: count(read(design, "allParameters")),
+    };
+    if (!nothing(cam)) {
+      const operations = list(read(cam, "allOperations"));
+      out.setups = count(read(cam, "setups"));
+      out.operations = operations.length;
+      out.toolpaths = operations.filter((o) => read(o, "hasToolpath") && read(o, "isToolpathValid")).length;
+      out.nc_programs = count(read(cam, "ncPrograms"));
+    }
+    const line = timeline();
+    if (line !== undefined) {
+      // Fusion pads an occurrence's name with a space: " base:1".
+      const features = list(line).map((item) => text(read(item, "name")));
+      out.timeline = features.length;
+      out.features = features;
+    }
+    return out;
+  }
+
+  function issues() {
+    return list(timeline())
+      .map((item, index) => ({ index, name: text(read(item, "name")), state: read(item, "healthState"), item }))
+      .filter((f) => f.state === 1 || f.state === 2).slice(0, 50)
+      .map(({ item, state, ...rest }) => ({ ...rest, state: HEALTH[state], message: text(read(item, "errorOrWarningMessage")) }));
+  }
+
+  // What differs from an earlier digest: {bodies: "+1", timeline: "+2", added: [...]}.
+  function changes({ before }) {
+    const after = digest(), changed = {};
+    if (before && after) {
+      for (const [key, value] of Object.entries(after)) {
+        const delta = value - (before[key] ?? 0);
+        if (key !== "features" && delta !== 0) changed[key] = (delta > 0 ? "+" : "") + delta;
+      }
+      const was = new Set(before.features), now = new Set(after.features);
+      const added = (after.features ?? []).filter((n) => !was.has(n));
+      const removed = (before.features ?? []).filter((n) => !now.has(n));
+      if (added.length > 0) changed.added = added.slice(0, 40);
+      if (removed.length > 0) changed.removed = removed.slice(0, 40);
+    }
+    return { changed, issues: nothing(design) ? [] : issues() };
+  }
+
+  // --- inspect -----------------------------------------------------------------------------
+
+  const inEvery = (what) => components().flatMap((component) =>
+    list(read(component, what)).map((item) => ({ component: read(component, "name"), item })));
+  // The root's list that reaches into every component, or its own where there is no such list.
+  const gathered = (all, own) => list(read(design.rootComponent, all) ?? read(design.rootComponent, own));
+
+  const parameter = (p) => {
+    const out = { name: p.name, expression: read(p, "expression"), value: round(read(p, "value")), unit: read(p, "unit") ?? "" };
+    if (read(p, "comment")) out.comment = p.comment;
+    return out;
+  };
+
+  const joint = (j) => {
+    const motion = read(j, "jointMotion");
+    const out = {
+      name: read(j, "name"),
+      type: JOINTS[read(motion, "jointType")] ?? "unknown",
+      component: read(j, "parentComponent", "name"),
+      one: read(j, "occurrenceOne", "fullPathName") ?? null,
+      two: read(j, "occurrenceTwo", "fullPathName") ?? null,
+      health: HEALTH[read(j, "healthState") ?? 0] ?? "unknown",
+    };
+    for (const [key, name] of [["angle", "rotationValue"], ["slide", "slideValue"], ["pitch", "pitchValue"], ["yaw", "yawValue"], ["roll", "rollValue"]]) {
+      const v = read(motion, name);
+      if (v !== undefined) out[key] = round(v);
+    }
+    for (const [key, name] of [["angle_limits", "rotationLimits"], ["slide_limits", "slideLimits"]]) {
+      const limits = read(motion, name);
+      const end = (which) => (read(limits, `is${which}ValueEnabled`) ? round(read(limits, `${which.toLowerCase()}Value`)) : null);
+      const range = [end("Minimum"), end("Maximum")];
+      if (range.some((v) => v !== null)) out[key] = range;
+    }
+    for (const [key, name] of [["suppressed", "isSuppressed"], ["locked", "isLocked"], ["flipped", "isFlipped"]]) {
+      if (read(j, name)) out[key] = true;
+    }
+    return out;
+  };
+
+  const tool = (t) => {
+    const parameters = read(t, "parameters");
+    const value = (name) => {
+      try { return parameters.itemByName(name).value.value; } catch { return undefined; } // not every tool has each
+    };
+    const diameter = value("tool_diameter");
+    return {
+      description: value("tool_description"), type: value("tool_type"), number: value("tool_number"),
+      ...(typeof diameter === "number" ? { diameter_mm: round(diameter * 10, 4) } : {}),
+    };
+  };
+  const operation = (o) => {
+    const out = {
+      name: read(o, "name"), setup: read(o, "parentSetup", "name"), strategy: read(o, "strategy"),
+      toolpath: TOOLPATH[read(o, "operationState")] ?? "unknown",
+    };
+    const t = read(o, "tool");
+    if (t !== undefined) out.tool = tool(t);
+    for (const [key, flag] of [["warning", "hasWarning"], ["error", "hasError"]]) {
+      if (read(o, flag) !== false && text(read(o, key))) out[key] = text(read(o, key));
+    }
+    return out;
+  };
+
+  const SECTIONS = {
+    summary() {
+      const { features, ...counts } = digest();
+      counts.user_parameters = count(read(design, "userParameters"));
+      counts.joints = gathered("allJoints", "joints").length;
+      const out = {
+        saved: read(doc, "isSaved") ?? false, modified: read(doc, "isModified") ?? false,
+        design_type: read(design, "designType") === 1 ? "parametric" : "direct",
+        display_units: read(design, "unitsManager", "defaultLengthUnits"),
+        root: read(design, "rootComponent", "name"),
+        active_component: read(design, "activeComponent", "name"),
+        counts, bounding_box: span(read(design, "rootComponent", "boundingBox")), issues: issues().length,
+      };
+      const line = timeline(), marker = read(line, "markerPosition");
+      if (line !== undefined && marker !== undefined && marker !== line.count) {
+        out.timeline_marker = `rolled back to ${marker} of ${line.count}: new features go there, not at the end`;
+      }
+      const editing = read(design, "activeEditObject"), kind = text(read(editing, "objectType")).replace(/::/g, ".");
+      if (kind && kind !== "adsk.fusion.Component") out.editing = { type: kind, name: read(editing, "name") };
+      return out;
+    },
+    components: (limit) => ({
+      ...listing(components(), limit, (c) => ({
+        name: read(c, "name"), root: c.equals(design.rootComponent), bodies: count(read(c, "bRepBodies")),
+        sketches: count(read(c, "sketches")), joints: count(read(c, "joints")),
+        children: list(read(c, "occurrences")).slice(0, 50).map((o) => read(o, "name")),
+      })),
+      occurrences: listing(list(read(design, "rootComponent", "allOccurrences")), limit, (o) => ({
+        path: read(o, "fullPathName"), component: read(o, "component", "name"), visible: read(o, "isLightBulbOn") ?? true,
+        grounded: read(o, "isGroundToParent") ?? read(o, "isGrounded") ?? false,
+      })),
+    }),
+    bodies: (limit) => listing(inEvery("bRepBodies"), limit, ({ component, item: b }) => ({
+      name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
+      volume_cm3: round(read(b, "volume")), area_cm2: round(read(b, "area")),
+      faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: span(read(b, "boundingBox")),
+      material: read(b, "material", "name"),
+    })),
+    sketches: (limit) => listing(inEvery("sketches"), limit, ({ component, item: s }) => ({
+      name: read(s, "name"), component, visible: read(s, "isLightBulbOn") ?? true,
+      plane: read(s, "referencePlane", "name") ?? text(read(s, "referencePlane", "objectType")).replace(/::/g, "."),
+      curves: count(read(s, "sketchCurves")), profiles: count(read(s, "profiles")),
+      dimensions: count(read(s, "sketchDimensions")), fully_constrained: read(s, "isFullyConstrained"),
+    })),
+    parameters(limit) {
+      const user = list(read(design, "userParameters")), own = new Set(user.map((p) => p.name));
+      const model = list(read(design, "allParameters")).filter((p) => !own.has(p.name)).map((p) => F.ModelParameter.cast(p) ?? p);
+      return {
+        user: listing(user, limit, parameter),
+        model: listing(model, limit, (p) => ({ ...parameter(p), role: read(p, "role") ?? "", feature: read(p, "createdBy", "name") })),
+      };
+    },
+    joints: (limit) => ({
+      joints: listing(gathered("allJoints", "joints"), limit, joint),
+      as_built: listing(gathered("allAsBuiltJoints", "asBuiltJoints"), limit, joint),
+      rigid_groups: listing(gathered("allRigidGroups", "rigidGroups"), limit, (g) => ({
+        name: read(g, "name"), component: read(g, "parentComponent", "name"),
+        occurrences: list(read(g, "occurrences")).slice(0, 50).map((o) => read(o, "fullPathName")),
+      })),
+    }),
+    cam(limit) {
+      if (nothing(cam)) return { enabled: false };
+      return {
+        enabled: true,
+        setups: listing(list(read(cam, "setups")), limit, (s) => ({
+          name: read(s, "name"), type: SETUPS[read(s, "operationType")] ?? "unknown",
+          operations: listing(list(read(s, "allOperations")), limit, operation),
+        })),
+        nc_programs: listing(list(read(cam, "ncPrograms")), limit, (p) => ({
+          name: read(p, "name"), post: read(p, "postConfiguration", "description"),
+        })),
+      };
+    },
+    timeline(limit) {
+      const line = timeline();
+      if (line === undefined) return { count: 0, items: [], note: "a direct-modelling design has no timeline" };
+      const all = list(line), first = Math.max(0, all.length - limit); // the end is where the work is
+      const out = {
+        count: all.length, marker: read(line, "markerPosition"),
+        items: all.slice(first).map((item, i) => ({
+          index: first + i, name: text(read(item, "name")),
+          type: text(read(item, "entity", "objectType")).replace(/::/g, ".") || (read(item, "isGroup") ? "group" : null),
+          health: HEALTH[read(item, "healthState") ?? 0] ?? "unknown",
+          ...(read(item, "isSuppressed") ? { suppressed: true } : {}), ...(read(item, "isRolledBack") ? { rolled_back: true } : {}),
+        })),
+      };
+      if (first > 0) out.truncated = `showing the last ${limit} of ${all.length}; raise limit to see more`;
+      return out;
+    },
+    issues: (limit) => listing(issues(), limit, (f) => f),
+    selection: (limit) => listing(nothing(ui) ? [] : list(read(ui, "activeSelections")), limit, (s) => {
+      const entity = read(s, "entity");
+      return {
+        type: text(read(entity, "objectType")).replace(/::/g, "."), name: read(entity, "name"),
+        component: read(entity, "parentComponent", "name"), body: read(entity, "body", "name"),
+      };
+    }),
+  };
+
+  function inspect(params) {
+    need();
+    const asked = typeof params === "string" || Array.isArray(params) ? params : params.what ?? "summary";
+    const out = { document: read(doc, "name"), units: "cm and radians; size_mm is millimetres" };
+    for (const name of typeof asked === "string" ? asked.split(",").map((s) => s.trim()) : asked) {
+      if (SECTIONS[name] === undefined) throw new Error(`There is no section '${name}'. There are: ${Object.keys(SECTIONS).join(", ")}.`);
+      out[name] = SECTIONS[name](Math.max(1, params.limit ?? 100));
+    }
+    return out;
+  }
+
+  // --- measure -----------------------------------------------------------------------------
+
+  // Every body where it stands in the assembly, in terms any correct kernel agrees on.
+  function measure() {
+    const root = need().rootComponent;
+    const surfaces = names(C.SurfaceTypes, "SurfaceType"), curves = names(C.Curve3DTypes, "CurveType");
+    const tally = (kinds) => {
+      const out = {};
+      for (const kind of kinds.sort()) out[kind] = (out[kind] ?? 0) + 1;
+      return out;
+    };
+    const one = (path) => (b) => {
+      const centre = read(b, "physicalProperties", "centerOfMass"), box = span(read(b, "preciseBoundingBox") ?? b.boundingBox); // Fusion's plain one is loose
+      return {
+        body: path + b.name, volume: b.volume, area: b.area,
+        centre: centre === undefined ? null : [centre.x, centre.y, centre.z], min: box?.min, max: box?.max,
+        faces: tally(list(b.faces).map((f) => surfaces[f.geometry.surfaceType])),
+        // A cone's tip counts as an edge in Fusion, one with no curve and no length.
+        edges: tally(list(b.edges).filter((e) => e.geometry !== null).map((e) => curves[e.geometry.curveType])),
+      };
+    };
+    return [
+      ...list(root.bRepBodies).map(one("")),
+      ...list(read(root, "allOccurrences")).flatMap((o) => list(o.bRepBodies).map(one(o.fullPathName + "/"))),
+    ];
+  }
+
+  return { inspect, measure, digest, changes, issues };
+})()

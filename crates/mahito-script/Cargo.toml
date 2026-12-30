@@ -1,0 +1,11 @@
+[package]
+name = "mahito-script"
+description = "Mahito's script engine: confined JavaScript over a CAD object model, whichever program that model lives in"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+psychoscript = { version = "=0.10.3", default-features = false, features = ["compiler", "preserve-order"] }
+serde_json.workspace = true

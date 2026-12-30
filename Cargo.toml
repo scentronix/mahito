@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli", "crates/mahito-kernel", "crates/mahito-model"]
+members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli", "crates/mahito-kernel", "crates/mahito-model", "crates/mahito-script"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.99.1"
 [workspace.dependencies]
 mahito-kernel = { path = "crates/mahito-kernel" }
 mahito-model = { path = "crates/mahito-model" }
+mahito-script = { path = "crates/mahito-script" }
 mahito-spec = { path = "crates/mahito-spec" }
 serde_json = { version = "1", features = ["preserve_order"] }
 

@@ -1,0 +1,64 @@
+//! Mahito's own scripts. They are written in the language and against the API any script uses,
+//! which is what lets one `inspect` serve both hosts. Being part of the program, each has fixed
+//! capabilities of its own: a caller can neither add to them nor pass its own script off as one.
+
+use crate::policy::{Cap, Caps};
+
+/// How a script has to be run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// It looks and changes nothing.
+    Read,
+    /// It changes the design, which makes it one step to undo.
+    Edit,
+    /// It changes the design to get at something, and those changes are thrown away.
+    Probe,
+    /// What it does is not part of the design: files, the view, toolpaths.
+    Direct,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Read => "read",
+            Mode::Edit => "edit",
+            Mode::Probe => "probe",
+            Mode::Direct => "direct",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Builtin {
+    pub name: &'static str,
+    pub mode: Mode,
+    /// A function of the parameters and of the services of the engine and the host.
+    pub source: &'static str,
+    caps: &'static [Cap],
+}
+
+impl Builtin {
+    pub fn caps(&self) -> Caps {
+        self.caps.iter().fold(Caps::none(), |caps, cap| caps.with(*cap))
+    }
+}
+
+const fn builtin(name: &'static str, mode: Mode, source: &'static str, caps: &'static [Cap]) -> Builtin {
+    Builtin { name, mode, source, caps }
+}
+
+const ALL: &[Builtin] = &[
+    builtin("inspect", Mode::Read, "ma.inspect", &[]),
+    builtin("measure", Mode::Read, "ma.measure", &[]),
+    builtin("digest", Mode::Read, "ma.digest", &[]),
+    builtin("changes", Mode::Read, "ma.changes", &[]),
+];
+
+pub fn find(name: &str) -> Option<&'static Builtin> {
+    ALL.iter().find(|b| b.name == name)
+}
+
+/// The scripts any other script can call, as `ma.inspect(...)`.
+pub(crate) fn library() -> &'static str {
+    include_str!("report.js").trim_end()
+}
