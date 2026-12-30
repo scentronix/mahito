@@ -216,6 +216,24 @@ fn the_recipes_work() {
     assert_eq!(results[7]["faces"], 5);
 }
 
+/// What the readme shows, with the numbers it gives.
+#[test]
+fn the_readme_tells_the_truth() {
+    let here = Folder::new();
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = std::fs::read_to_string(top.join("README.md")).unwrap();
+    here.ma(&["new", "bearing-block"]);
+    let made = here.ma(&["run", top.join("examples/bearing-block.js").to_str().unwrap()]);
+    for number in [&made["result"]["faces"], &made["changed"]["parameters"], &made["changed"]["timeline"]] {
+        assert!(readme.contains(&number.to_string()), "{made:#}");
+    }
+    assert!((made["result"]["volume"].as_f64().unwrap() - 93.716_330_6).abs() < 1e-6 && readme.contains("93.7163306"));
+    here.ma(&["new", "plate"]);
+    let script = readme.split("```js\n").nth(1).unwrap().split("```").next().unwrap();
+    let volume = here.ma(&["run", "-e", script, "-d", "plate"])["result"].as_f64().unwrap();
+    assert!((volume - 19.2).abs() < 1e-9);
+}
+
 #[test]
 fn a_server_answers_over_standard_input() {
     let here = Folder::new();

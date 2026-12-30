@@ -1,5 +1,5 @@
 {
-  description = "Mahito: agent-first scripting for Autodesk Fusion";
+  description = "Mahito: parametric CAD for agents, with Autodesk Fusion or without it";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";

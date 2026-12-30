@@ -19,7 +19,8 @@ ma pull                      # reads the design in front in Fusion into the docu
 same sketches, features, components and joints, with the same names and expressions. A person can
 change a parameter there and the design follows. It then measures every body on both sides and says
 whether they are the `same`. The person's documents are not touched, and nothing is saved: that is up
-to them.
+to them. Pushing again opens another new design. What was added by hand to the last one is only in the
+document after `ma pull`, so pull before you go on. A document with `issues` is not pushed.
 
 `pull` reads a design feature by feature, also one that was never Mahito's. It goes into the document
 it was pushed from, as one step for `ma undo`; into the one named with `-d`; or into a new one. If

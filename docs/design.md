@@ -92,7 +92,8 @@ takes every case through a push and a pull, with a Fusion that is running. Some 
 - `setAllExtent` with the symmetric direction cuts one way only, without a word, and so does
   `setOneSideExtent` through all in the negative direction. Mahito refuses both and says what to use.
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
-- Fusion measures bodies with a free-form edge to about 1 in 5000.
+- Fusion measures bodies with a free-form edge to about 1 in 5000. `push`, `pull` and `verify` therefore
+  call a difference below 1 in 2000 the same.
 - A dimension below zero is measured on the other side, and the side it is drawn on first stays the
   positive one. (At exactly zero Fusion forgets which side that was. Mahito does not.)
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.

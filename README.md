@@ -1,76 +1,128 @@
-# Mahito
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/mahito-dark.svg">
+    <img alt="Mahito" src="assets/logo/mahito-light.svg" width="440">
+  </picture>
+</p>
 
-Parametric CAD an agent can work in, with Autodesk Fusion or without it.
+Agents write [Psychoscript](https://crates.io/crates/psychoscript). Mahito makes the part. Fusion opens it with its whole timeline.
 
-A design is a file. Scripts written against the object model of Fusion's API build it and change it,
-on a solid modeller of Mahito's own, with nothing else running. When a person wants to go on by hand,
-`ma push` rebuilds the design in Fusion as a native timeline: the same sketches, features,
-parameters, components and joints. `ma pull` brings it back, with what was changed there.
+Parametric CAD on a solid modeller of its own, with nothing else running: a confined language, exact rollback, and a design that is a file you can diff.
 
-```
-$ ma new plate
-$ ma run plate.js --param width=60 --preview
+Runs on macOS Apple silicon. Works with Autodesk Fusion 2707, and without it.
+
+<p align="center">
+  <img alt="A bearing block made feature by feature: base, housing, bore, bearing seat, rounds, screw holes, chamfers" src="assets/readme/build.gif" width="640">
+</p>
+
+## There and back
+
+| `ma run examples/bearing-block.js` | `ma push` |
+| :---: | :---: |
+| ![The bearing block in Mahito](assets/readme/in-mahito.png) | ![The same bearing block in Autodesk Fusion](assets/readme/in-fusion.png) |
+| Mahito, without Fusion | The same design in Fusion, as native features |
+
+```console
+$ ma new bearing-block
+$ ma run examples/bearing-block.js --preview
 {
-  "result": { "body": { "$type": "adsk.fusion.BRepBody", "name": "plate" }, "volume": 8.871238898038477 },
-  "changed": { "bodies": "+1", "sketches": "+1", "added": ["Sketch1", "Extrude1", "Fillet1"], ... },
+  "result": { "volume": 93.71633060756409, "faces": 33 },
+  "changed": { "bodies": "+1", "sketches": "+5", "parameters": "+22", "timeline": "+13", ... },
   "issues": [],
-  "step": 2,
-  "preview": { "path": ".mahito/previews/plate-iso.png", ... }
+  "preview": { "path": ".mahito/previews/bearing-block-iso.png", ... }
 }
 $ ma push
-{ "in_fusion": "Untitled", "features": 3, "bodies": 1, "same": true, ... }
+{ "in_fusion": "Untitled", "features": 13, "bodies": 1, "same": true, ... }
 ```
 
-`same` is measured, not assumed: after a push, Mahito asks Fusion for the volume, area, centre,
-extent, faces and edges of every body and compares them with its own.
+`ma push` rebuilds the design in Fusion with Fusion's own sketches, constraints, features, parameters, components and joints. Change a parameter there and it follows. `ma pull` brings the design back, with what was changed by hand.
 
-## What it does
-
-Checked against Fusion 2707 on macOS (Apple silicon).
-
-**On its own**, without Fusion:
-
-- sketches of lines, arcs and circles, with constraints and dimensions; parameters with expressions
-  and units; extrude, revolve, hole, fillet, chamfer, shell, combine, mirror, rectangular and circular
-  patterns; components, and joints that are rigid, revolute or slide;
-- a script is one step of undo, one that fails changes nothing, and `--probe` shows the result of one
-  and keeps nothing;
-- pictures, and exports to STEP (exact), STL and 3MF.
-
-Asked for something it does not have, such as a loft, a spline, a thread or sheet metal, it says so
-and leaves the document alone. It never gives an approximation instead.
-
-**With Fusion**, through an add-in:
-
-- `push`, `pull` and `verify`;
-- `ma fusion ...`: the same commands on the design that is open there, with all of Fusion's API, as
-  steps in Fusion's own undo history that roll back when they fail;
-- manufacturing: setups and operations from scripts, `cam generate`, `cam post`;
-- Fusion's own exports (`.f3d`, IGES, SAT and more), snapshots, named sessions.
-
-Not there yet: Windows (written for, never run there), prebuilt releases, pictures of toolpaths.
-Mahito cannot write a `.f3d` itself: that takes Fusion, as `ma push` and
-`ma fusion export out/plate.f3d`.
+`same` is measured, not assumed: Mahito asks Fusion for the volume, area, centre, extent, faces and edges of every body and compares them with its own.
 
 ## Install
 
-You need a Rust toolchain (1.99.1 or newer), and Python 3 for the tests. `nix develop` provides both.
+There are no prebuilt releases yet. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer:
 
-```
-scripts/build.sh             # target/release/ma, and the module the add-in loads
-target/release/ma install    # only for Fusion: puts the add-in into its folder of add-ins
+```sh
+git clone git@github.com:scentronix/mahito.git && cd mahito
+nix develop -c scripts/build.sh     # or: scripts/build.sh
+target/release/ma install           # only for Fusion: adds Mahito to its add-ins
 ```
 
-Put `target/release/ma` on your path. Fusion starts the add-in with itself; one that is running needs
-a restart, also after an upgrade. `ma fusion status` says whether it can be reached, and
-`ma uninstall` removes it. What the add-in keeps is in `~/.mahito`.
+Put `target/release/ma` on your path. Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. `ma uninstall` removes it. What the add-in keeps is in `~/.mahito`.
+
+## Set up your agent
+
+Paste this to your agent:
+
+```text
+Set up Mahito, parametric CAD for agents
+(https://github.com/scentronix/mahito):
+1. Install it: clone the repository, run `nix develop -c scripts/build.sh`
+   in it (or `scripts/build.sh` with Rust 1.99.1 or newer), and put
+   target/release/ma on the PATH.
+2. If Autodesk Fusion is on this machine, run `ma install` and ask the
+   user to restart Fusion. Mahito also works without it.
+3. Connect it: use the ma CLI in the folder of the project, or add the
+   MCP server "mahito" with the command:
+   ma mcp --project /path/to/project
+   Files stay inside that folder. The user can allow more when starting
+   the server, with --allow. You cannot.
+4. Check it: `ma status`, then `ma new part` and
+   `ma run -e 'return root.bRepBodies.count'`
+5. Learn it from the tool: `ma guide`, `ma guide scripting`,
+   `ma guide recipes`, `ma describe ExtrudeFeatures`. Over MCP, use the
+   `guide` tool.
+```
+
+## What it does
+
+Scripts are written against the object model of Fusion's API, so an agent that knows Fusion already knows Mahito.
+
+```js
+const s = root.sketches.add(root.xYConstructionPlane)
+s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(mm(60), mm(40), 0))
+const plate = root.features.extrudeFeatures.addSimple(
+  s.profiles.item(0), value("8 mm"), adsk.fusion.FeatureOperations.NewBodyFeatureOperation)
+return plate.bodies.item(0).volume   // cm³, as in Fusion
+```
+
+**On its own:**
+
+- **Sketches** of lines, arcs and circles, with constraints and dimensions, and parameters with expressions and units.
+- **Features**: extrude, revolve, hole, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
+- **Assemblies**: components, and joints that are rigid, revolute or slide.
+- **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
+- **Pictures**, and exports to STEP (exact), STL and 3MF.
+
+**With Fusion open:**
+
+- **`push`, `pull` and `verify`** between the document and a design in Fusion.
+- **`ma fusion ...`**: the same commands on the design that is open there, with all of Fusion's API, as steps in Fusion's own undo history that roll back when they fail.
+- **Manufacturing**: setups and operations from scripts, `cam generate`, `cam post`.
+- **Fusion's own exports** (`.f3d`, IGES, SAT and more), snapshots and named sessions.
+
+### What needs Fusion
+
+Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves the document alone; it never gives an approximation instead. Then `ma fusion run` does the work in Fusion itself. Not in Mahito's own modeller:
+
+- lofts, sweeps, ribs, threads, drafts, sheet metal, forms and surfaces;
+- moving, splitting, scaling and offsetting bodies or faces, and STEP import;
+- splines, ellipses, text and offsets in sketches, and construction axes, points and tilted planes;
+- cylindrical, pin-slot, planar and ball joints, and as-built joints;
+- some fillets and shells where many faces meet, reported as `NEEDS_FUSION`;
+- toolpaths, drawings, simulation, and writing a `.f3d`.
+
+Where two faces only just touch, as with a hole exactly as wide as a plate is thick, the two modellers may divide the same shape into faces and edges differently. `push` then says so, with `same: false` and what differs.
+
+Not there yet: Windows (written for, never run there), and pictures of toolpaths.
 
 ## Use
 
-```
-ma guide                 # the documentation, for people and agents: start, scripting, recipes, ...
+```sh
+ma guide                 # the documentation: start, scripting, recipes, fusion, cam, confinement
 ma run plate.js          # a script against the document in this folder
-ma run -e 'return root.bRepBodies.count'
+ma run plate.js --param width=60 --probe
 ma inspect bodies,parameters
 ma preview --view top
 ma undo
@@ -84,24 +136,11 @@ ma fusion inspect        # what is open in Fusion
 ma fusion cam generate
 ```
 
-Run `ma` in your project's folder: that folder is where scripts may write files. Documents are JSON
-meant to be read, compared and kept in version control. Their undo history is in `.mahito/` beside
-them, which ignores itself there.
-
-### With an agent
-
-Over MCP (Claude Code shown; any client works the same way):
-
-```
-claude mcp add mahito -- ma mcp --project /path/to/project
-```
-
-It gets three tools: `run`, `call` and `guide`. An agent with a shell can use `ma` as it is.
+Run `ma` in your project's folder: that folder is where scripts may write files. Documents are JSON meant to be read, compared and kept in version control. Their undo history is in `.mahito/` beside them, which ignores itself there.
 
 ### Fusion on another machine
 
-The add-in listens on its own machine only. Give it a fixed port and token there, in
-`~/.mahito/config.json`:
+The add-in listens on its own machine only. Give it a fixed port and token there, in `~/.mahito/config.json`:
 
 ```json
 { "port": 47717, "token": "a long random string" }
@@ -109,37 +148,30 @@ The add-in listens on its own machine only. Give it a fixed port and token there
 
 Forward the port to yours (`ssh -L 47717:127.0.0.1:47717 fusion-box`) and point `ma` at it:
 
-```
+```sh
 export MAHITO_HOST=127.0.0.1 MAHITO_PORT=47717 MAHITO_TOKEN='a long random string'
 ma fusion status
 ```
 
-Files are then written on that machine, in `~/.mahito/files`. The connection is not encrypted: keep it
-inside a tunnel or a private network.
+Files are then written on that machine, in `~/.mahito/files`. The connection is not encrypted: keep it inside a tunnel or a private network.
 
 ## Safety
 
-Scripts cannot save, close or delete documents, touch cloud data or shared libraries, change
-preferences, run text commands or add-ins, show dialogs, reach the network, or use files outside the
-project folder. Each is a capability that only the person running Mahito can grant, as in
-`ma run --allow fs ...`; for an MCP server it is fixed when it starts. While you are in the middle of a
-command in Fusion, a script that would change the design is refused with `USER_BUSY`.
+Scripts cannot save, close or delete documents, touch cloud data or shared libraries, change preferences, run text commands or add-ins, show dialogs, reach the network, or use files outside the project folder. Each is a capability that only the person running Mahito can grant, as in `ma run --allow fs ...`; for an MCP server it is fixed when it starts. While you are in the middle of a command in Fusion, a script that would change the design is refused with `USER_BUSY`.
 
 [docs/confinement.md](docs/confinement.md) says what this protects against, how, and where it ends.
 
 ## Development
 
-```
+```sh
 nix develop               # or your own Rust and Python
 scripts/test.sh           # format, lints and every test that needs no Fusion, in half a minute
 parity/fusion.py cycle    # with Fusion open: pushes and pulls every parity case and compares
 parity/fusion.py record   # with Fusion open: records what Fusion makes of them
 ```
 
-[docs/design.md](docs/design.md) says how it is built and why.
+The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
 ## Licence
 
-GPL-3.0-or-later. Mahito is not affiliated with Autodesk; Autodesk Fusion is a trademark of
-Autodesk, Inc. The design owes a lot to [Baku](https://github.com/anomalyco/baku), which gives agents
-hands in Blender.
+GPL-3.0-or-later. Mahito is not affiliated with Autodesk; Autodesk Fusion is a trademark of Autodesk, Inc. The design owes a lot to [Baku](https://github.com/anomalyco/baku), which gives agents hands in Blender.

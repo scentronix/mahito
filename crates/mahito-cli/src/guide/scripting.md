@@ -40,7 +40,7 @@ It is the object model of Fusion's Python API, with the same names, odd capitals
 - **Lists** are arrays both ways: `input.participantBodies = [body]`.
 - **Optional arguments** can be left off, or named in an object at the end:
   `sketches.add(plane, { occurrenceForCreation: occurrence })`.
-- **Several results** come as an array: `const [ok, origin, normal] = plane.geometry.getData()`.
+- **Several results** come as an array: `const [ok, normal] = face.evaluator.getNormalAtPoint(face.pointOnFace)`.
 - **The same thing twice** is two objects in JavaScript: compare with `a.equals(b)`, not `===`.
 - Nothing is asynchronous, and there are no events and no dialogs.
 
