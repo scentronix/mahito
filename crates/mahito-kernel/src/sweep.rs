@@ -634,7 +634,7 @@ pub fn sweep(
         for side in 0..sides {
             let (a, b) = (same[i * sides + side], same[j * sides + side]);
             let (one, two) = (&faces[a as usize], &faces[b as usize]);
-            if let (Surface::Plane { o, .. }, Surface::Plane { .. }) = (one.surface, two.surface)
+            if let (&Surface::Plane { o, .. }, Surface::Plane { .. }) = (&one.surface, &two.surface)
                 && one.surface.same(&two.surface).is_some()
                 && one.normal(o).dot(two.normal(o)) > 0.0
             {

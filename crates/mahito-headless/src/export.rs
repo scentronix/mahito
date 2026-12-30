@@ -210,7 +210,7 @@ impl Step {
     /// Where two surfaces meet in no simpler curve: a cubic through exact points of both, with
     /// the exact direction at each.
     fn spline(&mut self, brep: &Brep, edge: &Edge) -> usize {
-        let sides = edge.faces.map(|f| *brep.surface(f as usize));
+        let sides = edge.faces.map(|f| brep.surface(f as usize));
         let mut points = Vec::new();
         for w in edge.points.windows(2) {
             points.extend([w[0], settle(w[0].lerp(w[1], 0.5), &sides)]);
@@ -246,9 +246,9 @@ impl Step {
     fn surface(&mut self, brep: &Brep, f: usize) -> (usize, bool) {
         let face = &brep.faces[f];
         let out = brep.normal(f, face.inside);
-        let surface = *brep.surface(f);
+        let surface = brep.surface(f);
         let agrees = surface.normal(face.inside).dot(out) > 0.0;
-        match surface {
+        match *surface {
             Surface::Plane { .. } => {
                 let at = self.placement(&Frame::from_normal(face.inside, out));
                 (self.add(format!("PLANE('',#{at})")), true)

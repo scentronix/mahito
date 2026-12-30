@@ -477,7 +477,7 @@ pub(crate) fn smooth_neighbours(brep: &Brep, face: usize) -> Vec<usize> {
 
 /// A face's surface as the API describes it.
 pub(crate) fn surface_of(brep: &Brep, i: usize) -> Obj {
-    let surface = *brep.surface(i);
+    let surface = brep.surface(i).clone();
     let inside = brep.faces[i].inside;
     let mut radius = 0.0;
     let frame = match surface {

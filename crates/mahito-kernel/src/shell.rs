@@ -70,7 +70,7 @@ fn moved_to(
     let mut points: Vec<V3> = start
         .into_iter()
         .zip(&at)
-        .map(|(p, faces)| settle(p, &faces.iter().map(|&f| moved[f]).collect::<Vec<_>>()))
+        .map(|(p, faces)| settle(p, &faces.iter().map(|&f| &moved[f]).collect::<Vec<_>>()))
         .collect();
     let near = !slides || slide(brep, moved, &mut points);
     let on = |(p, faces): (&V3, &Vec<usize>)| faces.iter().all(|&f| moved[f].dist(*p).abs() < 1e-7);
@@ -82,7 +82,7 @@ fn moved_to(
     let mut bent = Vec::new();
     for (f, face) in brep.faces.iter().enumerate() {
         let mut record = solid.faces[face.source as usize].clone();
-        record.surface = moved[f];
+        record.surface = moved[f].clone();
         record.label = relabel(&record.label);
         out.faces.push(record);
     }
@@ -186,7 +186,7 @@ fn follows(brep: &Brep, moved: &[Surface], points: &[V3]) -> bool {
 fn slide(brep: &Brep, moved: &[Surface], points: &mut [V3]) -> bool {
     let chains = chains(brep);
     for edge in brep.edges.iter().filter(|e| !e.closed() && e.points.len() > 2) {
-        let on = edge.faces.map(|f| moved[f as usize]);
+        let on = edge.faces.map(|f| &moved[f as usize]);
         let chain = chains(edge);
         let last = chain.len() - 1;
         let (Some(first), Some(end)) = (chain[0], chain[last]) else { continue };
@@ -222,7 +222,7 @@ fn slide(brep: &Brep, moved: &[Surface], points: &mut [V3]) -> bool {
 /// for a round that goes over into the cylinder and a cone that is `made` for its end, a chamfer: those keep
 /// their size and move along.
 pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Label) -> bool) -> Result<Solid> {
-    let mut moved: Vec<Surface> = (0..brep.faces.len()).map(|f| *brep.surface(f)).collect();
+    let mut moved: Vec<Surface> = (0..brep.faces.len()).map(|f| brep.surface(f).clone()).collect();
     let mut start = brep.solid.points.clone();
     // The faces next to one, each with a point of the edge between them.
     let beside = |f: usize| {
@@ -263,7 +263,7 @@ pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Labe
                     let next = "Making a cylinder wider or narrower next to this fillet, chamfer or bend";
                     return Err(KernelError::Unsupported(next.into()));
                 }
-                stays => stays,
+                ref stays => stays.clone(),
             };
         }
         // What is round about the axis goes in or out as a whole, so its facets keep their shape. A corner
@@ -291,9 +291,9 @@ pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Labe
         let less = (radius < r) != brep.solid.faces[brep.faces[f].source as usize].flip;
         let going = (0..moved.len()).filter(|&g| moved[g] != *brep.surface(g));
         let (whole, side, along): (_, _, Vec<Surface>) = if less {
-            (brep, *brep.surface(f), going.map(|g| *brep.surface(g)).collect())
+            (brep, brep.surface(f), going.map(|g| brep.surface(g).clone()).collect())
         } else {
-            (&after, moved[f], going.map(|g| moved[g]).collect())
+            (&after, &moved[f], going.map(|g| moved[g].clone()).collect())
         };
         if comes_out(whole, side, &along, [r.min(radius), r.max(radius)]) {
             return Err(folded());
@@ -305,10 +305,10 @@ pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Labe
 /// Whether something of a solid is right below its round face `side`, between two distances from the axis,
 /// that a cut to the other one would let come out: a corner, or where an edge or a round face comes nearest.
 /// What moves `along` does not.
-fn comes_out(brep: &Brep, side: Surface, along: &[Surface], [low, high]: [f64; 2]) -> bool {
-    let Surface::Cylinder { o, axis, .. } = side else { return false };
+fn comes_out(brep: &Brep, side: &Surface, along: &[Surface], [low, high]: [f64; 2]) -> bool {
+    let Surface::Cylinder { o, axis, .. } = *side else { return false };
     let off = |p: V3| (p - o).cross(axis).len();
-    let own: Vec<usize> = (0..brep.faces.len()).filter(|&f| *brep.surface(f) == side).collect();
+    let own: Vec<usize> = (0..brep.faces.len()).filter(|&f| brep.surface(f) == side).collect();
     // Next to its edges also what is below the face beside it, which that edge can reach.
     let next =
         |e: &Edge, p: V3| e.faces.iter().any(|f| own.contains(&(*f as usize))) && e.distance(p) < 10.0 * (high - low);

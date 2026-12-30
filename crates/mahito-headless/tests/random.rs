@@ -349,7 +349,7 @@ fn stays_in_its_box(part: &Part, b: &Brep, came: &mut Came) {
     }
     // Where faces nearly touch, an edge runs far past the points of its facets, so there are more of it.
     let along = b.edges.iter().flat_map(|e| {
-        let on = e.faces.map(|f| *b.surface(f as usize));
+        let on = e.faces.map(|f| b.surface(f as usize));
         let steps = if e.kind() == "Line3D" { 1 } else { 40 };
         let between = move |w: &[V3]| {
             let (from, to) = (w[0], w[1]);

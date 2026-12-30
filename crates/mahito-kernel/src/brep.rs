@@ -111,7 +111,7 @@ impl Edge {
     }
 
     /// Where a free-form edge between these surfaces turns back along x, y or z and can leave the box.
-    fn turns(&self, on: &[Surface; 2], within: &Bounds) -> Vec<V3> {
+    fn turns(&self, on: &[&Surface; 2], within: &Bounds) -> Vec<V3> {
         let mut out = Vec::new();
         let way = |p: V3| on[0].normal(p).cross(on[1].normal(p));
         for w in self.points.windows(2) {
@@ -318,12 +318,12 @@ impl Brep {
                 for (a, b) in edges_of(&facet.loops) {
                     let across = other.get(&(a, b)).copied();
                     let neighbour = across.map(|j| (face_of[j as usize], solid.facets[j as usize].face));
-                    let mut on = [record.surface, record.surface];
+                    let mut on = [&record.surface, &record.surface];
                     let mut surfaces = 1;
                     if let Some((g, source)) = neighbour
                         && g != f as u32
                     {
-                        on[1] = solid.faces[source as usize].surface;
+                        on[1] = &solid.faces[source as usize].surface;
                         surfaces = 2;
                     }
                     edge_integral(
@@ -445,7 +445,7 @@ impl Brep {
                 EdgeCurve::Circle { frame, r, start, sweep } => (frame, *r, *r, start, sweep),
                 EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, *major, *minor, start, sweep),
                 EdgeCurve::Free => {
-                    let on = edge.faces.map(|f| *self.surface(f as usize));
+                    let on = edge.faces.map(|f| self.surface(f as usize));
                     edge.turns(&on, &within).into_iter().for_each(&mut take);
                     continue;
                 }
@@ -498,7 +498,7 @@ impl Brep {
 fn edge_integral(
     rule: &Rule,
     chart: &crate::surface::Chart,
-    on: &[Surface],
+    on: &[&Surface],
     a: V3,
     b: V3,
     face: &crate::solid::Face,
@@ -512,7 +512,7 @@ fn edge_integral(
             p
         } else if on.len() == 1 && !on[0].is_plane() {
             on[0].project(p)
-        } else if on.iter().all(Surface::is_plane) {
+        } else if on.iter().all(|s| s.is_plane()) {
             p
         } else {
             settle(p, on)
@@ -554,7 +554,7 @@ fn edge_integral(
 
 /// The point of a curve between two surfaces that is `t` of the way from `a` to `b`. None where they do not
 /// quite meet: it would be anywhere.
-fn between(a: V3, b: V3, t: f64, on: &[Surface; 2]) -> Option<V3> {
+fn between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> Option<V3> {
     let (from, chord) = (a.lerp(b, t), a.dist(b));
     let p = settle(from, on);
     (p.dist(from) <= chord && on.iter().all(|s| s.dist(p).abs() < 1e-9)).then_some(p)
@@ -688,7 +688,7 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
     let mut out = solid.points.clone();
     for (p, faces) in out.iter_mut().zip(&at) {
         surfaces.clear();
-        surfaces.extend(faces.iter().map(|&f| solid.faces[f as usize].surface));
+        surfaces.extend(faces.iter().map(|&f| &solid.faces[f as usize].surface));
         if surfaces.iter().any(|s| s.dist(*p).abs() > 1e-12) {
             let q = settle(*p, &surfaces);
             if q.dist(*p) < far {
@@ -786,7 +786,7 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
         let ends = [vertex(a, vertices), vertex(chain[chain.len() - 1], vertices)];
         let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize]);
         let points = chain.iter().map(|&v| solid.points[v as usize]).collect();
-        let edge = describe(points, pair, ends, &[one.surface, two.surface]);
+        let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
         let run = if one.run == V3::ZERO { two.run } else { one.run };
         let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
         edges.push(if against { edge.reversed() } else { edge });
@@ -806,7 +806,7 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
 }
 
 /// Finds out what curve an edge is from where it runs.
-fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Surface; 2]) -> Edge {
+fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Surface; 2]) -> Edge {
     let n = points.len();
     let (first, last) = (points[0], points[n - 1]);
     let closed = vertices[0] == vertices[1];
@@ -864,7 +864,7 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
         (q - d * d.dot(q)).len()
     };
     if !closed && points.iter().all(|&p| off_line(p) < 1e-8) && {
-        let mid = settle(points[0].lerp(points[1], 0.5), surfaces);
+        let mid = settle(points[0].lerp(points[1], 0.5), &surfaces);
         off_line(mid) < 1e-8
     } {
         return done(EdgeCurve::Line, first.dist(last), points);
@@ -873,7 +873,7 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
     let mut dense = Vec::with_capacity(n * 2);
     for w in points.windows(2) {
         dense.push(w[0]);
-        dense.extend(between(w[0], w[1], 0.5, surfaces));
+        dense.extend(between(w[0], w[1], 0.5, &surfaces));
     }
     dense.push(last);
     let (p, q, r) = (dense[0], dense[dense.len() / 3], dense[2 * dense.len() / 3]);
@@ -897,12 +897,12 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
 
     // A plane cuts a cylinder in an ellipse centred on the axis. So do two cylinders each other, if
     // they are as wide and their axes meet.
-    let normals = match *surfaces {
-        [Surface::Plane { n, .. }, _] | [_, Surface::Plane { n, .. }] => vec![n],
-        [Surface::Cylinder { axis, .. }, Surface::Cylinder { axis: other, .. }] => vec![axis + other, axis - other],
+    let normals = match surfaces {
+        [Surface::Plane { n, .. }, _] | [_, Surface::Plane { n, .. }] => vec![*n],
+        [Surface::Cylinder { axis, .. }, Surface::Cylinder { axis: other, .. }] => vec![*axis + *other, *axis - *other],
         _ => normal.into_iter().collect(),
     };
-    let cylinder = surfaces.iter().find_map(|s| match *s {
+    let cylinder = surfaces.iter().find_map(|s| match **s {
         Surface::Cylinder { o, axis, r } => Some((o, axis, r)),
         _ => None,
     });
