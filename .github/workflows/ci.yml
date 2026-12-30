@@ -1,5 +1,8 @@
 name: CI
 
+# macOS takes 2 to 5 minutes here, Windows 5 to 24. So only a release is tested on Windows: in the
+# release PR, and again when that is merged. The npm package needs the builds of both, so it is tested
+# only then too. `gh workflow run ci.yml --ref <branch>` tests all of it on any branch.
 on:
   push:
     branches: [main]
@@ -30,11 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos, os: macos-15 }
-          - { name: windows, os: windows-2025 }
+        name: ${{ fromJSON((inputs.ref || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')) && '["macos", "windows"]' || '["macos"]') }}
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.name == 'windows' && 'windows-2025' || 'macos-15' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -108,6 +109,7 @@ jobs:
   # One package for every system, so it takes what each of them built.
   npm-pack:
     needs: build
+    if: inputs.ref || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
