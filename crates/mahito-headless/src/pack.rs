@@ -49,62 +49,105 @@ const DISTANCES: [u16; 30] = [
     8193, 12289, 16385, 24577,
 ];
 
-/// Compresses with DEFLATE's fixed codes, looking back for repeats.
-pub fn deflate(data: &[u8]) -> Vec<u8> {
-    const WINDOW: usize = 32 * 1024;
-    const SIZE: usize = 1 << 15;
-    let mut bits = Bits::default();
-    bits.put(1, 1); // the last block,
-    bits.put(1, 2); // in fixed codes
-    let key = |i: usize| {
-        let three = u32::from(data[i]) | u32::from(data[i + 1]) << 8 | u32::from(data[i + 2]) << 16;
-        (three.wrapping_mul(0x9E37_79B1) >> 17) as usize
-    };
-    // The last place each run of three bytes was seen, and the one before it.
-    let mut last = vec![usize::MAX; SIZE];
-    let mut before = vec![usize::MAX; WINDOW];
-    let mut i = 0;
-    while i < data.len() {
-        let (mut length, mut distance) = (0, 0);
-        if i + 3 <= data.len() {
-            let mut at = last[key(i)];
-            for _ in 0..24 {
-                if at == usize::MAX || i - at > WINDOW - 1 {
-                    break;
-                }
-                let most = (data.len() - i).min(258);
-                let n = (0..most).take_while(|&k| data[at + k] == data[i + k]).count();
-                if n > length {
-                    (length, distance) = (n, i - at);
-                    if n == most {
-                        break;
-                    }
-                }
-                at = before[at % WINDOW];
+const WINDOW: usize = 32 * 1024;
+/// How far past a place packing looks: the longest repeat, and the two bytes its last key takes.
+const AHEAD: usize = 258 + 2;
+
+/// Compresses with DEFLATE's fixed codes, looking back for repeats. The data can come in parts, of
+/// which it keeps no more than it can look back to.
+pub struct Deflate {
+    bits: Bits,
+    data: Vec<u8>,
+    /// Where in all of the data the part that is kept begins.
+    from: usize,
+    /// How far it is packed.
+    at: usize,
+    /// The last place each run of three bytes was seen, and the one before it.
+    last: Vec<usize>,
+    before: Vec<usize>,
+}
+
+impl Deflate {
+    pub fn new() -> Deflate {
+        let mut bits = Bits::default();
+        bits.put(1, 1); // the last block,
+        bits.put(1, 2); // in fixed codes
+        let (last, before) = (vec![usize::MAX; 1 << 15], vec![usize::MAX; WINDOW]);
+        Deflate { bits, data: Vec::new(), from: 0, at: 0, last, before }
+    }
+
+    pub fn write(&mut self, data: &[u8]) {
+        for part in data.chunks(WINDOW) {
+            self.data.extend(part);
+            self.pack(AHEAD);
+            if self.at - self.from > 4 * WINDOW {
+                self.data.drain(..self.at - self.from - WINDOW);
+                self.from = self.at - WINDOW;
             }
         }
-        let run = if length >= 3 {
-            let l = LENGTHS.partition_point(|&base| usize::from(base) <= length) - 1;
-            bits.symbol(257 + l as u32);
-            let extra = if l < 8 || l == 28 { 0 } else { (l as u32 - 4) / 4 };
-            bits.put((length - usize::from(LENGTHS[l])) as u32, extra);
-            let d = DISTANCES.partition_point(|&base| usize::from(base) <= distance) - 1;
-            bits.code(d as u32, 5);
-            bits.put((distance - usize::from(DISTANCES[d])) as u32, if d < 4 { 0 } else { (d as u32 - 2) / 2 });
-            length
-        } else {
-            bits.symbol(u32::from(data[i]));
-            1
-        };
-        for j in i..(i + run).min(data.len().saturating_sub(2)) {
-            let slot = &mut last[key(j)];
-            before[j % WINDOW] = *slot;
-            *slot = j;
-        }
-        i += run;
     }
-    bits.symbol(256);
-    bits.finish()
+
+    pub fn finish(mut self) -> Vec<u8> {
+        self.pack(1);
+        self.bits.symbol(256);
+        self.bits.finish()
+    }
+
+    /// Packs up to where fewer bytes than this are left.
+    fn pack(&mut self, least: usize) {
+        let (data, from, bits) = (&self.data[..], self.from, &mut self.bits);
+        let key = |i: usize| {
+            let three = u32::from(data[i]) | u32::from(data[i + 1]) << 8 | u32::from(data[i + 2]) << 16;
+            (three.wrapping_mul(0x9E37_79B1) >> 17) as usize
+        };
+        let mut i = self.at - from;
+        while i + least <= data.len() {
+            let (mut length, mut distance) = (0, 0);
+            if i + 3 <= data.len() {
+                let mut at = self.last[key(i)];
+                for _ in 0..24 {
+                    if at == usize::MAX || from + i - at > WINDOW - 1 {
+                        break;
+                    }
+                    let most = (data.len() - i).min(258);
+                    let n = (0..most).take_while(|&k| data[at - from + k] == data[i + k]).count();
+                    if n > length {
+                        (length, distance) = (n, from + i - at);
+                        if n == most {
+                            break;
+                        }
+                    }
+                    at = self.before[at % WINDOW];
+                }
+            }
+            let run = if length >= 3 {
+                let l = LENGTHS.partition_point(|&base| usize::from(base) <= length) - 1;
+                bits.symbol(257 + l as u32);
+                let extra = if l < 8 || l == 28 { 0 } else { (l as u32 - 4) / 4 };
+                bits.put((length - usize::from(LENGTHS[l])) as u32, extra);
+                let d = DISTANCES.partition_point(|&base| usize::from(base) <= distance) - 1;
+                bits.code(d as u32, 5);
+                bits.put((distance - usize::from(DISTANCES[d])) as u32, if d < 4 { 0 } else { (d as u32 - 2) / 2 });
+                length
+            } else {
+                bits.symbol(u32::from(data[i]));
+                1
+            };
+            for j in i..(i + run).min(data.len().saturating_sub(2)) {
+                let slot = &mut self.last[key(j)];
+                self.before[(from + j) % WINDOW] = *slot;
+                *slot = from + j;
+            }
+            i += run;
+        }
+        self.at = from + i;
+    }
+}
+
+pub fn deflate(data: &[u8]) -> Vec<u8> {
+    let mut packer = Deflate::new();
+    packer.write(data);
+    packer.finish()
 }
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -113,8 +156,9 @@ pub fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(!0, |c, b| table[((c ^ u32::from(*b)) & 0xFF) as usize] ^ (c >> 8))
 }
 
-pub fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
+/// The checksum of what came before, which starts at 1, carried on over more data.
+pub fn adler32(so_far: u32, data: &[u8]) -> u32 {
+    let (mut a, mut b) = (so_far & 0xFFFF, so_far >> 16);
     for part in data.chunks(5000) {
         for byte in part {
             a += u32::from(*byte);
@@ -163,4 +207,24 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out.extend(start.to_le_bytes());
     out.extend([0, 0]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_in_parts_packs_the_same() {
+        // Long enough to be let go of on the way, with repeats across every seam.
+        let data: Vec<u8> = (0..700_000u32).map(|i| (i % 251 * (i / 977 % 7)) as u8).collect();
+        let mut packer = Deflate::new();
+        let mut sum = 1;
+        for part in data.chunks(4099) {
+            packer.write(part);
+            sum = adler32(sum, part);
+        }
+        assert!(packer.data.len() < 6 * WINDOW);
+        assert_eq!(packer.finish(), deflate(&data));
+        assert_eq!(sum, adler32(1, &data));
+    }
 }
