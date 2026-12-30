@@ -39,6 +39,15 @@ fi
 portable "addin/Mahito/lib/$name"
 echo "add-in: addin/Mahito/lib/$name"
 
-cargo build --release -p mahito-cli
+# On Linux, MAHITO_STATIC=1 links ma with musl, so that it runs on every distribution, as the releases
+# do. Otherwise it may not run where glibc is older than here. This needs the target for musl first:
+# `rustup target add $(uname -m)-unknown-linux-musl`.
+if [ -n "${MAHITO_STATIC:-}" ]; then
+  static=$(uname -m)-unknown-linux-musl
+  cargo build --release -p mahito-cli --target "$static"
+  cp "target/$static/release/ma" target/release/ma
+else
+  cargo build --release -p mahito-cli
+fi
 portable target/release/ma
 echo "ma:     target/release/ma"

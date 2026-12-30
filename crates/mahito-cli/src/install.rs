@@ -60,8 +60,13 @@ fn target(matches: &ArgMatches) -> Result<PathBuf, Failure> {
     } else {
         None
     };
-    let base = base
-        .ok_or_else(|| fail("Fusion runs on macOS and Windows only.", "Name a folder with --dir to install anyway."))?;
+    let base = base.ok_or_else(|| {
+        fail(
+            "Fusion runs on macOS and Windows only.",
+            "Mahito works without it. To use a Fusion on another machine, install Mahito there; the README says how to \
+             reach it from here.",
+        )
+    })?;
     let folder = base.join("Autodesk").join("Autodesk Fusion 360").join("API");
     if folder.is_dir() {
         return Ok(folder.join("AddIns").join("Mahito"));

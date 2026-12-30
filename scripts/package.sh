@@ -14,6 +14,16 @@ case "$(uname -s) $(uname -m)" in
     # Attributes of this Mac's files are not part of a release.
     COPYFILE_DISABLE=1 tar --no-xattrs -czf dist/mahito-macos-arm64.tar.gz -C "$files" .
     ;;
+  "Linux x86_64")
+    # No add-in, because Fusion does not run on Linux.
+    headers=$(readelf -l target/release/ma)
+    if [[ $headers == *INTERP* ]]; then
+      echo "error: this ma does not run on every distribution. Build it with MAHITO_STATIC=1 scripts/build.sh" >&2
+      exit 1
+    fi
+    cp target/release/ma "$files"
+    tar -czf dist/mahito-linux-x64.tar.gz -C "$files" .
+    ;;
   MINGW* | MSYS*)
     cp target/release/ma.exe addin/Mahito/lib/_mahito.pyd "$files"
     rm -f dist/mahito-windows-x64.zip

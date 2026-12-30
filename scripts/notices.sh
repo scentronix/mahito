@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 cargo fetch --locked --quiet
-crates=$(for target in aarch64-apple-darwin x86_64-pc-windows-msvc; do
+crates=$(for target in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
   cargo tree --workspace --locked --edges normal,no-proc-macro --target "$target" --prefix none --format '{p}' || exit 1
 done | awk 'NF && !/\(/ {print $1, substr($2, 2)}' | sort -u)
 
@@ -30,3 +30,8 @@ done <<<"$crates"
 # oxc has code of others in it. This is its THIRD-PARTY-LICENSE, and the licences of three it leaves out.
 printf '\n%s\n%s\n\n' "--------------------------------------------------------------------------------" "In the oxc libraries"
 cat licences/oxc-third-party
+
+# The ma for Linux has musl in it, so its licence is here. It is in the notices of every system, because
+# scripts/npm.sh wants one text for all.
+printf '\n%s\n%s\n\n' "--------------------------------------------------------------------------------" "musl"
+cat licences/musl
