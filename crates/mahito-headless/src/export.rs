@@ -356,21 +356,6 @@ impl Step {
     }
 }
 
-/// The date and time as STEP writes it.
-fn now() -> String {
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, s) = ((t / 86400) as i64, t % 86400);
-    // Days since 1 March of the year 0, in eras of 400 years.
-    let z = days + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
 /// The exact shape as an AP214 file: products with their bodies, placed in one another. The
 /// first product is the whole.
 pub fn step(products: &[Product]) -> String {
@@ -424,7 +409,7 @@ pub fn step(products: &[Product]) -> String {
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Mahito model'),'2;1');\n\
          FILE_NAME({name},'{}',(''),(''),'Mahito {}','Mahito','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 3 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        now(),
+        mahito_script::now(),
         env!("CARGO_PKG_VERSION"),
         s.out
     )

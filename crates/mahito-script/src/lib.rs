@@ -5,9 +5,11 @@
 //! reach there is decided by [`policy`], and how much it may do by the limits of the run.
 
 pub mod builtins;
+mod clock;
 mod engine;
 pub mod host;
 pub mod policy;
 
+pub use clock::now;
 pub use engine::{Job, Options, edit, execute};
 pub use host::{Class, Failure, Host, Kind, Method, Object, Prop, Value};

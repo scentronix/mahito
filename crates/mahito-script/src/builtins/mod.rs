@@ -7,13 +7,13 @@ use crate::policy::{Cap, Caps};
 /// How a script has to be run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// It looks and changes nothing.
+    /// It leaves the design as it is. It may write a file into the project folder.
     Read,
     /// It changes the design, which makes it one step to undo.
     Edit,
     /// It changes the design to get at something, and those changes are thrown away.
     Probe,
-    /// What it does is not part of the design: files, the view, toolpaths.
+    /// It changes the program's state in ways that cannot be taken back as one step.
     Direct,
 }
 
@@ -47,13 +47,29 @@ const fn builtin(name: &'static str, mode: Mode, source: &'static str, caps: &'s
     Builtin { name, mode, source, caps }
 }
 
+macro_rules! cam {
+    ($part:literal) => {
+        concat!("(", include_str!("cam.js"), ")('", $part, "')")
+    };
+}
+
 const ALL: &[Builtin] = &[
     builtin("inspect", Mode::Read, "ma.inspect", &[]),
     builtin("measure", Mode::Read, "ma.measure", &[]),
     builtin("digest", Mode::Read, "ma.digest", &[]),
     builtin("changes", Mode::Read, "ma.changes", &[]),
+    builtin("describe", Mode::Read, "({ target, limit }) => ma.describe(target, limit)", &[]),
+    builtin("export", Mode::Read, include_str!("export.js"), &[]),
+    builtin("preview", Mode::Read, include_str!("preview.js"), &[]),
     builtin("push", Mode::Edit, include_str!("push.js"), &[]),
     builtin("pull", Mode::Probe, include_str!("pull.js"), &[]),
+    builtin("restore", Mode::Direct, include_str!("restore.js"), &[Cap::Cloud]),
+    builtin("cam.enable", Mode::Direct, cam!("enable"), &[Cap::Ui]),
+    builtin("cam.generate", Mode::Direct, cam!("generate"), &[]),
+    builtin("cam.posts", Mode::Read, cam!("posts"), &[]),
+    // Posting is closed to scripts because it writes wherever the program says. This one says
+    // where, and file paths are held to the project folder whatever a built-in is allowed.
+    builtin("cam.post", Mode::Probe, cam!("post"), &[Cap::Fs]),
 ];
 
 pub fn find(name: &str) -> Option<&'static Builtin> {

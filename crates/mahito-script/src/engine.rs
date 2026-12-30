@@ -76,14 +76,18 @@ pub fn execute(host: &Arc<dyn Host>, job: Job<'_>, options: &Options) -> Json {
         Job::Script(source) => (source.to_owned(), options.caps, false),
         Job::Builtin(b) => (format!("return await ({})(ma.params, __mh_service)", b.source.trim_end()), b.caps(), true),
     };
+    // What a built-in may do is its own; which files it may touch is up to whoever asked for it.
+    let files = if options.caps.has(Cap::Fs) { Caps::none().with(Cap::Fs) } else { Caps::none() };
     let bridge = Arc::new(Bridge {
         host: host.clone(),
         params: options.params.clone(),
         caps,
+        files,
         trusted,
         project: options.project.clone(),
         max_objects: options.limit("max_objects") as usize,
         max_calls: options.limit("max_host_calls"),
+        started: Instant::now(),
         state: Mutex::default(),
     });
 
@@ -236,10 +240,13 @@ struct Bridge {
     host: Arc<dyn Host>,
     params: Json,
     caps: Caps,
+    /// `fs` or nothing: whether file paths may leave the project folder.
+    files: Caps,
     trusted: bool,
     project: Option<PathBuf>,
     max_objects: usize,
     max_calls: u64,
+    started: Instant,
     state: Mutex<State>,
 }
 
@@ -334,7 +341,10 @@ impl Bridge {
                 for i in 1..4 {
                     args.push(b.take(cx, a.get(i), 0)?);
                 }
-                let got = b.host.service(&name, &args)?;
+                let got = match b.service(&name, &args) {
+                    Some(got) => got?,
+                    None => b.host.service(&name, &args)?,
+                };
                 b.give(cx, &got, 0)
             }),
         ];
@@ -557,7 +567,7 @@ impl Bridge {
             failure.capability = Some(Cap::Fs.name());
             failure
         };
-        match policy::resolve_path(given, project, self.caps) {
+        match policy::resolve_path(given, project, self.files) {
             Ok(path) => {
                 // Fusion does not make folders: an export into one that is not there reports
                 // success and writes nothing. Only ever done inside the project folder.
@@ -587,9 +597,9 @@ impl Bridge {
     /// is refused all the same, because the API takes paths in places that do not say so.
     fn guard(&self, what: &str, value: &Value) -> Result<(), Failure> {
         match value {
-            Value::Str(text) if !self.caps.has(Cap::Fs) && policy::looks_like_path(text) => {
+            Value::Str(text) if !self.files.has(Cap::Fs) && policy::looks_like_path(text) => {
                 let inside = Path::new(text).is_absolute()
-                    && policy::resolve_path(text, self.project.as_deref(), self.caps).is_ok();
+                    && policy::resolve_path(text, self.project.as_deref(), self.files).is_ok();
                 if inside {
                     return Ok(());
                 }
@@ -609,6 +619,44 @@ impl Bridge {
             Value::Map(map) => map.iter().try_for_each(|(_, item)| self.guard(what, item)),
             _ => Ok(()),
         }
+    }
+
+    // --- services --------------------------------------------------------------------------
+
+    /// What the engine itself does for a built-in script, or nothing if that is the host's to do.
+    fn service(&self, name: &str, args: &[Value]) -> Option<Result<Value, Failure>> {
+        let word = |i: usize| match args.get(i) {
+            Some(Value::Str(text)) => text.as_str(),
+            _ => "",
+        };
+        // Every path comes in through here, whichever service it is for.
+        let path = || self.path("The file", word(0)).map(PathBuf::from);
+        let broken = |path: &Path, e: std::io::Error| {
+            Failure::new("FILE_ERROR", format!("{} could not be read: {e}.", path.display()))
+        };
+        Some(match name {
+            "fail" => {
+                let code = CODES.iter().find(|code| **code == word(0)).copied().unwrap_or("SCRIPT_ERROR");
+                let failure = Failure::new(code, word(1));
+                Err(if word(2).is_empty() { failure } else { failure.hint(word(2)) })
+            }
+            "clock" => Ok(Value::Num(self.started.elapsed().as_secs_f64() * 1000.0)),
+            "path" => path().map(|p| p.to_string_lossy().into_owned().into()),
+            "folder" => path().and_then(|p| {
+                std::fs::create_dir_all(&p).map_err(|e| broken(&p, e))?;
+                Ok(p.to_string_lossy().into_owned().into())
+            }),
+            "stat" => path().map(|p| p.metadata().ok().filter(|m| m.is_file()).map_or(Value::Null, |m| about(&p, &m))),
+            "files" => path().and_then(|p| {
+                let mut list: Vec<PathBuf> =
+                    p.read_dir().map_err(|e| broken(&p, e))?.filter_map(|e| Some(e.ok()?.path())).collect();
+                list.sort();
+                let files = list.iter().filter_map(|p| Some((p, p.metadata().ok().filter(|m| m.is_file())?)));
+                Ok(Value::List(files.map(|(p, m)| about(p, &m)).collect()))
+            }),
+            "base64" => path().and_then(|p| Ok(base64(&std::fs::read(&p).map_err(|e| broken(&p, e))?).into())),
+            _ => return None,
+        })
     }
 
     // --- requests --------------------------------------------------------------------------
@@ -726,6 +774,31 @@ impl Bridge {
     }
 }
 
+/// The error codes a built-in script can fail with.
+const CODES: &[&str] = &["BAD_PARAMS", "NO_DESIGN", "NO_CAM", "NO_TOOLPATH", "NEEDS_FUSION", "FUSION_ERROR", "LIMIT"];
+
+fn about(path: &Path, file: &std::fs::Metadata) -> Value {
+    let modified = file.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    Value::Map(vec![
+        ("path".into(), path.to_string_lossy().into_owned().into()),
+        ("bytes".into(), (file.len() as f64).into()),
+        ("modified".into(), modified.map_or(0.0, |t| t.as_secs_f64()).into()),
+    ])
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().fold(0u32, |w, b| w << 8 | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            let digit = DIGITS[(word >> (18 - 6 * i)) as usize & 63];
+            out.push(if i <= chunk.len() { digit as char } else { '=' });
+        }
+    }
+    out
+}
+
 fn member_at<'m, T>(list: &'m [T], index: Val<'_>) -> Result<&'m T, Failure> {
     index
         .as_f64()
@@ -751,5 +824,12 @@ mod tests {
         let past = "SyntaxError: Unexpected token '}'.\n\n  269 | return (a +\n> 270 | })());\n      | ^";
         assert_eq!(renumber(past, 268, 269), "SyntaxError: Unexpected token '}'.\n\n     2 | return (a +");
         assert_eq!(renumber("Error: plain", 10, 20), "Error: plain");
+    }
+
+    #[test]
+    fn bytes_become_base64() {
+        for (bytes, text) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(bytes.as_bytes()), text);
+        }
     }
 }
