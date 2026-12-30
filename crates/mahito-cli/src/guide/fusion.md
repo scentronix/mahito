@@ -29,6 +29,13 @@ the design has something Mahito's own modeller does not have (a loft, a spline, 
 it is refused with a list, and the design can only be worked on in Fusion. What the person changed by
 hand and Mahito can represent comes along.
 
+A pull does not take your own work away. If there is something in the document that is not as it was
+last pushed or pulled, whichever way the document was named, or if what Mahito makes of the design is
+not the `same`, it stops with `WOULD_OVERWRITE` and the document stays as it is. The answer says what
+is known: the steps since, or the differences. Then pull into another document with `-d`, or go ahead
+with `ma pull --overwrite`. It stops too if the document was found by the design's name alone, as with
+every new design that is called `Untitled`, and was not pulled from this design before.
+
 Fusion's own archive (`.f3d`) and formats such as IGES come from Fusion: `ma push`, then
 `ma fusion export out/plate.f3d`. Without Fusion at hand, `ma export out/plate.step` has the exact
 shapes without the history.

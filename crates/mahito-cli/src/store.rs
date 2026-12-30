@@ -76,6 +76,22 @@ pub fn parse(path: &Path, text: &str) -> Result<Document, Failure> {
     })
 }
 
+/// Tells one text of a document from another, on any machine and in any version of Mahito (FNV-1a).
+/// How its lines end is no part of it: version control may change that.
+pub fn digest(text: &str) -> String {
+    let bytes = text.bytes().filter(|b| *b != b'\r');
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+pub enum Since {
+    Steps(Vec<Json>),
+    /// So many steps were undone.
+    TakenBack(usize),
+    /// None of the contents is in the history any more.
+    Unknown,
+}
+
 /// The steps of one document, held for as long as this exists.
 pub struct Store {
     path: PathBuf,
@@ -190,6 +206,42 @@ impl Store {
         Ok((to - from).unsigned_abs())
     }
 
+    /// The digest of the document as it was last pushed or pulled.
+    pub fn synced(&self) -> Option<&str> {
+        self.index["synced"].as_str()
+    }
+
+    /// The design the document was last pulled from, by its id in Fusion.
+    pub fn design(&self) -> Option<&str> {
+        self.index["design"].as_str()
+    }
+
+    /// Notes what was pushed or pulled, and the design if it was pulled from one.
+    pub fn sync(&mut self, content: &str, design: Option<&str>) -> Result<(), Failure> {
+        self.notice()?;
+        self.index["synced"] = json!(content);
+        if let Some(design) = design {
+            self.index["design"] = json!(design);
+        }
+        self.write_index()
+    }
+
+    /// How the document came from one of these contents to the present one.
+    pub fn since(&mut self, contents: &[&str]) -> Result<Since, Failure> {
+        self.notice()?;
+        self.write_index()?;
+        let at = self.at();
+        let is = |step: &usize| {
+            std::fs::read_to_string(self.file(*step)).is_ok_and(|text| contents.contains(&&*digest(&text)))
+        };
+        let steps = self.index["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(from) = (0..=at).rev().find(is) {
+            let told = |step: &Json| json!({ "step": step["number"], "what": step["what"] });
+            return Ok(Since::Steps(steps[from + 1..=at].iter().map(told).collect()));
+        }
+        Ok((at + 1..steps.len()).find(is).map_or(Since::Unknown, |from| Since::TakenBack(from - at)))
+    }
+
     pub fn history(&mut self) -> Result<Json, Failure> {
         self.notice()?;
         self.write_index()?;
@@ -247,6 +299,13 @@ mod tests {
         let kept = std::fs::read_dir(&store.folder).unwrap().count();
         assert_eq!(kept, STEPS + 2, "one file for each step, the index and the lock");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_digest_is_the_same_everywhere() {
+        assert_eq!(digest("a"), "af63dc4c8601ec8c"); // as FNV-1a is published
+        assert_eq!(digest("{\r\n}\r\n"), digest("{\n}\n"));
+        assert_ne!(digest("{\n}\n"), digest("{\n }\n"));
     }
 
     #[cfg(unix)]

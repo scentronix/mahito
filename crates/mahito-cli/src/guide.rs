@@ -50,6 +50,10 @@ const ERRORS: &[(&str, &str)] = &[
     ("NO_CAM", "The document has no manufacturing data yet. `ma fusion cam enable`."),
     ("NO_TOOLPATH", "An operation has no valid toolpath. `ma fusion cam generate`, and read what it says."),
     ("BAD_OUTLINE", "The design that came from Fusion could not be read. A mistake in Mahito, or a mix of versions."),
+    (
+        "WOULD_OVERWRITE",
+        "A pull would replace what may only be in the document, or is not the same shape. `ma pull --overwrite` goes ahead.",
+    ),
     ("INSTALL", "The add-in could not be put in place, or was not found."),
     ("INTERNAL", "A mistake in Mahito itself."),
 ];

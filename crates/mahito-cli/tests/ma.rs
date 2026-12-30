@@ -4,7 +4,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use mahito_headless::Headless;
+use mahito_link::Server;
+use mahito_model::units::Units;
+use mahito_model::{Document, Model};
+use mahito_script::{Host, Job, Options, builtins, execute};
 use serde_json::{Value as Json, json};
 
 struct Folder(PathBuf);
@@ -379,13 +385,407 @@ fn a_script_imports_files_of_the_project() {
 #[test]
 fn a_server_stays_inside_the_project() {
     let (here, there) = (Folder::new(), Folder::new());
+    let fusion = Fusion::new(&here);
+    fusion.change(BOX);
     there.ma(&["new", "secret"]);
-    std::os::unix::fs::symlink(there.0.join("secret.mahito"), here.0.join("link.mahito")).unwrap();
-    let ask = |document: Json| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "run", "arguments": { "code": BOX, "document": document } } });
-    let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let input: String = [json!("link.mahito"), json!("link"), Json::Null].map(|d| format!("{}\n", ask(d))).concat();
-    server.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    let out = String::from_utf8(server.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!((out.lines().count(), out.matches("OUTSIDE_PROJECT").count()), (3, 3), "{out}");
-    assert_eq!(there.ma(&["history"])["steps"].as_array().unwrap().len(), 1);
+    let (secret, link) = (there.0.join("secret.mahito"), |name: &str| here.0.join(name));
+    std::os::unix::fs::symlink(&secret, link("link.mahito")).unwrap();
+    let refused = |code: &str, calls: &[(&str, Json)]| {
+        let call = |(tool, arguments): &(&str, Json)| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+        let input: String = calls.iter().map(|c| format!("{}\n", call(c))).collect();
+        let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        server.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = String::from_utf8(server.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!((out.lines().count(), out.matches(code).count()), (calls.len(), calls.len()), "{out}");
+        assert_eq!(there.ma(&["history"])["steps"].as_array().unwrap().len(), 1);
+    };
+    refused(
+        "OUTSIDE_PROJECT",
+        &[json!("link.mahito"), json!("link"), Json::Null].map(|d| ("run", json!({ "code": BOX, "document": d }))),
+    );
+
+    // By the name of the design, and by the one it was pushed from.
+    std::os::unix::fs::symlink(&secret, link("Untitled.mahito")).unwrap();
+    let pull = |more: Json| json!({ "command": "pull", "params": { "overwrite": true }, "document": more });
+    refused("OUTSIDE_PROJECT", &[("call", json!({ "command": "pull" })), ("call", pull(Json::Null))]);
+    fusion.design().stamp = json!({ "document": "link.mahito", "content": null });
+    refused("OUTSIDE_PROJECT", &[("call", pull(Json::Null))]);
+}
+
+// --- to Fusion and back ----------------------------------------------------------------------------
+
+/// Answers for the add-in, with a design on Mahito's own modeller where Fusion has one. It has no
+/// attributes, so the stamp is kept beside it, and calls every root component the same.
+struct Fusion {
+    server: Arc<Server>,
+    design: Arc<Mutex<Design>>,
+}
+
+#[derive(Clone)]
+struct Design {
+    model: Model,
+    stamp: Json,
+    id: usize,
+    /// How far each face is from where it should be.
+    off: f64,
+}
+
+/// A new one, as Fusion opens it.
+fn untitled(id: usize) -> Design {
+    let model = Model::new(Document::new("Untitled", Units::Millimetres)).unwrap();
+    Design { model, stamp: Json::Null, id, off: 0.0 }
+}
+
+impl Fusion {
+    fn new(here: &Folder) -> Fusion {
+        let design = Arc::new(Mutex::new(untitled(0)));
+        let slot: Arc<OnceLock<Arc<Server>>> = Arc::default();
+        let wake = {
+            let (slot, design) = (slot.clone(), design.clone());
+            move || {
+                let server = slot.wait().clone();
+                if let Some((id, request)) = server.take() {
+                    server.finish(id, Ok(design.lock().unwrap().answer(&request).to_string()));
+                }
+                Ok(())
+            }
+        };
+        let server = Arc::new(Server::start(&here.0.join("home"), "secret", "9.9", wake).unwrap());
+        let _ = slot.set(server.clone());
+        Fusion { server, design }
+    }
+
+    /// What a person does to the design.
+    fn change(&self, script: &str) {
+        let mut design = self.design.lock().unwrap();
+        let host = Arc::new(Headless::new(design.model.clone(), false));
+        let options = Options { params: json!({}), ..Options::default() };
+        let done = execute(&(host.clone() as Arc<dyn Host>), Job::Script(script), &options);
+        assert_eq!(done["ok"], true, "{done:#}");
+        design.model = host.model();
+    }
+
+    fn design(&self) -> std::sync::MutexGuard<'_, Design> {
+        self.design.lock().unwrap()
+    }
+}
+
+impl Design {
+    fn answer(&mut self, request: &Json) -> Json {
+        if request["cmd"] == "session.new" {
+            *self = untitled(self.id + 1);
+            return json!({ "document": "Untitled" });
+        }
+        let name = request["params"]["name"].as_str().unwrap();
+        let mut params = request["params"]["params"].clone();
+        let stamp = params.as_object_mut().and_then(|params| params.remove("stamp"));
+        let host = Arc::new(Headless::new(self.model.clone(), false));
+        let options = Options { params, ..Options::default() };
+        let job = Job::Builtin(builtins::find(name).unwrap());
+        let mut out = execute(&(host.clone() as Arc<dyn Host>), job, &options);
+        out["document"] = json!("Untitled");
+        match name {
+            "push" => (self.model, self.stamp) = (host.model(), stamp.unwrap()),
+            "pull" => {
+                out["result"]["stamp"] = self.stamp.clone();
+                out["result"]["design"] = json!(format!("design {}", self.id));
+            }
+            _ => {
+                for face in out["result"]["bodies"][0]["each_face"].as_array_mut().into_iter().flatten() {
+                    face["centre"][0] = json!(face["centre"][0].as_f64().unwrap() + self.off);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for Fusion {
+    fn drop(&mut self) {
+        self.server.stop();
+    }
+}
+
+const THICKER: &str = "root.features.extrudeFeatures.item(0).extentOne.distance.expression = '30 mm'";
+const RENAME: &str = "root.bRepBodies.item(0).name = 'block'";
+
+fn text_of(here: &Folder, name: &str) -> String {
+    std::fs::read_to_string(here.0.join(name)).unwrap()
+}
+
+#[test]
+fn a_pull_does_not_take_changes_away() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    let pushed = here.ma(&["push"]);
+    assert_eq!((&pushed["same"], &pushed["bodies"]), (&json!(true), &json!(1)), "{pushed:#}");
+
+    // Only Fusion's side changed: it comes back, as often as one asks.
+    fusion.change(RENAME);
+    for _ in 0..2 {
+        let pulled = here.ma(&["pull"]);
+        assert_eq!((&pulled["document"], &pulled["same"]), (&json!("part.mahito"), &json!(true)));
+        assert_eq!(here.ma(&["measure"])["bodies"][0]["body"], "block");
+    }
+    // Taken back it is what was pushed, which the design has too.
+    here.ma(&["undo"]);
+    here.ma(&["pull"]);
+
+    // Changed here, whether or not it was there as well, and named or not.
+    here.ma(&["run", "-e", THICKER]);
+    let mine = text_of(&here, "part.mahito");
+    for args in [&["pull"][..], &["pull", "-d", "part"], &["pull", "--force"]] {
+        let stopped = here.fails(args);
+        assert_eq!(stopped["code"], "WOULD_OVERWRITE", "{stopped:#}");
+        assert_eq!(stopped["details"]["changes"][0]["what"], THICKER[..60]);
+        assert!(stopped["hint"].as_str().unwrap().contains("--overwrite"));
+        assert_eq!(text_of(&here, "part.mahito"), mine);
+    }
+    // Not even without the folder that remembers: the design knows what was pushed.
+    std::fs::remove_dir_all(here.0.join(".mahito")).unwrap();
+    assert_eq!(here.fails(&["pull"])["code"], "WOULD_OVERWRITE");
+    assert_eq!(here.ma(&["pull", "-d", "beside"])["same"], true);
+    here.ma(&["pull", "--overwrite", "-d", "part"]);
+    assert_eq!(here.ma(&["undo", "-d", "part"])["steps"], 1);
+    assert_eq!(text_of(&here, "part.mahito"), mine);
+}
+
+/// Holes so small that they hardly count in what a whole body measures.
+#[test]
+fn a_small_hole_of_another_size_is_found() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    for (i, (thick, was, is)) in [(0.1, 0.1, 0.2), (0.2, 0.2, 0.25), (1.0, 0.2, 0.215)].into_iter().enumerate() {
+        let name = format!("plate{i}");
+        here.ma(&["new", &name]);
+        let script = format!(
+            "const s = root.sketches.add(root.xYConstructionPlane), C = s.sketchCurves
+            C.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(1, 1, 0))
+            const c = C.sketchCircles.addByCenterRadius(point(0.5, 0.5, 0), mm({was}) / 2)
+            s.sketchDimensions.addDiameterDimension(c, point(0.6, 0.6, 0))
+            const p = s.profiles.toArray().sort((a, b) => b.areaProperties().area - a.areaProperties().area)[0]
+            root.features.extrudeFeatures.addSimple(p, value('{thick} mm'), 0)"
+        );
+        here.ma(&["run", "-d", &name, "-e", &script]);
+        assert_eq!(here.ma(&["push", "-d", &name])["same"], true);
+        let resize = "root.sketches.item(0).sketchDimensions.item(0).parameter.expression =";
+        fusion.change(&format!("{resize} '{is} mm'"));
+        let verified = here.ma(&["verify", "-d", &name]);
+        assert_eq!(verified["same"], false, "{was} to {is} mm");
+        let line = verified["differences"][0].as_str().unwrap();
+        assert!(line.starts_with("Body1: only here it has a Cylinder face"), "{line}");
+    }
+}
+
+/// Every kind of surface, and parts inside parts.
+#[test]
+fn one_of_everything_is_the_same_there() {
+    let here = Folder::new();
+    let _fusion = Fusion::new(&here);
+    here.ma(&["new", "all"]);
+    here.ma(&["run", "-e", include_str!("../../../parity/everything.js")]);
+    let pushed = here.ma(&["push"]);
+    assert_eq!(pushed["same"], true, "{pushed:#}");
+}
+
+/// It says what is known of how the document came to be what it is.
+#[test]
+fn a_stopped_pull_says_what_changed() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    let pushed = |name: &str| {
+        here.ma(&["new", name]);
+        here.ma(&["run", "-d", name, "-e", BOX]);
+        here.ma(&["run", "-d", name, "-e", "design.userParameters.add('a', value(1), 'mm', '')"]);
+        here.ma(&["push", "-d", name]);
+    };
+    let stopped = |name: &str| {
+        let stopped = here.fails(&["pull"]);
+        assert_eq!(stopped["code"], "WOULD_OVERWRITE", "{name}: {stopped:#}");
+        (stopped["message"].as_str().unwrap().to_owned(), stopped["details"].clone())
+    };
+    // What was pulled is gone from the history, and what was pushed is not.
+    pushed("one");
+    fusion.change(RENAME);
+    here.ma(&["pull"]);
+    here.ma(&["undo", "-d", "one"]);
+    here.ma(&["run", "-d", "one", "-e", THICKER]);
+    let (says, details) = stopped("one");
+    assert_eq!(details["changes"].as_array().unwrap().len(), 1, "{says} {details:#}");
+
+    pushed("two");
+    here.ma(&["undo", "-d", "two"]);
+    let (says, details) = stopped("two");
+    assert!(says.contains("last pushed or pulled. The last step was taken back.") && details.is_null(), "{says}");
+    here.ma(&["run", "-d", "two", "-e", THICKER]);
+    let (says, details) = stopped("two");
+    assert!(says.contains("no longer in its history") && details.is_null(), "{says}");
+    std::fs::remove_dir_all(here.0.join(".mahito")).unwrap();
+    let (says, _) = stopped("two");
+    assert!(says.contains("not what was pushed to this design") && !says.contains("changed since"), "{says}");
+}
+
+#[test]
+fn a_pull_that_is_not_the_same_replaces_nothing() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    here.ma(&["push"]);
+    fusion.change(RENAME);
+    fusion.design().off = 0.5;
+    let was = text_of(&here, "part.mahito");
+    let stopped = here.fails(&["pull"]);
+    assert_eq!(stopped["code"], "WOULD_OVERWRITE");
+    let differences = stopped["details"]["differences"].as_array().unwrap();
+    assert!(differences[0].as_str().unwrap().starts_with("block: only here it has a Plane face"), "{differences:?}");
+    assert_eq!(text_of(&here, "part.mahito"), was);
+    let beside = here.ma(&["pull", "-d", "new one"]);
+    assert_eq!((&beside["same"], &beside["features"]), (&json!(false), &json!(2)));
+    assert_eq!(here.ma(&["pull", "-d", "part", "--overwrite"])["same"], false);
+}
+
+/// Naming a document is no consent to lose what is only in it.
+#[test]
+fn a_pull_of_another_design_stops_too() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    fusion.change(BOX);
+    assert_eq!(here.ma(&["pull"])["document"], "Untitled.mahito");
+    fusion.change(RENAME);
+    here.ma(&["pull"]); // all of the first is in Fusion
+    here.ma(&["run", "-e", THICKER]);
+    for args in [&["pull"][..], &["pull", "-d", "Untitled"]] {
+        let stopped = here.fails(args);
+        assert_eq!(
+            (&stopped["code"], &stopped["details"]["changes"][0]["step"]),
+            (&json!("WOULD_OVERWRITE"), &json!(3))
+        );
+        assert!(stopped["hint"].as_str().unwrap().contains("--overwrite"));
+    }
+
+    // One with nothing in it, whatever comes; then one that never was in Fusion.
+    fusion.design().off = 0.5;
+    here.ma(&["new", "other"]);
+    assert_eq!(here.ma(&["pull", "-d", "other"])["same"], false);
+    fusion.design().off = 0.0;
+    here.ma(&["new", "mine"]);
+    here.ma(&["run", "-d", "mine", "-e", BOX, "--param", "width=6"]);
+    let stopped = here.fails(&["pull", "-d", "mine"]);
+    assert!(stopped["message"].as_str().unwrap().contains("no record that it was ever"), "{stopped:#}");
+
+    // Pushed, but the design in front is of another document.
+    here.ma(&["push", "-d", "mine"]);
+    here.ma(&["push", "-d", "other"]);
+    here.ma(&["pull", "-d", "mine"]);
+    here.ma(&["run", "-d", "mine", "-e", THICKER]);
+    assert_eq!(here.fails(&["pull", "-d", "mine"])["code"], "WOULD_OVERWRITE");
+
+    // One that an older `ma` pushed does not say what it was.
+    here.ma(&["new", "old"]);
+    here.ma(&["run", "-d", "old", "-e", BOX, "--param", "width=6"]);
+    fusion.design().stamp = json!({ "document": "old.mahito", "content": null });
+    let pulled = here.ma(&["pull"]);
+    assert_eq!(pulled["document"], "old.mahito");
+    assert!(pulled["notes"][0].as_str().unwrap().contains("older ma"), "{pulled:#}");
+    assert_eq!(here.ma(&["pull"])["notes"], json!([]));
+}
+
+/// Every new design in Fusion has the same name.
+#[test]
+fn a_design_that_was_never_pulled_replaces_nothing_by_its_name() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    fusion.change(BOX);
+    here.ma(&["pull"]);
+    fusion.change(RENAME);
+    assert_eq!(here.ma(&["pull"])["same"], true);
+
+    // Another one. What there is came from Fusion, but that design may be gone by now.
+    *fusion.design() = untitled(1);
+    fusion.change(BOX);
+    let was = text_of(&here, "Untitled.mahito");
+    let stopped = here.fails(&["pull"]);
+    assert_eq!(stopped["code"], "WOULD_OVERWRITE");
+    assert_eq!(stopped["message"], "Untitled.mahito is there already, and not known to be this design.");
+    let hint = stopped["hint"].as_str().unwrap();
+    assert!(hint.contains("--document") && hint.contains("--overwrite"), "{hint}");
+    assert_eq!(text_of(&here, "Untitled.mahito"), was);
+
+    // Named, it is known from then on, and the first design is not.
+    here.ma(&["pull", "-d", "Untitled"]);
+    fusion.change(RENAME);
+    here.ma(&["pull"]);
+    fusion.design().id = 0;
+    fusion.change("root.bRepBodies.item(0).name = 'first'");
+    assert_eq!(here.fails(&["pull"])["code"], "WOULD_OVERWRITE");
+    here.ma(&["pull", "--overwrite"]);
+    fusion.change("root.bRepBodies.item(0).name = 'last'");
+    here.ma(&["pull"]);
+}
+
+/// What `ma undo` may not bring back is not replaced, whatever was said.
+#[test]
+fn a_pull_replaces_only_documents() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    fusion.change(BOX);
+    std::fs::write(here.0.join("photo.mahito"), b"\xff\xd8\xff").unwrap();
+    std::fs::write(here.0.join("notes.mahito"), "not a document").unwrap();
+    for (name, code) in [("photo", "FILE_ERROR"), ("notes", "BAD_DOCUMENT")] {
+        let was = std::fs::read(here.0.join(name).with_extension("mahito")).unwrap();
+        for args in [&["pull", "-d", name][..], &["pull", "--overwrite", "-d", name]] {
+            assert_eq!(here.fails(args)["code"], code);
+        }
+        assert_eq!(std::fs::read(here.0.join(name).with_extension("mahito")).unwrap(), was);
+    }
+}
+
+/// The design knows the document by the name it had.
+#[test]
+fn a_document_with_another_name_keeps_its_changes() {
+    let here = Folder::new();
+    let _fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    here.ma(&["push"]);
+    std::fs::rename(here.0.join("part.mahito"), here.0.join("lid.mahito")).unwrap();
+    here.ma(&["pull", "-d", "lid"]); // nothing is lost: it is what was pushed
+    here.ma(&["run", "-e", THICKER]);
+    assert_eq!(here.fails(&["pull", "-d", "lid"])["code"], "WOULD_OVERWRITE");
+    let made = here.ma(&["pull"]);
+    assert_eq!(made["document"], "Untitled.mahito");
+    assert_eq!(made["notes"], json!(["The design was pushed from part.mahito, which is not in this folder."]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_that_is_a_link_keeps_its_changes() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "shared/real"]);
+    std::os::unix::fs::symlink(here.0.join("shared/real.mahito"), here.0.join("part.mahito")).unwrap();
+    make_box(&here);
+    here.ma(&["push"]);
+    for name in ["a", "b"] {
+        fusion.change(&format!("root.bRepBodies.item(0).name = '{name}'"));
+        assert_eq!(here.ma(&["pull"])["document"], "part.mahito");
+    }
+    here.ma(&["run", "-e", THICKER]);
+    assert_eq!(here.fails(&["pull"])["details"]["changes"].as_array().unwrap().len(), 1);
+
+    // One that leads out is neither lost nor written to, until the person names it.
+    let there = Folder::new();
+    there.ma(&["new", "real"]);
+    std::fs::remove_file(here.0.join("part.mahito")).unwrap();
+    std::os::unix::fs::symlink(there.0.join("real.mahito"), here.0.join("part.mahito")).unwrap();
+    let (was, stopped) = (text_of(&there, "real.mahito"), here.fails(&["pull", "--overwrite"]));
+    assert_eq!(stopped["code"], "OUTSIDE_PROJECT");
+    assert!(stopped["hint"].as_str().unwrap().contains("a link that leads out"), "{stopped:#}");
+    assert!(!here.0.join("Untitled.mahito").exists());
+    assert_eq!(text_of(&there, "real.mahito"), was);
+    here.ma(&["pull", "-d", "part"]);
+    assert_ne!(text_of(&there, "real.mahito"), was);
 }
