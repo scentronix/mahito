@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Barrier, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
@@ -132,20 +132,28 @@ fn limits_that_make_no_sense_stop_the_server() {
 
 #[test]
 fn one_command_runs_at_a_time() {
+    // Met once when the command has begun, and once when it may end.
+    static GATE: Barrier = Barrier::new(2);
     let slow = start(
         json!({}),
-        Some(|_| {
-            std::thread::sleep(Duration::from_millis(400));
+        Some(|request| {
+            if request["params"]["hold"] == true {
+                GATE.wait();
+                GATE.wait();
+            }
             Ok("\"done\"".into())
         }),
     );
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| slow.ask("run", |_| ()));
-        std::thread::sleep(Duration::from_millis(150));
-        let busy = slow.ask("undo", |_| ()).unwrap_err();
+        let first = scope.spawn(|| slow.ask("run", |r| r.params = json!({ "hold": true })));
+        GATE.wait();
+        let busy = slow.ask("undo", |_| ());
+        let status = slow.ask("status", |_| ());
+        GATE.wait();
+        let busy = busy.unwrap_err();
         assert_eq!((busy.code.as_str(), busy.retryable), ("BUSY", true));
         assert_eq!(busy.details["cmd"], "run");
-        let status = slow.ask("status", |_| ()).unwrap();
+        let status = status.unwrap();
         assert_eq!((&status["responsive"], &status["busy"]["cmd"]), (&json!(false), &json!("run")));
         assert_eq!(first.join().unwrap(), Ok(json!("done")));
     });
