@@ -26,3 +26,7 @@ while read -r name version; do
     echo
   done <<<"$files"
 done <<<"$crates"
+
+# oxc has code of others in it. This is its THIRD-PARTY-LICENSE, and the licences of three it leaves out.
+printf '\n%s\n%s\n\n' "--------------------------------------------------------------------------------" "In the oxc libraries"
+cat licences/oxc-third-party
