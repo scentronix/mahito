@@ -206,4 +206,4 @@ A release is a tag: set the version in `Cargo.toml` and in `addin/Mahito/Mahito.
 
 ## Licence
 
-GPL-3.0-or-later. Mahito is not affiliated with Autodesk; Autodesk Fusion is a trademark of Autodesk, Inc. The design owes a lot to [Baku](https://github.com/anomalyco/baku), which gives agents hands in Blender.
+[MIT](LICENSE). A release has the notices of the libraries in it in `THIRD-PARTY-NOTICES`. Mahito is not affiliated with Autodesk; Autodesk Fusion is a trademark of Autodesk, Inc. The design owes a lot to [Baku](https://github.com/anomalyco/baku), which gives agents hands in Blender.
