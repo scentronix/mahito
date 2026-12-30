@@ -37,7 +37,7 @@ $ ma push
 
 `ma push` rebuilds the design in Fusion with Fusion's own sketches, constraints, features, parameters, components and joints. Change a parameter there and it follows. `ma pull` brings the design back, with what was changed by hand.
 
-`same` is measured, not assumed: Mahito asks Fusion for the volume, area, centre, extent, faces and edges of every body and compares them with its own.
+`same` is measured, not assumed: Mahito asks Fusion for the volume, area, centre and extent of every body, and for the surface, area and centre of every face, and compares them with its own.
 
 ## Install
 

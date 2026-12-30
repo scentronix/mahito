@@ -81,8 +81,11 @@ A document is therefore turned into an *outline*, where each face, edge and prof
 is and how large. Any program with the same shape can find it by that. `push` hands an outline to a
 script that builds it with Fusion's features; `pull` is a script that reads Fusion's timeline into one.
 
-Then both sides are measured and compared, body by body: volume, area, centre and extent, and how many
-faces and edges of which kind. The answer says `same`, or what differs. A pull that finds something the
+Then both sides are measured and compared, body by body: volume, area, centre and extent, and then every
+face by its surface (the axis and radius of a cylinder), area and centre, each paired with one of the
+other side. Totals alone miss a small hole
+in the wrong place. Edges are not compared, because Fusion divides some where they cross the seam of a
+cylinder or a torus. The answer says `same`, or what differs. A pull that finds something the
 document cannot hold changes nothing and lists it.
 
 ## What is right is what Fusion does
@@ -98,6 +101,11 @@ case through a push and a pull. Some of what that settled:
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
 - Fusion measures bodies with a free-form edge to about 1 in 5000. `push`, `pull` and `verify` therefore
   call a difference below 1 in 2000 the same.
+- `BRepFace.area` and `centroid` are off by up to 6 % for a face with an edge that is no line, circle or
+  ellipse, and there is no better way to ask. Its surface is exact. Such a face is held to 10 %, any
+  other to 1 in 10 000, and all of them to their surface.
+- What a body says of itself (`volume`, `area`, `physicalProperties`) can be off by several per cent.
+  `getPhysicalProperties` with the highest accuracy is not, and `measure` uses it.
 - A dimension below zero is measured on the other side, and the side it is drawn on first stays the
   positive one. A line that such a dimension turns round takes nothing with it: what is measured from
   the line stays on the side it was. (At exactly zero Fusion forgets which side a dimension was drawn on.

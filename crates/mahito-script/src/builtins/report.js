@@ -288,8 +288,11 @@
 
   // --- measure -----------------------------------------------------------------------------
 
-  // Every body where it stands in the assembly, in terms any correct kernel agrees on.
-  function measure() {
+  // Every body where it stands in the assembly, in terms any correct kernel agrees on. `each_face`
+  // adds every face by itself, which is what two bodies are compared by. A face that is `free` has an
+  // edge of another kind than these, and Fusion's area and centre of it are rough.
+  const EXACT = ["Line3D", "Arc3D", "Circle3D", "Ellipse3D", "EllipticalArc3D"];
+  function measure({ each_face = false } = {}) {
     const root = need().rootComponent;
     const surfaces = names(C.SurfaceTypes, "SurfaceType"), curves = names(C.Curve3DTypes, "CurveType");
     const tally = (kinds) => {
@@ -298,6 +301,25 @@
       return out;
     };
     const xyz = (p) => [p.x, p.y, p.z];
+    const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0), add = (a, b, k) => a.map((v, i) => v + b[i] * k);
+    // The plane, or the axis and the radii. A cone is told by its tip and the way it opens, because
+    // programs differ in where on the axis they describe it, and in which direction.
+    const surface = (f, kind) => {
+      const g = f.geometry, at = read(g, "origin") && xyz(g.origin), along = read(g, "axis") && xyz(g.axis);
+      if (kind === "Plane") return { at, along: xyz(g.normal), sizes: [] };
+      if (kind === "Cylinder") return { at, along, sizes: [g.radius] };
+      if (kind === "Sphere") return { at, along: [0, 0, 1], sizes: [g.radius] };
+      if (kind === "Torus") return { at, along, sizes: [g.majorRadius, g.minorRadius] };
+      if (kind !== "Cone") return null;
+      const off = add(xyz(f.pointOnFace), at, -1), out = add(off, along, -dot(off, along)), half = Math.abs(g.halfAngle);
+      const normal = xyz(f.evaluator.getNormalAtPoint(f.pointOnFace)[1]); // leans away from the way it opens
+      const opens = -Math.sign(dot(normal, along) * dot(normal, out));
+      return { at: add(at, along, (-opens * g.radius) / Math.tan(half)), along: along.map((v) => v * opens), sizes: [half] };
+    };
+    const each = (kind) => (f) => ({
+      kind: kind(f), surface: surface(f, kind(f)), area: f.area, centre: xyz(f.centroid),
+      free: list(f.edges).some((e) => e.geometry !== null && !EXACT.includes(curves[e.geometry.curveType])),
+    });
     const one = (path) => (b) => {
       const faces = list(b.faces), kind = (f) => surfaces[f.geometry.surfaceType];
       const props = exact(b), centre = read(props, "centerOfMass"), box = extent(b);
@@ -305,6 +327,7 @@
         body: path + b.name, volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
         centre: centre === undefined ? null : xyz(centre), min: box?.min, max: box?.max,
         faces: tally(faces.map(kind)),
+        ...(each_face ? { each_face: faces.map(each(kind)) } : {}),
         // A cone's tip counts as an edge in Fusion, one with no curve and no length.
         edges: tally(list(b.edges).filter((e) => e.geometry !== null).map((e) => curves[e.geometry.curveType])),
       };

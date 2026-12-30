@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 mahito-headless.workspace = true
+mahito-kernel.workspace = true
 mahito-link.workspace = true
 mahito-model.workspace = true
 mahito-script.workspace = true

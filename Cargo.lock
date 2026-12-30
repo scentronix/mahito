@@ -414,6 +414,7 @@ dependencies = [
  "clap",
  "dlmalloc",
  "mahito-headless",
+ "mahito-kernel",
  "mahito-link",
  "mahito-model",
  "mahito-script",
