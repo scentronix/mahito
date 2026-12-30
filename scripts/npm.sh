@@ -16,7 +16,7 @@ unzip -q dist/mahito-windows-x64.zip -d "$files/windows-x64"
 for ma in macos-arm64/ma linux-x64/ma linux-arm64/ma windows-x64/ma.exe; do
   grep -aqF "\"version\": \"$version\"" "$files/$ma" || { echo "error: $ma is not $version" >&2; exit 1; }
 done
-for name in LICENSE README.md THIRD-PARTY-NOTICES; do
+for name in LICENSE README.md SKILL.md THIRD-PARTY-NOTICES; do
   for other in linux-x64 linux-arm64 windows-x64; do
     cmp "$files/macos-arm64/$name" "$files/$other/$name"
     rm "$files/$other/$name"

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 mkdir -p dist
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
-cp LICENSE README.md "$files"
+cp LICENSE README.md skills/mahito/SKILL.md "$files"
 scripts/notices.sh >"$files/THIRD-PARTY-NOTICES"
 case "$(uname -s) $(uname -m)" in
   "Darwin arm64")
