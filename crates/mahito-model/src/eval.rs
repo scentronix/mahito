@@ -1003,6 +1003,9 @@ impl Work<'_> {
             }
             None => outline.push((v2(radius, 0.0), "wall")),
         }
+        if !(tip > 0.0 && tip < std::f64::consts::PI + 1e-9) {
+            return Err(ModelError::model("A hole's tip angle is above 0 and at most 180 degrees."));
+        }
         outline.push((v2(radius, depth), "tip"));
         let flat = through || (tip - std::f64::consts::PI).abs() < 1e-9;
         outline.push((v2(0.0, if flat { depth } else { depth + radius / (tip * 0.5).tan() }), "axis"));

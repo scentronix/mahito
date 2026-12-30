@@ -154,6 +154,37 @@ fn what_no_longer_works_out_is_told_and_kept() {
 }
 
 #[test]
+fn what_cannot_be_right_is_refused() {
+    for (script, code, says) in [
+        // A round that runs into the wall of something else would leave that in the air.
+        (
+            r#"box(0, 0, 4, 4, "10 mm"); rod(2, 1.2, 1, "30 mm", JOIN)
+               return fillet(body().edges.toArray().filter((e) => !isLine(e) && Math.abs(e.pointOnEdge.z - 1) < 1e-6), "5 mm")"#,
+            "NEEDS_FUSION",
+            "runs into something",
+        ),
+        (
+            r#"box(0, 0, 1, 1, "10 mm"); box(3, 0, 4, 1, "10 mm"); return rod(9, 0, 1, "10 mm", INTERSECT)"#,
+            "MODEL_ERROR",
+            "no body there",
+        ),
+        (
+            r#"box(0, 0, 4, 4, "10 mm"); const h = root.features.holeFeatures, i = h.createSimpleInput(value("5 mm"))
+               const s = root.sketches.add(flat(body(), "z", true)); i.setPositionBySketchPoint(s.sketchPoints.add(point(2, 2, 0))); i.setDistanceExtent(value("5 mm")); i.tipAngle = value("200 deg")
+               return h.add(i)"#,
+            "MODEL_ERROR",
+            "angle",
+        ),
+    ] {
+        let host: Arc<dyn Host> = open();
+        let script = format!("{}\n{script}", include_str!("../../../parity/lib.js"));
+        let report = execute(&host, Job::Script(&script), &Options::default());
+        assert_eq!(report["error"]["code"], code, "{report}");
+        assert!(report["error"]["message"].as_str().unwrap().contains(says), "{report}");
+    }
+}
+
+#[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();
     built(
