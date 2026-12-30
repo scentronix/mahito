@@ -250,7 +250,7 @@ fn documents_can_be_read_back_feature_by_feature() {
 /// What has to be the same in two documents that mean the same.
 fn facts(headless: Headless) -> Value {
     let host: Arc<dyn Host> = Arc::new(headless);
-    let script = "return { bodies: ma.measure(), rest: ma.inspect('parameters,timeline') }";
+    let script = "return { bodies: ma.measure(), rest: ma.inspect('parameters,timeline,threads') }";
     execute(&host, Job::Script(script), &Options::default())["result"].take()
 }
 

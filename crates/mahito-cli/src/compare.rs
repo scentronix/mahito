@@ -1,4 +1,4 @@
-//! Whether two programs came to the same shapes.
+//! Whether two programs came to the same shapes and threads.
 
 use mahito_kernel::{Surface, V3};
 use serde_json::Value as Json;
@@ -7,6 +7,15 @@ use serde_json::Value as Json;
 const NEAR: f64 = 5e-4;
 /// The most faces listed for a body on each side.
 const LISTED: usize = 4;
+/// How far the radius of a thread may be off, in centimetres. Mahito and Fusion round the same standard,
+/// each in its own way, so some threads are a few thousandths of a millimetre wider in one of them:
+/// 3/4-10 UNC 2A for one.
+const ROUNDED: f64 = 1e-3;
+/// What Fusion's numbers and Mahito's are the same to, in centimetres.
+const SAME: f64 = 2e-6;
+
+/// The radii a thread that both designs have is as wide as, here and in Fusion.
+pub type Widths = Vec<(f64, f64)>;
 
 /// What a body is compared by besides its faces.
 const MEASURES: [&str; 5] = ["volume", "area", "centre", "min", "max"];
@@ -14,14 +23,14 @@ const MEASURES: [&str; 5] = ["volume", "area", "centre", "min", "max"];
 /// Whether two bodies measured with `each_face` are the same shape in the same place.
 pub fn same_body(a: &Json, b: &Json) -> bool {
     let (p, q) = (faces(a), faces(b));
-    let (alone, others) = unmatched(&p, &q);
+    let (alone, others) = unmatched(&p, &q, &Vec::new());
     MEASURES.iter().all(|key| same(&a[key], &b[key])) && !p.is_empty() && alone.is_empty() && others.is_empty()
 }
 
 /// The faces that only one of two bodies has, in words, for each of the two.
 pub fn alone(a: &Json, b: &Json) -> [Option<String>; 2] {
     let (p, q) = (faces(a), faces(b));
-    let (here, there) = unmatched(&p, &q);
+    let (here, there) = unmatched(&p, &q, &Vec::new());
     [here, there].map(|faces| (!faces.is_empty()).then(|| told(faces)))
 }
 
@@ -30,7 +39,7 @@ pub fn alone(a: &Json, b: &Json) -> [Option<String>; 2] {
 ///
 /// Edges are left out: Fusion divides some where they cross the seam of a cylinder or a torus, so
 /// their number can differ for the same shape.
-pub fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
+pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
     // A cut that takes all of a body away leaves an empty one in Fusion.
     let empty = |body: &Json| body["volume"].as_f64() == Some(0.0) && body["each_face"] == Json::Array(Vec::new());
     let list = |json: &Json| -> Vec<Json> {
@@ -44,12 +53,13 @@ pub fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
             None => out.push(format!("{name} is not in Fusion's design.")),
             Some(i) => {
                 let other = theirs.remove(i);
-                for key in MEASURES {
-                    if !same(&body[key], &other[key]) {
+                let (here, there) = (faces(body), faces(&other));
+                let room = room(body, &here, widths);
+                for (key, room) in MEASURES.into_iter().zip(room) {
+                    if !near(&body[key], &other[key], room) {
                         out.push(format!("{name}: its {key} is {} here and {} in Fusion.", body[key], other[key]));
                     }
                 }
-                let (here, there) = (faces(body), faces(&other));
                 for (faces, place) in [(&here, "here"), (&there, "in Fusion")] {
                     if faces.is_empty() {
                         out.push(format!("{name}: its faces are not known {place}, so they were not compared."));
@@ -58,7 +68,7 @@ pub fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
                 if here.is_empty() || there.is_empty() {
                     continue;
                 }
-                let (here, there) = unmatched(&here, &there);
+                let (here, there) = unmatched(&here, &there, widths);
                 for (alone, place) in [(here, "here"), (there, "in Fusion")] {
                     if !alone.is_empty() {
                         out.push(format!("{name}: only {place} it has {}.", told(alone)));
@@ -82,6 +92,62 @@ struct Face<'a> {
     centre: V3,
     /// Whether it has an edge that is no line, circle or ellipse.
     free: bool,
+    /// The radii of the threads it goes along, and how much larger it is for each centimetre more.
+    beside: Vec<[f64; 2]>,
+}
+
+/// The radii that the threads of both designs have in each, where they are not the same.
+pub fn widths(ours: &Json, theirs: &Json) -> Widths {
+    let list = |json: &Json| json.as_array().cloned().unwrap_or_default();
+    let is = |t: &Json| ["type", "designation", "class", "inside"].map(|key| t[key].clone());
+    let radius = |t: &Json| t["diameter"].as_f64().unwrap_or(f64::NAN) * 0.5;
+    let mut out = Widths::new();
+    for (a, b) in list(ours).iter().flat_map(|a| list(theirs).into_iter().map(move |b| (a.clone(), b))) {
+        let pair = (radius(&a), radius(&b));
+        let off = (pair.0 - pair.1).abs();
+        if is(&a) == is(&b) && off > SAME && off <= ROUNDED && !out.contains(&pair) {
+            out.push(pair);
+        }
+    }
+    out
+}
+
+/// How much more the volume, area, centre and extent of a body may differ, for the threads on it.
+fn room(body: &Json, faces: &[Face], widths: &Widths) -> [f64; 5] {
+    let corner = |key: &str| serde_json::from_value::<[f64; 3]>(body[key].clone()).ok().map(V3::from);
+    let size = corner("min").zip(corner("max")).map_or(0.0, |(a, b)| a.dist(b));
+    let (mut volume, mut area, mut off) = (0.0, 0.0, 0.0_f64);
+    for face in faces {
+        let (by, more) = face.moves(widths, |w| w.0);
+        // The thread, and the chamfer or fillet at its end. A flat one stays in its plane.
+        if !matches!(face.surface, Some(Surface::Plane { .. })) {
+            volume += by * face.area;
+        }
+        area += more + face.widens(by);
+        off = off.max(by);
+    }
+    [volume, area, volume / body["volume"].as_f64().unwrap_or(f64::INFINITY) * size, off, off]
+}
+
+impl Face<'_> {
+    /// How far the threads it goes along are off, and how much of its area that makes at most. `side`
+    /// tells which of the two radii is this one's.
+    fn moves(&self, widths: &Widths, side: impl Fn(&(f64, f64)) -> f64) -> (f64, f64) {
+        let mut out = (0.0_f64, 0.0);
+        for [radius, along] in &self.beside {
+            for w in widths.iter().filter(|w| (side(w) - radius).abs() < SAME) {
+                let by = (w.0 - w.1).abs();
+                // Twice, for a chamfer or fillet that is longer than the thread is thick.
+                out = (out.0.max(by), out.1 + 2.0 * by * along);
+            }
+        }
+        out
+    }
+
+    /// How much more of it there is all round when its radius is that much larger.
+    fn widens(&self, by: f64) -> f64 {
+        if let Some(Surface::Cylinder { r, .. }) = self.surface { self.area * by / r } else { 0.0 }
+    }
 }
 
 fn faces(body: &Json) -> Vec<Face<'_>> {
@@ -102,7 +168,8 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
             })
         });
         let (area, centre) = (face["area"].as_f64().unwrap_or(f64::NAN), point(&face["centre"]).unwrap_or(nan));
-        Face { kind, surface, area, centre, free: face["free"] != false }
+        let beside = serde_json::from_value(face["beside"].clone()).unwrap_or_default();
+        Face { kind, surface, area, centre, free: face["free"] != false, beside }
     };
     body["each_face"].as_array().into_iter().flatten().map(read).collect()
 }
@@ -110,13 +177,45 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
 /// Where the surface lies is exact in both programs. How far the face reaches on it is not in
 /// Fusion, for one with a free-form edge: up to 6 % of its area, and the centre 6 % of its size, or
 /// more for a face of a hundredth of a millimetre. The others are off by 1 in 70 000 at most.
-fn same_face(a: &Face, b: &Face) -> bool {
+///
+/// A thread both have may be wider in one, by `widths`, and the faces round it follow.
+fn same_face(a: &Face, b: &Face, widths: &Widths) -> bool {
     let (part, reach) = if a.free || b.free { (0.1, 5e-4) } else { (1e-4, 1e-6) };
     let area = a.area.max(b.area);
-    let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach;
-    a.surface.zip(b.surface).is_some_and(|(a, b)| a.same(&b).is_some())
-        && (a.area - b.area).abs() <= part * area + 1e-9
+    let ((by, more), (other, _)) = (a.moves(widths, |w| w.0), b.moves(widths, |w| w.1));
+    // One that goes along a thread on one side only has nothing to follow.
+    let (by, more) = if other > 0.0 { (by, more) } else { (0.0, 0.0) };
+    let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach + 2.0 * by + more / area.sqrt();
+    a.surface.zip(b.surface).is_some_and(|(a, b)| follows(a, b, by, widths))
+        && (a.area - b.area).abs() <= part * area + 1e-9 + more + a.widens(by)
         && (near(a.centre) || in_ring(a).is_some_and(near))
+}
+
+/// Whether two surfaces are the same but for a thread that is `by` wider: the thread itself, or the
+/// chamfer or fillet at its end or the tip of its hole, which keep their size.
+fn follows(a: Surface, b: Surface, by: f64, widths: &Widths) -> bool {
+    let moved = match (a, b) {
+        _ if by == 0.0 => a,
+        (Surface::Cylinder { o, axis, r }, Surface::Cylinder { r: other, .. })
+            if widths.iter().any(|w| (w.0 - r).abs() < SAME && (w.1 - other).abs() < SAME) =>
+        {
+            Surface::Cylinder { o, axis, r: other }
+        }
+        (Surface::Cone { o, axis, half }, Surface::Cone { o: other, .. }) => {
+            let along = (other - o).dot(axis);
+            if along.abs() > by / half.tan() + SAME {
+                return false;
+            }
+            Surface::Cone { o: o + axis * along, axis, half }
+        }
+        (Surface::Torus { o, axis, major, minor }, Surface::Torus { major: other, .. })
+            if (major - other).abs() <= by + SAME =>
+        {
+            Surface::Torus { o, axis, major: other, minor }
+        }
+        _ => a,
+    };
+    moved.same(&b).is_some()
 }
 
 /// The middle of a torus face mirrored in the plane of its ring. Fusion gives that one for a hollow
@@ -132,7 +231,11 @@ fn in_ring(face: &Face) -> Option<V3> {
 /// The faces on each side that are left when as many as can be are paired with one that is the same.
 /// They come in another order in each program. A face can be near enough to several, so one that
 /// finds its match taken asks the face that has it to take another.
-fn unmatched<'a>(ours: &'a [Face<'a>], theirs: &'a [Face<'a>]) -> (Vec<&'a Face<'a>>, Vec<&'a Face<'a>>) {
+fn unmatched<'a>(
+    ours: &'a [Face<'a>],
+    theirs: &'a [Face<'a>],
+    widths: &Widths,
+) -> (Vec<&'a Face<'a>>, Vec<&'a Face<'a>>) {
     fn find(i: usize, near: &[Vec<usize>], asked: &mut [bool], taken: &mut [Option<usize>]) -> bool {
         for &j in &near[i] {
             if !std::mem::replace(&mut asked[j], true) && taken[j].is_none_or(|by| find(by, near, asked, taken)) {
@@ -143,7 +246,7 @@ fn unmatched<'a>(ours: &'a [Face<'a>], theirs: &'a [Face<'a>]) -> (Vec<&'a Face<
         false
     }
     let near: Vec<Vec<usize>> =
-        ours.iter().map(|a| (0..theirs.len()).filter(|&j| same_face(a, &theirs[j])).collect()).collect();
+        ours.iter().map(|a| (0..theirs.len()).filter(|&j| same_face(a, &theirs[j], widths)).collect()).collect();
     let mut taken = vec![None; theirs.len()];
     let alone = (0..ours.len()).filter(|&i| !find(i, &near, &mut vec![false; theirs.len()], &mut taken));
     let alone = alone.map(|i| &ours[i]).collect();
@@ -171,13 +274,52 @@ fn told(mut faces: Vec<&Face>) -> String {
     out.join(", ")
 }
 
+/// What differs between two lists of threads, in words: a shape does not show which thread it has.
+pub fn threads(ours: &Json, theirs: &Json) -> Vec<String> {
+    let list = |json: &Json| json.as_array().cloned().unwrap_or_default();
+    // A tapped hole's has a name with a number that only counts there.
+    let name = |t: &Json| match t["hole"].as_str() {
+        Some(hole) => format!("The thread of {hole}"),
+        None => t["name"].as_str().unwrap_or_default().to_owned(),
+    };
+    let told =
+        ["type", "designation", "class", "inside", "hand", "full_length", "length", "offset", "from", "suppressed"];
+    let differing = |a: &Json, b: &Json| told.into_iter().filter(|key| !same(&a[key], &b[key])).collect::<Vec<_>>();
+    let mut theirs = list(theirs);
+    let mut out = Vec::new();
+    for thread in list(ours) {
+        let called: Vec<usize> = (0..theirs.len()).filter(|i| name(&theirs[*i]) == name(&thread)).collect();
+        // Two components can have one by the same name.
+        match called.into_iter().min_by_key(|i| differing(&thread, &theirs[*i]).len()) {
+            None => out.push(format!("{} is not in Fusion's design.", name(&thread))),
+            Some(i) => {
+                let other = theirs.remove(i);
+                for key in differing(&thread, &other) {
+                    out.push(format!(
+                        "{}: its {key} is {} here and {} in Fusion.",
+                        name(&thread),
+                        thread[key],
+                        other[key]
+                    ));
+                }
+            }
+        }
+    }
+    out.extend(theirs.iter().map(|t| format!("{} is only in Fusion's design.", name(t))));
+    out
+}
+
 fn same(a: &Json, b: &Json) -> bool {
+    near(a, b, 0.0)
+}
+
+fn near(a: &Json, b: &Json, room: f64) -> bool {
     match (a, b) {
         (Json::Number(a), Json::Number(b)) => {
             let (a, b) = (a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN));
-            (a - b).abs() <= NEAR * a.abs().max(b.abs()).max(1.0)
+            (a - b).abs() <= NEAR * a.abs().max(b.abs()).max(1.0) + room
         }
-        (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
+        (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b, room)),
         _ => a == b,
     }
 }
@@ -185,7 +327,16 @@ fn same(a: &Json, b: &Json) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mahito_headless::Headless;
+    use mahito_model::units::Units;
+    use mahito_model::{Document, Model};
+    use mahito_script::{Job, Options, execute};
     use serde_json::json;
+    use std::sync::Arc;
+
+    fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
+        super::bodies(ours, theirs, &Widths::new())
+    }
 
     fn flat(area: f64, centre: [f64; 3]) -> Json {
         let surface = json!({ "at": centre, "along": [0, 0, 1], "sizes": [] });
@@ -194,6 +345,101 @@ mod tests {
 
     fn body(name: &str, volume: f64, faces: &[Json]) -> Json {
         json!({ "body": name, "volume": volume, "centre": [0.0, volume, 1e-9], "each_face": faces })
+    }
+
+    #[test]
+    fn a_thread_differs_by_what_it_is_and_not_by_its_number() {
+        let hole = |number: u32, class: &str| json!({ "name": format!("Hole1-Thread{number}"), "hole": "Hole1", "class": class });
+        let on = |class: &str, from: f64| json!({ "name": "Thread1", "class": class, "from": [0, 0, from] });
+        let ours = json!([hole(1, "6H"), on("6g", 1.0)]);
+        assert_eq!(threads(&ours, &json!([on("6g", 1.0), hole(7, "6H")])), [""; 0]);
+        let found = threads(&ours, &json!([hole(1, "5H"), on("6g", -1.0), { "name": "Thread2" }]));
+        let wanted = [
+            "The thread of Hole1: its class is \"6H\" here and \"5H\" in Fusion.",
+            "Thread1: its from is [0,0,1.0] here and [0,0,-1.0] in Fusion.",
+            "Thread2 is only in Fusion's design.",
+        ];
+        assert_eq!(found, wanted);
+        assert_eq!(threads(&ours, &json!([hole(1, "6H")])), ["Thread1 is not in Fusion's design."]);
+    }
+
+    /// A shaft on a shoulder with a fillet, with a chamfer and a flat milled on it, and a plate with a
+    /// countersunk and a blind hole: with 3/4-10 UNC 2A and 7/8-9 UNC 3B, or as wide as these numbers say.
+    fn screws(wide: Option<[f64; 2]>) -> Json {
+        let script = format!(
+            r#"{}
+            const wide = {}, [d, e] = wide ?? [19, 19.4]
+            rod(0, 0, 1.5, "10 mm"); const s = sketch(flat(body(), "z", true)); circle(s, 0, 0, d / 20)
+            extrude(smallest(s), "50 mm", JOIN); const shaft = body(), rim = (z) => shaft.edges.toArray().find((g) => Math.abs(g.length - Math.PI * d / 10) < 1e-6 && Math.abs(g.pointOnEdge.z - z) < 1e-6)
+            chamfer([rim(6)], "1.5 mm"); fillet([rim(1)], "1 mm")
+            const mill = sketch(YZ), at = (y, z) => mill.modelToSketchSpace(point(0, y, z)), [p, q] = [at(0.8, 3), at(2, 4)]; rect(mill, p.x, p.y, q.x, q.y)
+            const cut = root.features.extrudeFeatures.createInput(prof(mill), CUT); cut.setSymmetricExtent(value("40 mm"), true); cut.participantBodies = [shaft]; root.features.extrudeFeatures.add(cut)
+            const plate = box(10, 0, 40, 4, "30 mm").bodies.item(0), t = sketch(flat(plate, "z", true)), holes = root.features.holeFeatures
+            const hole = (input, x) => {{ input.setPositionBySketchPoint(t.sketchPoints.add(t.modelToSketchSpace(point(x, 2, 3)))); input.setDistanceExtent(value("20 mm")); holes.add(input) }}
+            hole(holes.createSimpleInput(value(`${{e}} mm`)), 12); hole(holes.createCountersinkInput(value(`${{e}} mm`), value("26 mm"), value("90 deg")), 37)
+            if (!wide) {{
+              thread(barrel(shaft, d / 20), screw("3/4-10 UNC", "2A", false))
+              thread(plate.faces.toArray().filter((f) => f.geometry.surfaceType === C.SurfaceTypes.CylinderSurfaceType), screw("7/8-9 UNC", "3B", true))
+            }}
+            return {{ bodies: ma.measure({{ each_face: true }}), threads: ma.threads() }}"#,
+            include_str!("../../../parity/lib.js"),
+            json!(wide)
+        );
+        let model = Model::new(Document::new("screws", Units::Millimetres)).unwrap();
+        let mut said =
+            execute(&(Arc::new(Headless::new(model, false)) as _), Job::Script(&script), &Options::default());
+        assert_eq!(said["ok"], true, "{}", said["error"]);
+        said["result"].take()
+    }
+
+    /// What Fusion says when its threads are that wide, in millimetres.
+    fn screws_there(ours: &Json, wide: [f64; 2]) -> Json {
+        let mut theirs = screws(Some(wide));
+        theirs["threads"] = ours["threads"].clone();
+        for (i, d) in wide.into_iter().enumerate() {
+            let was = ours["threads"][i]["diameter"].as_f64().unwrap();
+            theirs["threads"][i]["diameter"] = json!(d / 10.0);
+            for (body, other) in
+                theirs["bodies"].as_array_mut().unwrap().iter_mut().zip(ours["bodies"].as_array().unwrap())
+            {
+                let pairs =
+                    body["each_face"].as_array_mut().unwrap().iter_mut().zip(other["each_face"].as_array().unwrap());
+                for (face, other) in pairs {
+                    let along = other["beside"].as_array().cloned().unwrap_or_default();
+                    let along = along.iter().filter(|b| (b[0].as_f64().unwrap() - was / 2.0).abs() < SAME);
+                    let along: Vec<Json> = along.map(|b| json!([d / 20.0, b[1]])).collect();
+                    if !along.is_empty() {
+                        face["beside"] = json!(along);
+                    }
+                }
+            }
+        }
+        theirs
+    }
+
+    /// Ours are 18.84172 and 19.34464 mm wide, and theirs 3 micrometres less.
+    #[test]
+    fn a_thread_may_be_rounded_otherwise() {
+        let ours = screws(None);
+        let found = |theirs: &Json| {
+            super::bodies(&ours["bodies"], &theirs["bodies"], &widths(&ours["threads"], &theirs["threads"]))
+        };
+        let theirs = screws_there(&ours, [18.83872, 19.34164]);
+        assert_eq!(found(&theirs), [""; 0]);
+        assert_eq!(widths(&ours["threads"], &theirs["threads"]).len(), 2);
+
+        // Another thread, or none, has nothing to say about it.
+        let mut other = theirs.clone();
+        other["threads"][0]["class"] = json!("3A");
+        assert_eq!(found(&other).len(), 2, "{:?}", found(&other));
+        other["threads"] = json!([]);
+        assert_eq!(found(&other).len(), 4, "{:?}", found(&other));
+
+        // Too far off, by 0.05 mm on the shaft and in the hole.
+        for wide in [[18.84172 - 0.05, 19.34164], [18.83872, 19.34464 + 0.05]] {
+            let found = found(&screws_there(&ours, wide));
+            assert!(found.len() >= 2, "{found:?}");
+        }
     }
 
     #[test]
@@ -273,10 +519,10 @@ mod tests {
         let (ours, theirs) = (row([1.0, 0.0, 2.0]), row([1.1, 2.2, 0.9]));
         let (ours, theirs) = (faces(&ours), faces(&theirs));
         for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
-            let (here, there) = unmatched(a, b);
+            let (here, there) = unmatched(a, b, &Widths::new());
             assert!(here.is_empty() && there.is_empty(), "{here:?} {there:?}");
         }
-        let (here, there) = unmatched(&ours, &theirs[1..]);
+        let (here, there) = unmatched(&ours, &theirs[1..], &Widths::new());
         assert_eq!((here.len(), there.len()), (1, 0));
     }
 

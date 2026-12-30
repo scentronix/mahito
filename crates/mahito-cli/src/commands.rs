@@ -215,13 +215,13 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "inspect",
         places: BOTH,
-        summary: "Describe the design: components, bodies, sketches, parameters, joints, timeline, issues.",
+        summary: "Describe the design: components, bodies, sketches, parameters, threads, joints, timeline, issues.",
         details: "Lengths are centimetres and angles radians, as everywhere in Fusion's API; what ends in _mm is not. \
                   `issues` lists the features with a warning or an error. `cam` and `selection` only say something in \
                   Fusion.",
         params: &[
             param("what", Kind::Words, "The sections wanted.").subject().default("summary").one_of(&[
-                "summary", "components", "bodies", "sketches", "parameters", "joints", "cam", "timeline", "issues", "selection",
+                "summary", "components", "bodies", "sketches", "parameters", "threads", "joints", "cam", "timeline", "issues", "selection",
             ]),
             param("limit", Kind::Whole, "The most entries per section.").default("100"),
         ],
@@ -367,7 +367,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "Rebuild the document in Fusion as a native design, with its timeline.",
         details: "Opens a new design in Fusion and makes every parameter, sketch, feature, component and joint there \
                   with the names and expressions they have here, so that a person can go on editing it. Then it \
-                  measures both and says whether the shapes are the same. The new design belongs to a session with \
+                  measures both and says whether the shapes and threads are the same. The new design belongs to a session with \
                   the document's name (or --session).",
         params: &[],
         examples: &["push", "push -d plate.mahito"],
@@ -388,8 +388,8 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "verify",
         places: &[Document],
-        summary: "Compare the document's shapes with those of the design in Fusion.",
-        details: "Measures every body and every face in both and lists what differs.",
+        summary: "Compare the document's shapes and threads with those of the design in Fusion.",
+        details: "Measures every body and every face in both, reads every thread, and lists what differs.",
         params: &[],
         examples: &["verify"],
     },

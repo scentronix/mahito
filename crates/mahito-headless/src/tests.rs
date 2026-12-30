@@ -973,7 +973,7 @@ fn threads_are_read_and_changed() {
         info.threadDesignation = "M10x1"; look()
         info.redefine(false, false, "ANSI Unified Screw Threads", "3/8-16 UNC", "2A", false); look()
         out.left = [t.isRightHanded, t.threadInfo.threadDesignation]
-        t.isSuppressed = true; out.wide.push(wide(shaft.sideFaces)); t.isSuppressed = false; look()
+        t.isSuppressed = true; out.wide.push(wide(shaft.sideFaces)); out.off = ma.threads()[0].suppressed; t.isSuppressed = false; look()
 
         const s = sketch(flat(body(), "z", true)), input = holes.createSimpleInput(value("4.2 mm"))
         input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm")); input.setToTappedHole(screw("M5x0.8", "6H", true)); input.setLengthAndOffset(value("8 mm"), value("1 mm"))
@@ -982,9 +982,10 @@ fn threads_are_read_and_changed() {
         out.roles = ["threadOffset", "threadLength"].map((name) => own[name].role)
         own.threadLength.expression = "13 mm"
         out.long = hole.errorOrWarningMessage
+        hole.isSuppressed = true; out.offs = ma.threads().map((it) => it.suppressed ?? false); hole.isSuppressed = false
         own.threadLength.expression = "11 mm"
         try { own.name = "x" } catch (e) { out.named = e.message }
-        return { ...out, last: hole.errorOrWarningMessage }"#,
+        return { ...out, last: hole.errorOrWarningMessage, inspected: ma.inspect("threads").threads.items }"#,
     );
     let ten = ["M10x1.5", "M10x1.25", "M10x1", "M10x0.75"];
     let types = ["ISO Metric profile", "ANSI Unified Screw Threads"];
@@ -992,6 +993,7 @@ fn threads_are_read_and_changed() {
     assert_eq!(said["wide"], json!([9.85, 9.884, 9.3726, 10, 9.3726]));
     assert_eq!(said["whole"], json!(["Thread1", true, null, null, 0, false, null, 2]));
     assert_eq!(said["info"], json!(["10.0", 60, 0.15, 0.985, 0.8141, false]));
+    assert_eq!((&said["off"], &said["offs"]), (&json!(true), &json!([false, true])));
     assert_eq!(said["left"], json!([false, "3/8-16 UNC"]));
     assert_eq!(said["hole"], json!(["Hole1-Thread2", true, null, 1, 2, true, 3, 2, "4.2 mm", 4.234]));
     assert_eq!(said["roles"], json!(["ThreadOffset", "ThreadDepth"]));
@@ -999,6 +1001,9 @@ fn threads_are_read_and_changed() {
                 `isFullLength = true`.";
     assert_eq!((&said["long"], &said["last"]), (&json!(long), &json!("")));
     assert_eq!(said["named"], "The thread of a tapped hole goes by its hole: name, suppress or delete that.");
+    let (thread, hole) = (&said["inspected"][0], &said["inspected"][1]);
+    assert_eq!((&thread["designation"], &thread["hand"]), (&json!("3/8-16 UNC"), &json!("left")));
+    assert_eq!((&hole["hole"], &hole["length"], &hole["offset"]), (&json!("Hole1"), &json!(1.1), &json!(0.1)));
 }
 
 /// In Fusion the input of a thread feature says which way it turns, whatever its ThreadInfo says. A hole has

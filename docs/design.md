@@ -86,8 +86,9 @@ script that builds it with Fusion's features; `pull` is a script that reads Fusi
 Then both sides are measured and compared, body by body: volume, area, centre and extent, and then every
 face by its surface (the axis and radius of a cylinder), area and centre, each paired with one of the
 other side. Totals alone miss a small hole in the wrong place. Edges are not compared, because Fusion
-divides some where they cross the seam of a cylinder or a torus. The answer says `same`, or what
-differs. A pull that finds something the document cannot hold changes nothing and lists it.
+divides some where they cross the seam of a cylinder or a torus. Threads are, one by one, as a shape does
+not show them. The answer says `same`, or what differs. A pull that finds something the document cannot
+hold changes nothing and lists it.
 
 A push leaves the document's name and a digest of its text in the design, and beside the document, where
 a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
@@ -167,7 +168,9 @@ case through a push and a pull. Some of what that settled:
   whatever it was drawn as. A chamfer at its end keeps its size and moves along, as do the tip of a hole
   and any round that goes over into the cylinder. A cone that was drawn stays. Of two threads on one
   face the last decides. The sizes are computed from ISO 965-1 and ASME B1.1, not taken from Fusion.
-  Only how it rounds them is its own, and four of its sizes that differ from the standard.
+  Only how it rounds them is its own, and four of its sizes that differ from the standard. Some it rounds
+  otherwise still, 3/4-10 UNC 2A for one, so where both sides have the same thread its radius may differ by
+  0.01 mm, and the faces next to it by what that moves them.
 - A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
   Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
   `d2`) than a plain one, also when the thread goes all the way.
