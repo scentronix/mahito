@@ -459,7 +459,7 @@ impl State {
                 if view.width.max(view.height) > 8192 {
                     return Err(args.wrong(1, "at most 8192 pixels"));
                 }
-                let mut scene = Scene { parts: Vec::new(), sketches: Vec::new() };
+                let mut scene = Scene { parts: Vec::new(), sketches: Vec::new(), change: self.change.clone() };
                 for what in self.alone.clone().unwrap_or_else(|| vec![Obj::Component(ROOT.into())]) {
                     scene.parts.extend(self.parts(&what)?);
                     scene.sketches.extend(self.loose_sketches(&what));

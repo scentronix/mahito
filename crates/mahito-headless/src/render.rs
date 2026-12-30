@@ -15,6 +15,14 @@ use crate::pack::{Deflate, adler32, crc32};
 pub(crate) struct Scene {
     pub parts: Vec<Part>,
     pub sketches: Vec<Vec<V3>>,
+    /// What was added and what was removed. The rest is faint then.
+    pub change: Option<Change>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Change {
+    pub added: Vec<Part>,
+    pub removed: Vec<Part>,
 }
 
 pub(crate) struct View {
@@ -46,6 +54,11 @@ const INK: [f32; 3] = [0.13, 0.15, 0.19];
 const SKETCH: [f32; 3] = [0.10, 0.42, 0.86];
 const PAPER: [f32; 3] = [0.95, 0.96, 0.97];
 const RULE: [f32; 3] = [0.70, 0.73, 0.77];
+/// Blue and orange, which also those can tell apart who cannot tell red from green.
+const ADDED: [f32; 3] = [0.16, 0.52, 0.95];
+const REMOVED: [f32; 3] = [1.00, 0.58, 0.10];
+/// What did not change, seen with what did.
+const PLAIN: [f32; 3] = [0.74, 0.74, 0.74];
 
 /// What a picture is made of, in the order it is painted, in samples from the top left corner.
 enum Shape {
@@ -54,6 +67,14 @@ enum Shape {
         normals: [[f32; 3]; 3],
         area: f32,
         tint: [f32; 3],
+        /// Kept apart, for a `Wash` to lay over the rest.
+        over: bool,
+    },
+    /// Makes all there is so far faint, and lays over it what was kept apart. What is behind the rest
+    /// shines through. For the lines that follow, only what was kept apart is in front of anything.
+    Wash {
+        from: [f32; 2],
+        to: [f32; 2],
     },
     /// Seen where nothing is in front of it.
     Line {
@@ -81,7 +102,7 @@ impl Shape {
             Shape::Face { corners: [a, b, c], .. } => (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1])),
             Shape::Line { from, to, width, .. } => (from[1].min(to[1]) - width, from[1].max(to[1]) + width),
             Shape::Dot { at, radius, .. } => (at[1] - radius, at[1] + radius),
-            Shape::Box { from, to, .. } => (from[1], to[1]),
+            Shape::Box { from, to, .. } | Shape::Wash { from, to } => (from[1], to[1]),
         }
     }
 }
@@ -95,6 +116,8 @@ struct Canvas {
     rows: Range<usize>,
     colour: Vec<[f32; 3]>,
     depth: Vec<f32>,
+    /// What is kept apart: its colour and depth. Empty until there is some.
+    over: Vec<([f32; 3], f32)>,
 }
 
 /// Where a view goes in the picture, in samples.
@@ -196,7 +219,10 @@ pub(crate) fn png(scene: &Scene, view: &View, strip: usize) -> Vec<u8> {
 fn composed(scene: &Scene, view: &View) -> Vec<Shape> {
     let (width, height) = (view.width, view.height);
     let sketched = Bounds::of(scene.sketches.iter().flatten().copied());
-    let all = bounds(&scene.parts).join(&sketched);
+    let mut all = bounds(&scene.parts).join(&sketched);
+    if let Some(change) = &scene.change {
+        all = all.join(&bounds(&change.added)).join(&bounds(&change.removed));
+    }
     // The side of a letter's dots, and the room a line of letters takes.
     let dot = ((width.min(height) as f64 / 480.0).round().max(1.0) * FINE as f64) as f32;
     let line = f64::from(dot) * 15.0;
@@ -209,7 +235,7 @@ fn composed(scene: &Scene, view: &View) -> Vec<Shape> {
         top: size[1] * row as f64,
         width: size[0],
         height: size[1],
-        head: if lettered && view.all { line } else { 0.0 },
+        head: if lettered && (view.all || scene.change.is_some()) { line } else { 0.0 },
         foot: if lettered { line } else { 0.0 },
     };
     let mut shapes = Vec::new();
@@ -247,20 +273,43 @@ fn composed(scene: &Scene, view: &View) -> Vec<Shape> {
             scale_bar(&mut shapes, &eye, &pane, view.units, dot);
         }
     }
+    if lettered && scene.change.is_some() {
+        legend(&mut shapes, (width * FINE) as f32, dot);
+    }
     shapes
+}
+
+/// Which colour is what, in the top right corner.
+fn legend(shapes: &mut Vec<Shape>, right: f32, dot: f32) {
+    let mut left = right - dot * 6.0;
+    for (word, colour) in [("removed", REMOVED), ("added", ADDED)] {
+        left -= dot * 6.0 * word.len() as f32;
+        letters(shapes, word, [left, dot * 5.0], dot);
+        left -= dot * 11.0;
+        shapes.push(Shape::Box { from: [left, dot * 5.0], to: [left + dot * 7.0, dot * 12.0], colour });
+        left -= dot * 9.0;
+    }
 }
 
 /// The model as one eye sees it, and the axes.
 fn draw(shapes: &mut Vec<Shape>, scene: &Scene, eye: &Eye, pane: &Pane) {
     for (i, part) in scene.parts.iter().enumerate() {
-        faces(shapes, eye, part, TINTS[i % TINTS.len()]);
+        let tint = if scene.change.is_some() { PLAIN } else { TINTS[i % TINTS.len()] };
+        faces(shapes, eye, part, tint, false);
     }
     let line = (pane.height as f32 / 900.0).clamp(1.0, 4.0);
     for part in &scene.parts {
-        edges(shapes, eye, part, line);
+        edges(shapes, eye, part, line, INK);
     }
     for sketch in &scene.sketches {
         lines(shapes, eye, sketch, line * 1.2, SKETCH);
+    }
+    if let Some(Change { added, removed }) = &scene.change {
+        let changed = || added.iter().map(|part| (part, ADDED)).chain(removed.iter().map(|part| (part, REMOVED)));
+        changed().for_each(|(part, tint)| faces(shapes, eye, part, tint, true));
+        let [left, top] = [pane.left as f32, pane.top as f32];
+        shapes.push(Shape::Wash { from: [left, top], to: [left + pane.width as f32, top + pane.height as f32] });
+        changed().for_each(|(part, tint)| edges(shapes, eye, part, line, tint.map(|c| c * 0.5)));
     }
     axes(shapes, eye, pane);
 }
@@ -282,7 +331,8 @@ fn painted(shapes: &[Shape], width: usize, height: usize, strip: usize) -> Vec<u
         strips[first..=last].iter_mut().for_each(|on| on.push(i as u32));
     }
     let mut out = Png::new(width, height);
-    let mut canvas = Canvas { width: wide, height: high, rows: 0..0, colour: Vec::new(), depth: Vec::new() };
+    let mut canvas =
+        Canvas { width: wide, height: high, rows: 0..0, colour: Vec::new(), depth: Vec::new(), over: Vec::new() };
     for (i, on) in strips.iter().enumerate() {
         let rows = i * strip..((i + 1) * strip).min(high);
         canvas.clear(rows.start.saturating_sub(beyond)..(rows.end + beyond).min(high));
@@ -296,7 +346,7 @@ fn painted(shapes: &[Shape], width: usize, height: usize, strip: usize) -> Vec<u
     out.finish()
 }
 
-fn faces(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, tint: [f32; 3]) {
+fn faces(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, tint: [f32; 3], over: bool) {
     let solid = &part.brep.solid;
     let seen: Vec<[f32; 3]> = solid.points.iter().map(|p| eye.see(*p)).collect();
     let local = |n: V3| [n.dot(eye.right) as f32, n.dot(eye.up) as f32, n.dot(eye.back) as f32];
@@ -315,11 +365,11 @@ fn faces(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, tint: [f32; 3]) {
             let n = face.normal(solid.points[p as usize]);
             local(if n.dot(facet.flat.n) > 0.5 { n } else { facet.flat.n })
         });
-        shapes.push(Shape::Face { corners, normals, area, tint });
+        shapes.push(Shape::Face { corners, normals, area, tint, over });
     }
 }
 
-fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32) {
+fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32, colour: [f32; 3]) {
     let brep = &*part.brep;
     for edge in &brep.edges {
         let points: Vec<V3> = match &edge.curve {
@@ -330,7 +380,7 @@ fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32) {
             }
             _ => edge.points.clone(),
         };
-        lines(shapes, eye, &points, width, INK);
+        lines(shapes, eye, &points, width, colour);
     }
     // Where a round face turns away from the eye.
     let solid = &brep.solid;
@@ -347,7 +397,7 @@ fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32) {
                 let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
                 match first.remove(&(a.min(b), a.max(b))) {
                     Some((face, other)) if face == facet.face && other != faces => {
-                        lines(shapes, eye, &[solid.points[a as usize], solid.points[b as usize]], width * 0.7, INK);
+                        lines(shapes, eye, &[solid.points[a as usize], solid.points[b as usize]], width * 0.7, colour);
                     }
                     Some(_) => {}
                     None => drop(first.insert((a.min(b), a.max(b)), (facet.face, faces))),
@@ -415,7 +465,7 @@ fn scale_bar(shapes: &mut Vec<Shape>, eye: &Eye, pane: &Pane, units: Units, dot:
 }
 
 /// The letters a picture needs, five dots wide and seven high.
-const LETTERS: [(char, [u8; 7]); 29] = [
+const LETTERS: [(char, [u8; 7]); 32] = [
     ('0', [14, 17, 17, 17, 17, 17, 14]),
     ('1', [4, 12, 4, 4, 4, 4, 14]),
     ('2', [14, 17, 1, 2, 4, 8, 31]),
@@ -430,6 +480,8 @@ const LETTERS: [(char, [u8; 7]); 29] = [
     (',', [0, 0, 0, 0, 12, 4, 8]),
     ('a', [0, 0, 14, 1, 15, 17, 15]),
     ('c', [0, 0, 14, 16, 16, 17, 14]),
+    ('d', [1, 1, 13, 19, 17, 17, 15]),
+    ('e', [0, 0, 14, 17, 31, 16, 14]),
     ('f', [6, 9, 8, 28, 8, 8, 8]),
     ('g', [0, 0, 15, 17, 15, 1, 14]),
     ('h', [16, 16, 22, 25, 17, 17, 17]),
@@ -442,6 +494,7 @@ const LETTERS: [(char, [u8; 7]); 29] = [
     ('r', [0, 0, 22, 25, 16, 16, 16]),
     ('s', [0, 0, 14, 16, 14, 1, 30]),
     ('t', [8, 8, 28, 8, 8, 9, 6]),
+    ('v', [0, 0, 17, 17, 17, 10, 4]),
     ('x', [0, 0, 17, 10, 4, 10, 17]),
     ('y', [0, 0, 17, 17, 15, 1, 14]),
     ('z', [0, 0, 31, 2, 4, 8, 31]),
@@ -472,12 +525,19 @@ impl Canvas {
         self.colour.extend(rows.clone().flat_map(|y| std::iter::repeat_n(row(y), self.width)));
         self.depth.clear();
         self.depth.resize(rows.len() * self.width, f32::NEG_INFINITY);
+        self.over.clear();
         self.rows = rows;
     }
 
     fn paint(&mut self, shape: &Shape) {
         match *shape {
-            Shape::Face { corners, normals, area, tint } => self.triangle(corners, normals, area, tint),
+            Shape::Face { corners, normals, area, tint, over } => self.triangle(corners, normals, area, tint, over),
+            Shape::Wash { from, to } => {
+                for y in (from[1] as usize).max(self.rows.start)..(to[1] as usize).min(self.rows.end) {
+                    let start = (y - self.rows.start) * self.width;
+                    (start + from[0] as usize..start + (to[0] as usize).min(self.width)).for_each(|i| self.wash(i));
+                }
+            }
             Shape::Line { from, to, width, colour } => self.line(from, to, width, colour),
             Shape::Dot { at, radius, colour } => self.dot(at[0], at[1], radius, colour),
             Shape::Box { from, to, colour } => {
@@ -490,7 +550,23 @@ impl Canvas {
         }
     }
 
-    fn triangle(&mut self, [a, b, c]: [[f32; 3]; 3], normals: [[f32; 3]; 3], area: f32, tint: [f32; 3]) {
+    fn wash(&mut self, i: usize) {
+        let mix = |a: [f32; 3], b: [f32; 3], part: f32| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * part);
+        let (colour, z) = self.over.get(i).copied().unwrap_or((PAPER, f32::NEG_INFINITY));
+        // Where the two share a face, neither is behind the other.
+        let part = match z {
+            f32::NEG_INFINITY => 0.0,
+            z if z + 1.0 >= self.depth[i] => 0.92,
+            _ => 0.55,
+        };
+        self.colour[i] = mix(mix(self.colour[i], PAPER, 0.6), colour, part);
+        self.depth[i] = z;
+    }
+
+    fn triangle(&mut self, [a, b, c]: [[f32; 3]; 3], normals: [[f32; 3]; 3], area: f32, tint: [f32; 3], over: bool) {
+        if over && self.over.is_empty() {
+            self.over.resize(self.depth.len(), (PAPER, f32::NEG_INFINITY));
+        }
         let low = |k: usize| a[k].min(b[k]).min(c[k]).floor().max(0.0) as usize;
         let high = |k: usize, most: usize| (a[k].max(b[k]).max(c[k]).ceil().max(0.0) as usize).min(most);
         let flat = normals[0] == normals[1] && normals[1] == normals[2];
@@ -506,17 +582,21 @@ impl Canvas {
                 }
                 let z = u * a[2] + v * b[2] + w * c[2];
                 let i = (y - self.rows.start) * self.width + x;
-                if z <= self.depth[i] {
+                if z <= if over { self.over[i].1 } else { self.depth[i] } {
                     continue;
                 }
-                self.depth[i] = z;
-                self.colour[i] = if flat {
+                let colour = if flat {
                     even
                 } else {
                     let n: [f32; 3] =
                         std::array::from_fn(|k| u * normals[0][k] + v * normals[1][k] + w * normals[2][k]);
                     shade(n, tint)
                 };
+                if over {
+                    self.over[i] = (colour, z);
+                } else {
+                    (self.depth[i], self.colour[i]) = (z, colour);
+                }
             }
         }
     }
@@ -655,7 +735,9 @@ mod tests {
     fn a_line_leaves_out_no_step_that_shows() {
         const HIGH: usize = 24;
         let canvas = || {
-            let mut canvas = Canvas { width: 90, height: HIGH, rows: 0..0, colour: Vec::new(), depth: Vec::new() };
+            let none = (Vec::new(), Vec::new(), Vec::new());
+            let mut canvas =
+                Canvas { width: 90, height: HIGH, rows: 0..0, colour: none.0, depth: none.1, over: none.2 };
             canvas.clear(0..HIGH);
             canvas
         };
@@ -691,7 +773,7 @@ mod tests {
         let (way, up) = orientation(side).expect("a side");
         let camera = Camera { eye: -way, up, perspective, ..state.camera };
         composed(
-            &Scene { parts, sketches: Vec::new() },
+            &Scene { parts, sketches: Vec::new(), change: None },
             &View { camera, all, width: 640, height: 480, units: Units::Millimetres },
         )
     }
@@ -713,6 +795,29 @@ mod tests {
             _ => None,
         });
         each.collect()
+    }
+
+    /// What is inside the part shines through it, and stays apart from what is at its surface.
+    #[test]
+    fn a_wash_shows_what_is_behind() {
+        let none = (Vec::new(), Vec::new(), Vec::new());
+        let mut canvas = Canvas { width: 40, height: 10, rows: 0..0, colour: none.0, depth: none.1, over: none.2 };
+        canvas.clear(0..10);
+        let face = |x: f32, z: f32, tint, over| Shape::Face {
+            corners: [[x, 0.0, z], [x, 20.0, z], [x + 20.0, 0.0, z]],
+            normals: [[0.0, 0.0, 1.0]; 3],
+            area: -400.0,
+            tint,
+            over,
+        };
+        canvas.paint(&face(0.0, 5.0, PLAIN, false));
+        canvas.paint(&face(20.0, 5.0, PLAIN, false));
+        canvas.paint(&face(0.0, 5.0, REMOVED, true));
+        canvas.paint(&face(20.0, -5.0, REMOVED, true));
+        canvas.paint(&Shape::Wash { from: [0.0, 0.0], to: [40.0, 10.0] });
+        let orange = |x: usize| canvas.colour[40 + x][0] - canvas.colour[40 + x][2];
+        assert!(orange(2) > 0.6 && orange(22) > 0.3 && orange(22) < orange(2) * 0.8, "{} {}", orange(2), orange(22));
+        assert_eq!(canvas.depth[40 + 22], -5.0, "its edges are not hidden by the part");
     }
 
     #[test]
@@ -751,7 +856,7 @@ mod tests {
     #[test]
     fn every_letter_is_there() {
         let units = [Units::Millimetres, Units::Centimetres, Units::Metres, Units::Inches, Units::Feet];
-        let words = ["0123456789.", "front", "top", "right", "iso", "along x, y, z"];
+        let words = ["0123456789.", "front", "top", "right", "iso", "along x, y, z", "added", "removed"];
         for letter in words.into_iter().chain(units.map(Units::symbol)).flat_map(str::chars).filter(|c| *c != ' ') {
             assert!(LETTERS.iter().any(|(known, _)| *known == letter), "{letter}");
         }
