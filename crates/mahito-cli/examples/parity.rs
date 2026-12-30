@@ -32,6 +32,11 @@ const NOT_HERE: &str = "Mahito does not make it: ";
 
 const HERE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity");
 
+/// Of this run alone, as another one may be using the same Fusion.
+fn session() -> String {
+    format!("parity-{}", std::process::id())
+}
+
 fn say<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String {
     move |e| format!("{what}: {e}")
 }
@@ -51,15 +56,15 @@ fn ma(folder: &Path, args: &[&str], script: &str) -> Got<Json> {
 
 /// Closes the document that `work` had in Fusion, however that went.
 fn closing<T>(folder: &Path, work: Got<T>) -> Got<T> {
-    let close = ["fusion", "run", "-", "--no-atomic", "--allow", "cloud", "-s", "parity"];
-    let closed =
-        ma(folder, &close, "doc.close(false)").and_then(|_| ma(folder, &["fusion", "session", "close", "parity"], ""));
+    let close = ["fusion", "run", "-", "--no-atomic", "--allow", "cloud", "-s", &session()];
+    let closed = ma(folder, &close, "doc.close(false)")
+        .and_then(|_| ma(folder, &["fusion", "session", "close", &session()], ""));
     work.and_then(|done| closed.map(|_| done))
 }
 
 fn record(case: &str, script: &str, folder: &Path) -> Got<String> {
-    ma(folder, &["fusion", "session", "new", "parity"], "")?;
-    let bodies = closing(folder, ma(folder, &["fusion", "run", "-", "--probe", "-s", "parity"], script))?;
+    ma(folder, &["fusion", "session", "new", &session()], "")?;
+    let bodies = closing(folder, ma(folder, &["fusion", "run", "-", "--probe", "-s", &session()], script))?;
     let bodies = &bodies["result"];
     std::fs::write(format!("{HERE}/golden/{case}.json"), golden(bodies)).map_err(say("the golden file"))?;
     Ok(format!("{} bodies", bodies.as_array().map_or(0, Vec::len)))
@@ -76,11 +81,11 @@ fn golden(bodies: &Json) -> Vec<u8> {
 fn cycle(case: &str, script: &str, folder: &Path) -> Got<String> {
     ma(folder, &["new", case], "")?;
     ma(folder, &["run", "-", "-d", case], script).map_err(|e| NOT_HERE.to_owned() + &e)?;
-    let pushed = ma(folder, &["push", "-d", case, "-s", "parity"], "")?;
+    let pushed = ma(folder, &["push", "-d", case, "-s", &session()], "")?;
     let there_and_back = || {
         ma(folder, &["new", "back"], "")?;
-        let pulled = ma(folder, &["pull", "-s", "parity", "-d", "back"], "")?;
-        Ok((pulled, ma(folder, &["verify", "-d", "back", "-s", "parity"], "")?))
+        let pulled = ma(folder, &["pull", "-s", &session(), "-d", "back"], "")?;
+        Ok((pulled, ma(folder, &["verify", "-d", "back", "-s", &session()], "")?))
     };
     let (pulled, again) = closing(folder, there_and_back())?;
     for (step, answer) in [("push", &pushed), ("pull", &pulled), ("verify", &again)] {
