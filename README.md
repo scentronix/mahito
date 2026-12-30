@@ -115,6 +115,8 @@ Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves
 
 Where two faces only just touch, as with a hole exactly as wide as a plate is thick, the two modellers may divide the same shape into faces and edges differently. `push` then says so, with `same: false` and what differs.
 
+Where a sketch leaves something open, such as the length of a line, a changed parameter can move it to another place in Mahito than in Fusion. Give what matters a dimension.
+
 Not there yet: Windows (written for, never run there), and pictures of toolpaths.
 
 ## Use
