@@ -90,6 +90,51 @@
       };
     },
 
+    // What a picture of toolpaths has in it, and how they get on the screen and off it. Fusion draws
+    // those of the operations that are selected, and only in the Manufacture workspace. A setup that
+    // is selected shows none, so its operations are.
+    toolpaths({ setup: within, operation: name }) {
+      const setup = within === undefined ? undefined : theSetup(within);
+      let asked = list((setup ?? need()).allOperations);
+      if (setup !== undefined && asked.length === 0) {
+        fail("BAD_PARAMS", `The setup '${setup.name}' has no operations.`, "A script adds them with setup.operations; see `ma guide cam`.");
+      }
+      if (name !== undefined) asked = [pick(asked, name, "operation")];
+
+      // The words are those of `inspect`.
+      const state = (o) => (o.isSuppressed ? "suppressed" : valid(o) ? "valid" : o.hasToolpath ? "out of date" : "no toolpath");
+      const all = asked.map((operation) => ({ operation, name: operation.name, toolpath: state(operation) }));
+      const good = all.filter((o) => o.toolpath === "valid");
+      const left = all.filter((o) => o.toolpath !== "valid").map(({ name, toolpath }) => ({ name, toolpath }));
+      if (good.length === 0) {
+        const typed = (text) => `"${text.replace(/["\\$`]/g, (c) => `\\${c}`)}"`;
+        const which = [setup === undefined ? "" : ` --setup ${typed(setup.name)}`, name === undefined ? "" : ` --operation ${typed(name)}`].join("");
+        fail("NO_TOOLPATH", `There is no valid toolpath to show: ${left.slice(0, 30).map((o) => `'${o.name}' (${o.toolpath})`).join(", ")}.`,
+          left.every((o) => o.toolpath === "suppressed") ? "A suppressed operation has none. A script can set its isSuppressed to false." : `Run \`ma fusion cam generate${which}\`.`);
+      }
+
+      const before = ui.activeWorkspace, away = before?.id !== "CAMEnvironment";
+      return {
+        shown: { setup: (setup ?? asked[0].parentSetup).name, operations: good.map((o) => o.name), ...(left.length > 0 ? { left_out: left } : {}) },
+        show() {
+          if (away) ui.workspaces.itemById("CAMEnvironment").activate();
+          ui.activeSelections.clear();
+          // In another workspace Fusion takes the selection too, and shows nothing of it.
+          if (ui.activeWorkspace.id !== "CAMEnvironment" || !good.every((o) => ui.activeSelections.add(o.operation))) {
+            fail("FUSION_ERROR", "Fusion did not show the toolpaths.");
+          }
+        },
+        // What the person had selected is put back by the add-in, once the command is over.
+        hide() {
+          try {
+            ui.activeSelections.clear();
+          } finally {
+            if (away) before?.activate();
+          }
+        },
+      };
+    },
+
     posts({ query = "", limit = 40 }) {
       const found = search(library(), query);
       return { count: found.length, posts: found.slice(0, limit).map(entry), ...(found.length > limit ? { truncated: `showing ${limit} of ${found.length}; add a word or raise limit` } : {}) };

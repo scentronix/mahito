@@ -89,9 +89,11 @@ impl Context {
 pub fn picture(context: &Context, params: &Params, name: &str) -> Params {
     let mut out: Params = params.iter().filter(|(k, _)| *k != "preview").map(|(k, v)| (k.clone(), v.clone())).collect();
     let given = |name: &str| params.get(name).and_then(Json::as_str);
-    // A component and a body can have one name.
-    let body = given("body").map(|body| format!("body-{body}"));
-    let of = [Some(name), given("component"), body.as_deref(), Some(given("view").unwrap_or("iso"))];
+    // A component and a body can have one name, and so can a setup and an operation.
+    let kind = |kind: &str| given(kind).map(|name| format!("{kind}-{name}"));
+    let (body, setup, operation) = (kind("body"), kind("setup"), kind("operation"));
+    let view = given("view").unwrap_or("iso");
+    let of = [Some(name), given("component"), body.as_deref(), setup.as_deref(), operation.as_deref(), Some(view)];
     let name = of.into_iter().flatten().collect::<Vec<_>>().join("-");
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '-' }).collect();
     out.entry("out").or_insert_with(|| json!(format!(".mahito/previews/{safe}.png")));

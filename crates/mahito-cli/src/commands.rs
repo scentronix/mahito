@@ -245,12 +245,15 @@ pub const COMMANDS: &[Command] = &[
                   of the same view replaces it. The axes in the corner are X red, Y green, Z blue. The bar \
                   at the bottom right is a length to measure by: Fusion's pictures have none, nor have those of less \
                   than 180 x 120 pixels. `issues` lists the features with a warning or an error: one with an error \
-                  is not in the picture.",
+                  is not in the picture. With `setup` or `operation` the answer has the `operations` whose \
+                  toolpaths are in it, and as `left_out` those that are suppressed or have no valid one.",
         params: &[
             param("view", Kind::Text, "The side to look from.").one_of(VIEWS).default("iso")
                 .and_ours("all", "front, top, right and iso in one picture, laid out like a drawing, the three flat ones at one scale. Under 360 x 240 pixels they have no names and no bar."),
             param("component", Kind::Text, "Show only this component, with what is in it. If it is placed several times, the first one."),
             param("body", Kind::Text, "Show only the body of this name, or all of that name in one component. Name the component too if several have one."),
+            param("setup", Kind::Text, "Show the toolpaths of this setup, on the part as it is after them. Needs Fusion."),
+            param("operation", Kind::Text, "Show the toolpath of this operation. Needs Fusion."),
             param("width", Kind::Whole, "In pixels.").default("1280"),
             param("height", Kind::Whole, "In pixels.").default("960"),
             param("out", Kind::Text, "The file to write, inside the project folder."),

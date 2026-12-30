@@ -150,6 +150,12 @@ until the Manufacture workspace has been opened on it. Toolpaths compute after a
 starting them inside one discards the ones there are. Posting goes through an NC program made in a
 command that is then thrown away: the file stays, the document gains nothing.
 
+**A picture of toolpaths changes the workspace.** Fusion draws them only in the Manufacture workspace,
+and only those of operations that are selected; for a setup that is selected it draws none. Each
+workspace has a viewport of its own, so the script asks for it after the change. The script puts the
+workspace and the camera back itself, because a command that is taken back brings back the design only.
+The add-in does it for the selection, after the command.
+
 **A session's name is kept in its document**, as an attribute, so that it is found again after a
 restart. Such an attribute is not in the undo history, and an archive has it too. The add-in goes by
 the document it holds for a session, and finds one by its name only when it holds none that is open.

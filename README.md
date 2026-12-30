@@ -148,7 +148,7 @@ Where two faces only just touch, as with a hole exactly as wide as a plate is th
 
 Where a sketch leaves something open, such as the length of a line, a changed parameter can move it to another place in Mahito than in Fusion. Give what matters a dimension.
 
-Not there yet: pictures of toolpaths. The add-in has not been tried in a Fusion on Windows.
+The add-in has not been tried in a Fusion on Windows.
 
 ## Use
 

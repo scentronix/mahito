@@ -1,11 +1,18 @@
-// Takes a picture of the design.
-({ view = "iso", component, body, width = 1280, height = 960, fit = true, out, inline = false }, S) => {
+// Takes a picture of the design. `cam`'s part `toolpaths` comes with it if they are to be in it.
+({ view = "iso", component, body, setup, operation, width = 1280, height = 960, fit = true, out, inline = false }, S, findToolpaths) => {
   const VIEWS = {
     iso: "IsoTopRight", front: "Front", back: "Back", left: "Left", right: "Right", top: "Top", bottom: "Bottom",
   };
   const fail = (code, message, hint) => S("fail", code, message, hint);
   if (!["all", "current"].includes(view) && VIEWS[view] === undefined) fail("BAD_PARAMS", `There is no view '${view}'.`, `There are: all, current, ${Object.keys(VIEWS).join(", ")}.`);
   if (![width, height].every((n) => n >= 16 && n <= 8192)) fail("BAD_PARAMS", "A picture is between 16 and 8192 pixels on each side.");
+
+  if (findToolpaths === undefined && (setup !== undefined || operation !== undefined)) {
+    fail("NEEDS_FUSION", "Only Fusion has toolpaths to take a picture of.", "`ma push` rebuilds the document in Fusion, and `ma fusion preview` takes the picture there; see `ma guide cam`.");
+  }
+  if (findToolpaths !== undefined && (component !== undefined || body !== undefined)) {
+    fail("BAD_PARAMS", "Toolpaths are shown on the whole part, not on one component or body.", "Leave the component and the body out, or take a picture of them without a setup or an operation.");
+  }
 
   // What is to be shown alone. A component is seen where it is placed: of several places, the first.
   const find = () => {
@@ -57,33 +64,39 @@
     of.isSketchFolderLightBulbOn = false;
   };
 
-  const viewport = app.activeViewport;
-  if (viewport === null) fail("FUSION_ERROR", "Fusion has no view of the design to take a picture of.");
-
   const alone = component === undefined && body === undefined ? null : find();
   if (!S("show", view === "all", alone?.shown ?? null)) {
     if (view === "all") fail("BAD_PARAMS", "Fusion takes a picture of one view at a time.", "Take front, top, right and iso one after another.");
     if (alone !== null) hide(alone);
   }
 
-  const path = S("path", /\.png$/i.test(out) ? out : `${out}.png`), before = viewport.camera;
-  if (view !== "current") {
-    const camera = viewport.camera;
-    camera.isSmoothTransition = false;
-    if (view !== "all") camera.viewOrientation = adsk.core.ViewOrientations[`${VIEWS[view]}ViewOrientation`];
-    camera.isFitView = fit;
-    viewport.camera = camera;
-  }
-  let file;
+  const toolpaths = findToolpaths?.({ setup, operation }, S);
+  const path = S("path", /\.png$/i.test(out) ? out : `${out}.png`);
+  let file, viewport = null, before;
   try {
+    toolpaths?.show();
+    viewport = app.activeViewport; // each workspace has its own, so not before that
+    if (viewport === null) fail("FUSION_ERROR", "Fusion has no view of the design to take a picture of.");
+    before = viewport.camera;
+    if (view !== "current") {
+      const camera = viewport.camera;
+      camera.isSmoothTransition = false;
+      if (view !== "all") camera.viewOrientation = adsk.core.ViewOrientations[`${VIEWS[view]}ViewOrientation`];
+      camera.isFitView = fit;
+      viewport.camera = camera;
+    }
     viewport.refresh();
     file = viewport.saveAsImageFile(path, width, height) ? S("stat", path) : null;
   } finally {
-    if (view !== "current") {
-      before.isSmoothTransition = false;
-      viewport.camera = before; // whoever sits at the screen keeps their own view
+    try {
+      if (before !== undefined && (view !== "current" || toolpaths !== undefined)) {
+        before.isSmoothTransition = false;
+        viewport.camera = before; // whoever sits at the screen keeps their own view
+      }
+    } finally {
+      toolpaths?.hide();
     }
   }
   if (file === null) fail("FUSION_ERROR", `${path} was not written.`);
-  return { path, view, width, height, bytes: file.bytes, issues: ma.issues(), ...(inline ? { image_base64: S("base64", path) } : {}) };
+  return { path, view, ...toolpaths?.shown, width, height, bytes: file.bytes, issues: ma.issues(), ...(inline ? { image_base64: S("base64", path) } : {}) };
 }
