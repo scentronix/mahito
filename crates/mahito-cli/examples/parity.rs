@@ -7,6 +7,8 @@
 //! # Builds each case in Mahito's own modeller, pushes it, pulls it back, and compares the shapes
 //! # every time.
 //! cargo run --example parity cycle [case...]
+//! # The same with parts made at random, by their seeds.
+//! cargo run --example parity cycle 0..50
 //! ```
 //!
 //! Uses `ma` from the path, or the one in $MA. Works in documents of its own and closes them unsaved.
@@ -20,7 +22,13 @@ use std::process::{Command, ExitCode, Stdio};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
+#[path = "../../../parity/random.rs"]
+mod random;
+
 type Got<T> = Result<T, String>;
+
+/// What goes before the error when Mahito itself does not make a part.
+const NOT_HERE: &str = "Mahito does not make it: ";
 
 const HERE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity");
 
@@ -67,7 +75,7 @@ fn golden(bodies: &Json) -> Vec<u8> {
 
 fn cycle(case: &str, script: &str, folder: &Path) -> Got<String> {
     ma(folder, &["new", case], "")?;
-    ma(folder, &["run", "-", "-d", case], script)?;
+    ma(folder, &["run", "-", "-d", case], script).map_err(|e| NOT_HERE.to_owned() + &e)?;
     let pushed = ma(folder, &["push", "-d", case, "-s", "parity"], "")?;
     let there_and_back = || {
         ma(folder, &["new", "back"], "")?;
@@ -81,6 +89,13 @@ fn cycle(case: &str, script: &str, folder: &Path) -> Got<String> {
         }
     }
     Ok(format!("{} bodies, the same three times", again["bodies"]))
+}
+
+/// Why Mahito refuses to make a part, if that is what an error says.
+fn refusal(why: &str) -> Option<String> {
+    let error: Json = serde_json::from_str(why.strip_prefix(NOT_HERE)?).ok()?;
+    let (code, message) = (error["code"].as_str()?, error["message"].as_str()?);
+    (random::refuses(code, message) || message.contains(random::NOTHING_THERE)).then(|| message.to_owned())
 }
 
 fn cases() -> std::io::Result<BTreeMap<String, String>> {
@@ -102,19 +117,38 @@ fn main() -> ExitCode {
         Some("record") => record,
         Some("cycle") => cycle,
         _ => {
-            eprintln!("usage: cargo run --example parity <record|cycle> [case...]");
+            eprintln!(
+                "usage: cargo run --example parity <record|cycle> [case...]\n       cargo run --example parity cycle <from>..<to>"
+            );
             return ExitCode::FAILURE;
         }
     };
     let cases = cases().expect("the cases in parity/ can be read");
-    let wanted: Vec<&String> = if args.len() > 1 { args[1..].iter().collect() } else { cases.keys().collect() };
+    // The name and the script of each, and whether it is a random part, which Mahito may refuse.
+    let mut wanted: Vec<(String, Option<String>, bool)> = Vec::new();
+    for arg in args.iter().skip(1) {
+        let seeds = arg.split_once("..").and_then(|(a, b)| Some(a.parse::<u64>().ok()?..b.parse().ok()?));
+        // Only a part that is kept as a case has anything recorded.
+        match seeds.filter(|_| args[0] == "cycle") {
+            None => wanted.push((arg.clone(), cases.get(arg).cloned(), false)),
+            Some(seeds) => {
+                wanted.extend(seeds.map(|seed| (format!("random-{seed}"), Some(random::Part::of(seed).script()), true)))
+            }
+        }
+    }
+    if args.len() < 2 {
+        wanted.extend(cases.into_iter().map(|(name, script)| (name, Some(script), false)));
+    }
     let mut failed = false;
-    for case in wanted {
+    for (case, script, random) in &wanted {
         let folder = std::env::temp_dir().join(format!("mahito-parity-{}-{case}", std::process::id()));
         let done = std::fs::create_dir_all(&folder).map_err(say("a folder for the case"));
-        let script = cases.get(case).ok_or_else(|| "there is no such case".to_owned());
+        let script = script.as_ref().ok_or_else(|| "there is no such case".to_owned());
         match done.and(script).and_then(|script| work(case, script, &folder)) {
             Ok(what) => println!("ok     {case} {what}"),
+            Err(why) if *random && refusal(&why).is_some() => {
+                println!("-      {case} {}", refusal(&why).unwrap_or_default());
+            }
             Err(why) => {
                 failed = true;
                 println!("FAILED {case} {why}");
