@@ -374,23 +374,22 @@ impl Solid {
                 }
             }
         }
-        let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut places: FxMap<u32, usize> = FxMap::default();
         for i in 0..self.facets.len() {
-            let root = sets.find(i as u32);
-            match groups.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, members)) => members.push(i),
-                None => groups.push((root, vec![i])),
+            let at = *places.entry(sets.find(i as u32)).or_insert(groups.len());
+            if at == groups.len() {
+                groups.push(Vec::new());
             }
+            groups[at].push(i);
         }
         if groups.len() == 1 {
             return None;
         }
+        let mut ids = self.no_ids();
         let shells: Vec<Solid> = groups
             .into_iter()
-            .map(|(_, members)| {
-                let facets = members.into_iter().map(|i| self.facets[i].clone()).collect();
-                Solid { points: self.points.clone(), facets, faces: self.faces.clone() }.compact()
-            })
+            .map(|members| self.with_only(members.into_iter().map(|i| self.facets[i].clone()), &mut ids))
             .collect();
         let (mut outer, cavities): (Vec<Solid>, Vec<Solid>) = shells.into_iter().partition(|s| s.facet_volume() > 0.0);
         for cavity in cavities {
@@ -410,56 +409,46 @@ impl Solid {
     }
 
     /// Drops the points and faces no facet uses.
-    pub fn compact(self) -> Solid {
-        let mut point_ids = vec![u32::MAX; self.points.len()];
-        let mut face_ids = vec![u32::MAX; self.faces.len()];
-        let mut out = Solid::default();
-        for mut facet in self.facets {
-            for v in facet.loops.iter_mut().flatten() {
-                let id = &mut point_ids[*v as usize];
-                if *id == u32::MAX {
-                    *id = out.points.len() as u32;
-                    out.points.push(self.points[*v as usize]);
-                }
-                *v = *id;
-            }
-            let id = &mut face_ids[facet.face as usize];
+    pub fn compact(mut self) -> Solid {
+        let facets = std::mem::take(&mut self.facets);
+        self.with_only(facets.into_iter(), &mut self.no_ids())
+    }
+
+    /// For [`Solid::with_only`]: the new numbers of the points and of the faces.
+    fn no_ids(&self) -> [Vec<u32>; 2] {
+        [vec![u32::MAX; self.points.len()], vec![u32::MAX; self.faces.len()]]
+    }
+
+    /// A solid of some facets, with the points and faces they use. Leaves `ids` as they were, so that
+    /// a small part of a large solid takes little time.
+    fn with_only(&self, facets: impl Iterator<Item = Facet>, ids: &mut [Vec<u32>; 2]) -> Solid {
+        let [point_ids, face_ids] = ids;
+        let (mut points, mut faces) = (Vec::new(), Vec::new());
+        let number = |ids: &mut [u32], used: &mut Vec<u32>, old: &mut u32| {
+            let id = &mut ids[*old as usize];
             if *id == u32::MAX {
-                *id = out.faces.len() as u32;
-                out.faces.push(self.faces[facet.face as usize].clone());
+                *id = used.len() as u32;
+                used.push(*old);
             }
-            facet.face = *id;
+            *old = *id;
+        };
+        let mut out = Solid::default();
+        for mut facet in facets {
+            facet.loops.iter_mut().flatten().for_each(|v| number(point_ids, &mut points, v));
+            number(face_ids, &mut faces, &mut facet.face);
             out.facets.push(facet);
         }
+        out.points = points.iter().map(|&v| self.points[v as usize]).collect();
+        out.faces = faces.iter().map(|&f| self.faces[f as usize].clone()).collect();
+        points.iter().for_each(|&v| point_ids[v as usize] = u32::MAX);
+        faces.iter().for_each(|&f| face_ids[f as usize] = u32::MAX);
         out
     }
 
     /// Joins neighbouring facets that lie in one plane of one face, then drops the points left in
     /// the middle of straight edges.
     pub fn dissolve(mut self) -> Solid {
-        let mut sets = Sets::new(self.facets.len());
-        let mut side: FxMap<(u32, u32), u32> = FxMap::default();
-        for (i, facet) in self.facets.iter().enumerate() {
-            for (a, b) in edges_of(&facet.loops) {
-                side.insert((a, b), i as u32);
-            }
-        }
-        let mut any = false;
-        for (i, facet) in self.facets.iter().enumerate() {
-            for (a, b) in edges_of(&facet.loops) {
-                let Some(&j) = side.get(&(b, a)) else { continue };
-                let other = &self.facets[j as usize];
-                if j as usize > i
-                    && other.face == facet.face
-                    && other.flat.n.dist(facet.flat.n) < 1e-8
-                    && (other.flat.d - facet.flat.d).abs() < 1e-7
-                {
-                    sets.join(i as u32, j);
-                    any = true;
-                }
-            }
-        }
-        if any {
+        if let Some(mut sets) = self.level_neighbours() {
             let mut groups: FxMap<u32, Vec<u32>> = FxMap::default();
             for i in 0..self.facets.len() as u32 {
                 groups.entry(sets.find(i)).or_default().push(i);
@@ -488,6 +477,33 @@ impl Solid {
         }
         self.straighten();
         self.compact()
+    }
+
+    /// Which neighbouring facets lie in one plane of one face, if any do.
+    pub fn level_neighbours(&self) -> Option<Sets> {
+        let mut sets = Sets::new(self.facets.len());
+        let mut side: FxMap<(u32, u32), u32> = FxMap::default();
+        for (i, facet) in self.facets.iter().enumerate() {
+            for (a, b) in edges_of(&facet.loops) {
+                side.insert((a, b), i as u32);
+            }
+        }
+        let mut any = false;
+        for (i, facet) in self.facets.iter().enumerate() {
+            for (a, b) in edges_of(&facet.loops) {
+                let Some(&j) = side.get(&(b, a)) else { continue };
+                let other = &self.facets[j as usize];
+                if j as usize > i
+                    && other.face == facet.face
+                    && other.flat.n.dist(facet.flat.n) < 1e-8
+                    && (other.flat.d - facet.flat.d).abs() < 1e-7
+                {
+                    sets.join(i as u32, j);
+                    any = true;
+                }
+            }
+        }
+        any.then_some(sets)
     }
 
     /// Cuts every facet whose points have left its plane into triangles, which have planes of their

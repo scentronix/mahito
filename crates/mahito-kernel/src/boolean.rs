@@ -8,7 +8,8 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::arrange::{self, Region};
-use crate::brep::settled_points;
+use crate::brep::{settled_points, settled_within};
+use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
 use crate::solid::{Bounds, Face, Facet, FxMap, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, flatten};
@@ -84,6 +85,109 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let out = out.dissolve();
     out.check()?;
     Ok(collapse(&out).unwrap_or(out))
+}
+
+/// The union of solids that come one after the other: to the last bit what [`combine`] makes of them
+/// one at a time. But a solid clear of all that is there only has itself gone over, so that hundreds of
+/// holes do not each go through all those before them.
+#[derive(Default)]
+pub struct United {
+    pub(crate) whole: Solid,
+    /// Boxes around the parts of the whole, with nothing between them. They may be too tight, unless `ready`.
+    boxes: Vec<Bounds>,
+    bounds: Option<Bounds>,
+    /// Going over the whole once more changes nothing, now or with more beside it.
+    pub(crate) ready: bool,
+}
+
+impl United {
+    pub fn add(&mut self, part: &Solid) -> Result<()> {
+        let (bounds, own) = (self.bounds.unwrap_or(Bounds::EMPTY), part.bounds());
+        let far = self.whole.is_empty() || part.is_empty() || !bounds.touches(&own, WELD);
+        if !far && self.set_beside(part, own) {
+            return Ok(());
+        }
+        self.whole =
+            if far { std::mem::take(&mut self.whole).beside(part) } else { combine(&self.whole, part, Op::Union)? };
+        self.boxes.push(own);
+        self.bounds = Some(self.whole.bounds());
+        self.ready = false;
+        Ok(())
+    }
+
+    pub fn finish(self) -> Solid {
+        self.whole
+    }
+
+    /// What `combine` does where the box of the whole touches that of the part, but nothing in it does.
+    /// If that is not so, or not for sure, nothing is done.
+    fn set_beside(&mut self, part: &Solid, own: Bounds) -> bool {
+        let clear = |boxes: &[Bounds], own: &Bounds| boxes.iter().all(|b| !b.touches(own, APART));
+        if self.boxes.len() < FEW || !clear(&self.boxes, &own) {
+            return false;
+        }
+        let ranks = |faces: &[Face]| faces.iter().fold((0, 0), |(low, high), f| (low.min(f.rank), high.max(f.rank)));
+        let shift = ranks(&self.whole.faces).0 - 1 - ranks(&part.faces).1;
+        let Some(mut part) = gone_over(part) else { return false };
+        let mut whole = None;
+        if !self.ready {
+            whole = gone_over(&self.whole);
+            let Some(whole) = &whole else { return false };
+            self.boxes = boxes(whole);
+        }
+        if !boxes(&part).iter().all(|own| clear(&self.boxes, own)) {
+            return false;
+        }
+        part.faces.iter_mut().for_each(|f| f.rank += shift);
+        self.boxes.extend(boxes(&part));
+        self.bounds = self.bounds.map(|b| b.join(&part.bounds()));
+        self.whole = whole.unwrap_or_else(|| std::mem::take(&mut self.whole)).beside(&part);
+        self.ready = true;
+        true
+    }
+}
+
+/// With fewer solids than this, the booleans take less time than making sure that they are not needed.
+const FEW: usize = 8;
+
+/// How far apart solids are that cannot have an effect on one another. Far more than what points are
+/// moved by, or taken for one.
+const APART: f64 = 100.0 * WELD;
+
+/// What `combine` leaves of a solid when the other is clear of it. None if once is not enough, or if it
+/// has places that depend on more than what is near.
+fn gone_over(solid: &Solid) -> Option<Solid> {
+    let once = |solid: &Solid| {
+        let mut pool = Pool::default();
+        let works = load(&mut pool, solid);
+        let facets = works.into_iter().map(|w| Facet { flat: w.flat, loops: w.loops, face: w.face }).collect();
+        let out = Solid { points: pool.points, facets, faces: solid.faces.clone() };
+        // Facets that become one begin at a point that depends on how all points are numbered.
+        if out.check().is_err() || out.level_neighbours().is_some() {
+            return None;
+        }
+        let out = out.dissolve();
+        // How far a point may settle depends on the number of facets, up to twenty.
+        let settled = out.facets.len() >= 20 || settled_points(&out) == settled_within(&out, 1.0);
+        (out.check().is_ok() && settled && collapse(&out).is_none()).then_some(out)
+    };
+    let out = once(solid)?;
+    once(&out).is_some_and(|again| again.is_exactly(&out)).then_some(out)
+}
+
+/// A box around each connected part, with where its points are exactly.
+fn boxes(solid: &Solid) -> Vec<Bounds> {
+    let exact = settled_points(solid);
+    let mut sets = Sets::new(solid.points.len());
+    for facet in &solid.facets {
+        facet.loops.iter().flatten().for_each(|&v| sets.join(facet.loops[0][0], v));
+    }
+    let mut found: FxMap<u32, Bounds> = FxMap::default();
+    for (v, (p, q)) in solid.points.iter().zip(&exact).enumerate() {
+        let bounds = found.entry(sets.find(v as u32)).or_insert(Bounds::EMPTY);
+        *bounds = bounds.join(&Bounds::of([*p, *q].into_iter()));
+    }
+    found.into_values().collect()
 }
 
 /// Takes away what has no width. Where a curved face was cut, its facets end a chord's height from

@@ -535,6 +535,12 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
 
 /// Every point, moved onto all the surfaces that meet there.
 pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
+    // Facets are never further out than their chord height.
+    settled_within(solid, 0.05 * solid.facets.len().min(20) as f64)
+}
+
+/// The same, with how far a point may move at most.
+pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
     let mut at: Vec<Vec<u32>> = vec![Vec::new(); solid.points.len()];
     for facet in &solid.facets {
         for &v in facet.loops.iter().flatten() {
@@ -551,8 +557,7 @@ pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
         surfaces.extend(faces.iter().map(|&f| solid.faces[f as usize].surface));
         if surfaces.iter().any(|s| s.dist(*p).abs() > 1e-12) {
             let q = settle(*p, &surfaces);
-            // Facets are never further out than their chord height.
-            if q.dist(*p) < 0.05 * solid.facets.len().min(20) as f64 {
+            if q.dist(*p) < far {
                 *p = q;
             }
         }
