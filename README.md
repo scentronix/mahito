@@ -204,7 +204,7 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
-A release is a tag: set the version in `Cargo.toml` and in `addin/Mahito/Mahito.manifest`, then push the tag `v` and that version. GitHub tests, builds and publishes it for macOS and Windows, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
+To release, merge the release PR. [release-please](https://github.com/googleapis/release-please) keeps that PR up to date, and takes the next version and `CHANGELOG.md` from the commit messages, which therefore follow [Conventional Commits](https://www.conventionalcommits.org). Before 1.0.0 a `feat` or a `fix` raises the last number, and a breaking change the middle one. The checks of the PR start once someone approves them there. After the merge GitHub tests, builds and publishes the release for macOS and Windows, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
 
 ## Licence
 

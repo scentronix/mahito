@@ -1,52 +1,92 @@
 name: Release
 
-# `git tag v0.1.0 && git push origin v0.1.0` makes the release v0.1.0.
+# Every push to main brings the release PR up to date. Merging that PR makes the release: a draft
+# with its tag first, which is published once the files that these jobs build are in it. If one of
+# them fails, "Re-run failed jobs" finishes the release. "Re-run all jobs" finds nothing to release.
 on:
   push:
-    tags: ["v[0-9]*"]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  version:
+  release-please:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Two runs at a time could make the same release twice.
+    concurrency: release-please
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
-      - name: The tag is the version in Cargo.toml and in the add-in
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          grep -qx "version = \"$version\"" Cargo.toml
-          jq -e --arg version "$version" '.version == $version' addin/Mahito/Mahito.manifest
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          skip-github-pull-request: true
 
+  # A job of its own, so that a release is built also when this fails.
+  release-pr:
+    needs: release-please
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: release-pr
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@v5
+        with:
+          skip-github-release: true
+
+  # A tag that a workflow made starts no other workflow, so the build is here. The commit of the
+  # tag can be an earlier one than that of this run.
   build:
-    needs: version
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.release-please.outputs.sha }}
 
   release:
-    needs: build
+    needs: [release-please, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
       - run: cp scripts/install.sh scripts/install.ps1 dist/
       - run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+      - run: gh release upload "$TAG" dist/* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
+      # "legacy" keeps a newer release the latest, which is what the installers download.
+      - run: |
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=legacy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
 
   # npm takes it from this workflow of this repository, without a token: `npm trust list mahito`.
   npm:
-    needs: release
+    needs: [release-please, release]
     # The package has to be on npm before npm can be told to trust this.
-    if: vars.PUBLISH_TO_NPM == 'true' && !contains(github.ref_name, '-')
+    if: vars.PUBLISH_TO_NPM == 'true' && !contains(needs.release-please.outputs.tag, '-')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
