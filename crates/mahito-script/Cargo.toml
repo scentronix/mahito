@@ -4,6 +4,7 @@ description = "Mahito's script engine: confined JavaScript over a CAD object mod
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
