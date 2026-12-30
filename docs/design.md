@@ -124,12 +124,14 @@ until the Manufacture workspace has been opened on it. Toolpaths compute after a
 starting them inside one discards the ones there are. Posting goes through an NC program made in a
 command that is then thrown away: the file stays, the document gains nothing.
 
-**The rest is Python because it has to be**: events, commands, and which document is meant
-(`addin/Mahito/mahito_fusion.py`).
+**One file is Python, because Fusion loads an add-in as one**: `addin/Mahito/Mahito.py`. It passes on
+Fusion's `run` and `stop`. Events, commands and which document is meant are in the module
+(`crates/mahito-fusion/src/addin.rs`), which makes the classes that Fusion's events want at run time.
 
 ## Tests without Fusion
 
 `scripts/test.sh` runs the modeller against the recorded shapes, the real `ma` against real files, and
-the real add-in, driven by the real `ma` over its port, on a stand-in for Fusion in `tests/fake`. The
-stand-in has Fusion's shape where the add-in touches it: events, commands that roll back, undo,
+the real add-in, driven by the real `ma` over its port, on a stand-in for Fusion in
+`crates/mahito-fusion/src/tests`. That one needs a Python on the machine, as Fusion's API is Python's.
+The stand-in has Fusion's shape where the add-in touches it: events, commands that roll back, undo,
 documents. What Fusion itself does is only ever settled with Fusion.

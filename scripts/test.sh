@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Every check that does not need Fusion: formatting, lints, the Rust tests, and the add-in's own
-# suite, which runs it on the stand-in for Fusion in tests/fake.
+# Every check that does not need Fusion: formatting, lints and the tests. Those of mahito-fusion run
+# the add-in on a stand-in for Fusion, in the Python that is on this machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
@@ -15,14 +15,13 @@ names=(); jobs=()
 # run, and for a moment there is nothing there.
 mkdir "$logs/built"
 case "$(uname -s)" in
-  Darwin | Linux) cp target/debug/ma target/debug/libmahito_fusion.* "$logs/built"; python=python3 ;;
-  *) cp target/debug/ma.exe target/debug/mahito_fusion.dll "$logs/built"; python=python ;;
+  Darwin | Linux) cp target/debug/ma target/debug/libmahito_fusion.* "$logs/built" ;;
+  *) cp target/debug/ma.exe target/debug/mahito_fusion.dll "$logs/built" ;;
 esac
 start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
-MAHITO_BUILT=$logs/built start add-in "$python" -m unittest discover -s tests
 for crate in crates/*/; do
   crate=$(basename "$crate")
-  start "$crate" cargo test -q -p "$crate"
+  MAHITO_BUILT=$logs/built start "$crate" cargo test -q -p "$crate"
 done
 failed=0
 for i in "${!names[@]}"; do

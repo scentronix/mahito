@@ -1,6 +1,6 @@
 //! `ma install` and `ma uninstall`: the add-in, where Fusion looks for add-ins.
 //!
-//! Its Python files are part of this program. The native module is built apart from it
+//! Its manifest and its one Python file are part of this program. The native module is built apart from it
 //! (`scripts/build.sh`) and is looked for beside it, or where `scripts/install.sh` puts it.
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,6 @@ use crate::{Failure, store};
 const FILES: &[(&str, &str)] = &[
     ("Mahito.manifest", include_str!("../../../addin/Mahito/Mahito.manifest")),
     ("Mahito.py", include_str!("../../../addin/Mahito/Mahito.py")),
-    ("mahito_fusion.py", include_str!("../../../addin/Mahito/mahito_fusion.py")),
 ];
 
 const MODULE: &str = if cfg!(windows) { "_mahito.pyd" } else { "_mahito.abi3.so" };

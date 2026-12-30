@@ -35,7 +35,7 @@
           packages = [
             # The toolchain is pinned in rust-toolchain.toml, so rustup users get the same one.
             (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
-            # Runs the add-in's tests. Fusion brings its own Python.
+            # Only for the tests of mahito-fusion: Fusion, which they stand in for, brings its own.
             pkgs.python3
           ];
         };
