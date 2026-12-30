@@ -7,6 +7,7 @@ mkdir -p dist
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
 cp LICENSE README.md "$files"
+scripts/notices.sh >"$files/THIRD-PARTY-NOTICES"
 case "$(uname -s) $(uname -m)" in
   "Darwin arm64")
     cp target/release/ma addin/Mahito/lib/_mahito.abi3.so "$files"
