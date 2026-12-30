@@ -1,9 +1,9 @@
 name: CI
 
-# macOS takes 2 to 5 minutes here, Windows 5 to 24. So only a release is tested on Windows, and on
-# Linux on ARM: in the release PR, and again when that is merged. The npm package needs the builds of
-# all four, so it is tested only then too. `gh workflow run ci.yml --ref <branch>` tests all of it on
-# any branch.
+# A PR waits for this, so it is tested on Linux and macOS only: Windows takes 4 to 7 minutes, and up
+# to 24 without a cache. main, the release PR and a release are tested on all four systems, and with
+# them the npm package, which needs the builds of all four. `gh workflow run ci.yml --ref <branch>`
+# does that on any branch.
 on:
   push:
     branches: [main]
@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON((inputs.ref || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')) && '["linux", "linux-arm64", "macos", "windows"]' || '["linux", "macos"]') }}
+        name: ${{ fromJSON((github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--')) && '["linux", "linux-arm64", "macos", "windows"]' || '["linux", "macos"]') }}
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.name == 'windows' && 'windows-2025' || matrix.name == 'linux' && 'ubuntu-24.04' || matrix.name == 'linux-arm64' && 'ubuntu-24.04-arm' || 'macos-15' }}
     timeout-minutes: 40
@@ -130,7 +130,7 @@ jobs:
   # One package for every system, so it takes what each of them built.
   npm-pack:
     needs: build
-    if: inputs.ref || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
