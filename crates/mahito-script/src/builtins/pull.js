@@ -398,7 +398,22 @@
   timeline.markerPosition = end;
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
-  const bodies = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0).map((b) => ({ ...body(b), name: b.name })));
+  const standing = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0));
+  const bodies = standing.map((b) => ({ ...body(b), name: b.name }));
+  // What a document cannot say yet is told in one note for all it concerns. Mahito makes everything of the
+  // steel a new design has. Its id says which that is, whatever a translated Fusion calls it.
+  const names = standing.map((b) => b.name), otherMaterials = new Map();
+  for (const b of standing) {
+    const material = read(b, "material"), id = read(material, "id");
+    if (id === undefined || id === "PrismMaterial-018") continue;
+    if (!otherMaterials.has(id)) otherMaterials.set(id, { material: material.name, bodies: [] });
+    const alone = names.indexOf(b.name) === names.lastIndexOf(b.name);
+    otherMaterials.get(id).bodies.push(alone ? b.name : `${b.name} of ${b.parentComponent.name}`);
+  }
+  if (otherMaterials.size > 0) {
+    const each = [...otherMaterials.values()].map(({ material, bodies }) => `${material}: ${bodies.join(", ")}`);
+    notes.push(`Materials were left out, it is all steel in the document. ${each.join("; ")}`);
+  }
   const units = design.fusionUnitsManager.defaultLengthUnits;
   const stamped = (name) => read(read(design, "attributes")?.itemByName("Mahito", name), "value") ?? null;
   const stamp = stamped("document") && { document: stamped("document"), content: stamped("content") };

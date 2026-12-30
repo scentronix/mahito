@@ -13,6 +13,7 @@ use crate::{Args, Got, List, Obj, Path, Site, State};
 
 /// The material Fusion gives a new design unless its owner chose another, and its kg/cm³.
 pub(crate) const MATERIAL: &str = "Steel";
+pub(crate) const MATERIAL_ID: &str = "PrismMaterial-018";
 pub(crate) const DENSITY: f64 = 0.00785;
 
 pub(crate) fn no_path() -> Path {

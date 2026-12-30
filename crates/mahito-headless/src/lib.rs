@@ -736,7 +736,11 @@ impl State {
             | Obj::Mass { .. }
             | Obj::Region { .. } => Ok(self.get_geometry(&obj, prop)),
             Obj::Measured(_) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => self.get_measured(&obj, prop),
-            Obj::Material => Ok((prop == "name").then(|| brep::MATERIAL.into())),
+            Obj::Material => Ok(match prop {
+                "name" => Some(brep::MATERIAL.into()),
+                "id" => Some(brep::MATERIAL_ID.into()),
+                _ => None,
+            }),
             Obj::Body(..) | Obj::Face(..) | Obj::Loop(..) | Obj::Edge(..) | Obj::Vertex(..) | Obj::Evaluator(..) => {
                 self.get_brep(&obj, prop)
             }

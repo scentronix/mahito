@@ -1,6 +1,6 @@
 """A design for `pull` to read: two plates on each other in the root component, `low` of aluminium and
-`high` of steel, and a plastic `peg`, a hole through all that cuts only `high`, and three joints of which
-two have limits.
+`high` of steel, and a plastic `peg`, a hole through all that cuts only `high`, three joints of which two
+have limits or a rest position, and a part `lid` with a plastic body that is called `low` too.
 
 It is as far as `pull` looks, and as odd as Fusion where it matters: the bodies of a hole can only be
 asked for while the timeline is rolled to before it."""
@@ -47,7 +47,7 @@ def quantity(name, expression, value):
 def design():
     marker = [0]  # how many features of the timeline are worked out
 
-    def body(name, z, material):
+    def body(name, z, material, id):
         props = make("PhysicalProperties", centerOfMass=point(2, 2, z), volume=16.0)
         return make(
             "BRepBody",
@@ -56,14 +56,27 @@ def design():
             isSolid=True,
             faces=many(*[None] * 6),
             parentComponent=None,  # filled in below
-            material=make("Material", name=material),
+            material=make("Material", name=material, id=id),
         )
 
-    low, high = body("low", 0.5, "Aluminum AlSi10Mg"), body("high", 1.5, "Steel")
-    peg = body("peg", 2.5, "ABS Plastic")
+    aluminium, plastic = ("Aluminum AlSi10Mg", "PrismMaterial-452"), ("ABS Plastic", "PrismMaterial-017")
+    low, high = body("low", 0.5, *aluminium), body("high", 1.5, "Stahl", "PrismMaterial-018")  # as a German Fusion calls it
+    peg, other = body("peg", 2.5, *plastic), body("low", 3.5, *plastic)
     planes = {f"{name}ConstructionPlane": make("ConstructionPlane") for name in ("xY", "xZ", "yZ")}
     root = make("Component", id="root", name="two plates", bRepBodies=many(low, high, peg), **planes)
+    lid = make("Component", id="lid", name="lid", bRepBodies=many(other))
     low._values["parentComponent"] = high._values["parentComponent"] = peg._values["parentComponent"] = root
+    other._values["parentComponent"] = lid
+    placed = make(
+        "Occurrence",
+        name="lid:1",
+        component=lid,
+        sourceComponent=root,
+        timelineObject=None,
+        initialTransform=make("Matrix3D", methods={"asArray": lambda self: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}),
+        isGroundToParent=False,
+        isGrounded=False,
+    )
 
     def item(index, entity):
         def roll(self, before):
@@ -150,6 +163,7 @@ def design():
         item(2, joint("Revolute 1", "Revolute", isMaximumValueEnabled=True)),
         item(3, joint("Slider 2", "Slider", isRestValueEnabled=True)),
         item(4, joint("Revolute 3", "Revolute")),
+        item(5, placed),
     ]
     marker[0] = len(items)
 
@@ -177,7 +191,7 @@ def design():
         base=adsk.fusion.Design,
         designType=1,
         rootComponent=root,
-        allComponents=many(root),
+        allComponents=many(root, lid),
         userParameters=many(),
         timeline=Timeline(),
         fusionUnitsManager=make("FusionUnitsManager", defaultLengthUnits="mm"),
