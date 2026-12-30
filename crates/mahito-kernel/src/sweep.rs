@@ -172,7 +172,7 @@ impl Leg {
 /// Curves that follow on each other, each with the name it has in the labels of side faces.
 #[derive(Clone, Debug)]
 pub struct Path {
-    pieces: Vec<(Leg, Label)>,
+    pub(crate) pieces: Vec<(Leg, Label)>,
     pub closed: bool,
 }
 
