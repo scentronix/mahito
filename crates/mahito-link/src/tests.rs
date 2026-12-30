@@ -93,7 +93,7 @@ fn strangers_and_other_versions_are_refused() {
     assert_eq!(echo.ask("run", |r| r.allow = vec!["fs".into()]), Ok(json!(1)));
     echo.endpoint.token = "secreT".into();
     assert_eq!(code(echo.ask("run", |_| ())), "UNAUTHORIZED");
-    let old = json!({ "token": "secret", "protocol": 1, "cmd": "status" });
+    let old = json!({ "token": "secret", "protocol": 2, "cmd": "status" });
     for (line, code) in [(old.to_string(), "PROTOCOL"), ("POST / HTTP/1.1".into(), "BAD_PARAMS")] {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", echo.server.port())).unwrap();

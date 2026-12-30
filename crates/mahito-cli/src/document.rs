@@ -185,8 +185,8 @@ fn travel(context: &Context, steps: i64) -> Result<Json, Failure> {
 
 /// Measures the document here and the session's design in Fusion, and adds what differs to `out`.
 fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Result<(), Failure> {
-    let ours = context.builtin(model, "measure", json!({}), "")?;
-    let theirs = fusion::builtin(context, "measure", json!({}))?;
+    let ours = context.builtin(model, "measure", json!({ "each_face": true }), "")?;
+    let theirs = fusion::builtin(context, "measure", json!({ "each_face": true }))?;
     let differences = compare::bodies(&ours["bodies"], &theirs["bodies"]);
     out["bodies"] = json!(ours["bodies"].as_array().map_or(0, Vec::len));
     out["same"] = json!(differences.is_empty());

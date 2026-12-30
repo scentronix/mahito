@@ -16,7 +16,7 @@ pub use client::{Endpoint, Request, send};
 pub use server::Server;
 
 /// The version of what the two sides say to each other. Each refuses another one.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// Mahito's own folder: `MAHITO_HOME`, or `~/.mahito`.
 pub fn home() -> PathBuf {

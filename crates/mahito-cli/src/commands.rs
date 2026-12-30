@@ -231,7 +231,8 @@ pub const COMMANDS: &[Command] = &[
         name: "measure",
         places: BOTH,
         summary: "Measure every body: volume, area, centre of mass, extent, and its faces and edges by kind.",
-        details: "The same in both programs for the same shape, which is how `verify` compares them. `issues` lists the \
+        details: "The same in both programs for the same shape, but for some edges: Fusion divides those that cross \
+                  the seam of a cylinder or a torus. `issues` lists the \
                   features with a warning or an error: one with an error is not in the bodies.",
         params: &[],
         examples: &["measure"],
@@ -335,7 +336,7 @@ pub const COMMANDS: &[Command] = &[
         name: "verify",
         places: &[Document],
         summary: "Compare the document's shapes with those of the design in Fusion.",
-        details: "Measures every body in both and lists what differs.",
+        details: "Measures every body and every face in both and lists what differs.",
         params: &[],
         examples: &["verify"],
     },

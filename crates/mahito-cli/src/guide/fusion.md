@@ -17,11 +17,11 @@ ma pull                      # reads the design in front in Fusion into the docu
 
 `push` opens a new design and makes everything again with Fusion's own features: the timeline has the
 same sketches, features, components and joints, with the same names and expressions. A person can
-change a parameter there and the design follows. It then measures every body on both sides and says
-whether they are the `same`. The person's other documents are not touched, and nothing is saved: that
-is up to them. Pushing again opens another new design, and takes the session's name off the last one,
-which marks that one as changed. What was added to it by hand is only in the document after `ma pull`,
-so pull before you go on. A document with `issues` is not pushed.
+change a parameter there and the design follows. It then measures every body and face on both sides
+and says whether they are the `same`. The person's other documents are not touched, and nothing is
+saved: that is up to them. Pushing again opens another new design, and takes the session's name off
+the last one, which marks that one as changed. What was added to it by hand is only in the document
+after `ma pull`, so pull before you go on. A document with `issues` is not pushed.
 
 `pull` reads a design feature by feature, also one that was never Mahito's. It goes into the document
 it was pushed from, as one step for `ma undo`; into the one named with `-d`; or into a new one. If
