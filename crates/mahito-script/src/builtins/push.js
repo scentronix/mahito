@@ -324,6 +324,8 @@
       const args = [repeated(f.what), axisOf(component, f.one.axis), amount(f.one.count), amount(f.one.distance), spacing];
       const made = feature(component, "rectangularPattern", args, (input) => {
         if (f.two) input.setDirectionTwo(axisOf(component, f.two.axis), amount(f.two.count), amount(f.two.distance));
+        // Left to itself, Fusion makes three rows of one, on top of each other.
+        else if ("quantityTwo" in input) input.quantityTwo = C.ValueInput.createByReal(1);
       });
       christen(made.quantityOne, f.one.count); christen(made.distanceOne, f.one.distance);
       if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, f.two.distance); }
