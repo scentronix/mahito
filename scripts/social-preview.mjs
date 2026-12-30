@@ -33,7 +33,9 @@ try {
   ], { encoding: "utf8" });
   if (chrome.error) throw chrome.error;
   // Chrome exits with 0 also when it took no picture.
-  if (!existsSync(picture)) throw new Error(`Chrome took no picture: ${chrome.stderr}`);
+  if (chrome.status !== 0 || !existsSync(picture)) {
+    throw new Error(`Chrome took no picture (${chrome.signal ?? chrome.status}): ${chrome.stderr}`);
+  }
   copyFileSync(picture, path.join(repository, "assets/social-preview.png"));
 } finally {
   rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
