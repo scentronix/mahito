@@ -577,6 +577,45 @@ mod tests {
         assert_eq!(bodies(&groove("Cylinder", 0.0, -0.3), &groove("Cylinder", 0.0, 0.3)).len(), 2);
     }
 
+    /// The same twisted side as each program may give it: other parameters, and more of it than the face.
+    #[test]
+    fn a_free_form_face_is_held_to_where_it_lies() {
+        let at = |u: f64, v: f64| [u * 4.0, v * u, v * 3.0];
+        let points = |off: f64| -> Json {
+            let steps = [0.1, 0.4, 0.7, 0.9];
+            json!(steps.map(|u| steps.map(|v| [at(u, v)[0], at(u, v)[1] + off, at(u, v)[2]])).concat())
+        };
+        let part = |kind: &str, surface: Json| {
+            let face =
+                json!({ "kind": kind, "surface": surface, "area": 12.5, "centre": [2, 0.5, 1.5], "free": false });
+            json!([body("a", 2.0, &[face])])
+        };
+        let ours = part(
+            "NurbsSurface",
+            json!({
+                "points": points(0.0), "degree": [1, 1], "knots": [[0, 0, 1, 1], [0, 0, 1, 1]],
+                "control": [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+            }),
+        );
+        let theirs = |off: f64| {
+            let rows = [-0.5, 0.25, 1.0, 1.5].map(|u| [at(u, -0.2), at(u, 1.3)].map(|p| [p[0], p[1] + off, p[2]]));
+            part(
+                "NurbsSurface",
+                json!({
+                    "points": points(off), "degree": [2, 1], "knots": [[3, 3, 3, 5, 7, 7, 7], [0, 0, 1, 1]],
+                    "control": rows.concat(), "weights": [1, 1, 1, 1, 1, 1, 1, 1],
+                }),
+            )
+        };
+        assert_eq!(bodies(&ours, &theirs(0.0)), [""; 0]);
+        assert_eq!(bodies(&ours, &theirs(0.01)).len(), 2);
+        // Fusion calls some of them a cone with an ellipse for a base, and tells only points.
+        let cone = |off: f64| part("EllipticalCone", json!({ "points": points(off) }));
+        assert_eq!(bodies(&ours, &cone(0.0)), [""; 0]);
+        assert_eq!(bodies(&ours, &cone(0.01)).len(), 2);
+        assert_eq!(bodies(&cone(0.0), &cone(0.0)).len(), 2, "points alone say nothing");
+    }
+
     /// Taking the first or the nearest that fits would leave one of these over.
     #[test]
     fn faces_that_are_close_together_are_paired_soundly() {
