@@ -321,6 +321,40 @@ fn booleans_with_free_form_faces() {
     );
     near(volume, 15.371306072, 1e-9 * volume);
     adds_up(&vase, &half);
+    // Without the half where the seam is not, and without the other. A face across the seam is two.
+    let halves = [0.0, -3.0].map(|x| cuboid(v3(x, -3.0, -1.0), v3(x + 3.0, 3.0, 7.0)));
+    let kinds = [
+        "4 Arc3D, 2 Line3D, 3 NurbsCurve3D, 2 NurbsSurface, 3 Plane",
+        "2 Arc3D, 2 Line3D, 2 NurbsCurve3D, 1 NurbsSurface, 3 Plane",
+    ];
+    for (half, kinds) in halves.iter().zip(kinds) {
+        let b = is(
+            &combine(&vase, half, Op::Difference).unwrap(),
+            15.371306072,
+            49.608911222,
+            v3(if kinds.starts_with('4') { -0.5802705 } else { 0.5802705 }, 0.0, 2.5745072),
+            kinds,
+        );
+        let free: Vec<f64> =
+            (0..b.faces.len()).filter(|&f| b.surface(f).free().is_some()).map(|f| b.faces[f].area).collect();
+        near(free.iter().sum(), 24.79374, 1e-4);
+        near(free[0], free[free.len() - 1], 1e-9);
+        // Each of the two has the seam once.
+        for (e, edge) in b.edges.iter().enumerate() {
+            let has = |f: u32| b.faces[f as usize].loops.iter().flatten().filter(|(i, _)| *i as usize == e).count();
+            assert_eq!(edge.faces.map(has), [1, 1]);
+        }
+        adds_up(&vase, half);
+    }
+    // Put together again the side goes all the way round, and is one.
+    let [near_half, far_half] = [0, 1].map(|i| combine(&vase, &halves[i], Op::Difference).unwrap());
+    is(
+        &combine(&near_half, &far_half, Op::Union).unwrap(),
+        30.74261145,
+        69.22238068,
+        v3(0.0, 0.0, 2.5745072),
+        "2 Circle3D, 1 NurbsCurve3D, 1 NurbsSurface, 2 Plane",
+    );
     let hole = rod(3.0, 0.4);
     check(
         &vase,

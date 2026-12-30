@@ -176,9 +176,6 @@ pub struct BrepFace {
     pub facets: Vec<u32>,
     /// Edge numbers with whether each is walked forwards; the outer loop first.
     pub loops: Vec<Vec<(u32, bool)>>,
-    /// Which part of the face each loop is round, where it falls apart when it is cut open at the seam
-    /// of its surface. Empty for a face without a seam.
-    pub parts: Vec<u32>,
     pub area: f64,
     pub centroid: V3,
     /// A point on the face, away from its border.
@@ -278,13 +275,12 @@ impl Brep {
     pub(crate) fn traced(solid: &Solid) -> (Brep, Vec<u32>) {
         let solid = settled(solid);
         let seams = seams(&solid);
-        let (face_of, count) = connected_faces(&solid);
+        let (face_of, count) = connected_faces(&solid, &seams);
         let mut faces: Vec<BrepFace> = (0..count)
             .map(|_| BrepFace {
                 source: 0,
                 facets: Vec::new(),
                 loops: Vec::new(),
-                parts: Vec::new(),
                 area: 0.0,
                 centroid: V3::ZERO,
                 inside: V3::ZERO,
@@ -299,7 +295,7 @@ impl Brep {
         let mut brep =
             Brep { faces, edges, vertices, volume: 0.0, area: 0.0, centre: V3::ZERO, bounds: Bounds::EMPTY, solid };
         brep.trace_loops();
-        brep.trace_seamed(&face_of, &seams, &parts);
+        brep.trace_seamed(&face_of, &parts);
         (brep, face_of)
     }
 
@@ -458,39 +454,32 @@ impl Brep {
 
     /// The same for the faces that a seam closes. The seam is walked both ways, and a whole circle
     /// begins and ends on it, so what comes next is asked of the facets round the vertex.
-    fn trace_seamed(&mut self, face_of: &[u32], seams: &Seams, parts: &FxMap<(u32, u32), (u32, bool)>) {
-        if seams.is_empty() {
+    fn trace_seamed(&mut self, face_of: &[u32], parts: &Parts) {
+        let mut seamed = vec![false; self.faces.len()];
+        for edge in self.edges.iter().filter(|e| e.faces[0] == e.faces[1]) {
+            seamed[edge.faces[0] as usize] = true;
+        }
+        if !seamed.contains(&true) {
             return;
         }
         let mut after: FxMap<(u32, u32), u32> = FxMap::default();
         let mut starts: Vec<((u32, u32), u32)> = Vec::new();
-        let mut sheets = Sets::new(self.solid.facets.len());
-        let mut side: FxMap<(u32, u32), u32> = FxMap::default();
-        let mut seamed = vec![false; self.faces.len()];
         for (i, facet) in self.solid.facets.iter().enumerate() {
             for points in &facet.loops {
                 let n = points.len();
                 for k in 0..n {
                     let (a, b) = (points[k], points[(k + 1) % n]);
                     after.insert((a, b), points[(k + 2) % n]);
-                    if parts.contains_key(&(a, b)) {
-                        starts.push(((a, b), i as u32));
-                    } else if let Some(&other) = side.get(&(b, a)) {
-                        sheets.join(i as u32, other);
+                    if seamed[face_of[i] as usize] && parts.contains_key(&(a, b)) {
+                        starts.push(((a, b), face_of[i]));
                     }
-                    side.insert((a, b), i as u32);
-                    seamed[face_of[i] as usize] |= seams.contains_key(&edge_key(a, b));
                 }
             }
         }
         starts.sort_unstable();
         let mut done: FxMap<(u32, u32), ()> = FxMap::default();
         let mut found = vec![Vec::new(); self.faces.len()];
-        for (start, i) in starts {
-            let f = face_of[i as usize];
-            if !seamed[f as usize] {
-                continue;
-            }
+        for (start, f) in starts {
             if done.contains_key(&start) {
                 continue;
             }
@@ -511,12 +500,12 @@ impl Brep {
             if chain.len() > 1 && chain.first() == chain.last() {
                 chain.pop();
             }
-            found[f as usize].push((chain, sheets.find(i)));
+            found[f as usize].push(chain);
         }
         for (f, mut loops) in found.into_iter().enumerate().filter(|(f, _)| seamed[*f]) {
             // The seam is in the outer one.
-            loops.sort_by_key(|(l, _)| !l.iter().any(|(e, _)| self.edges[*e as usize].faces == [f as u32; 2]));
-            (self.faces[f].loops, self.faces[f].parts) = loops.into_iter().unzip();
+            loops.sort_by_key(|l| !l.iter().any(|(e, _)| self.edges[*e as usize].faces == [f as u32; 2]));
+            self.faces[f].loops = loops;
         }
     }
 
@@ -1486,8 +1475,9 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
     out
 }
 
-/// Numbers the connected parts of each face.
-fn connected_faces(solid: &Solid) -> (Vec<u32>, usize) {
+/// Numbers the connected parts of each face. As in Fusion a seam keeps two parts apart: a face that lies
+/// across it is one only if it goes on all the way round to the other side.
+fn connected_faces(solid: &Solid, seams: &Seams) -> (Vec<u32>, usize) {
     let mut sets = Sets::new(solid.facets.len());
     let mut side: FxMap<(u32, u32), u32> = FxMap::default();
     for (i, facet) in solid.facets.iter().enumerate() {
@@ -1499,6 +1489,7 @@ fn connected_faces(solid: &Solid) -> (Vec<u32>, usize) {
         for (a, b) in edges_of(&facet.loops) {
             if let Some(&j) = side.get(&(b, a))
                 && solid.facets[j as usize].face == facet.face
+                && !seams.contains_key(&edge_key(a, b))
             {
                 sets.join(i as u32, j);
             }
@@ -1531,17 +1522,17 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         .filter_map(|(&(a, b), &f)| {
             let g = *left.get(&(b, a))?;
             let rank = |f: u32| solid.faces[faces[f as usize].source as usize].rank;
-            (f != g && (rank(g), f) < (rank(f), g)).then_some((a, b, [f, g]))
+            (f != g && (rank(g), f) < (rank(f), g) && !seams.contains_key(&edge_key(a, b))).then_some((a, b, [f, g]))
         })
         .collect();
     // A seam runs the way of the parameter along it.
     border.extend(seams.keys().filter_map(|&(a, b)| {
-        let f = *left.get(&(a, b))?;
+        let (f, g) = (*left.get(&(a, b))?, *left.get(&(b, a))?);
         let s = solid.faces[faces[f as usize].source as usize].surface.free()?;
         let [p, q] = [a, b].map(|v| s.foot(solid.points[v as usize], None));
         let on = usize::from(s.closed()[0] && (!s.closed()[1] || (p.v - q.v).abs() > (p.u - q.u).abs()));
         let rises = [q.u - p.u, q.v - p.v][on] > 0.0;
-        Some(if rises { (a, b, [f; 2]) } else { (b, a, [f; 2]) })
+        Some(if rises { (a, b, [f, g]) } else { (b, a, [g, f]) })
     }));
     border.sort_unstable();
     let mut around: FxMap<u32, Vec<u32>> = FxMap::default();

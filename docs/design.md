@@ -168,6 +168,9 @@ of its features. Some of what all that settled:
 - `BRepFace.area` and `centroid` are off by up to 6 % for a face with an edge that is no line, circle or
   ellipse, and there is no better way to ask. Its surface is exact. Such a face is held to 10 %, any
   other to 1 in 10 000, and all of them to their surface.
+- A free-form face that closes on itself has an edge there, its seam. Once a cut leaves it nowhere to go
+  all the way round, the seam divides it: a round loft cut in half has one side or two, depending on which
+  half is left. When a join closes the ring again Mahito makes it one face; Fusion was not asked.
 - What a body says of itself (`volume`, `area`, `physicalProperties`) can be off by several per cent.
   `getPhysicalProperties` with the highest accuracy is not, and `measure` uses it.
 - A dimension below zero is measured on the other side, and the side it is drawn on first stays the
