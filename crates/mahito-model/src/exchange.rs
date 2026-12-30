@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value as Json, json};
 
 use crate::doc::{
-    Component, Document, EdgeRef, Extrude, FORMAT, FaceRef, Feature, Operation, Parameter, PlaneRef, ProfileRef, ROOT,
-    Revolve, Sweep, What,
+    Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
+    Quantity, ROOT, Revolve, Sweep, Threaded, What,
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
@@ -42,6 +42,25 @@ fn walk(json: &mut Json, change: &mut dyn FnMut(&Json) -> Result<Option<Json>>) 
 
 fn place(body: &Body) -> Json {
     json!({ "component": body.component, "centre": body.brep().centre.array(), "volume": body.brep().volume })
+}
+
+/// Which way the axis of a round face points.
+fn axis_of<'a>(bodies: impl Iterator<Item = &'a Arc<Body>> + Clone, face: &FaceRef) -> Option<V3> {
+    let (body, f) = find_face(bodies, face)?;
+    body.brep().surface(f).axis().map(|(_, way)| way)
+}
+
+/// What an outline has that Mahito does not, by the feature it is in: threads it has no sizes of.
+pub fn beyond(outline: &Json) -> Vec<String> {
+    let features = outline["timeline"].as_array().into_iter().flatten();
+    let threads = features.filter_map(|f| {
+        let is = |key: &str| f["thread"][key].as_str().unwrap_or_default();
+        f.get("thread").filter(|t| !t.is_null())?;
+        let inside = f["type"] == "hole" || f["inside"] == true;
+        let why = crate::thread::measures(is("of"), is("designation"), is("class"), inside).err()?;
+        Some(format!("{}: {why}", f["name"].as_str().unwrap_or_default()))
+    });
+    threads.collect()
 }
 
 fn vector(json: &Json) -> Result<V3> {
@@ -101,6 +120,13 @@ impl Model {
                 let after = self.bodies_after(i + 1);
                 let touched = before.iter().filter(|b| !after.iter().any(|a| Arc::ptr_eq(a, b)));
                 it["meets"] = touched.map(|b| place(b)).collect();
+            }
+            // The axis of a cylinder may point the other way there, and then its ends are called so too.
+            if let What::Thread(t) = &feature.what
+                && t.thread.reach.is_some()
+            {
+                it["axes"] =
+                    t.faces.iter().filter_map(|r| axis_of(before.iter(), r)).map(|d| json!(d.array())).collect();
             }
             it["name"] = json!(self.doc.feature_name(feature));
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
@@ -221,7 +247,8 @@ impl Model {
             }
             Ok(None)
         })?;
-        let frame = given.as_object_mut().and_then(|map| map.remove("frame"));
+        let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
+        let (frame, axes) = (take("frame"), take("axes"));
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
         if let What::Occurrence(_) = feature.what {
             feature.name.clear(); // It goes by its component's.
@@ -235,7 +262,28 @@ impl Model {
             let ours = self.plane_of(&component, &mut sketch.plane)?;
             turn(sketch, &theirs, &ours, &feature.name, notes)?;
         }
+        if let (What::Thread(t), Some(axes)) = (&mut feature.what, axes)
+            && t.thread.reach.is_some()
+        {
+            self.turn_ends(t, &axes, &feature.name, notes)?;
+        }
         Ok(feature)
+    }
+
+    /// Reads the end of a thread that is told with the axes of its faces for the axes they have here.
+    fn turn_ends(&self, t: &mut Threaded, axes: &Json, name: &str, notes: &mut Vec<String>) -> Result<()> {
+        let mut turned = Vec::new();
+        for (r, theirs) in t.faces.iter().zip(axes.as_array().into_iter().flatten()) {
+            let ours = axis_of(self.bodies().iter(), r).unwrap_or(V3::ZERO);
+            turned.push(ours.dot(vector(theirs)?) < 0.0);
+        }
+        if turned.first() == Some(&true) {
+            t.end = if t.end == End::High { End::Low } else { End::High };
+        }
+        if turned.windows(2).any(|pair| pair[0] != pair[1]) {
+            notes.push(format!("{name}: the thread starts at the other end on some of its faces"));
+        }
+        Ok(())
     }
 
     /// The body with this middle and volume.
@@ -342,6 +390,11 @@ impl Document {
             if let Some((word, n)) = tail(&f.name).filter(|(word, _)| word == f.what.word()) {
                 seen.push((if matches!(f.what, What::Joint(_)) { "Joint".into() } else { word }, n));
             }
+            if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
+                seen.push(("Thread".into(), thread.number));
+                let named = |q: &Quantity| tail(&q.name).filter(|(word, _)| word == "d");
+                f.what.each(&mut |q| seen.extend(named(q).map(|(word, n)| (word, n + f.what.unseen()))));
+            }
         }
         seen.extend(self.components.iter().filter_map(|c| tail(&c.name)).filter(|(word, _)| word == "Component"));
         seen.extend(self.names_in_use().iter().filter_map(|n| tail(n)).filter(|(word, _)| word == "d"));
@@ -357,7 +410,6 @@ impl Document {
             let counter = self.counters.entry(word).or_default();
             *counter = n.max(*counter);
         }
-        self.mahito = FORMAT;
     }
 }
 

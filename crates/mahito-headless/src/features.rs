@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use mahito_kernel::{Frame, Surface, V3, tangent_chain};
 use mahito_model::doc::{
-    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, Extent, Extrude, FaceRef, Fillet, Head, Hole,
-    Mirror, Motion, Operation, PathRef, Plane, PlaneRef, ProfileRef, Quantity, Rectangular, Repeated, Revolve, Row,
-    Shell, Side, Sweep, What,
+    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
+    Hole, Mirror, Motion, Operation, PathRef, Plane, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
+    Revolve, Row, Shell, Side, Sweep, Threaded, What,
 };
 use mahito_model::eval::{find_edge, find_face, origin_plane};
 use mahito_model::sketch::Shape;
@@ -15,15 +15,17 @@ use mahito_script::{Failure, Value};
 
 use crate::brep::no_path;
 use crate::geometry::Curve3;
+use crate::threads::Info;
 use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 11] = [
+const KINDS: [(&str, &str, &str, &str); 12] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
     ("fusion.HoleFeatures", "fusion.HoleFeature", "fusion.HoleFeatureInput", "Hole"),
+    ("fusion.ThreadFeatures", "fusion.ThreadFeature", "fusion.ThreadFeatureInput", "Thread"),
     ("fusion.FilletFeatures", "fusion.FilletFeature", "fusion.FilletFeatureInput", "Fillet"),
     ("fusion.ChamferFeatures", "fusion.ChamferFeature", "fusion.ChamferFeatureInput", "Chamfer"),
     ("fusion.ShellFeatures", "fusion.ShellFeature", "fusion.ShellFeatureInput", "Shell"),
@@ -43,11 +45,12 @@ const KINDS: [(&str, &str, &str, &str); 11] = [
     ),
 ];
 
-const ALL_WORDS: [&str; 11] = [
+const ALL_WORDS: [&str; 12] = [
     "Extrude",
     "Revolve",
     "Sweep",
     "Hole",
+    "Thread",
     "Fillet",
     "Chamfer",
     "Shell",
@@ -509,21 +512,8 @@ impl State {
 
     /// The faces a feature left that are still there, by how their labels begin.
     fn faces_named(&mut self, feature: &str, which: impl Fn(&str) -> bool) -> Got<Value> {
-        let component = self.component_of(feature);
-        let bodies: Vec<String> =
-            self.model.bodies().iter().filter(|b| b.component == component).map(|b| b.id.clone()).collect();
-        let mut out = Vec::new();
-        for id in bodies {
-            let site = self.site(&no_path(), &id)?;
-            for f in 0..site.brep.faces.len() {
-                // Labels are `feature:rest`, with a `#copy` behind when a later one repeated them.
-                let label = site.brep.label(f);
-                if label.split_once(':').is_some_and(|(of, rest)| of == feature && which(rest)) {
-                    out.push(Obj::Face(site.clone(), f));
-                }
-            }
-        }
-        Ok(self.fixed("fusion.BRepFaces", out))
+        let list = self.faces_of(feature, which)?;
+        Ok(self.fixed("fusion.BRepFaces", list))
     }
 
     // --- reading ---------------------------------------------------------------------------
@@ -584,12 +574,14 @@ impl State {
                 Ok(class.map(|k| self.put(Obj::List(List::Features(component.clone(), Some(k.0))))))
             }
             Obj::Input(input) => Ok(match prop {
+                "holeTapType" => Some(if input.given.contains_key("threadInfo") { 2.0 } else { 0.0 }.into()),
                 "edgeSetInputs" | "chamferEdgeSets" => Some(self.put(Obj::EdgeSets(handle))),
                 "jointMotion" => Some(self.put(Obj::Motion(crate::assembly::MotionOf::Input(handle)))),
                 _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
-                    "isSolid" | "isTangentChain" | "isRollingBallCorner" => true.into(),
-                    "isFlipped" | "isKeepToolBodies" | "isSymmetric" => false.into(),
-                    "orientation" => 0.0.into(),
+                    "isSolid" | "isTangentChain" | "isRollingBallCorner" | "isRightHanded" => true.into(),
+                    "isFlipped" | "isKeepToolBodies" | "isSymmetric" | "isModeled" => false.into(),
+                    "isFullLength" => (input.class == "fusion.ThreadFeatureInput").into(),
+                    "threadLocation" | "orientation" => 0.0.into(),
                     _ => Value::Null,
                 })),
             }),
@@ -665,6 +657,11 @@ impl State {
 
     fn get_feature_itself(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
         if let Some(value) = self.get_common(id, prop)? {
+            return Ok(Some(value));
+        }
+        if let Some(What::Thread(_)) = self.model.doc.feature(id).map(|f| &f.what)
+            && let Some(value) = self.get_thread(&Obj::Feature(id.to_owned()), prop)?
+        {
             return Ok(Some(value));
         }
         match prop {
@@ -800,6 +797,10 @@ impl State {
                         };
                         Some(self.put(Obj::Extent(extent)))
                     }
+                    "holeTapType" => Some(if h.thread.is_some() { 2.0 } else { 0.0 }.into()),
+                    "thread" | "tappedHoleInfo" if h.thread.is_none() => Some(Value::Null),
+                    "thread" => Some(self.put(Obj::HoleThread(id.to_owned()))),
+                    "tappedHoleInfo" => Some(self.put(Obj::ThreadInfo(Info::Of(id.to_owned())))),
                     "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
                     _ => None,
                 }
@@ -909,6 +910,16 @@ impl State {
                     "insideThickness" | "distanceOne" | "offset" => drop(self.quantity(args, 0, Kind::Length)?),
                     "quantityOne" | "quantity" => drop(self.quantity(args, 0, Kind::Scalar)?),
                     "isSolid" if !args.flag(0, true) => return Err(needs_fusion("A surface body")),
+                    "isModeled" if args.flag(0, false) => return Err(needs_fusion("A modelled thread")),
+                    "inputCylindricalFaces" => drop(self.round_faces(args, 0, &c)?),
+                    "threadInfo" => drop(self.thread_arg(args, 0)?),
+                    "threadLength" | "threadOffset" => drop(self.quantity(args, 0, Kind::Length)?),
+                    "threadLocation" if args.index(0)? > 1 => {
+                        return Err(args.wrong(0, "one of adsk.fusion.ThreadLocations"));
+                    }
+                    "isFullLength" if input.class == "fusion.HoleFeatureInput" && !args.flag(0, true) => {
+                        return Err(args.wrong(0, "true").hint("`setLengthAndOffset` makes it a part of the hole."));
+                    }
                     "isRollingBallCorner" if !args.flag(0, true) => return Err(needs_fusion("A setback corner")),
                     _ => {}
                 }
@@ -989,6 +1000,9 @@ impl State {
         name: &str,
         args: &Args,
     ) -> Got<Option<Value>> {
+        if name == "createThreadInfo" {
+            return self.new_thread(args, 0).map(Some);
+        }
         if name == "add" {
             let input = self.input(args, kind.2)?;
             let what = self.build(&input)?;
@@ -1045,6 +1059,12 @@ impl State {
                     }),
                     _ => None,
                 };
+            }
+            ("Thread", "createInput") => {
+                self.round_faces(args, 0, c)?;
+                self.thread_arg(args, 1)?;
+                keep("inputCylindricalFaces", 0);
+                keep("threadInfo", 1);
             }
             ("Fillet", "createInput") | ("Chamfer", "createInput2") => {}
             ("Chamfer", "createInput") => {
@@ -1205,6 +1225,22 @@ impl State {
                     }
                     input.extent = Some(Extent::All { direction: Direction::Positive });
                 }
+                "setToSimpleHole" => drop(input.given.remove("threadInfo")),
+                "setToTappedHole" => {
+                    self.thread_arg(args, 0)?;
+                    input.given.insert("threadInfo".into(), args.get(0).cloned().unwrap_or(Value::Null));
+                }
+                "setLengthAndOffset" => {
+                    if !input.given.contains_key("threadInfo") {
+                        let message = "The hole has no thread that could have a length.";
+                        return Err(Failure::new("MODEL_ERROR", message).hint("Call `setToTappedHole` first."));
+                    }
+                    for (i, prop) in ["threadLength", "threadOffset"].into_iter().enumerate() {
+                        self.quantity(args, i, Kind::Length)?;
+                        input.given.insert(prop.into(), args.get(i).cloned().unwrap_or(Value::Null));
+                    }
+                    input.given.insert("isFullLength".into(), false.into());
+                }
                 _ => return Ok(false),
             },
             ("fusion.FilletFeatureInput", "addConstantRadiusEdgeSet") => {
@@ -1318,13 +1354,59 @@ impl State {
                     (None, Some(depth)) => Some(depth.clone()),
                     (None, None) => return Err(input.missing("depth")),
                 };
+                let thread = if has("threadInfo") {
+                    let (mut thread, _) = input.read("threadInfo", |a| self.thread_arg(a, 0))?;
+                    if has("threadLength") && !flag("isFullLength", false) {
+                        thread.reach = Some(Reach {
+                            offset: quantity(self, "threadOffset", Kind::Length, None)?,
+                            length: quantity(self, "threadLength", Kind::Length, None)?,
+                        });
+                    } else if !flag("isFullLength", false) {
+                        // What Fusion does with one that is not told how long: 10 mm below what is on top.
+                        let is = |q: &Quantity, kind: Kind| self.model.evaluate(&q.expression, kind).map_err(failure);
+                        let head = match &input.head {
+                            None => 0.0,
+                            Some(Head::Counterbore { depth, .. }) => is(depth, Kind::Length)?,
+                            Some(Head::Countersink { diameter, angle }) => {
+                                let inner = is(&quantity(self, "diameter", Kind::Length, None)?, Kind::Length)?;
+                                (is(diameter, Kind::Length)? - inner) * 0.5 / (is(angle, Kind::Angle)? * 0.5).tan()
+                            }
+                        };
+                        let length = plain(&self.model.doc.units.show(1.0 + head, Kind::Length));
+                        thread.reach = Some(Reach { offset: plain("0 mm"), length });
+                    }
+                    Some(thread)
+                } else {
+                    None
+                };
                 What::Hole(Hole {
+                    thread,
                     sketch,
                     points,
                     diameter: quantity(self, "diameter", Kind::Length, None)?,
                     tip: quantity(self, "tipAngle", Kind::Angle, Some("118 deg"))?,
                     depth,
                     head: input.head.clone(),
+                })
+            }
+            "fusion.ThreadFeatureInput" => {
+                let (mut thread, inside) = input.read("threadInfo", |a| self.thread_arg(a, 0))?;
+                if !flag("isFullLength", true) {
+                    if !has("threadLength") {
+                        return Err(input.missing("threadLength"));
+                    }
+                    thread.reach = Some(Reach {
+                        offset: quantity(self, "threadOffset", Kind::Length, Some("0 mm"))?,
+                        length: quantity(self, "threadLength", Kind::Length, None)?,
+                    });
+                }
+                // Fusion goes by the input, whatever the info says.
+                thread.left = !flag("isRightHanded", true);
+                What::Thread(Threaded {
+                    faces: input.read("inputCylindricalFaces", |a| self.round_faces(a, 0, &c))?,
+                    thread,
+                    inside,
+                    end: if flag("threadLocation", false) { End::Low } else { End::High },
                 })
             }
             "fusion.FilletFeatureInput" | "fusion.ChamferFeatureInput" => {

@@ -492,6 +492,41 @@ fn a_diff_leaves_out_what_an_earlier_feature_renamed() {
     assert_eq!(diff["features"]["changed"][0]["set"], json!({ "d4": "10 mm -> 15 mm" }));
 }
 
+/// The thread follows a shaft that moves, so only another thread or length is a change to it.
+#[test]
+fn a_diff_tells_another_thread() {
+    let here = Folder::new();
+    here.ma(&["new", "bolt"]);
+    here.ma(&[
+        "run",
+        "-e",
+        "const F = adsk.fusion, s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 0, 0), mm(5))
+        root.features.extrudeFeatures.addSimple(s.profiles.item(0), value('30 mm'), 3)
+        const side = root.bRepBodies.item(0).faces.toArray().find((f) => f.geometry.radius)
+        const info = F.ThreadInfo.create(false, false, 'ISO Metric profile', 'M10x1.5', '6g', true)
+        const i = root.features.threadFeatures.createInput(collection([side]), info)
+        i.isFullLength = false; i.threadLength = value('20 mm'); root.features.threadFeatures.add(i)",
+    ]);
+    let after = |script: &str| {
+        here.ma(&["run", "-e", script]);
+        here.ma(&["diff"])
+    };
+    let thread = "root.features.threadFeatures.item(0)";
+    let moved = after(
+        "root.sketches.item(0).sketchCurves.sketchCircles.item(0).centerSketchPoint.move(adsk.core.Vector3D.create(1, 0, 0))",
+    );
+    assert_eq!(moved["features"], json!({ "same": 2 }), "{moved:#}");
+    let shorter = after(&format!("{thread}.threadLength.expression = '15 mm'"));
+    let set = shorter["features"]["changed"][0]["set"].as_object().unwrap();
+    assert_eq!(set.values().collect::<Vec<_>>(), [&json!("20 mm -> 15 mm")], "{shorter:#}");
+    let finer = after(&format!("{thread}.threadInfo.threadDesignation = 'M10x1.25'"));
+    let changed = json!([{ "name": "Thread1", "type": "Thread", "changed": ["thread"] }]);
+    assert_eq!(finer["features"]["changed"], changed, "{finer:#}");
+    // It is the shaft that gets another width.
+    assert!(finer["bodies"]["changed"][0]["added"]["volume_cm3"].as_f64().unwrap() > 0.0, "{finer:#}");
+}
+
 /// Another face lies where the one was that a sketch is on. That is no change to the sketch, which has lost
 /// its face and is among the issues.
 #[test]
@@ -591,6 +626,11 @@ fn the_recipes_work() {
     assert!((results[5]["width_mm"].as_f64().unwrap() - 60.0).abs() < 1e-9);
     assert_eq!(results[6]["arm_z"], json!([1, 2]));
     assert_eq!(results[7]["faces"], 5);
+    assert_eq!(results[8]["faces"], 8);
+    assert_eq!(results[9]["thread"], "Thread1");
+    for (key, wide) in [("shaft_mm", 9.85), ("hole_mm", 4.234)] {
+        assert!((results[9][key].as_f64().unwrap() - wide).abs() < 1e-3, "{}", results[9]);
+    }
 }
 
 /// Saved to a file, what `ma guide skill` prints has to be a skill, which an agent knows by its front matter.

@@ -174,3 +174,28 @@ const sweeps = root.features.sweepFeatures, path = root.features.createPath(firs
 const pipe = sweeps.add(sweeps.createInput(wall, path, adsk.fusion.FeatureOperations.NewBodyFeatureOperation))
 return { volume: pipe.bodies.item(0).volume, faces: pipe.faces.count }
 ```
+
+## A thread on its shaft, and a tapped hole in its foot
+
+The knob from above. A thread is told by its names, as in Fusion's dialog, and is not modelled: the
+cylinder gets the diameter that thread has.
+
+```js
+const { ThreadInfo } = adsk.fusion, metric = "ISO Metric profile" // ThreadDataQuery.create() lists all there are
+const faces = root.bRepBodies.itemByName("knob").faces.toArray()
+const shaft = faces.find((face) => face.geometry.surfaceType === adsk.core.SurfaceTypes.CylinderSurfaceType && face.geometry.radius < mm(6))
+const threads = root.features.threadFeatures
+const input = threads.createInput(collection([shaft]), ThreadInfo.create(false, false, metric, "M10x1.5", "6g", true))
+input.isFullLength = false
+input.threadLength = value("12 mm") // from the end that the axis of the face points to, or see threadLocation
+const thread = threads.add(input)
+
+const foot = faces.find((face) => face.geometry.surfaceType === adsk.core.SurfaceTypes.PlaneSurfaceType && face.pointOnFace.z < 1e-6)
+const holes = root.features.holeFeatures, tapped = holes.createSimpleInput(value("4.2 mm"))
+tapped.setPositionBySketchPoint(root.sketches.add(foot).originPoint)
+tapped.setDistanceExtent(value("12 mm"))
+tapped.setToTappedHole(ThreadInfo.create(false, true, metric, "M5x0.8", "6H", true))
+tapped.setLengthAndOffset(value("10 mm"), value("0 mm")) // or isFullLength = true
+const hole = holes.add(tapped)
+return { thread: thread.name, shaft_mm: thread.faces.item(0).geometry.radius * 20, hole_mm: hole.sideFaces.item(0).geometry.radius * 20 }
+```

@@ -4,7 +4,8 @@ use serde_json::Value as Json;
 
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, What,
+    Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, Thread,
+    Threaded, What,
 };
 use crate::eval::Model;
 use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
@@ -170,7 +171,13 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 }
             }
         }
-        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _ }) => {}
+        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread }) => {
+            thread.iter_mut().for_each(self::thread);
+        }
+        What::Thread(Threaded { faces, thread, inside: _, end: _ }) => {
+            self::thread(thread);
+            faces.iter_mut().for_each(|face| visit(Reference::Face(face), None));
+        }
         What::Fillet(Fillet { sets }) | What::Chamfer(Chamfer { sets }) => {
             for EdgeSet { edges, size: _, second: _, chain: _ } in sets {
                 edges.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
@@ -197,6 +204,11 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             }
         }
     }
+}
+
+/// The number only counts, and Fusion can count otherwise.
+fn thread(Thread { of: _, designation: _, class: _, left: _, number, reach: _ }: &mut Thread) {
+    *number = 0;
 }
 
 fn plane(r: &mut PlaneRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {

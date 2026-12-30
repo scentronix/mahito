@@ -162,6 +162,17 @@ case through a push and a pull. Some of what that settled:
   it. A `distanceTwo` is ignored without a word. Its parameter is an `AgainstDistance` if the path goes
   against the normal of the profile's plane. A distance above 1 goes on past the end of the path in
   Fusion; Mahito refuses that.
+- A thread is not modelled, but the cylinder it is on gets the diameter it has: the middle of what the
+  standard allows for the crests, so 9.85 mm for M10x1.5 6g on a shaft and 8.526 mm for 6H in a hole,
+  whatever it was drawn as. A chamfer at its end keeps its size and moves along, as do the tip of a hole
+  and any round that goes over into the cylinder. A cone that was drawn stays. Of two threads on one
+  face the last decides. The sizes are computed from ISO 965-1 and ASME B1.1, not taken from Fusion.
+  Only how it rounds them is its own, and four of its sizes that differ from the standard.
+- A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
+  Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
+  `d2`) than a plain one, also when the thread goes all the way.
+- `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped
+  hole goes by the info.
 - Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 

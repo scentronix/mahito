@@ -232,6 +232,10 @@
     return list.add(input);
   };
   const distance = (q) => F.DistanceExtentDefinition.create(amount(q));
+  const threadOf = (t, inside) => F.ThreadInfo.create(false, inside, t.of, t.designation, t.class, !t.left);
+  const reaching = (made, { reach }) => {
+    if (reach) { christen(made.threadOffset, reach.offset); christen(made.threadLength, reach.length); }
+  };
 
   const MAKE = {
     sketch: draw,
@@ -298,11 +302,33 @@
       const points = f.points.map((id) => sketches.get(f.sketch).points.get(id));
       if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
       if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
+      if (f.thread) {
+        input.setToTappedHole(threadOf(f.thread, true));
+        if (f.thread.reach) input.setLengthAndOffset(amount(f.thread.reach.length), amount(f.thread.reach.offset));
+        else input.isFullLength = true;
+      }
       const made = list.add(input);
       if (f.depth) christen(made.extentDefinition.distance, f.depth);
       christen(made.holeDiameter, f.diameter); christen(made.tipAngle, f.tip);
       if (bore) { christen(made.counterboreDepth, bore.depth); christen(made.counterboreDiameter, bore.diameter); }
       if (sink) { christen(made.countersinkAngle, sink.angle); christen(made.countersinkDiameter, sink.diameter); }
+      if (f.thread) reaching(made.thread, f.thread);
+      return made;
+    },
+    thread(component, f) {
+      const faces = f.faces.map(faceAt), { reach } = f.thread;
+      const made = feature(component, "thread", [collection(faces), threadOf(f.thread, f.inside)], (input) => {
+        if (f.thread.left) input.isRightHanded = false; // what the info says does not count here
+        if (!reach) return;
+        // The axis of a face may point the other way here, and then its high end is the other one.
+        const turned = faces.map((face, i) => dot(xyz(face.geometry.axis), f.axes[i]) < 0);
+        if (turned.some((t) => t !== turned[0])) notes.push(`${f.name}: the thread starts at the other end on some of its faces`);
+        input.isFullLength = false;
+        input.threadOffset = amount(reach.offset);
+        input.threadLength = amount(reach.length);
+        input.threadLocation = F.ThreadLocations[(f.end === "low") !== turned[0] ? "LowEndThreadLocation" : "HighEndThreadLocation"];
+      });
+      reaching(made, f.thread);
       return made;
     },
     fillet(component, f) {

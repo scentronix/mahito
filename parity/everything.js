@@ -68,6 +68,16 @@ W.sketchArcs.addByCenterStartSweep(P(3, 62, 0), straight.endSketchPoint, 1)
 const across = root.sketches.add(root.yZConstructionPlane), mid = across.modelToSketchSpace(P(0, 60, 0)); across.sketchCurves.sketchCircles.addByCenterRadius(mid, 0.5)
 make("sweepFeatures", across.profiles.item(0), features.createPath(straight, true), NEW, (i) => { i.distanceOne = V("0.8") })
 
+// a thread on a shaft, and a tapped hole
+const bolt = root.sketches.add(root.xYConstructionPlane); bolt.sketchCurves.sketchCircles.addByCenterRadius(P(80, 0, 0), 0.5)
+const shaft = features.extrudeFeatures.addSimple(bolt.profiles.item(0), V("30 mm"), NEW), query = F.ThreadDataQuery.create()
+const [m10] = query.allDesignations(query.defaultMetricThreadType, "10.0")
+make("threadFeatures", all(shaft.sideFaces.item(0)), F.ThreadInfo.create(false, false, query.defaultMetricThreadType, m10, "6g", true), (i) => { i.isFullLength = false; i.threadLength = V("20 mm"); i.threadOffset = V("2 mm") })
+const tapped = features.holeFeatures.createSimpleInput(V("4.2 mm")), foot = root.sketches.add(shaft.endFaces.item(0))
+tapped.setToTappedHole(F.ThreadInfo.create(false, true, query.defaultMetricThreadType, "M5x0.8", "6H", false)); tapped.setLengthAndOffset(V("8 mm"), V("0 mm"))
+tapped.setPositionBySketchPoint(foot.sketchPoints.add(foot.modelToSketchSpace(P(80, 0, 3)))); tapped.setDistanceExtent(V("12 mm"))
+features.holeFeatures.add(tapped).thread.threadInfo
+
 // an assembly with every joint
 const place = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 100, 0); return m }
 const part = (x) => {

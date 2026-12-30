@@ -17,6 +17,7 @@ mod render;
 mod sketch;
 #[cfg(test)]
 mod tests;
+mod threads;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -173,6 +174,11 @@ pub(crate) enum Obj {
     /// Curves of a component to sweep along, and whether they close.
     SweepPath(String, Arc<[PathRef]>, bool),
     PathEntity(String, PathRef),
+    ThreadInfo(threads::Info),
+    /// The lists of threads there are.
+    ThreadQuery,
+    /// The thread of a tapped hole, by the hole.
+    HoleThread(String),
     JointSide(assembly::Side),
     Motion(assembly::MotionOf),
     TimelineItem(String),
@@ -567,6 +573,9 @@ impl State {
             Obj::HolePoints(_) => "fusion.SketchPointsHolePositionDefinition",
             Obj::SweepPath(..) => "fusion.Path",
             Obj::PathEntity(..) => "fusion.PathEntity",
+            Obj::ThreadInfo(_) => "fusion.ThreadInfo",
+            Obj::ThreadQuery => "fusion.ThreadDataQuery",
+            Obj::HoleThread(_) => "fusion.ThreadFeature",
             Obj::JointSide(_) => "fusion.JointGeometry",
             Obj::Motion(motion) => self.motion_class(motion),
             Obj::TimelineItem(_) => "fusion.TimelineObject",
@@ -609,6 +618,7 @@ impl State {
             }
             List::Sketches(component) => self.features_of(component, &["Sketch"]).map(Obj::Sketch).collect(),
             List::Planes(component) => self.features_of(component, &["Plane"]).map(Obj::Plane).collect(),
+            List::Features(component, Some("fusion.ThreadFeatures")) => self.threads(component),
             List::Features(component, class) => {
                 let words = features::words(*class);
                 self.features_of(component, words).map(Obj::Feature).collect()
@@ -639,6 +649,7 @@ impl State {
             (Component(a), Component(b))
             | (Sketch(a), Sketch(b))
             | (Feature(a), Feature(b))
+            | (HoleThread(a), HoleThread(b))
             | (Plane(a), Plane(b))
             | (TimelineItem(a), TimelineItem(b))
             | (OriginPoint(a), OriginPoint(b))
@@ -747,6 +758,10 @@ impl State {
             Obj::OriginPlane(..) | Obj::OriginAxis(..) | Obj::OriginPoint(_) | Obj::Plane(_) | Obj::PlaneOffset(_) => {
                 self.get_construction(&obj, prop)
             }
+            Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.get_thread(&obj, prop),
+            Obj::List(List::Features(_, Some("fusion.ThreadFeatures"))) if prop == "threadDataQuery" => {
+                Ok(Some(self.put(Obj::ThreadQuery)))
+            }
             Obj::List(List::Features(_, None))
             | Obj::Feature(_)
             | Obj::Input(_)
@@ -792,6 +807,7 @@ impl State {
             Obj::Feature(_) | Obj::Input(_) | Obj::Plane(_) | Obj::OriginPlane(..) => {
                 self.set_feature(handle, &obj, prop, args)
             }
+            Obj::ThreadInfo(_) | Obj::HoleThread(_) => self.set_thread(handle, &obj, prop, args),
             _ => Ok(false),
         }
     }
@@ -862,6 +878,7 @@ impl State {
             | Obj::List(
                 List::Sketches(_) | List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_),
             ) => self.call_sketch(&obj, name, args),
+            Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.call_thread(handle, &obj, name, args),
             Obj::Plane(_)
             | Obj::OriginPlane(..)
             | Obj::Feature(_)
@@ -883,6 +900,7 @@ impl State {
             Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => {
                 doc.feature(id).map(|f| doc.feature_name(f))
             }
+            Obj::HoleThread(id) => self.hole_thread_name(id),
             Obj::UserParameter(name) | Obj::ModelParameter(name) => Some(name.clone()),
             Obj::Document => Some(doc.name.clone()),
             Obj::OriginPlane(_, name) | Obj::OriginAxis(_, name) => Some((*name).to_owned()),
@@ -900,6 +918,7 @@ impl State {
             Obj::Edge(site, i) => self.current_edge(site, *i).is_ok(),
             Obj::Vertex(site, v) => self.current_vertex(site, *v).is_ok(),
             Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => doc.feature(id).is_some(),
+            Obj::HoleThread(id) => self.hole_thread_name(id).is_some(),
             Obj::SketchCurve(s, id) => doc.sketch(s).is_some_and(|s| s.curve(id).is_some()),
             Obj::SketchPoint(s, id) => doc.sketch(s).is_some_and(|s| s.point(id).is_some()),
             Obj::UserParameter(name) => doc.parameters.iter().any(|p| p.name == *name),
@@ -919,6 +938,7 @@ impl State {
             _ => match class.name.as_str() {
                 "Application" => Ok(Some(if name == "get" { self.put(Obj::App) } else { Value::Bool(true) })),
                 "JointGeometry" => self.joint_geometry(name, args),
+                "ThreadInfo" | "ThreadDataQuery" => self.thread_static(class, name, args),
                 "DistanceExtentDefinition" | "ThroughAllExtentDefinition" => self.new_extent(class, args),
                 _ => self.new_geometry(class, name, args),
             },
