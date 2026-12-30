@@ -91,7 +91,7 @@
   }
 
   // What differs from an earlier digest: {bodies: "+1", added: ["Extrude2"], set: {width: "40 mm -> 6 cm"}}.
-  function changes({ before }) {
+  function changes({ before } = {}) {
     const after = digest(), changed = {};
     if (before && after) {
       for (const [key, value] of Object.entries(after)) {
@@ -275,7 +275,7 @@
     }),
   };
 
-  function inspect(params) {
+  function inspect(params = {}) {
     need();
     const asked = typeof params === "string" || Array.isArray(params) ? params : params.what ?? "summary";
     const out = { document: read(doc, "name"), units: "cm and radians; size_mm is millimetres" };
@@ -338,5 +338,127 @@
     ];
   }
 
-  return { inspect, measure, digest, changes, issues };
+  // --- interference and clearance ------------------------------------------------------------
+
+  // The name `measure` has for a body, and the path of an occurrence: `lid:1/Body1` and `lid:1`.
+  const called = (thing) => {
+    const path = read(thing, "fullPathName") ?? read(thing, "assemblyContext", "fullPathName");
+    if (F.Occurrence.cast(thing) !== null) return path;
+    return (path === undefined ? "" : path + "/") + read(thing, "name");
+  };
+  const placed = () => list(read(need(), "rootComponent", "allOccurrences"));
+  const standing = () => [need().rootComponent, ...placed()].flatMap((o) => list(o.bRepBodies));
+  const within = (thing) => {
+    if (F.Occurrence.cast(thing) === null) return [thing];
+    const name = called(thing);
+    return standing().filter((b) => [name + "/", name + "+"].some((start) => called(b).startsWith(start)));
+  };
+
+  // A body or an occurrence, from itself or its name. A component's name will do if it is in one place.
+  function part(given) {
+    if (typeof given !== "string") {
+      const body = F.BRepBody.cast(given);
+      if (body === null && F.Occurrence.cast(given) === null) throw new Error("A clearance is between bodies, occurrences or their names.");
+      const home = body && nothing(read(body, "assemblyContext")) ? read(body, "parentComponent") : undefined;
+      if (home !== undefined && !home.equals(design.rootComponent)) {
+        throw new Error(`${body.name} is not in the assembly but in its component, ${home.name}. Take it from occurrence.bRepBodies.`);
+      }
+      return given;
+    }
+    const bodies = standing(), occurrences = placed();
+    let found = [...bodies, ...occurrences].filter((thing) => called(thing) === given);
+    if (found.length === 0) found = occurrences.filter((o) => read(o, "component", "name") === given);
+    if (found.length === 1) return found[0];
+    const names = (found.length > 0 ? found : [...occurrences, ...bodies]).map(called), some = names.slice(0, 30).join(", ");
+    if (found.length > 0) throw new Error(`'${given}' can be any of ${found.length}: ${some}. Bodies with one name can be told apart in a script: ma.clearance(one, two).`);
+    throw new Error(`There is no body or component '${given}'. There are: ${some}${names.length > 30 ? ", ..." : ""}.`);
+  }
+
+  // Which of these bodies overlap, two by two, of the pairs that are wanted. To touch is not to overlap.
+  // It takes bodies: of an occurrence, Fusion leaves out those whose own light bulb is off.
+  function common(bodies, wanted = () => true) {
+    const homes = bodies.map((b) => read(b, "parentComponent")), titles = bodies.map((b) => read(b, "name"));
+    const analyse = (places) => {
+      const input = design.createInterferenceInput(collection(places.map((i) => bodies[i])));
+      input.areCoincidentFacesIncluded = false;
+      return list(design.analyzeInterference(input));
+    };
+    const overlaps = [], not_checked = [], asked = new Set();
+    const name = (places) => places.map((i) => called(bodies[i]));
+    const pairs = (some, others) => some.flatMap((i) => others.filter((j) => i !== j).map((j) => (i < j ? [i, j] : [j, i])));
+    const record = (places, found) => {
+      const [one, two] = name(places), pair = { one, two };
+      try {
+        overlaps.push({ ...pair, volume: found.reduce((sum, r) => sum + r.interferenceBody.volume, 0) });
+      } catch (e) {
+        overlaps.push({ ...pair, volume: null, reason: e.message });
+      }
+    };
+    const both = (places) => {
+      const key = places.join();
+      if (asked.has(key) || !wanted(...places)) return;
+      asked.add(key);
+      try {
+        const found = analyse(places);
+        if (found.length > 0) record(places, found);
+      } catch (e) {
+        not_checked.push({ bodies: name(places), reason: e.message });
+      }
+    };
+    const all = bodies.map((_, i) => i);
+    // A result has the bodies as they are in their own components, and does not say where. Which two it
+    // is about is plain if there is one place for each. If not, each two it can be are asked for alone.
+    const places = (entity) => {
+      const home = read(entity, "parentComponent"), title = read(entity, "name");
+      const can = all.filter((i) => titles[i] === title && homes[i].equals(home));
+      return can.length > 0 ? can : all; // rather too many questions than an overlap that goes missing
+    };
+    if (all.length < 3) {
+      if (all.length === 2) both(all);
+      return { overlaps, not_checked };
+    }
+    let found;
+    try {
+      found = analyse(all);
+    } catch {
+      pairs(all, all).forEach(both); // one pair that cannot be worked out must not cost the others
+      return { overlaps, not_checked };
+    }
+    const plain = new Map();
+    for (const r of found) {
+      const can = pairs(places(r.entityOne), places(r.entityTwo));
+      if (can.length !== 1) can.forEach(both);
+      else if (wanted(...can[0])) plain.set(can[0].join(), [...(plain.get(can[0].join()) ?? []), r]);
+    }
+    plain.forEach((results, key) => record(key.split(",").map(Number), results));
+    return { overlaps, not_checked };
+  }
+
+  function interference() {
+    const all = standing(), solids = all.filter((b) => read(b, "isSolid") !== false);
+    const { overlaps, not_checked } = common(solids);
+    const others = all.filter((b) => !solids.includes(b)).map((b) => ({ bodies: [called(b)], reason: "It is not a solid." }));
+    return { compared: solids.length, overlaps: overlaps.sort((a, b) => b.volume - a.volume), not_checked: [...others, ...not_checked] };
+  }
+
+  function clearance(...given) {
+    if (given.length !== 2) throw new Error(`A clearance is between two bodies or components, not ${given.length}.`);
+    const [one, two] = given.map(part), [a, b] = [one, two].map(within);
+    for (const [thing, bodies] of [[one, a], [two, b]]) {
+      if (bodies.length === 0) throw new Error(`There is no body in ${called(thing)}.`);
+    }
+    if (a.some((body) => b.some((other) => body.equals(other)))) throw new Error(`${called(one)} and ${called(two)} are not two different things.`);
+    const found = app.measureManager.measureMinimumDistance(one, two);
+    const at = [found.positionOne, found.positionTwo].map((p) => [p.x, p.y, p.z]);
+    const out = { one: called(one), two: called(two), distance: found.value, at, overlap: false };
+    const { overlaps, not_checked } = common([...a, ...b], (i, j) => i < a.length && j >= a.length);
+    const unknown = overlaps.find((r) => r.volume === null) ?? not_checked[0];
+    if (overlaps.length === 0) return unknown === undefined ? out : { ...out, overlap: null, reason: unknown.reason };
+    // Of one that is inside the other, the surfaces can be apart.
+    Object.assign(out, { distance: 0, overlap: true });
+    if (unknown !== undefined) return { ...out, volume: null, reason: unknown.reason };
+    return { ...out, volume: overlaps.reduce((sum, r) => sum + r.volume, 0) };
+  }
+
+  return { inspect, measure, interference, clearance, digest, changes, issues };
 })()

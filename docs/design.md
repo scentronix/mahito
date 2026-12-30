@@ -59,7 +59,9 @@ surface: a plane, cylinder, cone, sphere or torus.
   cannot tear a solid open. A result that does not close is an error, never a solid.
 - **Everything reported is computed from the surfaces.** Edges are where two surfaces meet; volumes,
   areas and centres are integrals over the exact faces. The volume of a cylinder is π r² h to the last
-  digits, whatever its facets are.
+  digits, whatever its facets are. So is the distance between two bodies. What they have in common is a
+  boolean, on facets that are made finer where the two surfaces are close. Where it is thinner than
+  those can hold, it is reported without a volume.
 - **Fillets and chamfers are solids**: the sliver between the edge and its round, swept along the edge,
   then taken away outside or added inside.
 - **References say where a thing came from** ("the side of extrusion 2 made by line 3"), so that they

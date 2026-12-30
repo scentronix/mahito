@@ -1,0 +1,54 @@
+{
+ "apart": {
+  "distance": 3.2426406871192848,
+  "parts": 3.2426406871192848,
+  "common": []
+ },
+ "touching": {
+  "distance": 0,
+  "parts": 0,
+  "common": []
+ },
+ "rounds_touch": {
+  "distance": 0,
+  "parts": 0,
+  "common": []
+ },
+ "inside": {
+  "distance": 1.0157764345e-313,
+  "parts": 0,
+  "common": [
+   0.7853981633974145
+  ]
+ },
+ "overlapping": {
+  "distance": 1.01909159285e-313,
+  "parts": 0,
+  "common": [
+   3.141592653589793
+  ]
+ },
+ "in_the_cavity": {
+  "distance": 0.29999999999999716,
+  "parts": 0.29999999999999716,
+  "common": []
+ },
+ "face_and_edge": [
+  3,
+  3.4721359549995756,
+  3,
+  3.4721359549995756
+ ],
+ "before_the_turn": {
+  "distance": 1,
+  "parts": 1,
+  "common": []
+ },
+ "after_the_turn": {
+  "distance": 1.01909204107e-313,
+  "parts": 0,
+  "common": [
+   0.5
+  ]
+ }
+}

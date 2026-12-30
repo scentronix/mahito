@@ -6,7 +6,7 @@ core.Base
   objectType isValid
 
 core.Application < Base
-  activeDocument activeProduct activeViewport documents version pointTolerance vectorAngleTolerance
+  activeDocument activeProduct activeViewport measureManager documents version pointTolerance vectorAngleTolerance
   !get() !log(message)
 core.Documents < Base
   count item(index)
@@ -29,6 +29,10 @@ core.Viewport < Base
   fit() refresh() saveAsImageFile(filename,width,height)
 core.Camera < Base
   eye= target= upVector= viewExtents= viewOrientation= isFitView= isSmoothTransition= cameraType=
+core.MeasureManager < Base
+  measureMinimumDistance(geometryOne,geometryTwo)
+core.MeasureResults < Base
+  value positionOne positionTwo
 
 core.Point3D < Base
   x= y= z=
@@ -89,7 +93,13 @@ core.Torus < Surface
 
 fusion.Design < Product
   rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager
-  computeAll()
+  computeAll() createInterferenceInput(entities) analyzeInterference(input)
+fusion.InterferenceInput < Base
+  areCoincidentFacesIncluded=
+fusion.InterferenceResults < Base
+  count item(index)
+fusion.InterferenceResult < Base
+  entityOne entityTwo interferenceBody
 fusion.Components < Base
   count item(index) itemById(id) itemByName(name)
 fusion.Component < Base

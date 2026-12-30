@@ -348,20 +348,7 @@ impl State {
             (Obj::Body(path, id), "pointContainment") => {
                 let p = self.point(args, 0)?;
                 let brep = self.site(path, id)?.brep;
-                let on = brep.face_at(p, 1e-6).is_some();
-                let inside = !on
-                    && brep.bounds.touches(&mahito_kernel::Bounds::of([p].into_iter()), 0.0)
-                    && brep.solid.contains(p);
-                Some(
-                    if on {
-                        1.0
-                    } else if inside {
-                        0.0
-                    } else {
-                        2.0
-                    }
-                    .into(),
-                )
+                Some(containment(&brep, p).into())
             }
             (Obj::Component(component), "findBRepUsingPoint") => {
                 let (p, kind) = (self.point(args, 0)?, args.index(1)?);
@@ -442,6 +429,18 @@ impl State {
     pub(crate) fn bodies_list(&mut self, path: Path) -> Value {
         let component = self.component_at(&path);
         self.put(Obj::List(List::Bodies(path, component)))
+    }
+}
+
+/// Where a point is, as `PointContainment` has it: inside, on the surface or outside.
+pub(crate) fn containment(brep: &Brep, p: V3) -> f64 {
+    let bounds = mahito_kernel::Bounds::of([p].into_iter());
+    if brep.face_at(p, 1e-6).is_some() {
+        1.0
+    } else if brep.bounds.touches(&bounds, 0.0) && brep.solid.contains(p) {
+        0.0
+    } else {
+        2.0
     }
 }
 

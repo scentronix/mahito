@@ -193,7 +193,7 @@
       : H.describe(String(target), limit)),
   };
   H.global("__mh_library", (library) => {
-    for (const [name, run] of Object.entries(library)) ma[name] = (params = {}) => run(params);
+    Object.assign(ma, library);
     H.global("ma", Object.freeze(ma));
   });
 
