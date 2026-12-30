@@ -29,8 +29,10 @@ use serde_json::{Value as Json, json};
 const TARGETS: &[(&str, Limit, Option<f64>)] = &[
     ("start", Seconds(0.01), None),
     ("bearing-block", Seconds(0.07), None),
-    ("long-timeline", Seconds(1.7), None),
-    ("long-timeline-changed", Seconds(3.2), None),
+    ("long-timeline", Seconds(0.05), None),
+    ("long-timeline-changed", Seconds(1.7), None),
+    ("session", Seconds(0.45), None),
+    ("session-two-designs", Seconds(0.45), None),
     ("boolean", Seconds(0.9), None),
     ("fillet", Seconds(1.0), None),
     ("shell", Seconds(1.5), None),
@@ -62,6 +64,7 @@ const CASES: &[(&str, Case)] = &[
     ("start", start),
     ("bearing-block", bearing_block),
     ("long-timeline", long_timeline),
+    ("session", session),
     ("boolean", boolean),
     ("fillet", fillet),
     ("shell", shell),
@@ -240,10 +243,14 @@ fn real(args: &[&str], out: &[u8]) -> Got<()> {
     let text = String::from_utf8_lossy(out);
     let answer: Json = serde_json::from_slice(out).unwrap_or_default();
     let listed = |list: &Json| list.as_array().is_some_and(|list| !list.is_empty());
+    let done = |line| {
+        let result = &serde_json::from_str::<Json>(line).unwrap_or_default()["result"];
+        listed(&result["tools"]) || listed(&result["content"]) && result["isError"] != true
+    };
     let good = match args[0] {
         "--version" => text.starts_with("ma "),
         "guide" => text.starts_with("# Mahito"),
-        "mcp" => listed(&answer["result"]["tools"]),
+        "mcp" => !text.is_empty() && text.lines().all(done),
         // Asked without --json, for its length: the result alone, with issues only if asked for.
         "inspect" if !args.contains(&"--json") => {
             answer["document"].is_string() && answer["issues"]["count"].as_u64().unwrap_or(0) == 0
@@ -319,12 +326,22 @@ impl Bench {
     }
 
     /// Times a command. `ready` sets up for each run and says what to time.
-    fn time(&mut self, name: &str, mut ready: impl FnMut(&Bench, usize) -> Got<Vec<String>>) -> Got<()> {
+    fn time(&mut self, name: &str, ready: impl FnMut(&Bench, usize) -> Got<Vec<String>>) -> Got<()> {
+        self.time_with(name, "", ready)
+    }
+
+    /// The same, with what the command reads.
+    fn time_with(
+        &mut self,
+        name: &str,
+        input: &str,
+        mut ready: impl FnMut(&Bench, usize) -> Got<Vec<String>>,
+    ) -> Got<()> {
         let mut runs: Vec<Took> = Vec::new();
         while runs.len() < if runs.first().is_some_and(|first| first.wall > 1.0) { 3 } else { 5 } {
             let args = ready(self, runs.len())?;
             let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-            runs.push(self.measure(&args, "")?);
+            runs.push(self.measure(&args, input)?);
         }
         let median = |of: fn(&Took) -> f64| {
             let mut all: Vec<f64> = runs.iter().map(of).collect();
@@ -424,6 +441,21 @@ fn long_timeline(bench: &mut Bench) -> Got<()> {
     bench.document("long", LONG_TIMELINE)?;
     bench.time("long-timeline", |_, _| Ok(words(&["run", "-e", "return 1"])))?;
     bench.time("long-timeline-changed", |_, run| Ok(words(&["run", "-e", CHANGE[run % 2]])))
+}
+
+/// Twenty scripts in one MCP session that look at the long design, or in turn at it and at another.
+fn session(bench: &mut Bench) -> Got<()> {
+    bench.document("long", LONG_TIMELINE)?;
+    bench.document("other", LONG_TIMELINE)?;
+    for (name, designs) in [("session", ["long", "long"]), ("session-two-designs", ["long", "other"])] {
+        let call = |id: usize| {
+            let arguments = json!({ "document": designs[id % 2], "code": "return 1" });
+            let params = json!({ "name": "run", "arguments": arguments });
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params }).to_string() + "\n"
+        };
+        bench.time_with(name, &(0..20).map(call).collect::<String>(), |_, _| Ok(words(&["mcp"])))?;
+    }
+    Ok(())
 }
 
 fn bearing_block_document(bench: &Bench) -> Got<()> {
