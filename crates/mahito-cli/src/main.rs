@@ -1,594 +1,356 @@
 //! `ma`: Mahito's command line and MCP server.
 //!
-//! Every command the add-in knows is defined once in `mahito-spec`; the subcommands here are
-//! built from those definitions, so the command line, the MCP tools and the functions inside a
-//! script never drift apart.
+//! The same commands work on a document of Mahito's own, with nothing else running, and on the
+//! design open in Fusion, as `ma fusion ...`. All of them come from one table, [`commands`].
 
-// A command produces one result and exits: an error the size of a few strings costs nothing.
-#![allow(clippy::result_large_err)]
-
-mod client;
+mod commands;
+mod compare;
+mod context;
+mod document;
+mod fusion;
+mod guide;
 mod install;
 mod mcp;
+mod store;
 
-use std::io::{IsTerminal, Read};
+use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use mahito_spec::{COMMANDS, Kind};
+use mahito_script::policy::Cap;
 use serde_json::{Map, Value as Json, json};
 
-use client::{Endpoint, Failure, Request};
+use commands::{COMMANDS, GROUPS, Kind, Param, Place};
+use context::Context;
+pub use mahito_link::Failure;
 
-const ABOUT: &str = "Mahito: an agent's hands in Autodesk Fusion.
+const ABOUT: &str = "Mahito: parametric CAD an agent can work in, with Fusion or without it.
 
-Runs scripts against the design open in Fusion, as single undo steps that roll back when they
-fail, and looks at the result. `ma guide` is the place to start; `ma status` shows whether
-Fusion is reachable.";
-
-/// What every command needs to know about how `ma` was started.
-#[derive(Debug, Clone, Default)]
-pub struct Settings {
-    pub session: Option<String>,
-    pub project: Option<String>,
-    pub allow: Vec<String>,
-    pub force: bool,
-    pub wait_ms: Option<u64>,
-}
-
-impl Settings {
-    fn from_matches(matches: &ArgMatches) -> Result<Settings, Failure> {
-        let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        let mut allow = Vec::new();
-        for given in matches.get_many::<String>("allow").into_iter().flatten() {
-            for name in given
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                if !mahito_spec::CAPABILITIES.contains(&name) {
-                    return Err(Failure::new(
-                        "BAD_PARAMS",
-                        format!("There is no capability {name:?}."),
-                    )
-                    .hint(format!(
-                        "The capabilities are: {}.",
-                        mahito_spec::CAPABILITIES.join(", ")
-                    )));
-                }
-                if !allow.iter().any(|known| known == name) {
-                    allow.push(name.to_owned());
-                }
-            }
-        }
-        Ok(Settings {
-            session: matches
-                .get_one::<String>("session")
-                .cloned()
-                .or_else(|| env("MAHITO_SESSION")),
-            project: matches
-                .get_one::<String>("project")
-                .cloned()
-                .or_else(|| env("MAHITO_PROJECT")),
-            allow,
-            force: matches.get_flag("force"),
-            wait_ms: matches.get_one::<u64>("wait-ms").copied(),
-        })
-    }
-
-    /// The request for a command, with the project folder filled in: the given one, or the
-    /// folder `ma` runs in when Fusion is on this machine.
-    pub fn request(
-        &self,
-        endpoint: &Endpoint,
-        cmd: &str,
-        params: Json,
-    ) -> Result<Request, Failure> {
-        let project = match &self.project {
-            Some(project) => {
-                let path = std::path::Path::new(project);
-                let absolute = if path.is_absolute() || !endpoint.local {
-                    path.to_path_buf()
-                } else {
-                    std::env::current_dir()
-                        .map(|here| here.join(path))
-                        .unwrap_or_else(|_| path.to_path_buf())
-                };
-                Some(absolute.to_string_lossy().into_owned())
-            }
-            None if endpoint.local => std::env::current_dir()
-                .ok()
-                .map(|here| here.to_string_lossy().into_owned()),
-            None => None,
-        };
-        Ok(Request {
-            cmd: cmd.to_owned(),
-            params,
-            session: self.session.clone(),
-            project,
-            allow: self.allow.clone(),
-            force: self.force,
-            wait_ms: self.wait_ms,
-        })
-    }
-
-    pub fn send(&self, cmd: &str, params: Json) -> Result<Json, Failure> {
-        let endpoint = Endpoint::find()?;
-        client::send(&endpoint, &self.request(&endpoint, cmd, params)?)
-    }
-}
+Scripts in JavaScript against the object model of Fusion's API build a design as a document of
+Mahito's own. `ma push` rebuilds it in Autodesk Fusion with its timeline, `ma pull` brings it
+back, and `ma fusion ...` works in Fusion directly. `ma guide` is the place to start.";
 
 fn cli() -> Command {
+    let global = |name: &'static str, value: &'static str, help: &'static str| {
+        let arg = Arg::new(name).long(name).global(true).help(help).display_order(100);
+        if value.is_empty() { arg.action(ArgAction::SetTrue) } else { arg.value_name(value) }
+    };
+    let caps = Cap::ALL.map(Cap::name).join(", ");
     let mut root = Command::new("ma")
         .version(env!("CARGO_PKG_VERSION"))
         .about(ABOUT)
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .arg(Arg::new("session").long("session").short('s').global(true).value_name("NAME")
-            .help("The session to work in: a name for one open document [env: MAHITO_SESSION] [default: the document in front]"))
-        .arg(Arg::new("project").long("project").global(true).value_name("DIR")
-            .help("The folder scripts may write files in [env: MAHITO_PROJECT] [default: the current folder]"))
-        .arg(Arg::new("allow").long("allow").global(true).value_name("CAPS").action(ArgAction::Append)
-            .help("Capabilities to grant scripts, comma-separated (see `ma guide confinement`)"))
-        .arg(Arg::new("force").long("force").global(true).action(ArgAction::SetTrue)
-            .help("Run even if the person at the keyboard is in the middle of a Fusion command"))
-        .arg(Arg::new("wait-ms").long("wait-ms").global(true).value_name("MS").value_parser(clap::value_parser!(u64))
-            .help("How long to wait for Fusion to pick the command up"))
-        .arg(Arg::new("json").long("json").global(true).action(ArgAction::SetTrue)
-            .help("Print the whole response as one line of JSON"));
-
-    root = root.subcommand(run_command());
-    // `session.new` becomes `ma session new`: commands sharing a prefix share a parent.
-    let mut groups: Vec<(&str, Command)> = Vec::new();
-    for command in COMMANDS.iter().filter(|command| command.name != "run") {
-        match command.name.split_once('.') {
-            None => root = root.subcommand(spec_command(command, command.name)),
-            Some((group, leaf)) => {
-                let position = groups
-                    .iter()
-                    .position(|(name, _)| *name == group)
-                    .unwrap_or_else(|| {
-                        groups.push((
-                            group,
-                            Command::new(group)
-                                .subcommand_required(true)
-                                .arg_required_else_help(true)
-                                .about(
-                                    mahito_spec::GROUPS
-                                        .iter()
-                                        .find(|(name, _)| *name == group)
-                                        .map_or(group, |(_, about)| *about),
-                                ),
-                        ));
-                        groups.len() - 1
-                    });
-                let (name, parent) = groups.remove(position);
-                groups.insert(
-                    position,
-                    (name, parent.subcommand(spec_command(command, leaf))),
-                );
+        .arg(
+            global("document", "FILE", "The document to work on [env: MAHITO_DOCUMENT] [default: the only one here]")
+                .short('d'),
+        )
+        .arg(global("project", "DIR", "The folder files stay in [default: the one ma is started in]"))
+        .arg(
+            global(
+                "session",
+                "NAME",
+                "The session in Fusion to work in [env: MAHITO_SESSION] [default: what is in front]",
+            )
+            .short('s'),
+        )
+        .arg(
+            Arg::new("allow")
+                .long("allow")
+                .global(true)
+                .value_name("CAPABILITY")
+                .action(ArgAction::Append)
+                .display_order(100)
+                .help(format!("Let the script do more; see `ma guide confinement`. One of: {caps}")),
+        )
+        .arg(global("force", "", "Go ahead although the person is in the middle of a command in Fusion"))
+        .arg(global("wait-ms", "MS", "How long to wait for Fusion to begin").value_parser(clap::value_parser!(u64)))
+        .arg(global("json", "", "Answer with one line of JSON: {\"ok\": ..., \"result\" or \"error\": ...}"));
+    for command in COMMANDS.iter().filter(|c| c.at(Place::Document)) {
+        root = root.subcommand(subcommand(command, command.name, Place::Document));
+    }
+    let mut there = Command::new("fusion")
+        .about("The same in the design that is open in Fusion, and what only Fusion can do")
+        .subcommand_required(true)
+        .arg_required_else_help(true);
+    for command in COMMANDS.iter().filter(|c| c.at(Place::Fusion) && !c.name.contains('.')) {
+        there = there.subcommand(subcommand(command, command.name, Place::Fusion));
+    }
+    for (group, about) in GROUPS {
+        let mut all = Command::new(*group).about(*about).subcommand_required(true).arg_required_else_help(true);
+        for command in COMMANDS {
+            if let Some(("", name)) = command
+                .name
+                .strip_prefix(group)
+                .map(|rest| rest.split_at(1))
+                .map(|(dot, name)| (dot.trim_start_matches('.'), name))
+            {
+                all = all.subcommand(subcommand(command, name, Place::Fusion));
             }
         }
+        there = there.subcommand(all);
     }
-    for (_, group) in groups {
-        root = root.subcommand(group);
-    }
-    root.subcommand(
-        Command::new("call")
-            .about("Run any command by name, with its parameters as JSON")
-            .arg(Arg::new("command").required(true).help("The command's name, as in `ma guide commands`"))
-            .arg(Arg::new("params").help("The parameters, as a JSON object").default_value("{}")),
-    )
-    .subcommand(
-        Command::new("guide")
-            .about("Read the built-in guides (works without Fusion)")
-            .arg(Arg::new("topic").help("The guide to print; leave out for the list")),
-    )
-    .subcommand(install::install_command())
-    .subcommand(install::uninstall_command())
-    .subcommand(Command::new("mcp").about(
-        "Serve Mahito to an agent over MCP (stdio). --allow, --session and --project given here are fixed for the server's life",
-    ))
+    root.subcommand(there)
+        .subcommand(
+            Command::new("guide")
+                .about("Read how to work with Mahito")
+                .arg(Arg::new("topic").value_name("TOPIC").help("start, scripting, recipes, fusion, cam, ..."))
+                .after_help(guide::index()),
+        )
+        .subcommand(
+            Command::new("mcp")
+                .about("Serve the same commands over MCP, on standard input and output")
+                .after_help("The project folder and what --allow grants are settled here. No tool can widen them."),
+        )
+        .subcommand(install::install_command())
+        .subcommand(install::uninstall_command())
 }
 
-fn details(command: &mahito_spec::Command) -> String {
-    let mut text = command
-        .details
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if !command.examples.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str("Examples:\n");
-        for example in command.examples {
-            text.push_str(&format!("  {example}\n"));
-        }
-    }
-    text
-}
-
-/// A subcommand built from a command's definition.
-fn spec_command(command: &'static mahito_spec::Command, name: &'static str) -> Command {
+fn subcommand(command: &'static commands::Command, name: &'static str, place: Place) -> Command {
+    let before = if place == Place::Fusion { "ma fusion " } else { "ma " };
+    let examples: String = command.examples.iter().map(|e| format!("\n  {before}{e}")).collect();
+    let details = command.details.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = Command::new(name)
-        .about(command.summary)
-        .after_help(details(command));
-    for param in command.params {
-        let mut help = param.help.to_owned();
-        if let Some(default) = param.default {
-            help.push_str(&format!(" [default: {default}]"));
-        }
-        if !param.choices.is_empty() {
-            help.push_str(&format!(" [{}]", param.choices.join(", ")));
-        }
-        if param.kind == Kind::Bool {
-            out = out
-                .arg(
-                    Arg::new(param.name)
-                        .long(param.flag())
-                        .action(ArgAction::SetTrue)
-                        .help(help),
-                )
-                .arg(
-                    Arg::new(format!("no-{}", param.name))
-                        .long(format!("no-{}", param.flag()))
-                        .action(ArgAction::SetTrue)
-                        .hide(true)
-                        .conflicts_with(param.name),
-                );
-            continue;
-        }
-        let mut arg = Arg::new(param.name)
-            .help(help)
-            .value_name(param.name.to_uppercase());
-        arg = if param.positional {
-            arg.required(param.required)
-        } else {
-            arg.long(param.flag()).required(param.required)
-        };
-        if param.kind == Kind::List {
-            arg = arg.action(ArgAction::Append).value_delimiter(',');
-        }
-        out = out.arg(arg);
+        .about(command.summary.trim_end_matches('.'))
+        .long_about(format!("{}\n\n{details}", command.summary).trim_end().to_owned())
+        .after_help(format!("Examples:{examples}"));
+    if command.name == "run" {
+        out = out
+            .arg(Arg::new("file").value_name("FILE").help("The script's file, or - for standard input"))
+            .arg(
+                Arg::new("code")
+                    .short('e')
+                    .long("code")
+                    .value_name("SCRIPT")
+                    .conflicts_with("file")
+                    .help("The script itself"),
+            )
+            .arg(
+                Arg::new("param")
+                    .long("param")
+                    .value_name("NAME=VALUE")
+                    .action(ArgAction::Append)
+                    .help("A value for ma.params; JSON if it reads as that, otherwise text"),
+            );
+    }
+    for param in command.params_at(place).filter(|p| p.name != "code") {
+        out = out.arg(argument(param));
     }
     out
 }
 
-fn run_command() -> Command {
-    let command = mahito_spec::command("run").expect("the run command is defined");
-    Command::new("run")
-        .about(command.summary)
-        .after_help(details(command))
-        .arg(Arg::new("file").help("The script's file, or - for standard input"))
-        .arg(Arg::new("eval").long("eval").short('e').value_name("CODE").conflicts_with("file").help("The script itself"))
-        .arg(Arg::new("param").long("param").short('p').value_name("NAME=VALUE").action(ArgAction::Append)
-            .help("A value the script reads as ma.params.NAME; JSON if it parses as JSON, text otherwise"))
-        .arg(Arg::new("params").long("params").value_name("JSON").help("All of ma.params, as a JSON object"))
-        .arg(Arg::new("probe").long("probe").action(ArgAction::SetTrue)
-            .help("Run to the end, print the result, then discard every change"))
-        .arg(Arg::new("no-atomic").long("no-atomic").action(ArgAction::SetTrue).conflicts_with("probe")
-            .help("Do not wrap the run in one undo step. Only for work a Fusion command cannot contain"))
-        .arg(Arg::new("preview").long("preview").action(ArgAction::SetTrue).help("Capture the viewport after the run"))
-        .arg(Arg::new("view").long("view").value_name("VIEW").help("The view of that capture [default: iso]"))
-        .arg(Arg::new("timeout-ms").long("timeout-ms").value_name("MS").value_parser(clap::value_parser!(u64))
-            .help("How long the script may run [default: 120000]"))
+fn argument(param: &'static Param) -> Arg {
+    let arg = Arg::new(param.name).help(param.about()).required(param.required);
+    let arg = match param.kind {
+        Kind::Flag if param.default == "true" => {
+            return Arg::new(param.name)
+                .long(format!("no-{}", param.flag()))
+                .action(ArgAction::SetTrue)
+                .help(format!("Turn this off: {}", param.help));
+        }
+        Kind::Flag => return arg.long(param.flag()).action(ArgAction::SetTrue),
+        Kind::Whole => arg.value_name("N"),
+        Kind::Any => arg.value_name("JSON"),
+        Kind::Words => arg.value_name("WORDS").value_delimiter(',').num_args(1..),
+        Kind::Text => arg.value_name(param.name.to_uppercase()),
+    };
+    let arg = if param.choices.is_empty() { arg } else { arg.value_parser(param.choices.to_vec()) };
+    if param.positional { arg } else { arg.long(param.flag()) }
 }
 
-/// The parameters of a spec-built subcommand, as the JSON the add-in takes.
-fn spec_params(command: &mahito_spec::Command, matches: &ArgMatches) -> Result<Json, Failure> {
-    let mut params = Map::new();
-    for param in command.params {
-        let bad =
-            |what: &str| Failure::new("BAD_PARAMS", format!("--{} takes {what}.", param.flag()));
-        match param.kind {
-            Kind::Bool => {
-                if matches.get_flag(param.name) {
-                    params.insert(param.name.to_owned(), json!(true));
-                } else if matches.get_flag(&format!("no-{}", param.name)) {
-                    params.insert(param.name.to_owned(), json!(false));
-                }
-            }
-            Kind::List => {
-                if let Some(values) = matches.get_many::<String>(param.name) {
-                    params.insert(
-                        param.name.to_owned(),
-                        json!(values.cloned().collect::<Vec<_>>()),
-                    );
-                }
-            }
-            _ => {
-                let Some(text) = matches.get_one::<String>(param.name) else {
-                    continue;
-                };
-                let value = match param.kind {
-                    Kind::Int => json!(text.parse::<i64>().map_err(|_| bad("a whole number"))?),
-                    Kind::Num => json!(text.parse::<f64>().map_err(|_| bad("a number"))?),
-                    Kind::Json => serde_json::from_str(text).map_err(|_| bad("JSON"))?,
-                    _ => json!(text),
-                };
-                params.insert(param.name.to_owned(), value);
-            }
-        }
-    }
-    Ok(Json::Object(params))
-}
-
-fn run_params(matches: &ArgMatches) -> Result<Json, Failure> {
-    let code = if let Some(code) = matches.get_one::<String>("eval") {
-        code.clone()
-    } else {
-        match matches.get_one::<String>("file").map(String::as_str) {
-            Some("-") | None => {
-                if matches.get_one::<String>("file").is_none() && std::io::stdin().is_terminal() {
-                    return Err(Failure::new("BAD_PARAMS", "There is no script to run.")
-                        .hint("Give a file (ma run box.js), the code itself (ma run -e 'return 1'), or pipe it in."));
-                }
-                let mut code = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut code)
-                    .map_err(|error| {
-                        Failure::new("BAD_PARAMS", format!("Could not read the script: {error}"))
-                    })?;
-                code
-            }
-            Some(path) => std::fs::read_to_string(path).map_err(|error| {
-                Failure::new("BAD_PARAMS", format!("Could not read {path}: {error}"))
-            })?,
-        }
-    };
-    let mut values = match matches.get_one::<String>("params") {
-        None => Map::new(),
-        Some(text) => match serde_json::from_str(text) {
-            Ok(Json::Object(values)) => values,
-            _ => return Err(Failure::new("BAD_PARAMS", "--params takes a JSON object.")),
-        },
-    };
-    for given in matches.get_many::<String>("param").into_iter().flatten() {
-        let Some((name, value)) = given.split_once('=') else {
-            return Err(Failure::new(
-                "BAD_PARAMS",
-                format!("--param takes NAME=VALUE, not {given:?}."),
-            ));
+/// The parameters given on the command line, as the table wants them.
+fn params(command: &commands::Command, place: Place, matches: &ArgMatches) -> Result<Map<String, Json>, Failure> {
+    let wrong = |message: String| Failure::new("BAD_PARAMS", message);
+    let text = |name: &str| matches.get_one::<String>(name).cloned();
+    let read = |given: &str| serde_json::from_str(given).ok();
+    let mut out = Map::new();
+    for param in command.params_at(place).filter(|p| p.name != "code") {
+        let value = match param.kind {
+            Kind::Flag if !matches.get_flag(param.name) => continue,
+            Kind::Flag => json!(param.default != "true"),
+            Kind::Words => match matches.get_many::<String>(param.name) {
+                Some(words) => json!(words.collect::<Vec<_>>()),
+                None => continue,
+            },
+            kind => match text(param.name) {
+                None => continue,
+                Some(given) if kind == Kind::Text => json!(given),
+                Some(given) => read(&given).ok_or_else(|| wrong(format!("--{} is not {given:?}.", param.flag())))?,
+            },
         };
-        values.insert(
-            name.to_owned(),
-            serde_json::from_str(value).unwrap_or_else(|_| json!(value)),
-        );
+        out.insert(param.name.to_owned(), value);
     }
-    let mut params = json!({ "code": code });
-    if !values.is_empty() {
-        params["params"] = Json::Object(values);
+    if command.name == "run" {
+        let code = match (text("code"), text("file")) {
+            (Some(code), _) => code,
+            (None, Some(file)) => fusion::read_script(&file)?,
+            (None, None) if !std::io::stdin().is_terminal() => fusion::read_script("-")?,
+            (None, None) => return Err(wrong("run needs a script: a file, -e, or standard input.".into())),
+        };
+        out.insert("code".into(), json!(code));
+        for given in matches.get_many::<String>("param").into_iter().flatten() {
+            let (name, value) =
+                given.split_once('=').ok_or_else(|| wrong(format!("--param wants NAME=VALUE, not {given:?}.")))?;
+            let all = out.entry("params").or_insert_with(|| json!({}));
+            if !all.is_object() {
+                return Err(wrong("--param adds to an object, and --params is something else.".into()));
+            }
+            all[name] = read(value).unwrap_or_else(|| json!(value));
+        }
     }
-    if matches.get_flag("probe") {
-        params["probe"] = json!(true);
-    }
-    if matches.get_flag("no-atomic") {
-        params["atomic"] = json!(false);
-    }
-    if matches.get_flag("preview") {
-        params["preview"] = json!(true);
-    }
-    if let Some(view) = matches.get_one::<String>("view") {
-        params["view"] = json!(view);
-    }
-    if let Some(timeout) = matches.get_one::<u64>("timeout-ms") {
-        params["timeout_ms"] = json!(timeout);
-    }
-    Ok(params)
+    Ok(out)
 }
 
-/// What a subcommand produced: text printed as it is, or a command's result.
-enum Output {
+fn context(matches: &ArgMatches) -> Result<Context, Failure> {
+    let named = |name: &str, variable: &str| {
+        matches.get_one::<String>(name).cloned().or_else(|| std::env::var(variable).ok()).filter(|v| !v.is_empty())
+    };
+    let given = matches.get_one::<String>("project").map_or(".", String::as_str);
+    let project = Path::new(given)
+        .canonicalize()
+        .map_err(|e| Failure::new("BAD_PARAMS", format!("There is no project folder {given}: {e}.")))?;
+    let mut allow = Vec::new();
+    for name in matches.get_many::<String>("allow").into_iter().flatten().flat_map(|list| list.split(',')) {
+        if Cap::parse(name.trim()).is_none() {
+            let known = Cap::ALL.map(Cap::name).join(", ");
+            return Err(Failure::new("BAD_PARAMS", format!("There is no capability {name:?}."))
+                .hint(format!("There are: {known}.")));
+        }
+        allow.push(name.trim().to_owned());
+    }
+    // A document is named from where the command is typed, wherever the project folder is.
+    let here = std::env::current_dir().unwrap_or_default();
+    Ok(Context {
+        project,
+        document: named("document", "MAHITO_DOCUMENT").map(|d| here.join(d)),
+        session: named("session", "MAHITO_SESSION"),
+        allow,
+        force: matches.get_flag("force"),
+        wait_ms: matches.get_one::<u64>("wait-ms").copied(),
+        ..Context::default()
+    })
+}
+
+enum Reply {
     Text(String),
-    Result(Json),
+    Data(Json),
 }
 
-fn dispatch(matches: &ArgMatches, settings: &Settings) -> Result<Output, Failure> {
-    let (name, sub) = matches.subcommand().expect("clap requires a subcommand");
+fn answer(matches: &ArgMatches) -> Result<Reply, Failure> {
+    let (name, inner) = matches.subcommand().expect("clap asks for one");
     match name {
-        "guide" => match sub.get_one::<String>("topic") {
-            None => Ok(Output::Text(mahito_spec::guide_index())),
-            Some(topic) => mahito_spec::guide(topic).map(Output::Text).ok_or_else(|| {
-                Failure::new("BAD_PARAMS", format!("There is no guide {topic:?}."))
-                    .hint(mahito_spec::guide_index())
-            }),
-        },
-        "install" => install::install(sub).map(Output::Text),
-        "uninstall" => install::uninstall(sub).map(Output::Text),
-        "run" => settings.send("run", run_params(sub)?).map(Output::Result),
-        "call" => {
-            let command = sub.get_one::<String>("command").expect("required");
-            let params: Json =
-                serde_json::from_str(sub.get_one::<String>("params").expect("has a default"))
-                    .map_err(|error| {
-                        Failure::new(
-                            "BAD_PARAMS",
-                            format!("The parameters are not JSON: {error}"),
-                        )
-                    })?;
-            settings.send(command, params).map(Output::Result)
+        "guide" => {
+            let topic = inner.get_one::<String>("topic").map_or("start", String::as_str);
+            return guide::page(topic).map(Reply::Text);
         }
-        _ => {
-            // A command built from the spec, possibly inside a group (`session new`).
-            let (full, leaf) = match sub.subcommand() {
-                Some((leaf_name, leaf))
-                    if mahito_spec::command(&format!("{name}.{leaf_name}")).is_some() =>
-                {
-                    (format!("{name}.{leaf_name}"), leaf)
-                }
-                _ => (name.to_owned(), sub),
-            };
-            let command = mahito_spec::command(&full).expect("built from the spec");
-            settings
-                .send(&full, spec_params(command, leaf)?)
-                .map(Output::Result)
-        }
+        "install" => return install::install(inner).map(Reply::Text),
+        "uninstall" => return install::uninstall(inner).map(Reply::Text),
+        _ => {}
     }
-}
-
-/// A failure, as a person reads it on standard error.
-fn explain(failure: &Failure) -> String {
-    let mut out = format!("ma: {}: {}\n", failure.code, failure.message);
-    if let Some(details) = &failure.details
-        && let Some(line) = details["line"].as_u64()
+    let (place, name, inner) = if name == "fusion" {
+        let (first, inner) = inner.subcommand().expect("clap asks for one");
+        match inner.subcommand().filter(|_| GROUPS.iter().any(|(group, _)| *group == first)) {
+            Some((second, inner)) => (Place::Fusion, format!("{first}.{second}"), inner),
+            None => (Place::Fusion, first.to_owned(), inner),
+        }
+    } else {
+        (Place::Document, name.to_owned(), inner)
+    };
+    let mut context = context(inner)?;
+    if name == "run"
+        && let Some(file) = inner.get_one::<String>("file").filter(|f| *f != "-")
     {
-        out.push_str(&format!("  at line {line}"));
-        if let Some(column) = details["column"].as_u64() {
-            out.push_str(&format!(", column {column}"));
-        }
-        out.push_str(" of the script\n");
+        context.label = Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned());
     }
-    if let Some(hint) = &failure.hint {
-        out.push_str(&format!("  hint: {hint}\n"));
-    }
-    if let Some(details) = &failure.details {
-        if details["rolled_back"].as_bool() == Some(true) {
-            out.push_str("  The script's changes were rolled back.\n");
-        }
-        for line in details["logs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Json::as_str)
-        {
-            out.push_str(&format!("  log: {line}\n"));
-        }
-        if let Some(traceback) = details["traceback"].as_str() {
-            out.push_str(traceback);
-        }
-    }
-    out
+    let params = params(commands::find(place, &name)?, place, inner)?;
+    context.perform(place, &name, &params).map(Reply::Data)
 }
 
 fn main() -> ExitCode {
-    let matches = cli().get_matches();
-    let as_json = matches.get_flag("json");
-    let settings = match Settings::from_matches(&matches) {
-        Ok(settings) => settings,
-        Err(failure) => {
-            eprint!("{}", explain(&failure));
-            return ExitCode::from(2);
+    let matches = match cli().try_get_matches() {
+        Ok(matches) => matches,
+        // Who asked for JSON gets it for a command that is not one, too. The help is not an error.
+        Err(e) if e.use_stderr() && std::env::args().any(|arg| arg == "--json") => {
+            let text = e.to_string();
+            let (said, rest) = text.trim().split_once("\n\n").unwrap_or((text.trim(), ""));
+            let failure = Failure::new("BAD_PARAMS", said.trim_start_matches("error: "));
+            return report(&if rest.is_empty() { failure } else { failure.hint(rest) }, true);
         }
+        Err(e) => e.exit(),
     };
-    if matches.subcommand_name() == Some("mcp") {
-        return mcp::serve(settings);
+    let (name, inner) = matches.subcommand().expect("clap asks for one");
+    if name == "mcp" {
+        return match context(inner) {
+            Ok(context) => mcp::serve(&context),
+            Err(failure) => report(&failure, false),
+        };
     }
-    match dispatch(&matches, &settings) {
-        Ok(Output::Text(text)) => {
-            print!("{text}");
-            if !text.ends_with('\n') {
-                println!();
+    let mut deepest = inner;
+    while let Some((_, inner)) = deepest.subcommand() {
+        deepest = inner;
+    }
+    let as_json = deepest.get_flag("json");
+    match answer(&matches) {
+        Err(failure) => report(&failure, as_json),
+        Ok(reply) => {
+            match reply {
+                Reply::Text(text) if as_json => print(&json!({ "ok": true, "result": text }).to_string()),
+                Reply::Text(text) => print(text.trim_end()),
+                Reply::Data(data) if as_json => print(&json!({ "ok": true, "result": data }).to_string()),
+                Reply::Data(data) => print(&format!("{data:#}")),
             }
             ExitCode::SUCCESS
         }
-        Ok(Output::Result(result)) => {
-            if as_json {
-                println!("{}", json!({ "ok": true, "result": result }));
-            } else {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&result).unwrap_or_default()
-                );
-            }
-            ExitCode::SUCCESS
+    }
+}
+
+/// Whoever reads this may stop halfway, as `head` does, which is no reason to panic.
+fn print(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{text}");
+}
+
+fn report(failure: &Failure, as_json: bool) -> ExitCode {
+    if as_json {
+        print(&json!({ "ok": false, "error": failure.to_json() }).to_string());
+    } else {
+        eprintln!("error[{}]: {}", failure.code, failure.message);
+        if let Some(hint) = &failure.hint {
+            eprintln!("hint: {hint}");
         }
-        Err(failure) => {
-            if as_json {
-                println!("{}", json!({ "ok": false, "error": failure.to_json() }));
-            } else {
-                eprint!("{}", explain(&failure));
-            }
-            // 3: nothing was wrong with the request, Fusion just could not take it now.
-            ExitCode::from(match failure.code.as_str() {
-                "BAD_PARAMS" | "UNKNOWN_COMMAND" => 2,
-                _ if failure.retryable => 3,
-                _ => 1,
-            })
+        if !failure.details.is_null() {
+            eprintln!("{:#}", failure.details);
         }
     }
+    ExitCode::from(match failure.code.as_str() {
+        "BAD_PARAMS" | "UNKNOWN_COMMAND" => 2,
+        _ if failure.retryable => 3,
+        _ => 1,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> ArgMatches {
-        cli()
-            .try_get_matches_from(std::iter::once("ma").chain(args.iter().copied()))
-            .expect("the arguments parse")
-    }
-
     #[test]
     fn the_command_line_is_well_formed() {
         cli().debug_assert();
+        let parsed = cli().get_matches_from(["ma", "fusion", "cam", "post", "grbl", "--setup", "top", "--json"]);
+        let inner = parsed.subcommand().unwrap().1.subcommand().unwrap().1.subcommand().unwrap().1;
+        assert!(inner.get_flag("json"));
+        let given = params(commands::find(Place::Fusion, "cam.post").unwrap(), Place::Fusion, inner).unwrap();
+        assert_eq!(Json::Object(given), json!({ "post": "grbl", "setup": "top" }));
     }
 
     #[test]
-    fn every_spec_command_has_a_subcommand() {
-        let root = cli();
-        for command in COMMANDS {
-            let mut at = &root;
-            for part in command.name.split('.') {
-                at = at
-                    .find_subcommand(part)
-                    .unwrap_or_else(|| panic!("no subcommand for {}", command.name));
-            }
-        }
-    }
-
-    #[test]
-    fn flags_become_the_parameters_the_add_in_takes() {
-        let matches = parse(&[
-            "preview", "--view", "top", "--width", "640", "--no-fit", "--out", "a.png",
-        ]);
-        let (_, sub) = matches.subcommand().unwrap();
-        let params = spec_params(mahito_spec::command("preview").unwrap(), sub).unwrap();
-        assert_eq!(
-            params,
-            json!({ "view": "top", "width": 640, "fit": false, "out": "a.png" })
-        );
-
-        let matches = parse(&["inspect", "bodies,timeline", "--limit", "5"]);
-        let (_, sub) = matches.subcommand().unwrap();
-        let params = spec_params(mahito_spec::command("inspect").unwrap(), sub).unwrap();
-        assert_eq!(
-            params,
-            json!({ "what": ["bodies", "timeline"], "limit": 5 })
-        );
-    }
-
-    #[test]
-    fn run_collects_its_code_and_parameters() {
-        let matches = parse(&[
-            "run",
-            "-e",
-            "return 1",
-            "-p",
-            "width=40",
-            "-p",
-            "name=plate",
-            "-p",
-            "on=true",
-            "--probe",
-        ]);
-        let (_, sub) = matches.subcommand().unwrap();
-        let params = run_params(sub).unwrap();
-        assert_eq!(
-            params,
-            json!({ "code": "return 1", "params": { "width": 40, "name": "plate", "on": true }, "probe": true })
-        );
-    }
-
-    #[test]
-    fn unknown_capabilities_are_refused_before_anything_is_sent() {
-        let matches = parse(&["status", "--allow", "fs,everything"]);
-        let failure = Settings::from_matches(&matches).unwrap_err();
-        assert_eq!(failure.code, "BAD_PARAMS");
-        let matches = parse(&["status", "--allow", "fs", "--allow", "ui,fs"]);
-        assert_eq!(
-            Settings::from_matches(&matches).unwrap().allow,
-            ["fs", "ui"]
-        );
+    fn a_script_gets_its_values() {
+        let line = "ma fusion run -e 1 --no-atomic --param width=40 --param name=lid --timeout-ms 5";
+        let parsed = cli().get_matches_from(line.split(' '));
+        let inner = parsed.subcommand().unwrap().1.subcommand().unwrap().1;
+        let given = params(commands::find(Place::Fusion, "run").unwrap(), Place::Fusion, inner).unwrap();
+        let params = json!({ "width": 40, "name": "lid" });
+        assert_eq!(Json::Object(given), json!({ "atomic": false, "timeout_ms": 5, "code": "1", "params": params }));
     }
 }

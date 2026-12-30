@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Builds what gets installed: the `ma` command line and the script engine, the latter as the
-# Python extension module the add-in loads (addin/Mahito/lib).
-#
-#   scripts/build.sh            both
-#   scripts/build.sh engine     only the engine
-#
-# PYO3_BUILD_EXTENSION_MODULE keeps the engine from linking a Python of its own: inside Fusion
-# it must use the interpreter Fusion already runs.
+# Builds what `ma install` installs: the `ma` command line, and the native module that Mahito's
+# add-in loads inside Fusion (addin/Mahito/lib).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,26 +19,26 @@ portable() {
   fi
 }
 
-PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release -p mahito-engine
+# PYO3_BUILD_EXTENSION_MODULE keeps the module from linking a Python of its own: inside Fusion
+# it has to use the one that Fusion runs.
+PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release -p mahito-fusion
 case "$(uname -s)" in
-  Darwin) built=target/release/libmahito_engine.dylib; name=_mahito.abi3.so ;;
-  Linux) built=target/release/libmahito_engine.so; name=_mahito.abi3.so ;;
-  *) built=target/release/mahito_engine.dll; name=_mahito.pyd ;;
+  Darwin) built=target/release/libmahito_fusion.dylib; name=_mahito.abi3.so ;;
+  Linux) built=target/release/libmahito_fusion.so; name=_mahito.abi3.so ;;
+  *) built=target/release/mahito_fusion.dll; name=_mahito.pyd ;;
 esac
 mkdir -p addin/Mahito/lib
 cp "$built" "addin/Mahito/lib/$name"
 if [ "$(uname -s)" = Darwin ]; then
   install_name_tool -id "@loader_path/$name" "addin/Mahito/lib/$name"
   if otool -L "addin/Mahito/lib/$name" | grep -qi "libpython"; then
-    echo "error: the engine links a Python library; it must use Fusion's" >&2
+    echo "error: the module links a Python library; it must use Fusion's" >&2
     exit 1
   fi
 fi
 portable "addin/Mahito/lib/$name"
-echo "engine: addin/Mahito/lib/$name"
+echo "add-in: addin/Mahito/lib/$name"
 
-if [ "${1:-}" != engine ]; then
-  cargo build --release -p mahito-cli
-  portable target/release/ma
-  echo "ma:     target/release/ma"
-fi
+cargo build --release -p mahito-cli
+portable target/release/ma
+echo "ma:     target/release/ma"

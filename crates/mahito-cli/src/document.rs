@@ -1,0 +1,252 @@
+//! Commands on Mahito's own documents, for which no other program has to run.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mahito_headless::Headless;
+use mahito_model::units::Units;
+use mahito_model::{Document, Model};
+use mahito_script::{Host, Job, Options, builtins, edit, execute};
+use serde_json::{Map, Value as Json, json};
+
+use crate::context::{Context, picture, settle, unwrap};
+use crate::store::{self, Store};
+use crate::{Failure, compare, fusion};
+
+type Params = Map<String, Json>;
+
+fn model_error(e: mahito_model::ModelError) -> Failure {
+    Failure::new(e.code, e.to_string())
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+impl Context {
+    /// Works a document out, unless that was done for the last command.
+    fn model(&self, path: &Path, text: &str) -> Result<Model, Failure> {
+        let mut cache = self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((known, model)) = cache.as_ref()
+            && known == text
+        {
+            return Ok(model.clone());
+        }
+        let model = Model::new(store::parse(path, text)?).map_err(|e| {
+            model_error(e)
+                .hint("The document does not work out any more. If it was edited by hand, `ma undo` goes back.")
+        })?;
+        *cache = Some((text.to_owned(), model.clone()));
+        Ok(model)
+    }
+
+    fn remember(&self, model: &Model) {
+        *self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((model.doc.to_json(), model.clone()));
+    }
+
+    fn open(&self) -> Result<(PathBuf, Model), Failure> {
+        let path = self.document()?;
+        let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
+        let model = self.model(&path, &text)?;
+        Ok((path, model))
+    }
+
+    fn options(&self, params: Json) -> Options {
+        Options { params, caps: self.caps(), project: Some(self.project.clone()), limits: Json::Null }
+    }
+
+    fn builtin(&self, model: &Model, name: &str, params: Json, document: &str) -> Result<Json, Failure> {
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), true));
+        let builtin = builtins::find(name).ok_or_else(|| Failure::new("INTERNAL", format!("There is no '{name}'.")))?;
+        unwrap(execute(&host, Job::Builtin(builtin), &self.options(params)), document)
+    }
+
+    fn preview(&self, model: &Model, params: &Params, path: &Path) -> Result<Json, Failure> {
+        store::workspace(&self.project, "previews")?;
+        self.builtin(model, "preview", Json::Object(picture(self, params, &store::stem(path))), &name_of(path))
+    }
+}
+
+pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Failure> {
+    let steps = || params.get("steps").and_then(Json::as_i64).unwrap_or(1);
+    match name {
+        "status" => status(context),
+        "new" => new(context, &params),
+        "run" => run(context, &params),
+        "undo" => travel(context, -steps()),
+        "redo" => travel(context, steps()),
+        "history" => {
+            let path = context.document()?;
+            Ok(json!({ "document": name_of(&path), "steps": Store::open(&path)?.history()? }))
+        }
+        "push" => push(context),
+        "pull" => pull(context),
+        "verify" => verify(context),
+        "preview" => {
+            let (path, model) = context.open()?;
+            context.preview(&model, &params, &path)
+        }
+        _ => {
+            let (path, model) = context.open()?;
+            context.builtin(&model, name, Json::Object(params), &name_of(&path))
+        }
+    }
+}
+
+fn status(context: &Context) -> Result<Json, Failure> {
+    let documents = store::documents(&context.project);
+    let brief = Context { wait_ms: Some(1500), ..context.clone() };
+    let fusion = match fusion::ask(&brief, "status", json!({})) {
+        Ok(status) => json!({
+            "running": true, "version": status["fusion"], "responsive": status["responsive"],
+            "documents": status["documents"].as_array().map_or(0, Vec::len),
+        }),
+        Err(e) => json!({ "running": false, "reason": e.message }),
+    };
+    Ok(json!({
+        "mahito": env!("CARGO_PKG_VERSION"),
+        "project": context.project,
+        "documents": documents.iter().map(|p| name_of(p)).collect::<Vec<_>>(),
+        "document": context.document().ok().map(|p| name_of(&p)),
+        "fusion": fusion,
+    }))
+}
+
+fn new(context: &Context, params: &Params) -> Result<Json, Failure> {
+    let path = store::with_ending(&context.inside(params["file"].as_str().unwrap_or_default())?);
+    if path.exists() {
+        return Err(Failure::new("BAD_PARAMS", format!("{} is there already.", path.display())));
+    }
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(store::cannot("made", folder))?;
+    }
+    let units = params.get("units").and_then(Json::as_str).and_then(Units::parse).unwrap_or(Units::Millimetres);
+    Store::open(&path)?.save(&Document::new(&store::stem(&path), units), "new")?;
+    Ok(json!({ "document": name_of(&path), "path": path, "units": units.symbol() }))
+}
+
+fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
+    let flag = |name: &str| params.get(name) == Some(&json!(true));
+    let (code, probe) = (params["code"].as_str().unwrap_or_default(), flag("probe"));
+    let path = context.document()?;
+    let mut store = if probe { None } else { Some(Store::open(&path)?) }; // held until the result is written
+    let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
+    let headless = Arc::new(Headless::new(context.model(&path, &text)?, true));
+    let host: Arc<dyn Host> = headless.clone();
+    let mut options = context.options(params.get("params").cloned().unwrap_or(json!({})));
+    options.limits = json!({ "timeout_ms": params.get("timeout_ms") });
+    let mut out = settle(edit(&host, code, &options), &name_of(&path), probe, true)?;
+    let model = headless.model();
+    if let Some(store) = &mut store
+        && headless.modified()
+    {
+        let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+        let label = context.label.clone().unwrap_or_else(|| first.chars().take(60).collect());
+        out["step"] = json!(store.save(&model.doc, &label)?);
+        context.remember(&model);
+    }
+    if flag("preview") {
+        let view = params.iter().filter(|(k, _)| *k == "view").map(|(k, v)| (k.clone(), v.clone())).collect();
+        out["preview"] = context.preview(&model, &view, &path)?;
+    }
+    Ok(out)
+}
+
+fn travel(context: &Context, steps: i64) -> Result<Json, Failure> {
+    let path = context.document()?;
+    let mut store = Store::open(&path)?;
+    let digest = |text: Result<String, Failure>| {
+        let model = context.model(&path, &text?)?;
+        context.builtin(&model, "digest", json!({}), "")
+    };
+    let before = digest(store.text()); // which may not work out: that is what undo is for
+    let done = store.travel(steps)?;
+    let mut out = json!({ "document": name_of(&path), "steps": done });
+    if let Ok(before) = before {
+        let model = context.model(&path, &store.text()?)?;
+        out["changed"] = context.builtin(&model, "changes", json!({ "before": before }), "")?["changed"].take();
+    }
+    Ok(out)
+}
+
+// --- to Fusion and back --------------------------------------------------------------------------
+
+/// Measures the document here and the session's design in Fusion, and adds what differs to `out`.
+fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Result<(), Failure> {
+    let ours = context.builtin(model, "measure", json!({}), "")?;
+    let theirs = fusion::builtin(context, "measure", json!({}))?;
+    let differences = compare::bodies(&ours["bodies"], &theirs["bodies"]);
+    out["bodies"] = json!(ours["bodies"].as_array().map_or(0, Vec::len));
+    out["same"] = json!(differences.is_empty());
+    if !differences.is_empty() {
+        out["differences"] = json!(differences);
+    }
+    Ok(())
+}
+
+fn push(context: &Context) -> Result<Json, Failure> {
+    let (path, model) = context.open()?;
+    let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
+    let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
+    let there = Context { session: Some(session.clone()), ..context.clone() };
+    let params = json!({ "outline": model.outline(), "stamp": name_of(&path) });
+    let pushed = fusion::builtin(&there, "push", params).map_err(|e| {
+        let hint = format!("Nothing was kept: the design opened for it in Fusion ({}) is empty.", made["document"]);
+        Failure { hint: Some(e.hint.as_ref().map_or(hint.clone(), |h| format!("{h} {hint}"))), ..e }
+    })?;
+    let mut out = json!({
+        "document": name_of(&path), "session": session, "in_fusion": made["document"],
+        "features": pushed["features"], "notes": pushed["notes"],
+    });
+    compare_with_fusion(&there, &model, &mut out)?;
+    Ok(out)
+}
+
+fn pull(context: &Context) -> Result<Json, Failure> {
+    let mut pulled = fusion::builtin(context, "pull", json!({}))?;
+    let from = pulled["document"].as_str().unwrap_or_default().to_owned();
+    if let Some(beyond) = pulled["beyond"].as_array().filter(|list| !list.is_empty()) {
+        let message = format!("{from} has {} features that Mahito's own modeller does not have.", beyond.len());
+        return Err(Failure::new("NEEDS_FUSION", message)
+            .hint("Go on with this design in Fusion: `ma fusion run`, `ma fusion inspect`, ...")
+            .details(json!({ "beyond": beyond })));
+    }
+    let (mut model, more) = Model::from_outline(&pulled["outline"]).map_err(|e| {
+        model_error(e).hint("The design was read, but Mahito's own modeller does not come to the same shape.")
+    })?;
+    let mut notes = pulled["notes"].take();
+    if let Some(list) = notes.as_array_mut() {
+        list.extend(more.into_iter().map(Json::from));
+    }
+
+    let stamped = pulled["stamp"].as_str().and_then(|name| context.inside(name).ok()).filter(|path| path.is_file());
+    let path = match (&context.document, stamped) {
+        (Some(named), _) => store::with_ending(&context.project.join(named)),
+        (None, Some(path)) => path,
+        (None, None) => {
+            let name: String = from.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+            let path = context.project.join(format!("{}.{}", name.trim(), store::ENDING));
+            if path.exists() {
+                let message = format!("{} is there already, and not known to be this design.", name_of(&path));
+                return Err(
+                    Failure::new("BAD_PARAMS", message).hint("To pull into it anyway, name it with --document.")
+                );
+            }
+            path
+        }
+    };
+    let mut out = json!({ "document": name_of(&path), "path": path, "from": from, "notes": notes });
+    compare_with_fusion(context, &model, &mut out)?;
+    model.doc.name = store::stem(&path);
+    out["features"] = json!(model.doc.timeline.len());
+    out["step"] = json!(Store::open(&path)?.save(&model.doc, &format!("pulled from {from} in Fusion"))?);
+    Ok(out)
+}
+
+fn verify(context: &Context) -> Result<Json, Failure> {
+    let (path, model) = context.open()?;
+    let mut out = json!({ "document": name_of(&path) });
+    compare_with_fusion(context, &model, &mut out)?;
+    Ok(out)
+}

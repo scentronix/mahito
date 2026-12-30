@@ -1,0 +1,217 @@
+//! `ma` as it is used: the program itself, on documents in a folder of its own, without Fusion.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::{Value as Json, json};
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("ma-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Folder(path.canonicalize().unwrap())
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ma"));
+        command.current_dir(&self.0).env("MAHITO_HOME", self.0.join("home")).stdin(Stdio::null());
+        for name in ["MAHITO_DOCUMENT", "MAHITO_SESSION", "MAHITO_HOST"] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    /// Runs `ma` and returns its whole answer.
+    fn ask(&self, args: &[&str]) -> Json {
+        let out = self.command().args(args).arg("--json").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text} {}", String::from_utf8_lossy(&out.stderr)))
+    }
+
+    fn ma(&self, args: &[&str]) -> Json {
+        let mut answer = self.ask(args);
+        assert_eq!(answer["ok"], true, "{args:?}: {:#}", answer["error"]);
+        answer["result"].take()
+    }
+
+    fn fails(&self, args: &[&str]) -> Json {
+        let mut answer = self.ask(args);
+        assert_eq!(answer["ok"], false, "{args:?} should fail: {answer:#}");
+        answer["error"].take()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const BOX: &str = "const s = root.sketches.add(root.xYConstructionPlane)
+s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(ma.params.width ?? 4, 2, 0))
+const body = root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 0).bodies.item(0)
+return Math.round(body.volume * 1e6) / 1e6";
+
+/// `0` is the join operation, which makes a body when there is none to join.
+fn make_box(folder: &Folder) -> Json {
+    folder.ma(&["run", "-e", BOX])
+}
+
+#[test]
+fn a_document_is_made_changed_and_taken_back() {
+    let here = Folder::new();
+    assert_eq!(here.fails(&["inspect"])["code"], "NO_DOCUMENT");
+    assert_eq!(here.ma(&["new", "plate"])["document"], "plate.mahito");
+    assert_eq!(here.fails(&["new", "plate"])["code"], "BAD_PARAMS");
+
+    let made = make_box(&here);
+    assert_eq!((&made["result"], &made["changed"]["bodies"], &made["step"]), (&json!(8), &json!("+1"), &json!(2)));
+    assert_eq!(here.ma(&["inspect", "bodies"])["bodies"]["count"], 1);
+    assert!((here.ma(&["measure"])["bodies"][0]["volume"].as_f64().unwrap() - 8.0).abs() < 1e-9);
+
+    // Reading changes nothing, and neither does a probe or a script that fails.
+    assert!(here.ma(&["run", "-e", "return root.name"]).get("step").is_none());
+    let probed = here.ma(&["run", "--probe", "-e", BOX, "--param", "width=6"]);
+    assert_eq!((&probed["result"], &probed["would_change"]["timeline"]), (&json!(12), &json!("+2")));
+    let failed = here.fails(&["run", "-e", &format!("{}\nthrow new Error('no')", BOX.replace("return ", ""))]);
+    assert_eq!((&failed["message"], &failed["details"]["line"]), (&json!("no"), &json!(5)));
+    assert_eq!(here.ma(&["history"])["steps"].as_array().unwrap().len(), 2);
+
+    let undone = here.ma(&["undo"]);
+    assert_eq!((&undone["steps"], &undone["changed"]["bodies"]), (&json!(1), &json!("-1")));
+    assert_eq!(here.ma(&["undo", "--steps", "5"])["steps"], 0);
+    assert_eq!(here.ma(&["redo"])["changed"]["bodies"], "+1");
+    let thicker = "root.features.extrudeFeatures.item(0).extentOne.distance.expression = '30 mm'";
+    assert_eq!(here.ma(&["run", "-e", thicker])["changed"], json!({ "set": { "d1": "10 mm -> 30 mm" } }));
+
+    // A file somebody broke is reported, and is one step back from whole.
+    std::fs::write(here.0.join("plate.mahito"), "{}").unwrap();
+    assert_eq!(here.fails(&["inspect"])["code"], "BAD_DOCUMENT");
+    assert_eq!(here.ma(&["undo"])["steps"], 1);
+    assert_eq!(here.ma(&["inspect", "bodies"])["bodies"]["count"], 1);
+
+    here.ma(&["new", "parts/lid", "--units", "in"]);
+    here.ma(&["new", "lid"]);
+    assert_eq!(here.fails(&["inspect"])["code"], "NO_DOCUMENT", "there are two now");
+    let units = here.ma(&["inspect", "-d", "parts/lid"])["summary"]["display_units"].take();
+    assert_eq!(units, "in");
+    let status = here.ma(&["status"]);
+    assert_eq!(
+        (&status["documents"], &status["fusion"]["running"]),
+        (&json!(["lid.mahito", "plate.mahito"]), &json!(false))
+    );
+}
+
+#[test]
+fn files_are_written_inside_the_project() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    let starts = |path: &str, with: &[u8]| {
+        assert!(std::fs::read(here.0.join(path)).unwrap().starts_with(with), "{path}");
+    };
+    assert_eq!(here.ma(&["export", "out/part.stp"])["format"], "step");
+    starts("out/part.stp", b"ISO-10303-21");
+    here.ma(&["export", "part", "--format", "3mf"]);
+    starts("part.3mf", b"PK");
+    here.ma(&["export", "part.stl"]);
+    here.ma(&["preview", "--view", "top", "--width", "64", "--height", "48"]);
+    starts(".mahito/previews/part-top.png", b"\x89PNG");
+    let picture = here.ma(&["run", "-e", "return 1", "--preview"])["preview"]["path"].take();
+    assert!(Path::new(picture.as_str().unwrap()).is_file());
+
+    for (out, code) in [("../part.step", "OUTSIDE_PROJECT"), ("part.f3d", "NEEDS_FUSION"), ("part.xyz", "BAD_PARAMS")] {
+        assert_eq!(here.fails(&["export", out])["code"], code, "{out}");
+    }
+    let script = "design.exportManager.execute(design.exportManager.createSTEPExportOptions('/tmp/x.step', root))";
+    assert_eq!(here.fails(&["run", "-e", script])["code"], "OUTSIDE_PROJECT");
+    let elsewhere = Folder::new();
+    let out = elsewhere.0.join("part.step");
+    here.ma(&["export", out.to_str().unwrap(), "--allow", "fs"]);
+    assert!(out.is_file());
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    for (script, code, says) in [
+        ("return root.bodys", "NO_MEMBER", "bRepBodies"),
+        ("return root.features.loftFeatures", "NO_MEMBER", "ma fusion run"),
+        ("return (1", "SYNTAX_ERROR", "ends before"),
+        ("root.sketches.add('XY')", "TYPE_ERROR", "planarEntity"),
+        ("for (;;) {}", "LIMIT", ""),
+    ] {
+        let failed = here.fails(&["run", "-e", script, "--timeout-ms", "300"]);
+        assert_eq!(failed["code"], code, "{failed:#}");
+        assert!(failed.to_string().contains(says), "{failed:#}");
+    }
+    assert!(
+        here.ma(&["describe", "extrudefeatures"])["methods"].to_string().contains("createInput(profile, operation)")
+    );
+    assert_eq!(here.fails(&["push"])["code"], "NOT_RUNNING");
+    let mistyped = here.fails(&["measure", "plate"]);
+    assert_eq!(
+        (&mistyped["code"], &mistyped["message"]),
+        (&json!("BAD_PARAMS"), &json!("unexpected argument 'plate' found"))
+    );
+    let shown = here.command().args(["run", "-e", "return nope"]).output().unwrap();
+    assert_eq!(shown.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&shown.stderr).starts_with("error[SCRIPT_ERROR]: "));
+}
+
+/// The guide's recipes, one after another, as somebody following them would.
+#[test]
+fn the_recipes_work() {
+    let here = Folder::new();
+    here.ma(&["new", "plate"]);
+    let page = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/guide/recipes.md")).unwrap();
+    let scripts: Vec<&str> = page.split("```js\n").skip(1).map(|part| part.split("```").next().unwrap()).collect();
+    let answers: Vec<Json> = scripts.iter().map(|script| here.ma(&["run", "-e", script])).collect();
+    assert!(answers.iter().all(|a| a["issues"] == json!([])));
+    let results: Vec<&Json> = answers.iter().map(|a| &a["result"]).collect();
+    assert_eq!(results[0], &json!({ "constrained": true, "profiles": 1 }));
+    assert!((results[1]["volume"].as_f64().unwrap() - 6.0).abs() < 1e-9);
+    assert_eq!(results[2]["faces"], 7);
+    assert_eq!(results[3]["faces"], 7 + 4 * 3);
+    assert_eq!(results[4]["edges"], 4);
+    assert!((results[5]["width_mm"].as_f64().unwrap() - 60.0).abs() < 1e-9);
+    assert_eq!(results[6]["arm_z"], json!([1, 2]));
+    assert_eq!(results[7]["faces"], 5);
+}
+
+#[test]
+fn a_server_answers_over_standard_input() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let tool = |id: u32, name: &str, arguments: Json| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let messages = [
+        tool(1, "guide", json!({})),
+        tool(2, "run", json!({ "code": BOX, "preview": true })),
+        tool(3, "call", json!({ "command": "inspect", "params": { "what": "bodies" } })),
+        tool(4, "run", json!({ "code": "throw new Error('no')" })),
+        tool(5, "call", json!({ "command": "undo" })),
+    ];
+    let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
+    server.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = server.wait_with_output().unwrap().stdout;
+    let answers: Vec<Json> =
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let text = |i: usize| answers[i]["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+    assert_eq!(answers.len(), 5);
+    assert!(text(0).starts_with("# Mahito"));
+    assert!(text(1).contains("\"result\": 8"));
+    let picture = &answers[1]["result"]["content"][1];
+    assert_eq!(picture["mimeType"], "image/png");
+    assert!(picture["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+    assert!(text(2).contains("\"volume_cm3\": 8"));
+    assert_eq!(answers[3]["result"]["isError"], true);
+    assert!(text(4).contains("\"bodies\": \"-1\""));
+}
