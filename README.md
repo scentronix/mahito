@@ -159,6 +159,7 @@ The add-in has not been tried in a Fusion on Windows.
 | `ma run plate.js --param width=60 --probe` | Try it with another width, and keep nothing |
 | `ma inspect bodies,parameters` | Describe what is in it |
 | `ma preview --view all` | Take a picture: front, top, right and iso in one, with a scale |
+| `ma diff --preview` | Say what the last step did to the shape, with a picture of it |
 | `ma undo` | Take the last step back |
 | `ma describe ExtrudeFeatures.createInput` | Look something up in the API |
 | `ma export out/plate.step` | Write a STEP, STL or 3MF file |

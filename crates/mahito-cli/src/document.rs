@@ -10,7 +10,8 @@ use mahito_script::{Host, Job, Options, builtins, edit, execute};
 use serde_json::{Map, Value as Json, json};
 
 use crate::context::{Context, picture, settle, unwrap};
-use crate::store::{self, Since, Store};
+use crate::diff::{self, Body, Change, Shapes, Side};
+use crate::store::{self, Moment, Since, Store};
 use crate::{Failure, compare, fusion};
 
 type Params = Map<String, Json>;
@@ -40,9 +41,8 @@ impl Context {
         Ok(model)
     }
 
-    fn remember(&self, model: &Model) {
-        *self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((model.doc.to_json(), model.clone()));
+    fn remember(&self, text: String, model: &Model) {
+        *self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((text, model.clone()));
     }
 
     fn open(&self) -> Result<(PathBuf, Model), Failure> {
@@ -57,14 +57,24 @@ impl Context {
     }
 
     fn builtin(&self, model: &Model, name: &str, params: Json, document: &str) -> Result<Json, Failure> {
-        let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), true));
+        self.builtin_on(Arc::new(Headless::new(model.clone(), true)), name, params, document)
+    }
+
+    fn builtin_on(&self, host: Arc<Headless>, name: &str, params: Json, document: &str) -> Result<Json, Failure> {
+        let host: Arc<dyn Host> = host;
         let builtin = builtins::find(name).ok_or_else(|| Failure::new("INTERNAL", format!("There is no '{name}'.")))?;
         unwrap(execute(&host, Job::Builtin(builtin), &self.options(params)), document)
     }
 
     fn preview(&self, model: &Model, params: &Params, path: &Path) -> Result<Json, Failure> {
+        self.preview_on(Arc::new(Headless::new(model.clone(), true)), params, path, "")
+    }
+
+    /// `of` tells the file from that of another kind of picture.
+    fn preview_on(&self, host: Arc<Headless>, params: &Params, path: &Path, of: &str) -> Result<Json, Failure> {
         store::workspace(&self.project, "previews")?;
-        self.builtin(model, "preview", Json::Object(picture(self, params, &store::stem(path))), &name_of(path))
+        let params = picture(self, params, &format!("{}{of}", store::stem(path)));
+        self.builtin_on(host, "preview", Json::Object(params), &name_of(path))
     }
 }
 
@@ -80,6 +90,7 @@ pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Fa
             let path = context.document()?;
             Ok(json!({ "document": name_of(&path), "steps": Store::open(&path)?.history()? }))
         }
+        "diff" => diff(context, &params),
         "push" => push(context),
         "pull" => pull(context, params.get("overwrite") == Some(&json!(true))),
         "verify" => verify(context),
@@ -144,7 +155,7 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
         let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
         let label = context.label.clone().unwrap_or_else(|| first.chars().take(60).collect());
         out["step"] = json!(store.save(&model.doc, &label)?);
-        context.remember(&model);
+        context.remember(model.doc.to_json(), &model);
     }
     if flag("preview") {
         let view = params.iter().filter(|(k, _)| *k == "view").map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -178,6 +189,59 @@ fn travel(context: &Context, steps: i64) -> Result<Json, Failure> {
         out["changed"] = after["changed"].take();
     }
     out["issues"] = after["issues"].take();
+    Ok(out)
+}
+
+/// A state of the document worked out, or why it cannot be.
+fn worked_out(context: &Context, path: &Path, moment: Moment) -> (Side, Option<Arc<Headless>>) {
+    let mut told = json!({ "step": moment.step, "what": moment.what });
+    let made = context.model(path, &moment.text).and_then(|model| {
+        let host = Arc::new(Headless::new(model.clone(), true));
+        let mut measured = context.builtin_on(host.clone(), "measure", json!({ "each_face": true }), "")?;
+        let (bodies, issues) = (Body::all(host.bodies()?, measured["bodies"].take()), measured["issues"].take());
+        Ok((Shapes { model, bodies, issues }, host))
+    });
+    let (shapes, host) = match made {
+        Ok((shapes, host)) => (Ok(shapes), Some(host)),
+        Err(e) => {
+            told["problem"] = json!(e.message);
+            (Err(e.message), None)
+        }
+    };
+    let doc = match &shapes {
+        Ok(shapes) => Some(shapes.model.doc.clone()),
+        Err(_) => store::parse(path, &moment.text).ok(),
+    };
+    (Side { told, doc, shapes }, host)
+}
+
+fn diff(context: &Context, params: &Params) -> Result<Json, Failure> {
+    let path = context.document()?;
+    let step = |name: &str| params.get(name).and_then(Json::as_u64);
+    let ([before, after], pulled) = Store::open(&path)?.moments(step("from"), step("to"))?;
+    // The later one first: a server that made it has it worked out, and will be asked about it again.
+    let text = after.text.clone();
+    let (after, host) = worked_out(context, &path, after);
+    let (before, _) = worked_out(context, &path, before);
+    if let Ok(shapes) = &after.shapes {
+        context.remember(text, &shapes.model);
+    }
+    // Whoever says from where, or where to, wants one.
+    let pictured =
+        params.get("preview") == Some(&json!(true)) || ["view", "out"].iter().any(|k| params.contains_key(*k));
+    let (mut out, change) = diff::compare(&before, &after, pulled, pictured);
+    out["document"] = json!(name_of(&path));
+    if pictured {
+        out["preview"] = match (host, change) {
+            (Some(host), Some(Change { added, removed })) => {
+                host.show_change(added, removed);
+                let wanted = params.iter().filter(|(k, _)| ["view", "out"].contains(&k.as_str()));
+                let wanted = wanted.map(|(k, v)| (k.clone(), v.clone())).collect();
+                context.preview_on(host, &wanted, &path, "-diff")?
+            }
+            _ => json!({ "problem": "There is no picture, because one of the two steps could not be worked out." }),
+        };
+    }
     Ok(out)
 }
 
@@ -365,7 +429,7 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
         }
     }
     out["features"] = json!(model.doc.timeline.len());
-    out["step"] = json!(store.save(&model.doc, &format!("pulled from {from} in Fusion"))?);
+    out["step"] = json!(store.save_pulled(&model.doc, &from)?);
     store.sync(&store::digest(&text), design)?;
     Ok(out)
 }
@@ -375,4 +439,117 @@ fn verify(context: &Context) -> Result<Json, Failure> {
     let mut out = json!({ "document": name_of(&path) });
     compare_with_fusion(context, &model, &mut out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOLIDS: &str = "const solid = (draw, z, how, name) => {
+      const s = root.sketches.add(root.xYConstructionPlane); draw(s.sketchCurves)
+      const f = root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(z), how)
+      if (name) f.bodies.item(0).name = name; return f }
+    const box = (x, y, X, Y, z, how, name) =>
+      solid((c) => c.sketchLines.addTwoPointRectangle(point(x, y, 0), point(X, Y, 0)), z, how, name)
+    const cyl = (x, y, r, z, how, name) =>
+      solid((c) => c.sketchCircles.addByCenterRadius(point(x, y, 0), r), z, how, name);
+    const body = (name) => root.bRepBodies.itemByName(name)
+    ";
+
+    /// The answer about two scripts, one after the other, and how much of each colour is in its picture.
+    fn painted(name: &str, scripts: [&str; 2]) -> (Json, [f64; 2]) {
+        let project = std::env::temp_dir().join(format!("mahito-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("part.mahito");
+        let context = Context { project: project.clone(), ..Context::default() };
+        Store::open(&path).unwrap().save(&Document::new("part", Units::Millimetres), "new").unwrap();
+        for script in scripts {
+            let params = json!({ "code": format!("{SOLIDS}{script}") });
+            run(&context, params.as_object().unwrap()).unwrap();
+        }
+        let ([before, after], pulled) = Store::open(&path).unwrap().moments(None, None).unwrap();
+        let [before, after] = [before, after].map(|moment| worked_out(&context, &path, moment).0);
+        let (told, change) = diff::compare(&before, &after, pulled, true);
+        std::fs::remove_dir_all(project).unwrap();
+        let change = change.unwrap();
+        (told, [change.added, change.removed].map(|parts| parts.iter().map(|part| part.volume).sum()))
+    }
+
+    #[test]
+    fn a_picture_colours_what_no_other_body_took_over() {
+        const PIN: f64 = std::f64::consts::PI;
+        for (name, scripts, wanted) in [
+            // A pin in a block, by accident or not, is there.
+            ("pin-in", ["box(0, 0, 6, 4, 1, 3, 'block')", "cyl(3, 2, 1, 1, 3, 'pin')"], [PIN, 0.0]),
+            (
+                "pin-to",
+                [
+                    "box(0, 0, 6, 4, 2, 3, 'block'); cyl(9, 2, 1, 1, 3, 'pin')",
+                    "root.sketches.item(1).sketchCurves.sketchCircles.item(0).centerSketchPoint
+                       .move(adsk.core.Vector3D.create(-6, 0, 0))",
+                ],
+                [PIN, PIN],
+            ),
+            (
+                "pin-out",
+                ["box(0, 0, 6, 4, 1, 3, 'block'); cyl(3, 2, 1, 1, 3, 'pin')", "root.features.item(1).deleteMe()"],
+                [0.0, PIN],
+            ),
+            // Two that overlap are combined, and one is cut in two: there is as much as before.
+            (
+                "joined",
+                [
+                    "box(0, 0, 4, 4, 1, 3, 'block'); box(3, 1, 8, 3, 2, 3, 'bar')",
+                    "const c = root.features.combineFeatures
+                     c.add(c.createInput(body('block'), collection([body('bar')])))",
+                ],
+                [0.0, 0.0],
+            ),
+            ("cut", ["box(0, 0, 6, 4, 1, 3, 'block')", "box(2, -1, 3, 5, 1, 1)"], [0.0, 4.0]),
+        ] {
+            let (told, volumes) = painted(name, scripts);
+            for (is, wanted) in volumes.into_iter().zip(wanted) {
+                assert!((is - wanted).abs() < 1e-6, "{name}: {volumes:?} {told:#}");
+            }
+        }
+    }
+
+    /// An L in the place of a block that touches what is left of it along an edge.
+    #[test]
+    fn a_picture_says_what_it_leaves_out() {
+        let (told, volumes) = painted(
+            "left-out",
+            [
+                "box(1, 1, 2, 2, 1, 3, 'cube')",
+                "root.features.item(0).deleteMe()
+                 const s = root.sketches.add(root.xYConstructionPlane), l = s.sketchCurves.sketchLines
+                 const at = [[0, 1], [1, 1], [1, 0], [2, 0], [2, 2], [0, 2]].map(([x, y]) => point(x, y, 0))
+                 at.forEach((p, i) => l.addByTwoPoints(p, at[(i + 1) % 6]))
+                 root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3).bodies.item(0).name = 'L'",
+            ],
+        );
+        let added = &told["bodies"]["added"][0];
+        assert_eq!((added["body"].as_str(), &added["volume_cm3"]), (Some("L"), &json!(3.0)), "{told:#}");
+        assert!(added["problem"].as_str().unwrap().contains("touch itself along an edge"), "{told:#}");
+        assert_eq!(volumes, [0.0, 0.0], "and the cube is in the L");
+    }
+
+    /// What `A` lost cannot be worked out, so nor can it be said that `B` is made of it.
+    #[test]
+    fn a_picture_leaves_out_what_may_come_from_another_body() {
+        let (told, volumes) = painted(
+            "may-come",
+            [
+                "box(0, 0, 2, 2, 1, 3, 'A'); box(1, 1, 3, 3, 1, 1); box(5, 0, 6, 1, 1, 3, 'C')",
+                "box(1, -1, 3, 3, 1, 1); box(-1, 1, 3, 3, 1, 1); box(1, 0, 2, 1, 1, 3, 'B')
+                 box(1, 5, 2, 6, 1, 3, 'D'); box(0, -1, 1, 0, 1, 3, 'E')",
+            ],
+        );
+        let problem = |list: &str, i: usize| told["bodies"][list][i]["problem"].as_str().unwrap_or_default().to_owned();
+        assert!(problem("changed", 0).contains("touch itself along an edge"), "{told:#}");
+        assert!(problem("added", 0).contains("in the same place as A"), "{told:#}");
+        // `D` lies apart, and `E` only has a side against it.
+        assert_eq!([problem("added", 1), problem("added", 2)], ["", ""]);
+        assert!((volumes[0] - 2.0).abs() < 1e-9 && volumes[1] == 0.0, "{volumes:?}");
+    }
 }

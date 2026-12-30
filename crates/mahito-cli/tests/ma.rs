@@ -286,6 +286,293 @@ fn a_feature_that_lost_its_ground_is_an_issue() {
     assert_eq!(mended["issues"], json!([]));
 }
 
+/// A plate with a hole that nothing holds in place, and a pin beside it.
+const PLATE: &str = "const F = adsk.fusion.FeatureOperations, round = (name, x, y, r) => {
+  const s = root.sketches.add(root.xYConstructionPlane); s.name = name
+  s.sketchCurves.sketchCircles.addByCenterRadius(point(x, y, 0), r); return s.profiles.item(0) }
+design.userParameters.add('thick', value('10 mm'), 'mm', '')
+const s = root.sketches.add(root.xYConstructionPlane)
+s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(6, 4, 0))
+const extrudes = root.features.extrudeFeatures
+extrudes.addSimple(s.profiles.item(0), value('thick'), F.NewBodyFeatureOperation).bodies.item(0).name = 'plate'
+extrudes.addSimple(round('hole', 1, 2, 0.5), value('10 mm'), F.CutFeatureOperation).name = 'drill'
+extrudes.addSimple(round('pin', 9, 2, 1), value('10 mm'), F.NewBodyFeatureOperation).bodies.item(0).name = 'pin'";
+
+#[test]
+fn a_diff_says_what_happened() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    assert_eq!(here.fails(&["diff"])["code"], "BAD_PARAMS", "there is nothing before the first step");
+    here.ma(&["run", "-e", PLATE]);
+    let after = |script: &str| {
+        here.ma(&["run", "-e", script]);
+        here.ma(&["diff"])
+    };
+    let near = |json: &Json, wanted: f64| (json.as_f64().unwrap() - wanted).abs() < 1e-5;
+    let round = std::f64::consts::PI * 0.25;
+
+    let thicker = after("design.userParameters.itemByName('thick').expression = '12 mm'");
+    let plate = &thicker["bodies"]["changed"][0];
+    assert_eq!((&thicker["same"], &thicker["bodies"]["same"]), (&json!(false), &json!(1)), "{thicker:#}");
+    assert_eq!((&plate["body"], &plate["removed"]["volume_cm3"]), (&json!("plate"), &json!(0)));
+    // The hole is no deeper than it was.
+    assert!(near(&plate["added"]["volume_cm3"], 24.0 * 0.2), "{plate:#}");
+    assert_eq!(plate["after"]["bounding_box"]["size_mm"], json!([60.0, 40.0, 12.0]));
+    assert_eq!(thicker["parameters"], json!({ "same": 0, "changed": { "thick": "10 mm -> 12 mm" } }));
+    assert_eq!((&thicker["features"], &thicker["sketches"]), (&json!({ "same": 3 }), &json!({ "same": 3 })));
+
+    // Nothing that is measured of the whole body differs but its centre.
+    let hole = "root.sketches.itemByName('hole').sketchCurves.sketchCircles.item(0)";
+    let moved = after(&format!("{hole}.centerSketchPoint.move(adsk.core.Vector3D.create(3, 0, 0))"));
+    let plate = &moved["bodies"]["changed"][0];
+    assert_eq!(plate["before"], plate["after"]);
+    for (key, left) in [("added", 0.5), ("removed", 3.5)] {
+        assert!(near(&plate[key]["volume_cm3"], round), "{plate:#}");
+        assert!(near(&plate[key]["bounding_box"]["min"][0], left), "{plate:#}");
+    }
+    assert_eq!(moved["sketches"], json!({ "same": 2, "changed": [{ "name": "hole", "changed": ["points"] }] }));
+
+    let rounded = after(
+        "const b = root.bRepBodies.itemByName('plate'), i = root.features.filletFeatures.createInput()
+        const upright = (e) => e.startVertex && Math.abs(e.startVertex.geometry.z - e.endVertex.geometry.z) > 0.1
+        const edges = collection(b.edges.toArray().filter((e) => upright(e) && e.pointOnEdge.y < 0.1))
+        i.edgeSetInputs.addConstantRadiusEdgeSet(edges, value('5 mm'), true)
+        root.features.filletFeatures.add(i).name = 'corners'",
+    );
+    assert!(near(&rounded["bodies"]["changed"][0]["removed"]["volume_cm3"], (0.5 - round / 2.0) * 1.2), "{rounded:#}");
+    assert_eq!(rounded["features"]["added"], json!([{ "name": "corners", "type": "Fillet" }]));
+
+    let gone = after("root.features.extrudeFeatures.item(2).deleteMe()");
+    assert_eq!((&gone["bodies"]["same"], &gone["bodies"]["removed"][0]["body"]), (&json!(1), &json!("pin")));
+
+    let named = after(
+        "root.bRepBodies.item(0).name = 'base'; root.features.itemByName('drill').name = 'bore'
+        design.userParameters.itemByName('thick').name = 'height'",
+    );
+    assert_eq!(named["same"], true);
+    assert_eq!(named["bodies"], json!({ "same": 0, "renamed": [{ "from": "plate", "to": "base" }] }));
+    assert_eq!(named["features"], json!({ "same": 2, "renamed": [{ "from": "drill", "to": "bore" }] }));
+    assert_eq!(named["parameters"], json!({ "same": 0, "renamed": [{ "from": "thick", "to": "height" }] }));
+
+    // Two steps by their numbers, either way round, and a step with itself.
+    let since = here.ma(&["diff", "2"]);
+    assert_eq!((&since["before"]["step"], &since["after"]["step"]), (&json!(2), &json!(7)));
+    assert_eq!(since["bodies"]["changed"][0]["was"], "plate");
+    assert_eq!(since["parameters"]["changed"], json!({ "height": "10 mm -> 12 mm" }));
+    assert_eq!(here.ma(&["diff", "4", "3"])["bodies"]["changed"][0]["removed"]["bounding_box"]["min"][0], 0.5);
+    let nothing = here.ma(&["diff", "7"]);
+    assert_eq!((&nothing["same"], &nothing["bodies"]), (&json!(true), &json!({ "same": 1 })));
+
+    // A feature that fails takes its body with it, and the answer says that this is why.
+    let failed =
+        after(&format!("{hole}.deleteMe(); root.sketches.item(0).sketchCurves.sketchLines.item(0).deleteMe()"));
+    let lost = &failed["bodies"]["removed"][0];
+    assert_eq!(lost["body"], "base");
+    assert!(lost["because"].as_str().unwrap().starts_with("Extrude1: "), "{failed:#}");
+    assert_eq!(failed["issues"][0]["name"], "Extrude1");
+
+    // Nothing of this is kept: what was undone can still be done again, also after an edit by hand.
+    here.ma(&["undo"]);
+    let kept = |name: &str| text_of(&here, name);
+    let (index, file) = (kept(".mahito/history/part/index.json"), kept("part.mahito"));
+    assert_eq!(here.ma(&["diff"])["after"]["step"], 7);
+    std::fs::write(here.0.join("part.mahito"), file.replace("\"12 mm\"", "\"none\"")).unwrap();
+    let broken = here.ma(&["diff", "--preview"]);
+    assert_eq!((&broken["before"]["step"], &broken["after"]["step"]), (&json!(7), &Json::Null));
+    for part in [&broken["after"], &broken["bodies"], &broken["preview"]] {
+        assert!(part["problem"].is_string(), "{broken:#}");
+    }
+    assert_eq!(broken["parameters"]["changed"], json!({ "height": "12 mm -> none" }));
+    std::fs::write(here.0.join("part.mahito"), &file).unwrap();
+    assert_eq!(kept(".mahito/history/part/index.json"), index);
+    assert_eq!(here.ma(&["redo"])["steps"], 1);
+
+    here.ma(&["undo"]);
+    let wider = after(&format!("{hole}.radius = 0.6"));
+    assert_eq!(wider["sketches"]["changed"], json!([{ "name": "hole", "changed": ["radii"] }]));
+    let more = after(&format!(
+        "{hole}.centerSketchPoint.move(adsk.core.Vector3D.create(0.5, 0, 0))
+        root.sketches.itemByName('hole').sketchCurves.sketchCircles.addByCenterRadius(point(20, 0, 0), 1)"
+    ));
+    assert_eq!(more["sketches"]["changed"], json!([{ "name": "hole", "changed": ["curves", "points"] }]));
+}
+
+/// Boxes and cylinders on the ground, for the operations 1 cut, 3 new body.
+const SOLIDS: &str = "const solid = (draw, z, how, name) => {
+  const s = root.sketches.add(root.xYConstructionPlane); draw(s.sketchCurves)
+  const f = root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(z), how)
+  if (name) f.bodies.item(0).name = name; return f }
+const box = (x, y, X, Y, z, how, name) =>
+  solid((c) => c.sketchLines.addTwoPointRectangle(point(x, y, 0), point(X, Y, 0)), z, how, name)
+const body = () => root.bRepBodies.item(0)
+const faces = (of) => body().faces.toArray().filter(of), edges = (of) => body().edges.toArray().filter(of)
+";
+
+/// Two pieces of a face or an edge, or two regions between the same curves, have one name. Which of
+/// them a feature is on was changed; where they are was not.
+#[test]
+fn a_diff_sees_that_a_feature_is_on_another_piece() {
+    // How each is made, the piece it is on by a number, and what the diff calls the difference.
+    let bar = "design.userParameters.add('wide', value('100 mm'), 'mm', ''); design.userParameters.add('deep', value('10 mm'), 'mm', '')
+      const s = root.sketches.add(root.xYConstructionPlane), l = s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(10, 2, 0))
+      const D = adsk.fusion.DimensionOrientations, a = l.item(0)
+      s.geometricConstraints.addCoincident(a.startSketchPoint, s.originPoint)
+      s.geometricConstraints.addHorizontal(a); s.geometricConstraints.addVertical(l.item(1))
+      s.geometricConstraints.addHorizontal(l.item(2)); s.geometricConstraints.addVertical(l.item(3))
+      s.sketchDimensions.addDistanceDimension(a.startSketchPoint, a.endSketchPoint, D.HorizontalDimensionOrientation, point(5, -1, 0)).parameter.expression = 'wide'
+      root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)";
+    let slot = format!("{SOLIDS}{bar}\nbox(4, 1, 5, 3, 2, 1)");
+    let notch = format!("{SOLIDS}{bar}\nbox(4, -1, 5, 1, 2, 1)");
+    let circles = "const s = root.sketches.add(root.xYConstructionPlane)
+      design.userParameters.add('wide', value('10 mm'), 'mm', '')
+      for (const x of [0, 1.2]) s.sketchCurves.sketchCircles.addByCenterRadius(point(x, 0, 0), 1)";
+    let shell =
+        "const i = root.features.shellFeatures.createInput(collection([faces((f) => Math.abs(f.centroid.y - 2) < 1e-6)
+        .sort((p, q) => p.centroid.x - q.centroid.x)[ma.params.at]]), false)
+      i.insideThickness = value('1 mm'); root.features.shellFeatures.add(i).name = 'it'";
+    let chamfer = "const at = (e) => e.pointOnEdge, i = root.features.chamferFeatures.createInput2()
+      const front = edges((e) => Math.abs(at(e).y) < 1e-6 && Math.abs(at(e).z - 1) < 1e-6).sort((p, q) => at(p).x - at(q).x)
+      i.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection([front[ma.params.at]]), value('1 mm'), false)
+      root.features.chamferFeatures.add(i).name = 'it'";
+    let extrude = "const regions = root.sketches.item(0).profiles.toArray()
+        .sort((p, q) => p.areaProperties().centroid.x - q.areaProperties().centroid.x)
+      root.features.extrudeFeatures.addSimple(regions[ma.params.at], value(1), 3).name = 'it'";
+    for (made, piece, key) in [(&*slot, shell, "faces"), (&notch, chamfer, "sets"), (circles, extrude, "profiles")] {
+        let here = Folder::new();
+        here.ma(&["new", "part"]);
+        here.ma(&["run", "-e", made]);
+        let on = |at: &str| here.ma(&["run", "--param", at, "-e", &format!("{SOLIDS}{piece}")]);
+        on("at=0");
+        let first = text_of(&here, "part.mahito");
+        // What it is on moves and grows, and is still the same.
+        here.ma(&[
+            "run",
+            "-e",
+            "design.userParameters.itemByName('wide').expression = '140 mm'
+          const c = root.sketches.item(0).sketchCurves.sketchCircles
+          if (c.count) c.item(1).centerSketchPoint.move(adsk.core.Vector3D.create(0.3, 0, 0))",
+        ]);
+        let moved = here.ma(&["diff"]);
+        assert!(moved["bodies"]["changed"].is_array(), "{moved:#}");
+        assert_eq!(moved["features"]["changed"], Json::Null, "{moved:#}");
+        // The same feature, on the other piece by an edit of the file.
+        here.ma(&["undo"]);
+        here.ma(&["undo"]);
+        on("at=1");
+        let other: Json = serde_json::from_str(&text_of(&here, "part.mahito")).unwrap();
+        let mut edited: Json = serde_json::from_str(&first).unwrap();
+        let last = edited["timeline"].as_array().unwrap().len() - 1;
+        edited["timeline"][last][key] = other["timeline"][last][key].clone();
+        std::fs::write(here.0.join("part.mahito"), &first).unwrap();
+        here.ma(&["history"]);
+        std::fs::write(here.0.join("part.mahito"), edited.to_string()).unwrap();
+        let diff = here.ma(&["diff"]);
+        assert_eq!(diff["features"]["changed"][0]["changed"], json!([key]), "{diff:#}");
+        assert_eq!(diff["features"]["changed"][0]["name"], "it");
+        // And made again under its name.
+        here.ma(&["run", "-e", "root.features.item(root.features.count - 1).deleteMe()"]);
+        on("at=0");
+        let diff = here.ma(&["diff", &(here.ma(&["history"])["steps"].as_array().unwrap().len() - 2).to_string()]);
+        assert_eq!(diff["features"]["changed"][0]["changed"], json!([key]), "{diff:#}");
+    }
+}
+
+/// A cut that goes deeper gives an edge another name, and what is drawn from that edge finds it by where
+/// it is. That is no change to the drawing.
+#[test]
+fn a_diff_leaves_out_what_an_earlier_feature_renamed() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let parity = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
+    let read = |name: &str| std::fs::read_to_string(parity.join(name)).unwrap();
+    here.ma(&["run", "-e", &format!("{}\n{}", read("lib.js"), read("cases/lug_moves.js"))]);
+    here.ma(&["run", "-e", "design.allParameters.itemByName('d4').expression = '15 mm'"]);
+    let diff = here.ma(&["diff"]);
+    assert_eq!(diff["sketches"]["changed"], Json::Null, "{diff:#}");
+    assert_eq!(diff["features"]["changed"][0]["set"], json!({ "d4": "10 mm -> 15 mm" }));
+}
+
+/// Another face lies where the one was that a sketch is on. That is no change to the sketch, which has lost
+/// its face and is among the issues.
+#[test]
+fn a_diff_is_not_misled_by_what_lies_where_a_face_was() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let made = format!(
+        "{SOLIDS}design.userParameters.add('h', value('10 mm'), 'mm', ''); box(0, 0, 6, 4, 'h', 3)
+        const top = () => faces(() => true).sort((p, q) => q.centroid.z - p.centroid.z)[0]
+        const s = root.sketches.add(top())
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(1, 1, 0), point(3, 3, 0))
+        const small = s.profiles.toArray().sort((p, q) => p.areaProperties().area - q.areaProperties().area)[0]
+        root.features.extrudeFeatures.addSimple(small, value('5 mm'), 0).name = 'pad'
+        const face = top(), it = root.sketches.add(face); it.name = 'it'
+        for (const e of face.edges.toArray()) it.project(e)"
+    );
+    here.ma(&["run", "-e", &made]);
+    here.ma(&[
+        "run",
+        "-e",
+        "design.userParameters.itemByName('h').expression = '15 mm'
+        root.features.itemByName('pad').isSuppressed = true",
+    ]);
+    let diff = here.ma(&["diff"]);
+    assert_eq!(diff["sketches"], json!({ "same": 3 }), "{diff:#}");
+    assert_eq!(diff["issues"][0]["name"], "it");
+}
+
+/// Any number of parameters can be 10 mm: which became which shows where they are used.
+#[test]
+fn a_diff_follows_a_renamed_parameter_by_its_use() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    here.ma(&["run", "-e", &format!("{SOLIDS}const p = design.userParameters
+        for (const [n, e] of [['spare', '10 mm'], ['thick', '10 mm'], ['gap', '5 mm'], ['base', '2 mm'], ['twice', '2 * base'], ['old', '3 mm'], ['kept', '3 mm']])
+          p.add(n, value(e), 'mm', '')
+        box(0, 0, 2, 2, 'thick', 3); box(4, 0, 6, 2, 'twice + thick', 3); box(8, 0, 9, 1, 'old', 3)")]);
+    here.ma(&[
+        "run",
+        "-e",
+        "const p = design.userParameters, n = (name) => p.itemByName(name)
+        n('spare').deleteMe(); n('gap').deleteMe(); p.add('wall', value('5 mm'), 'mm', '')
+        n('thick').name = 'height'; n('twice').name = 'double'; n('base').name = 'low'
+        root.features.extrudeFeatures.item(2).extentOne.distance.expression = 'kept'; n('old').deleteMe()",
+    ]);
+    let diff = here.ma(&["diff"]);
+    let parameters = &diff["parameters"];
+    let changed = json!([{ "name": "Extrude3", "type": "Extrude", "set": { "d5": "old -> kept" } }]);
+    assert_eq!(diff["features"], json!({ "same": 2, "changed": changed }), "{diff:#}");
+    assert_eq!(parameters["removed"], json!({ "spare": "10 mm", "gap": "5 mm", "old": "3 mm" }), "{diff:#}");
+    assert_eq!(parameters["added"], json!({ "wall": "5 mm" }));
+    let mut renamed: Vec<_> =
+        parameters["renamed"].as_array().unwrap().iter().map(|r| r["from"].as_str().unwrap()).collect();
+    renamed.sort_unstable();
+    assert_eq!(renamed, ["base", "thick", "twice"], "{diff:#}");
+    assert_eq!(parameters["changed"], Json::Null);
+}
+
+/// Taking two corners of three away leaves nothing between them but an edge, which is no solid.
+#[test]
+fn a_diff_tells_of_what_it_cannot_subtract() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let boxes = "const box = (x, y, X, Y, how) => { const s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(x, y, 0), point(X, Y, 0))
+        return root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), how) }";
+    here.ma(&["run", "-e", &format!("{boxes}\nbox(0, 0, 2, 2, 3); box(1, 1, 3, 3, 1); box(5, 0, 6, 1, 3)")]);
+    here.ma(&["run", "-e", &format!("{boxes}\nbox(1, -1, 3, 3, 1); box(-1, 1, 3, 3, 1); box(5, 0, 6, 0.5, 1)")]);
+    let diff = here.ma(&["diff", "--preview"]);
+    let [corner, other] = [0, 1].map(|i| &diff["bodies"]["changed"][i]);
+    assert!(corner["problem"].as_str().unwrap().contains("touch itself along an edge"), "{diff:#}");
+    assert_eq!((&corner["before"]["volume_cm3"], &corner["after"]["volume_cm3"]), (&json!(3.0), &json!(1.0)));
+    assert!(corner["only_before"].as_str().unwrap().contains("a Plane face"));
+    assert_eq!(other["removed"]["volume_cm3"], 0.5);
+    assert!(Path::new(diff["preview"]["path"].as_str().unwrap()).ends_with(".mahito/previews/part-diff-iso.png"));
+    // Who says from where wants a picture.
+    let above = here.ma(&["diff", "--view", "top"]);
+    assert!(Path::new(above["preview"]["path"].as_str().unwrap()).ends_with(".mahito/previews/part-diff-top.png"));
+    assert_eq!(here.ma(&["diff"])["preview"], Json::Null);
+}
+
 /// The guide's recipes, one after another, as somebody following them would.
 #[test]
 fn the_recipes_work() {
@@ -492,6 +779,7 @@ fn a_server_answers_over_standard_input() {
         tool(3, "call", json!({ "command": "inspect", "params": { "what": "bodies" } })),
         tool(4, "run", json!({ "code": "throw new Error('no')" })),
         tool(5, "call", json!({ "command": "undo" })),
+        tool(6, "call", json!({ "command": "diff", "params": { "from": 2, "to": 1, "preview": true } })),
     ];
     let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
@@ -500,7 +788,7 @@ fn a_server_answers_over_standard_input() {
     let answers: Vec<Json> =
         String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let text = |i: usize| answers[i]["result"]["content"][0]["text"].as_str().unwrap().to_owned();
-    assert_eq!(answers.len(), 5);
+    assert_eq!(answers.len(), 6);
     assert!(text(0).starts_with("# Mahito"));
     assert!(text(1).contains("\"result\": 8"));
     let picture = &answers[1]["result"]["content"][1];
@@ -509,6 +797,8 @@ fn a_server_answers_over_standard_input() {
     assert!(text(2).contains("\"volume_cm3\": 8"));
     assert_eq!(answers[3]["result"]["isError"], true);
     assert!(text(4).contains("\"bodies\": \"-1\""));
+    assert!(text(5).contains("\"removed\"") && !text(5).contains("image_base64"));
+    assert_eq!(answers[5]["result"]["content"][1]["mimeType"], "image/png");
 }
 
 /// From the command line and over MCP, a script's imports are taken from the project folder.
@@ -718,6 +1008,25 @@ fn a_pull_does_not_take_changes_away() {
     here.ma(&["pull", "--overwrite", "-d", "part"]);
     assert_eq!(here.ma(&["undo", "-d", "part"])["steps"], 1);
     assert_eq!(text_of(&here, "part.mahito"), mine);
+}
+
+/// A pull numbers the features anew, so nothing can be told by its number then.
+#[test]
+fn a_diff_goes_by_names_after_a_pull() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    let script = format!("root.sketches.add(root.xYConstructionPlane).name = 'spare'\n{BOX}");
+    here.ma(&["run", "-e", &script]);
+    here.ma(&["run", "-e", "root.sketches.itemByName('spare').deleteMe()"]);
+    here.ma(&["push"]);
+    fusion.change(&format!("{THICKER}; {RENAME}"));
+    here.ma(&["pull"]);
+    let diff = here.ma(&["diff"]);
+    let changed = json!([{ "name": "Extrude1", "type": "Extrude", "set": { "d1": "10 mm -> 30 mm" } }]);
+    assert_eq!(diff["features"], json!({ "same": 0, "changed": changed }), "{diff:#}");
+    assert_eq!((&diff["sketches"], diff["note"].is_string()), (&json!({ "same": 1 }), true));
+    assert_eq!(diff["bodies"]["same"], 0);
 }
 
 /// Holes so small that they hardly count in what a whole body measures.
