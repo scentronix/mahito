@@ -163,6 +163,12 @@ fn what_cannot_be_right_is_refused() {
             "NEEDS_FUSION",
             "runs into something",
         ),
+        // Fusion makes something else of this, or nothing, but never the four as they were asked for.
+        (
+            r#"box(0, 0, 4, 4, "10 mm"); return fillet(body().edges.toArray().filter((e) => Math.abs(e.pointOnEdge.z - 0.5) < 1e-6), "21 mm")"#,
+            "NEEDS_FUSION",
+            "run into each other",
+        ),
         (
             r#"box(0, 0, 1, 1, "10 mm"); box(3, 0, 4, 1, "10 mm"); return rod(9, 0, 1, "10 mm", INTERSECT)"#,
             "MODEL_ERROR",

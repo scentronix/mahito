@@ -239,6 +239,18 @@ impl Track {
         }
     }
 
+    /// The section plane a point is in, and where it is there.
+    fn locate(&self, p: V3) -> (V2, f64) {
+        let at = self.frame.local(p);
+        match self.round {
+            None => (v2(at.x, at.y), at.z / self.length),
+            Some((_, sweep)) => {
+                let turn = at.y.atan2(at.x);
+                (v2(at.x.hypot(at.y), at.z), if turn < 0.0 { turn + std::f64::consts::TAU } else { turn } / sweep)
+            }
+        }
+    }
+
     /// Along the edge at its start or its end.
     fn direction(&self, t: f64) -> V3 {
         match self.round {
@@ -337,6 +349,16 @@ pub fn blend(registry: &mut Registry, brep: &Brep, picks: &[Pick]) -> Result<Sol
         plans.push(Planned { edge: *e, blend: *blend, label: label.clone(), track, section, stops: [None, None] });
     }
 
+    let meet = |a: &Planned, b: &Planned| {
+        let ends = brep.edges[b.edge as usize].vertices;
+        brep.edges[a.edge as usize].vertices.iter().any(|v| ends.contains(v))
+    };
+    for (i, a) in plans.iter().enumerate() {
+        if plans.iter().enumerate().any(|(k, b)| k != i && !meet(a, b) && overlap(brep, a, b)) {
+            return Err(unsupported("Blends that run into each other"));
+        }
+    }
+
     let mut tools: Vec<(Solid, bool)> = Vec::new();
     let mut corners_done: Vec<u32> = Vec::new();
     for i in 0..plans.len() {
@@ -376,6 +398,20 @@ pub fn blend(registry: &mut Registry, brep: &Brep, picks: &[Pick]) -> Result<Sol
         }
     }
     Ok(out)
+}
+
+/// Whether one blend would start where another has already taken the face away.
+fn overlap(brep: &Brep, a: &Planned, b: &Planned) -> bool {
+    let faces = |p: &Planned| brep.edges[p.edge as usize].faces;
+    (0..2).any(|i| {
+        let Some(j) = faces(b).iter().position(|f| *f == faces(a)[i]) else { return false };
+        let wide = b.section.touch[j] - b.section.corner;
+        (1..20).any(|k| {
+            let (at, t) = b.track.locate(a.track.place(a.section.touch[i], f64::from(k) / 20.0));
+            let from = at - b.section.corner;
+            (0.0..=1.0).contains(&t) && from.dot(wide) > 0.0 && from.len() < wide.len() - 1e-6
+        })
+    })
 }
 
 fn on_border(brep: &Brep, face: u32, p: V3) -> bool {
