@@ -69,7 +69,7 @@ To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion. Then
 
 ### From source
 
-On Linux, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer:
+On Linux, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer. On a Mac with an Intel processor it has to be Rust, because the Nix shell does not support it:
 
 ```sh
 git clone https://github.com/scentronix/mahito.git && cd mahito
