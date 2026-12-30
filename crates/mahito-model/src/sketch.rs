@@ -629,7 +629,21 @@ impl Sketch {
                 }
                 (Rule::Tangent, [k, l]) => {
                     let (k, l) = if is_line(l) { (l, k) } else { (k, l) };
-                    if is_line(k) {
+                    let ends = |id: &str| match self.curve(id).map(|c| &c.shape) {
+                        Some(Shape::Line { start, end } | Shape::Arc { start, end, .. }) => vec![start, end],
+                        _ => Vec::new(),
+                    };
+                    let shared = ends(k).into_iter().find(|p| ends(l).contains(p)).and_then(|p| point(p));
+                    if let Some(p) = shared {
+                        // Square to the arc's radius there. That they touch says nothing: they meet.
+                        let c = round(l)?.0;
+                        rows.push(if is_line(k) {
+                            let (a, b) = line(k)?;
+                            Row::Along([c, p, a, b])
+                        } else {
+                            Row::Across([c, p, round(k)?.0, p])
+                        });
+                    } else if is_line(k) {
                         let ((a, b), (c, r)) = (line(k)?, round(l)?);
                         let side = if s.off_line(c, a, b) < 0.0 { -1.0 } else { 1.0 };
                         rows.push(Row::TouchLine { c, a, b, r, side });
