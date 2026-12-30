@@ -1,0 +1,16 @@
+[package]
+name = "mahito-cli"
+description = "ma: the command line and MCP server for Mahito, an agent's hands in Autodesk Fusion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ma"
+path = "src/main.rs"
+
+[dependencies]
+mahito-spec.workspace = true
+serde_json.workspace = true
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "wrap_help", "string"] }
