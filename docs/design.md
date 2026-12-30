@@ -55,7 +55,8 @@ not at all.
 ## The modeller
 
 A solid is a closed shell of flat facets, and each facet belongs to a face that knows its exact
-surface: a plane, cylinder, cone, sphere or torus.
+surface: a plane, cylinder, cone, sphere or torus, or a free-form one, which is a B-spline, rational or
+not.
 
 - **Booleans work on facets.** Cutting triangles by triangles has few cases, and all of them can be
   got right. Which side a piece is on is decided per connected patch, by winding number, so a near miss
@@ -68,6 +69,27 @@ surface: a plane, cylinder, cone, sphere or torus.
   digits, whatever its facets are. So is the distance between two bodies. What they have in common is a
   boolean, on facets that are made finer where the two surfaces are close. Where it is thinner than
   those can hold, it is reported without a volume.
+- **Free-form is as exact as numbers get, not by formula.** Where a B-spline surface meets another surface
+  there is no curve to write down. So points of such an edge are moved onto both surfaces, and what is
+  between them is worked out from both surfaces again, in smaller steps until that changes nothing past
+  1e-9 cm. Where two surfaces barely cross that is not always reached, and up to 1e-6 cm is let pass.
+  The integrals along the edges take smaller steps in the same way. The tests hold volumes to 1e-9 of their
+  value like that, also with coarse facets. A face that cannot be measured so is refused. The curve that
+  scripts and STEP files get for the edge goes through more and more points of it, until it is within 1e-6 cm
+  of both surfaces also between them. If it does not get there, the cut is refused. Edges between ordinary
+  faces that have no formula get theirs in the same way, but keep what they have where that does not work
+  out: in 4000 random parts 29 of 11 551 were not within 1e-6 cm, and the worst was 0.012 cm off. A face that
+  is a piece of a plane, cylinder or cone is made one, with nothing lost.
+- **Facets are made smaller where a free-form face is almost level with another one.** Facets are up to a
+  thousandth of their radius beside the surface, and where two faces graze that decides what is cut. They get
+  a corner in the place where the surfaces are level, too. Then the result is checked. Where one solid goes
+  through the other, its two pieces at the cut have to be on different sides of it. Every edge has to run
+  along both surfaces, and the way they say, and to have a length and its curve. With their points on the
+  exact surfaces the facets still have to close, none may be folded over but the narrowest slivers, and every
+  face has to have a size. Where that does not work out, the cut is refused: mostly where two faces only just
+  touch, or nearly do.
+- **A side with a crease in it is refused**, also if that is where it closes on itself. A corner in a section
+  is where one side ends and the next begins.
 - **Fillets and chamfers are solids**: the sliver between the edge and its round, swept along the edge,
   then taken away outside or added inside.
 - **References say where a thing came from** ("the side of extrusion 2 made by line 3"), so that they
@@ -91,8 +113,9 @@ surface: a plane, cylinder, cone, sphere or torus.
   kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
   (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
 
-What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves
-other than lines and arcs, and fillets that meet in a free-form corner.
+What this cannot do is refused: lofts and sweeps along curves other than lines and arcs, which have
+free-form faces but no feature yet; fillets, chamfers and shells on free-form faces; and fillets that meet
+in a free-form corner.
 
 ## Push and pull
 
@@ -161,7 +184,9 @@ of its features. Some of what all that settled:
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
 - Fusion's best measure of a body with a free-form edge is off by up to 1 in 50 000 in the parity cases, and
   by 1 in 5000 for some random parts. `push`, `pull` and `verify` therefore call a difference below 1 in
-  2000 the same.
+  2000 the same. Free-form faces are no better: beside an integral that needs no modeller, a loft from a
+  square to a circle with a round hole came out 1 in 12 500 too large. Mahito agrees with that integral to
+  1e-9 of the volume, and the tests hold it to that.
 - The curve in which Fusion cuts a torus with a plane is only near the real one: a flat face of 1.8755 cm²
   came out 3.2e-4 cm² too large, and the volume off by 1.7e-4 cm³. So `parity cycle <from>..<to>` can
   fail on a random part that Mahito makes right.
