@@ -55,26 +55,25 @@ irm https://github.com/scentronix/mahito/releases/latest/download/install.ps1 | 
 
 This installs `ma`, puts it on your path, and adds Mahito to Fusion's add-ins if Fusion is there. No administrator is needed. Run it again to upgrade; on Windows, quit Fusion first. The files are also under [Releases](https://github.com/scentronix/mahito/releases), and the first lines of [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) say what can be chosen.
 
-While this repository is private, log in with the [GitHub CLI](https://cli.github.com) (`gh auth login`) and use these instead, on macOS and on Windows:
+**With npm**, on both, for Node.js 18 or newer:
 
 ```sh
-gh release download -R scentronix/mahito -p install.sh -O - | sh
+npm install -g mahito
+ma install                # adds Mahito to Fusion's add-ins, if you have Fusion
 ```
 
-```powershell
-gh release download -R scentronix/mahito -p install.ps1 -O - | Out-String | iex
-```
+To upgrade, `npm install -g mahito@latest` and `ma install` again; on Windows, first quit Fusion and stop the MCP servers that run `ma`. Without installing, `npx -y mahito` is `ma`: `npx -y mahito guide`.
 
 Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. If you install Fusion later, run `ma install`. What the add-in keeps is in `~/.mahito`.
 
-To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion, and delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
+To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion. Then `npm uninstall -g mahito`, or delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
 
 ### From source
 
 On Linux, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer:
 
 ```sh
-git clone git@github.com:scentronix/mahito.git && cd mahito
+git clone https://github.com/scentronix/mahito.git && cd mahito
 nix develop -c scripts/build.sh
 ```
 
@@ -94,6 +93,7 @@ Set up Mahito, parametric CAD for agents
 3. Connect it: use the ma CLI in the folder of the project, or add the
    MCP server "mahito" with the command:
    ma mcp --project /path/to/project
+   If ma came from npm on Windows, that is cmd /c ma mcp ...
    Files stay inside that folder. The user can allow more when starting
    the server, with --allow. You cannot.
 4. Check it: `ma status`, then `ma new part` and

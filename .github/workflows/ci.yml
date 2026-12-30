@@ -96,3 +96,43 @@ jobs:
           name: ${{ matrix.name }}
           path: dist/
           if-no-files-found: error
+
+  # One package for every system, so it takes what each of them built.
+  npm-pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: scripts/npm.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  npm-install:
+    needs: npm-pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm
+      - run: npm install -g ./mahito-*.tgz
+      - run: |
+          ma --version
+          ma new part
+          ma run -e 'return root.bRepBodies.count'
+          # What it is told to do and how that went have to come through.
+          if ma run -e 'throw new Error("no")'; then exit 1; fi
+          echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | ma mcp | grep '"id":1'
+          ma install --dir "$RUNNER_TEMP/addin"

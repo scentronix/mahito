@@ -1,0 +1,14 @@
+{
+  "name": "mahito",
+  "version": "0.0.0",
+  "description": "Parametric CAD for agents: a solid modeller of its own, and Autodesk Fusion opens the result with its whole timeline",
+  "keywords": ["cad", "parametric", "mcp", "agents", "fusion", "step", "3d"],
+  "license": "MIT",
+  "homepage": "https://github.com/scentronix/mahito#readme",
+  "bugs": "https://github.com/scentronix/mahito/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/scentronix/mahito.git" },
+  "bin": { "ma": "ma.js" },
+  "files": ["ma.js", "macos-arm64", "windows-x64", "THIRD-PARTY-NOTICES"],
+  "os": ["darwin", "win32"],
+  "engines": { "node": ">=18" }
+}
