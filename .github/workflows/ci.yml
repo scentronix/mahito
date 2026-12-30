@@ -179,3 +179,15 @@ jobs:
           if ma run -e 'throw new Error("no")'; then exit 1; fi
           echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | ma mcp | grep '"id":1'
           if [ "$RUNNER_OS" != Linux ]; then ma install --dir "$RUNNER_TEMP/addin"; fi
+
+  # One check that waits for all the others, for main to require. Which of them run differs, and
+  # GitHub counts a required check that was skipped as passed, so this one always runs.
+  passed:
+    needs: [build, npm-pack, npm-install]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "$RESULTS" && [[ $RESULTS != *failure* && $RESULTS != *cancelled* ]]
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
