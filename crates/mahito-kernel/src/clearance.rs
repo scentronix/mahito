@@ -82,8 +82,8 @@ pub(crate) struct Node {
 /// Where a point may go: nowhere, along a curve or over a surface.
 pub(crate) enum Track<'a> {
     Corner,
-    Curve(&'a EdgeCurve, [V3; 2], [Surface; 2]),
-    Surface(Surface),
+    Curve(&'a EdgeCurve, [V3; 2], [&'a Surface; 2]),
+    Surface(&'a Surface),
 }
 
 /// A direction something may move in, and how its way bends.
@@ -152,7 +152,7 @@ impl Track<'_> {
             Track::Curve(curve, ends, surfaces) => vec![match curve {
                 EdgeCurve::Line => ((ends[1] - ends[0]).unit(), V3::ZERO),
                 EdgeCurve::Free => {
-                    let [(n, round), (m, other)] = surfaces.map(|s| curvature(&s, p));
+                    let [(n, round), (m, other)] = surfaces.map(|s| curvature(s, p));
                     let t = n.cross(m).unit();
                     let bend = |ways: [(V3, f64); 2]| -ways.iter().map(|(d, k)| k * d.dot(t) * d.dot(t)).sum::<f64>();
                     let (h, g, c) = (bend(round), bend(other), n.dot(m));
@@ -322,14 +322,18 @@ pub(crate) fn apart(a: &Bounds, b: &Bounds) -> f64 {
 /// the other, so there is no need to look further than the first that is found.
 fn even_gap(a: &Surface, b: &Surface) -> f64 {
     let same_line = |o: V3, d: V3, p: V3, e: V3| d.cross(e).len() < 1e-12 && (p - o).cross(d).len() < 1e-12;
-    match (*a, *b) {
-        (Surface::Plane { o, n }, Surface::Plane { o: p, n: m }) if n.cross(m).len() < 1e-12 => (p - o).dot(n).abs(),
-        (Surface::Cylinder { o, axis, r }, Surface::Cylinder { o: p, axis: e, r: s }) if same_line(o, axis, p, e) => {
+    match (a, b) {
+        (Surface::Plane { o, n }, Surface::Plane { o: p, n: m }) if n.cross(*m).len() < 1e-12 => {
+            (*p - *o).dot(*n).abs()
+        }
+        (Surface::Cylinder { o, axis, r }, Surface::Cylinder { o: p, axis: e, r: s })
+            if same_line(*o, *axis, *p, *e) =>
+        {
             (r - s).abs()
         }
-        (Surface::Sphere { o, r }, Surface::Sphere { o: p, r: s }) if o.dist(p) < 1e-12 => (r - s).abs(),
+        (Surface::Sphere { o, r }, Surface::Sphere { o: p, r: s }) if o.dist(*p) < 1e-12 => (r - s).abs(),
         (Surface::Torus { o, axis, major, minor }, Surface::Torus { o: p, axis: e, major: m, minor: s })
-            if o.dist(p) < 1e-12 && axis.cross(e).len() < 1e-12 && (major - m).abs() < 1e-12 =>
+            if o.dist(*p) < 1e-12 && axis.cross(*e).len() < 1e-12 && (major - m).abs() < 1e-12 =>
         {
             (minor - s).abs()
         }
@@ -340,7 +344,7 @@ fn even_gap(a: &Surface, b: &Surface) -> f64 {
 pub(crate) fn curve(brep: &Brep, e: u32) -> Track<'_> {
     let edge = &brep.edges[e as usize];
     let ends = [edge.points[0], edge.points[edge.points.len() - 1]];
-    Track::Curve(&edge.curve, ends, edge.faces.map(|f| *brep.surface(f as usize)))
+    Track::Curve(&edge.curve, ends, edge.faces.map(|f| brep.surface(f as usize)))
 }
 
 /// Two nodes or two pieces to look at, the nearest first.
@@ -522,7 +526,7 @@ impl Shape {
         match on {
             On::Corner => Track::Corner,
             On::Edge(e) => curve(&self.brep, e),
-            On::Face(f) => Track::Surface(*self.brep.surface(f as usize)),
+            On::Face(f) => Track::Surface(self.brep.surface(f as usize)),
         }
     }
 

@@ -3,7 +3,7 @@
 
 use crate::math::{Frame, V2, V3, least_step, v2, v3};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Surface {
     Plane {
         o: V3,
@@ -118,18 +118,18 @@ impl Surface {
     /// Whether two surfaces are the same set of points, and if so whether their normals agree.
     pub fn same(&self, other: &Surface) -> Option<bool> {
         const T: f64 = 2e-6;
-        match (*self, *other) {
-            (Plane { o, n }, Plane { o: o2, n: n2 }) => {
+        match (self, other) {
+            (&Plane { o, n }, &Plane { o: o2, n: n2 }) => {
                 (parallel(n, n2) && (o2 - o).dot(n).abs() < T && (o2 - o).dot(n2).abs() < T).then(|| n.dot(n2) > 0.0)
             }
-            (Cylinder { o, axis, r }, Cylinder { o: o2, axis: a2, r: r2 }) => {
+            (&Cylinder { o, axis, r }, &Cylinder { o: o2, axis: a2, r: r2 }) => {
                 (parallel(axis, a2) && (r - r2).abs() < T && split(o2, o, axis).1.len() < T).then_some(true)
             }
-            (Cone { o, axis, half }, Cone { o: o2, axis: a2, half: h2 }) => {
+            (&Cone { o, axis, half }, &Cone { o: o2, axis: a2, half: h2 }) => {
                 (o.dist(o2) < T && (half - h2).abs() < 1e-7 && axis.dist(a2) < 1e-7).then_some(true)
             }
-            (Sphere { o, r }, Sphere { o: o2, r: r2 }) => (o.dist(o2) < T && (r - r2).abs() < T).then_some(true),
-            (Torus { o, axis, major, minor }, Torus { o: o2, axis: a2, major: m2, minor: n2 }) => {
+            (&Sphere { o, r }, &Sphere { o: o2, r: r2 }) => (o.dist(o2) < T && (r - r2).abs() < T).then_some(true),
+            (&Torus { o, axis, major, minor }, &Torus { o: o2, axis: a2, major: m2, minor: n2 }) => {
                 (o.dist(o2) < T && parallel(axis, a2) && (major - m2).abs() < T && (minor - n2).abs() < T)
                     .then_some(true)
             }
@@ -160,7 +160,7 @@ impl Surface {
     }
 
     /// Coordinates for the part of the surface around `near`.
-    pub fn chart(&self, near: V3) -> Chart {
+    pub fn chart(&self, near: V3) -> Chart<'_> {
         let frame = match *self {
             Plane { n, .. } => Frame::from_normal(self.project(near), n),
             Cylinder { o, axis, .. } | Cone { o, axis, .. } | Torus { o, axis, .. } => {
@@ -181,7 +181,7 @@ impl Surface {
             }
             _ => 0.0,
         };
-        Chart { surface: *self, frame, v0 }
+        Chart { surface: self, frame, v0 }
     }
 }
 
@@ -252,11 +252,11 @@ fn meetings(a: &Outline, b: &Outline) -> Vec<V2> {
 /// that both have, and those round the tube of a torus. They are worked out from the surfaces alone,
 /// because where surfaces only touch a point can be on both and still be well off the circle. Whether
 /// both surfaces have all of it is for the caller to see.
-pub fn circles_shared(surfaces: &[Surface; 2]) -> Vec<(V3, V3, f64)> {
+pub fn circles_shared(surfaces: [&Surface; 2]) -> Vec<(V3, V3, f64)> {
     let [a, b] = surfaces;
-    let axis = a.axis().or(b.axis()).or(match (*a, *b) {
-        (Sphere { o, .. }, Plane { n, .. }) | (Plane { n, .. }, Sphere { o, .. }) => Some((o, n)),
-        (Sphere { o, .. }, Sphere { o: o2, .. }) if o.dist(o2) > 1e-9 => Some((o, (o2 - o).unit())),
+    let axis = a.axis().or(b.axis()).or(match (a, b) {
+        (Sphere { o, .. }, Plane { n, .. }) | (Plane { n, .. }, Sphere { o, .. }) => Some((*o, *n)),
+        (Sphere { o, .. }, Sphere { o: o2, .. }) if o.dist(*o2) > 1e-9 => Some((*o, (*o2 - *o).unit())),
         _ => None,
     });
     let mut out = Vec::new();
@@ -292,21 +292,21 @@ pub fn circles_shared(surfaces: &[Surface; 2]) -> Vec<(V3, V3, f64)> {
 
 /// Coordinates on a patch of a surface: `u` round the axis (or along x), `v` along it. Their
 /// cross direction, `u` then `v`, is the surface's normal.
-pub struct Chart {
-    surface: Surface,
+pub struct Chart<'a> {
+    surface: &'a Surface,
     frame: Frame,
     /// Where a torus's tube angle is measured from, so that a small patch never wraps.
     v0: f64,
 }
 
-impl Chart {
+impl Chart<'_> {
     /// The coordinates of a point on the surface. `u` is `None` where it has no meaning: on the
     /// axis.
     pub fn uv(&self, p: V3) -> (Option<f64>, f64) {
         let q = self.frame.local(p);
         let out = q.x.hypot(q.y);
         let u = (out > 1e-9).then(|| q.y.atan2(q.x));
-        match self.surface {
+        match *self.surface {
             Plane { .. } => (Some(q.x), q.y),
             Cylinder { .. } | Cone { .. } => (u, q.z),
             Sphere { .. } => (u, q.z.atan2(out)),
@@ -324,7 +324,7 @@ impl Chart {
             _ => u.sin_cos(),
         };
         let ring = |r: f64, z: f64| self.frame.point(v3(r * c, r * s, z));
-        match self.surface {
+        match *self.surface {
             Plane { .. } => (self.frame.at(V2 { x: u, y: v }), 1.0),
             Cylinder { r, .. } => (ring(r, v), r),
             Cone { half, .. } => (ring(v * half.tan(), v), v * half.tan() / half.cos()),
@@ -343,7 +343,7 @@ impl Chart {
 
 /// Moves `p` onto all the surfaces at once: the exact place of a vertex or a point of an edge
 /// that the facets put nearby.
-pub fn settle(p: V3, surfaces: &[Surface]) -> V3 {
+pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
     let mut q = p;
     let mut rows = Vec::with_capacity(surfaces.len());
     let mut rhs = Vec::with_capacity(surfaces.len());
@@ -463,7 +463,7 @@ mod tests {
             Plane { o: v3(0.0, 0.0, 2.0), n: V3::Z },
             Plane { o: v3(0.3, 0.0, 0.0), n: V3::X },
         ];
-        let q = settle(v3(0.31, 0.94, 1.99), &s);
+        let q = settle(v3(0.31, 0.94, 1.99), &s.each_ref());
         assert!(q.dist(v3(0.3, (1.0f64 - 0.09).sqrt(), 2.0)) < 1e-12);
     }
 }

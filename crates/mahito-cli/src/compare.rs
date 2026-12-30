@@ -220,36 +220,36 @@ fn same_face(a: &Face, b: &Face, widths: &Widths) -> bool {
     // One that goes along a thread on one side only has nothing to follow.
     let (by, more) = if other > 0.0 { (by, more) } else { (0.0, 0.0) };
     let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach + 2.0 * by + more / area.sqrt();
-    a.surface.zip(b.surface).is_some_and(|(a, b)| follows(a, b, by, widths))
+    a.surface.as_ref().zip(b.surface.as_ref()).is_some_and(|(a, b)| follows(a, b, by, widths))
         && (a.area - b.area).abs() <= part * area + 1e-9 + more + a.widens(by)
         && (near(a.centre) || in_ring(a).is_some_and(near))
 }
 
 /// Whether two surfaces are the same but for a thread that is `by` wider: the thread itself, or the
 /// chamfer or fillet at its end or the tip of its hole, which keep their size.
-fn follows(a: Surface, b: Surface, by: f64, widths: &Widths) -> bool {
+fn follows(a: &Surface, b: &Surface, by: f64, widths: &Widths) -> bool {
     let moved = match (a, b) {
-        _ if by == 0.0 => a,
-        (Surface::Cylinder { o, axis, r }, Surface::Cylinder { r: other, .. })
+        _ if by == 0.0 => a.clone(),
+        (&Surface::Cylinder { o, axis, r }, &Surface::Cylinder { r: other, .. })
             if widths.iter().any(|w| (w.0 - r).abs() < SAME && (w.1 - other).abs() < SAME) =>
         {
             Surface::Cylinder { o, axis, r: other }
         }
-        (Surface::Cone { o, axis, half }, Surface::Cone { o: other, .. }) => {
+        (&Surface::Cone { o, axis, half }, &Surface::Cone { o: other, .. }) => {
             let along = (other - o).dot(axis);
             if along.abs() > by / half.tan() + SAME {
                 return false;
             }
             Surface::Cone { o: o + axis * along, axis, half }
         }
-        (Surface::Torus { o, axis, major, minor }, Surface::Torus { major: other, .. })
+        (&Surface::Torus { o, axis, major, minor }, &Surface::Torus { major: other, .. })
             if (major - other).abs() <= by + SAME =>
         {
             Surface::Torus { o, axis, major: other, minor }
         }
-        _ => a,
+        _ => a.clone(),
     };
-    moved.same(&b).is_some()
+    moved.same(b).is_some()
 }
 
 /// The middle of a torus face mirrored in the plane of its ring. Fusion gives that one for a hollow
