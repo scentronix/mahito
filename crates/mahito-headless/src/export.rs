@@ -38,13 +38,16 @@ pub fn stl(parts: &[Part], binary: bool) -> Vec<u8> {
     let mut triangles = Vec::new();
     for part in parts {
         let solid = &part.brep.solid;
-        for (t, _) in solid.triangles() {
+        for (t, facet) in solid.triangles() {
             let [a, b, c] = t.map(|p| solid.points[p as usize] * MM);
-            let n = (b - a).cross(c - a);
-            // Corners in line make a triangle with no face, which only the mesh's seams need.
-            if n.len() > 1e-12 {
-                triangles.push([n.unit(), a, b, c]);
+            let [p, q, r] = [a, b, c].map(|v| v.array().map(|x| x as f32));
+            // One with two corners in the same place joins nothing. One with its corners in line does.
+            if p == q || q == r || r == p {
+                continue;
             }
+            let n = (b - a).cross(c - a);
+            let n = if n.len() > 1e-12 { n.unit() } else { solid.facets[facet as usize].flat.n };
+            triangles.push([n, a, b, c]);
         }
     }
     if binary {
@@ -427,6 +430,10 @@ pub(crate) fn bounds(parts: &[Part]) -> Bounds {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use mahito_kernel::{Curve, Ends, Loop, Profile, Registry, prism, v2};
+
     use super::*;
 
     #[test]
@@ -436,6 +443,32 @@ mod tests {
         assert_eq!(real(3.0), "3.");
         assert_eq!(real(-1e-15), "0.");
         assert_eq!(real(0.25), "0.25");
+    }
+
+    #[test]
+    fn an_stl_closes_where_corners_are_in_line() {
+        // Six holes in a row in a plate at a slant, so that their corners are in line but for rounding.
+        let (sin, cos) = 5f64.to_radians().sin_cos();
+        let polygon = |points: [(f64, f64); 4]| -> Loop {
+            let p = points.map(|(x, y)| v2(x * cos - y * sin, x * sin + y * cos));
+            (0..4).map(|i| (Curve::Line { a: p[i], b: p[(i + 1) % 4] }, "side".into())).collect()
+        };
+        let hole = |y: f64| polygon([(0.6, y), (0.5, y + 0.1), (0.4, y), (0.5, y - 0.1)]);
+        let mut loops = vec![polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 6.0), (0.0, 6.0)])];
+        loops.extend((0..6).map(|i| hole(f64::from(i) + 0.5)));
+        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1] };
+        let plate = prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, 0.0, &ends)
+            .expect("a plate");
+        let file = stl(&[Part { name: "plate".into(), brep: Arc::new(Brep::of(&plate)) }], true);
+        let mut edges: HashMap<[&[u8]; 2], i32> = HashMap::new();
+        for triangle in file[84..].chunks(50) {
+            let corner = |i: usize| &triangle[12 * (i + 1)..12 * (i + 2)];
+            for (a, b) in [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (corner(i), corner(j))) {
+                *edges.entry([a, b]).or_default() += 1;
+                *edges.entry([b, a]).or_default() -= 1;
+            }
+        }
+        assert_eq!(edges.values().filter(|n| **n != 0).count(), 0);
     }
 
     #[test]
