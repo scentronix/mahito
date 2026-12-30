@@ -4,7 +4,7 @@
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
 () => {
-  const F = adsk.fusion, notes = [], beyond = [];
+  const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const read = (target, name) => { try { return target[name] ?? undefined; } catch { return undefined; } };
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
@@ -359,6 +359,8 @@
         : motion.jointType === T.RevoluteJointType ? { kind: "revolute", axis: axis(motion.rotationAxis), value: motion.rotationValue }
           : motion.jointType === T.SliderJointType ? { kind: "slider", axis: axis(motion.slideDirection), value: motion.slideValue }
             : cannot(`a ${words(kind(motion)).replace(" joint motion", "")} joint`);
+      const limits = read(motion, how.kind === "slider" ? "slideLimits" : "rotationLimits");
+      if (["isMinimumValueEnabled", "isMaximumValueEnabled", "isRestValueEnabled"].some((on) => read(limits, on))) jointsWithLimits.push(f.name);
       return {
         type: "joint", one: end(f.geometryOrOriginOne, f.occurrenceOne), two: end(f.geometryOrOriginTwo, f.occurrenceTwo),
         motion: how, offset: quantity(f.offset), angle: quantity(f.angle), flip: f.isFlipped,
@@ -413,6 +415,10 @@
   if (otherMaterials.size > 0) {
     const each = [...otherMaterials.values()].map(({ material, bodies }) => `${material}: ${bodies.join(", ")}`);
     notes.push(`Materials were left out, it is all steel in the document. ${each.join("; ")}`);
+  }
+  if (jointsWithLimits.length > 0) {
+    const whose = jointsWithLimits.length > 1 ? "their limits or rest positions" : "its limits or rest position";
+    notes.push(`${jointsWithLimits.join(", ")}: ${whose} were left out`);
   }
   const units = design.fusionUnitsManager.defaultLengthUnits;
   const stamped = (name) => read(read(design, "attributes")?.itemByName("Mahito", name), "value") ?? null;

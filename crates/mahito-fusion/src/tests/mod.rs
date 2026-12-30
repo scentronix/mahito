@@ -1025,6 +1025,7 @@ fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
         pulled["notes"],
         json!([
             "Materials were left out, it is all steel in the document. Aluminum AlSi10Mg: low of two plates; ABS Plastic: peg, low of lid",
+            "Revolute 1, Slider 2: their limits or rest positions were left out",
         ])
     );
 }
