@@ -41,7 +41,9 @@ try {
 
 /** The bearing block as a fine mesh, and the kinds of the steps in its timeline. */
 function model() {
-  const ma = (...args) => JSON.parse(execFileSync(process.env.MA ?? "ma", args, { cwd: folder, encoding: "utf8" }));
+  // It runs in another folder than the one MA is given in.
+  const name = process.env.MA ?? "ma", program = path.basename(name) === name ? name : path.resolve(name);
+  const ma = (...args) => JSON.parse(execFileSync(program, args, { cwd: folder, encoding: "utf8" }));
   copyFileSync(path.join(repository, "examples/bearing-block.js"), path.join(folder, "bearing-block.js"));
   ma("new", "bearing-block");
   ma("run", "bearing-block.js");
