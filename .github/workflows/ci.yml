@@ -23,7 +23,8 @@ permissions:
 concurrency:
   # Every release has a group of its own, so that no other run cancels it.
   group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  # What started on main finishes, because only those runs save a cache.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
   run:
@@ -53,6 +54,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: rustup target add "$(uname -m)-unknown-linux-musl"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other branch can read the cache of a PR, and together they push out those of main.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/test.sh
       - run: scripts/build.sh
         env:
