@@ -26,8 +26,9 @@ impl Api {
         self.names.get(&(kind, name.to_owned())).copied()
     }
 
+    /// Every class, as its objects and as itself, and every enumeration.
     pub fn classes(&self) -> impl Iterator<Item = &Arc<Class>> {
-        self.classes.iter().filter(|c| c.kind == Kind::Instance)
+        self.classes.iter().filter(|c| c.kind != Kind::Module)
     }
 
     fn add(&mut self, key: String, class: Class) {

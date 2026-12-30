@@ -155,6 +155,9 @@ fn mistakes_are_explained() {
     assert!(
         here.ma(&["describe", "extrudefeatures"])["methods"].to_string().contains("createInput(profile, operation)")
     );
+    let listed = here.ma(&["describe", "adsk.fusion.FeatureOperations"]).to_string();
+    assert!(listed.contains("CutFeatureOperation"), "{listed}");
+    assert!(here.ma(&["describe", "adsk.core.Point3D.create"])["signature"].as_str().unwrap().starts_with("create(x"));
     assert_eq!(here.fails(&["push"])["code"], "NOT_RUNNING");
     let mistyped = here.fails(&["measure", "plate"]);
     assert_eq!(

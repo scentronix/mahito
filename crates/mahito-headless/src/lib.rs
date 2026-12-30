@@ -936,28 +936,42 @@ impl Host for Headless {
             .split_once('.')
             .map_or(short, |(module, rest)| if ["core", "fusion"].contains(&module) { rest } else { short });
         let (class, member) = short.split_once('.').map_or((short, None), |(c, m)| (c, Some(m)));
-        if let Some(found) = api().classes().find(|c| c.name.eq_ignore_ascii_case(class)) {
-            let Some(member) = member else { return Ok(Value::from(&found.members())) };
-            let signature = found.methods.iter().find(|m| m.name == member);
-            let prop = found.props.iter().find(|p| p.name == member);
-            if signature.is_some() || prop.is_some() {
-                return Ok(Value::from(&json!({
-                    "member": format!("{}.{member}", found.qualified()),
-                    "signature": signature.map(|m| format!("{member}({})", m.params.join(", "))),
-                    "readonly": prop.map(|p| p.readonly),
-                })));
+        // A class comes twice: as its objects, and as itself with what is static. An enumeration once.
+        let found: Vec<&Arc<Class>> = api().classes().filter(|c| c.name.eq_ignore_ascii_case(class)).collect();
+        if let Some(first) = found.first() {
+            let Some(member) = member else {
+                let mut all = Class::clone(first);
+                all.methods.extend(found[1..].iter().flat_map(|c| c.methods.iter().cloned()));
+                return Ok(Value::from(&all.members()));
+            };
+            let is = |name: &str| name.eq_ignore_ascii_case(member);
+            for class in &found {
+                let method = class.methods.iter().find(|m| is(&m.name));
+                let prop = class.props.iter().find(|p| is(&p.name));
+                let constant = class.consts.iter().find(|(name, _)| is(name));
+                let name = method.map(|m| &m.name).or(prop.map(|p| &p.name)).or(constant.map(|(name, _)| name));
+                if let Some(name) = name {
+                    return Ok(Value::from(&json!({
+                        "member": format!("{}.{name}", class.qualified()),
+                        "signature": method.map(|m| format!("{name}({})", m.params.join(", "))),
+                        "readonly": prop.map(|p| p.readonly),
+                    })));
+                }
             }
         }
         let wanted = short.to_ascii_lowercase();
-        let hits: Vec<String> = api()
-            .classes()
-            .flat_map(|c| {
-                let members = c.props.iter().map(|p| &p.name).chain(c.methods.iter().map(|m| &m.name));
-                let members = members.map(|m| format!("{}.{m}", c.qualified())).collect::<Vec<_>>();
-                std::iter::once(c.qualified()).chain(members)
-            })
-            .filter(|name| name.rsplit('.').next().is_some_and(|last| last.to_ascii_lowercase().contains(&wanted)))
-            .collect();
+        let mut hits: Vec<String> = Vec::new();
+        for class in api().classes() {
+            let members = class.props.iter().map(|p| &p.name).chain(class.methods.iter().map(|m| &m.name));
+            let members = members.chain(class.consts.iter().map(|(name, _)| name));
+            let names = members.map(|name| format!("{}.{name}", class.qualified()));
+            for name in std::iter::once(class.qualified()).chain(names) {
+                let last = name.rsplit('.').next().unwrap_or_default();
+                if last.to_ascii_lowercase().contains(&wanted) && !hits.contains(&name) {
+                    hits.push(name);
+                }
+            }
+        }
         if hits.is_empty() {
             let message = format!("Nothing in Mahito's own part of the API is named like '{target}'.");
             return Err(Failure::new("NO_MEMBER", message).hint("`ma fusion describe` looks it up in Fusion's."));
