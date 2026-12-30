@@ -125,7 +125,7 @@ pub struct World {
     archives: HashMap<String, Attributes>,
     /// And the bodies that could be seen then.
     pub shown: Vec<Vec<&'static str>>,
-    queue: VecDeque<String>,
+    pub queue: VecDeque<String>,
     events: HashMap<String, Py<PyAny>>,
     pub definitions: HashMap<String, Py<PyAny>>,
 }
@@ -187,7 +187,7 @@ pub fn pump(py: Python<'_>) {
 }
 
 /// What `adsk.doEvents` lets go on: the toolpaths, one after the other.
-fn compute() {
+pub fn compute() {
     with(|world| {
         let operations = world.documents.iter_mut().filter_map(|document| document.cam.as_mut());
         if let Some(next) = operations.flat_map(|cam| &mut cam.operations).find(|operation| operation.left > 0) {

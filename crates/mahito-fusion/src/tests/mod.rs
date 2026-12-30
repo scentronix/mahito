@@ -546,6 +546,7 @@ fn toolpaths_that_take_too_long_go_on() {
     cam(|cam| cam.operations[1].takes = usize::MAX);
     let error = fusion.fails(&["cam", "generate", "--timeout-ms", "200"]);
     assert_eq!(error["code"], "LIMIT", "{error:#}");
+    (0..3).for_each(|_| fake::compute()); // on a slow machine the first is not there yet either
     let state = |i: usize| fusion.ma(&["inspect", "cam"])["cam"]["setups"]["items"][0]["operations"]["items"][i].take();
     assert_eq!((&state(0)["toolpath"], &state(1)["toolpath"]), (&json!("valid"), &json!("no toolpath")));
     cam(|cam| cam.operations[1].takes = 3);
@@ -906,8 +907,10 @@ fn the_person_goes_first() {
 fn one_at_a_time_and_never_left_hanging() {
     let fusion = Fusion::new();
     fake::with(|world| world.stuck = true); // a dialog is open
-    let first = fusion.start(&["run", "-e", SKETCH, "--wait-ms", "1500"]);
-    std::thread::sleep(Duration::from_millis(500));
+    let mut first = fusion.start(&["run", "-e", SKETCH, "--wait-ms", "4000"]);
+    while fake::with(|world| world.queue.is_empty()) && first.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(2)); // it is not in the line yet
+    }
     assert_eq!(fusion.fails(&["run", "-e", "1"])["code"], "BUSY");
     let status = fusion.ma(&["status"]);
     assert_eq!((&status["responsive"], &status["busy"]["cmd"]), (&json!(false), &json!("run")));
