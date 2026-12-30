@@ -15,6 +15,7 @@
   const cannot = (what) => { throw new Error(`beyond:${what}`); };
   const quantity = (p) => ({ name: p.name, expression: p.expression, value: p.value });
 
+  if (!design) __mh.fail("NO_DESIGN", "The document has no design to pull.");
   if (design.designType !== F.DesignTypes.ParametricDesignType) throw new Error("This design keeps no history, so there is no timeline to read.");
   const timeline = design.timeline, end = timeline.markerPosition;
   for (const group of list(read(timeline, "timelineGroups"))) group.isCollapsed = false;

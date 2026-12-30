@@ -25,7 +25,7 @@
   const SETUPS = ["milling", "turning", "cutting", "additive"];
 
   const need = () => {
-    if (nothing(design)) throw new Error("There is no design to look at.");
+    if (nothing(design)) H.fail("NO_DESIGN", "The document has no design to look at.");
     return design;
   };
   const components = () => list(read(need(), "allComponents"));

@@ -28,6 +28,10 @@ const ERRORS: &[(&str, &str)] = &[
     ("NO_MEMBER", "The object has no such property or method. The message says which one may have been meant."),
     ("READ_ONLY", "The property cannot be set."),
     ("TYPE_ERROR", "A call did not fit: the wrong kind or number of arguments."),
+    (
+        "BAD_EXPRESSION",
+        "A dimension or parameter does not work out: an unknown name, or units that do not go together.",
+    ),
     ("MODEL_ERROR", "The feature cannot be made with these values: a profile that is not closed, a radius too large."),
     ("LOST_REFERENCE", "A feature was made on a face, edge or profile that is no longer there."),
     ("NEEDS_FUSION", "Mahito's own modeller cannot do this and says so rather than come close. Fusion may: `ma push`."),
@@ -45,6 +49,8 @@ const ERRORS: &[(&str, &str)] = &[
     ("FUSION_ERROR", "Fusion said no. The message has its words."),
     ("NO_CAM", "The document has no manufacturing data yet. `ma fusion cam enable`."),
     ("NO_TOOLPATH", "An operation has no valid toolpath. `ma fusion cam generate`, and read what it says."),
+    ("BAD_OUTLINE", "The design that came from Fusion could not be read. A mistake in Mahito, or a mix of versions."),
+    ("INSTALL", "The add-in could not be put in place, or was not found."),
     ("INTERNAL", "A mistake in Mahito itself."),
 ];
 
@@ -107,6 +113,36 @@ fn commands() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every code that is given anywhere: in the crates, the scripts in them and the add-in.
+    fn codes(folder: &std::path::Path, out: &mut std::collections::BTreeSet<String>) {
+        for path in std::fs::read_dir(folder).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())) {
+            if path.is_dir() {
+                codes(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs" || e == "js" || e == "py") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                for before in ["Failure::new(", "ModelError::new(", "fail(", "Refused("] {
+                    for rest in text.split(before).skip(1) {
+                        let code = rest.trim_start().strip_prefix('"').and_then(|rest| rest.split('"').next());
+                        let shouted = |c: &&str| c.len() > 3 && c.chars().all(|c| c.is_ascii_uppercase() || c == '_');
+                        out.extend(code.filter(shouted).map(str::to_owned));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_error_code_is_explained() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut given = std::collections::BTreeSet::new();
+        codes(&root.join("crates"), &mut given);
+        codes(&root.join("addin"), &mut given);
+        assert!(given.len() > 25, "{given:?}");
+        let known: Vec<&str> = ERRORS.iter().map(|(code, _)| *code).collect();
+        given.retain(|code| !known.contains(&code.as_str()));
+        assert!(given.is_empty(), "not in `ma guide errors`: {given:?}");
+    }
 
     #[test]
     fn every_page_reads() {
