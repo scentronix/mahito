@@ -654,7 +654,11 @@ impl Work<'_> {
 
     fn feature_frame(&self, id: &str) -> Result<Frame> {
         self.model.output(id).and_then(|o| o.frame).ok_or_else(|| {
-            ModelError::new("LOST_REFERENCE", format!("The feature '{id}' is not there, or comes later."))
+            let what = match self.model.doc.feature(id) {
+                Some(f) => format!("'{}' is left out itself, or comes later.", self.model.doc.feature_name(f)),
+                None => "What it was built on is no longer there.".into(),
+            };
+            ModelError::new("LOST_REFERENCE", what)
         })
     }
 
