@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # A release is what these same jobs built.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-15 }
+          - { name: windows, os: windows-2025 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      # The add-in's tests run in it. Fusion brings its own.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      # rustup is there, and reads the version from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/test.sh
+      - run: scripts/build.sh
+      - run: scripts/package.sh
+
+      - name: Install it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$HOME/Library/Application Support/Autodesk/Autodesk Fusion 360/API"
+          # As on a new Mac: the runner has ~/.local/bin on its PATH already.
+          new() { env -i HOME="$HOME" TMPDIR="$TMPDIR" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
+          new MAHITO_ARCHIVE=dist/mahito-macos-arm64.tar.gz sh scripts/install.sh
+          new MAHITO_ARCHIVE=dist/mahito-macos-arm64.tar.gz sh scripts/install.sh  # an upgrade
+          new zsh -lc 'ma --version && ma uninstall'
+
+      # Windows PowerShell 5.1, which is what people have.
+      - name: Install it (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force "$env:APPDATA\Autodesk\Autodesk Fusion 360\API" | Out-Null
+          $env:MAHITO_ARCHIVE = 'dist\mahito-windows-x64.zip'
+          Get-Content -Raw scripts\install.ps1 | Invoke-Expression
+          # An upgrade while an MCP server runs.
+          $server = New-Object Diagnostics.ProcessStartInfo "$env:LOCALAPPDATA\Programs\Mahito\ma.exe", 'mcp'
+          $server.UseShellExecute = $false
+          $server.RedirectStandardInput = $true
+          $running = [Diagnostics.Process]::Start($server)
+          Get-Content -Raw scripts\install.ps1 | Invoke-Expression
+          if ($running.HasExited) { throw 'the server was to keep running' }
+          $running.StandardInput.Close()
+          $stored = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+          if (@($stored -eq "$env:LOCALAPPDATA\Programs\Mahito").Count -ne 1) { throw "PATH: $stored" }
+          ma --version
+          # Fusion has the add-in open while it runs. Then it is left whole, and goes once Fusion quit.
+          $addin = "$env:APPDATA\Autodesk\Autodesk Fusion 360\API\AddIns\Mahito"
+          $fusion = New-Object Diagnostics.ProcessStartInfo (Get-Command python).Source, '-c "import _mahito; print(1, flush=True); input()"'
+          $fusion.UseShellExecute = $false
+          $fusion.RedirectStandardInput = $true
+          $fusion.RedirectStandardOutput = $true
+          $fusion.EnvironmentVariables['PYTHONPATH'] = "$addin\lib"
+          $running = [Diagnostics.Process]::Start($fusion)
+          if ($running.StandardOutput.ReadLine() -ne '1') { throw 'the add-in does not load' }
+          $files = @(Get-ChildItem $addin -Recurse).Count
+          $ErrorActionPreference = 'Continue'
+          ma install
+          if ($LASTEXITCODE -eq 0) { throw 'it was to refuse' }
+          $ErrorActionPreference = 'Stop'
+          if (@(Get-ChildItem $addin -Recurse).Count -ne $files) { throw 'it was to stay whole' }
+          $running.StandardInput.Close()
+          $running.WaitForExit()
+          ma uninstall
+          if ($LASTEXITCODE -ne 0) { throw 'uninstall failed' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
