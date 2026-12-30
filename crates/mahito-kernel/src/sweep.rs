@@ -744,7 +744,7 @@ impl Tube<'_> {
                     loops.push(if back { this.iter().rev().copied().collect() } else { this.to_vec() });
                     rest = others;
                 }
-                facets.push(Facet { flat, loops, face: faces.len() as u32 });
+                facets.push(Facet::new(flat, loops, faces.len() as u32));
                 let surface = Surface::Plane { o: flat.n * flat.d, n: flat.n };
                 faces.push(Face { rank, up, ..Face::new(surface, false, label.clone()) });
             }

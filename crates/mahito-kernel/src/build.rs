@@ -515,14 +515,14 @@ pub fn swept(
             let j = (i + 1) % points.len();
             let along = plane.dir(v3(points[j].0.x - points[i].0.x, points[j].0.y - points[i].0.y, 0.0));
             let flat = Flat::through(plane.at(points[i].0), along.cross(plane.z));
-            facets.push(Facet { flat, loops: vec![vec![low[i], low[j], high[j], high[i]]], face: points[i].1 as u32 });
+            facets.push(Facet::new(flat, vec![vec![low[i], low[j], high[j], high[i]]], points[i].1 as u32));
         }
         low_loops.push(low.into_iter().rev().collect());
         high_loops.push(high);
     }
     let cap = |flat: &Flat, out: f64| if flat.n.dot(plane.z) * out > 0.0 { *flat } else { flat.flipped() };
-    facets.push(Facet { flat: cap(base, -1.0), loops: low_loops, face: caps });
-    facets.push(Facet { flat: cap(top, 1.0), loops: high_loops, face: caps + 1 });
+    facets.push(Facet::new(cap(base, -1.0), low_loops, caps));
+    facets.push(Facet::new(cap(top, 1.0), high_loops, caps + 1));
     let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
     solid.check()?;
     Ok(solid)
@@ -604,12 +604,8 @@ fn tapered(
         low_loops.push(low.into_iter().rev().collect());
         high_loops.push(high);
     }
-    facets.push(Facet { flat: Flat::through(plane.point(v3(0.0, 0.0, from)), -plane.z), loops: low_loops, face: caps });
-    facets.push(Facet {
-        flat: Flat::through(plane.point(v3(0.0, 0.0, to)), plane.z),
-        loops: high_loops,
-        face: caps + 1,
-    });
+    facets.push(Facet::new(Flat::through(plane.point(v3(0.0, 0.0, from)), -plane.z), low_loops, caps));
+    facets.push(Facet::new(Flat::through(plane.point(v3(0.0, 0.0, to)), plane.z), high_loops, caps + 1));
     let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
     solid.check()?;
     Ok(solid)
@@ -689,16 +685,12 @@ pub fn push_facet(facets: &mut Vec<Facet>, pool: &Pool, mut points: Vec<u32>, fa
     }
     let flat = Flat::through(at(0), n);
     if (0..points.len()).all(|i| flat.dist(at(i)).abs() < 1e-9) {
-        facets.push(Facet { flat, loops: vec![points], face });
+        facets.push(Facet::new(flat, vec![points], face));
         return;
     }
     for i in 1..points.len() - 1 {
         let n = (at(i) - at(0)).cross(at(i + 1) - at(0));
-        facets.push(Facet {
-            flat: Flat::through(at(0), n),
-            loops: vec![vec![points[0], points[i], points[i + 1]]],
-            face,
-        });
+        facets.push(Facet::new(Flat::through(at(0), n), vec![vec![points[0], points[i], points[i + 1]]], face));
     }
 }
 
@@ -789,7 +781,7 @@ pub fn revolve(
             let face = faces.len() as u32;
             let up = if at.abs() < 1e-9 { ends.up } else { V3::ZERO };
             faces.push(Face { up, ..Face::new(Surface::Plane { o: axis.o, n }, false, label.clone()) });
-            facets.push(Facet { flat: Flat::through(axis.o, n), loops, face });
+            facets.push(Facet::new(Flat::through(axis.o, n), loops, face));
         }
     }
     let sides = profile.curves().count();

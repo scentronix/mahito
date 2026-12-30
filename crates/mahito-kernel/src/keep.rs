@@ -93,7 +93,7 @@ keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
 keep!(struct Flat { n, d });
 keep!(struct Face { surface, flip, label, rank, run, halves, up });
-keep!(struct Facet { flat, loops, face });
+keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, up });
 keep!(struct Path { pieces, closed });

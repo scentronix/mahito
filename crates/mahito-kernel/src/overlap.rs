@@ -228,10 +228,10 @@ fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
             let n = ring.len();
             let halves = |k: usize| [k + 1, k + n - 1].iter().filter(|&&i| !ring[i % n].1).count();
             let k = (0..n).filter(|&k| ring[k].1).max_by_key(|&k| halves(k)).unwrap_or(0);
-            facets.push((vec![ring[(k + n - 1) % n].0, ring[k].0, ring[(k + 1) % n].0], facet.face));
+            facets.push((vec![ring[(k + n - 1) % n].0, ring[k].0, ring[(k + 1) % n].0], facet));
             ring.remove(k);
         }
-        facets.push((ring.iter().map(|(v, _)| *v).collect(), facet.face));
+        facets.push((ring.iter().map(|(v, _)| *v).collect(), facet));
     }
     let flat = solid.facets.iter().filter(|f| !round(f.face)).map(|facet| {
         let surface = &solid.faces[facet.face as usize].surface;
@@ -244,9 +244,9 @@ fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
     });
     let flat: Vec<Facet> = flat.collect();
     out.facets = flat;
-    out.facets.extend(facets.into_iter().map(|(ring, face)| {
+    out.facets.extend(facets.into_iter().map(|(ring, old)| {
         let [p, q, r] = [0, 1, 2].map(|k: usize| out.points[ring[k] as usize]);
-        Facet { flat: Flat::through(p, (q - p).cross(r - p)), loops: vec![ring], face }
+        Facet { flat: Flat::through(p, (q - p).cross(r - p)), loops: vec![ring], ..*old }
     }));
     out
 }

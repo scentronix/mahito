@@ -90,6 +90,15 @@ pub struct Facet {
     pub flat: Flat,
     pub loops: Vec<Vec<u32>>,
     pub face: u32,
+    /// On a free-form surface, the parameters of the middle of the facet this one is a piece of. They
+    /// say on which side of a seam it is, however close to it. Zero on the others.
+    pub at: V2,
+}
+
+impl Facet {
+    pub fn new(flat: Flat, loops: Vec<Vec<u32>>, face: u32) -> Facet {
+        Facet { flat, loops, face, at: V2 { x: 0.0, y: 0.0 } }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -324,7 +333,12 @@ impl Solid {
                     if mirrored {
                         loops.iter_mut().for_each(|l| l.reverse());
                     }
-                    Facet { flat: Flat { n, d: n.dot(on) }, loops, face: f.face }
+                    let mut at = f.at;
+                    if let Some(s) = self.faces[f.face as usize].surface.free().filter(|_| mirrored) {
+                        // The surface is turned round too.
+                        at.x = s.range(0).0 + s.range(0).1 - at.x;
+                    }
+                    Facet { flat: Flat { n, d: n.dot(on) }, loops, face: f.face, at }
                 })
                 .collect(),
             faces: self
@@ -384,6 +398,7 @@ impl Solid {
             flat: f.flat,
             loops: f.loops.iter().map(|l| l.iter().map(|v| v + points).collect()).collect(),
             face: f.face + faces,
+            at: f.at,
         }));
         self
     }
@@ -528,7 +543,7 @@ impl Solid {
                 for region in bounded(&self.points, &facet.flat, &border) {
                     let mut loops = vec![region.outer];
                     loops.extend(region.holes);
-                    facets.push(Facet { flat: facet.flat, loops, face: facet.face });
+                    facets.push(Facet { loops, ..facet.clone() });
                 }
             }
             self.facets = facets;
@@ -553,6 +568,7 @@ impl Solid {
                 let other = &self.facets[j as usize];
                 if j as usize > i
                     && other.face == facet.face
+                    && other.at == facet.at
                     && other.flat.n.dist(facet.flat.n) < 1e-8
                     && (other.flat.d - facet.flat.d).abs() < 1e-7
                 {
@@ -586,7 +602,7 @@ impl Solid {
             let ([a, b, c], old) = (t.map(|v| self.points[v as usize]), &self.facets[i as usize]);
             let n = (b - a).cross(c - a);
             let flat = if n.len() > 1e-12 { Flat::through(a, n) } else { old.flat };
-            pieces.push(Facet { flat, loops: vec![t.to_vec()], face: old.face });
+            pieces.push(Facet { flat, loops: vec![t.to_vec()], ..old.clone() });
         }
         let mut whole = bent.iter().map(|bent| !bent);
         self.facets.retain(|_| whole.next().unwrap_or(true));

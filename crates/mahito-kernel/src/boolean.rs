@@ -8,7 +8,8 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::arrange::{self, Region};
-use crate::brep::{settled_points, settled_within};
+use crate::brep::{holds_true, settled_points, settled_within};
+use crate::graze::{closer, shared};
 use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
@@ -22,8 +23,43 @@ pub enum Op {
     Intersection,
 }
 
+/// More facets than this are not worth a second try.
+const HOPELESS: usize = 20_000;
+
 /// Combines two solids. The result may be empty, or several lumps in one `Solid`.
 pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
+    if !has_free_form(a) && !has_free_form(b) {
+        return combine_facets(a, b, op);
+    }
+    let same = shared(a, b);
+    let (a, b) = same.as_ref().map_or((a, b), |[a, b]| (a, b));
+    // Where faces are almost level, a corner that is as good as on the other face can still be far
+    // from where they cross. Another place for the corners helps.
+    for part in [0.5, 0.46, 0.55, 0.42] {
+        let Some([a, b]) = closer(a, b, part) else {
+            let out = combine_facets(a, b, op)?;
+            return if holds_true(&out) { Ok(out) } else { Err(barely()) };
+        };
+        if let Some(out) = combine_facets(&a, &b, op).ok().filter(holds_true) {
+            return Ok(out);
+        }
+        // Faces that lie all along one another are no better off with other corners.
+        if a.facets.len() + b.facets.len() > HOPELESS {
+            break;
+        }
+    }
+    Err(barely())
+}
+
+fn has_free_form(solid: &Solid) -> bool {
+    solid.faces.iter().any(|f| f.surface.free().is_some())
+}
+
+fn barely() -> KernelError {
+    KernelError::Unsupported("A free-form face that another face only just touches".into())
+}
+
+fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let (box_a, box_b) = (a.bounds(), b.bounds());
     if a.is_empty() || b.is_empty() || !box_a.touches(&box_b, WELD) {
         return Ok(match op {
@@ -100,6 +136,11 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let pieces_b = split(&fb, &mut pool, &mut cuts, false);
     let kinds_a = classify(&pieces_a, &fa, &fb, &cuts, b, &pool);
     let kinds_b = classify(&pieces_b, &fb, &fa, &cuts, a, &pool);
+    if (has_free_form(a) || has_free_form(b))
+        && goes_through([(&pieces_a, &fa, &kinds_a), (&pieces_b, &fb, &kinds_b)], &cuts, &pool)
+    {
+        return Err(KernelError::Broken("One solid goes through the other where no cut was found.".into()));
+    }
 
     let mut out = Solid { points: pool.points, facets: Vec::new(), faces: a.faces.clone() };
     out.faces.extend_from_slice(&b.faces);
@@ -232,10 +273,15 @@ const APART: f64 = 100.0 * WELD;
 /// What `combine` leaves of a solid when the other is clear of it. None if once is not enough, or if it
 /// has places that depend on more than what is near.
 fn gone_over(solid: &Solid) -> Option<Solid> {
+    // Facets of these are made smaller for what is only close.
+    if has_free_form(solid) {
+        return None;
+    }
     let once = |solid: &Solid| {
         let mut pool = Pool::default();
         let works = load(&mut pool, solid);
-        let facets = works.into_iter().map(|w| Facet { flat: w.flat, loops: w.loops, face: w.face }).collect();
+        let facets =
+            works.into_iter().map(|w| Facet { flat: w.flat, loops: w.loops, face: w.face, at: w.at }).collect();
         let out = Solid { points: pool.points, facets, faces: solid.faces.clone() };
         // Facets that become one begin at a point that depends on how all points are numbered.
         if out.check().is_err() || out.level_neighbours().is_some() {
@@ -442,6 +488,7 @@ struct Work {
     /// facets are never asked, so it is made when one is.
     tree: OnceCell<Tree>,
     face: u32,
+    at: V2,
     bounds: Bounds,
     /// Where the other solid's facets cross this one.
     segments: Vec<(u32, u32)>,
@@ -473,6 +520,7 @@ impl Work {
             depth,
             tree: OnceCell::new(),
             face: facet.face,
+            at: facet.at,
             bounds: Bounds::of(loops[0].iter().map(|&v| points[v as usize])),
             loops,
             segments: Vec::new(),
@@ -649,7 +697,7 @@ impl Piece {
             loops.iter_mut().for_each(|l| l.reverse());
             flat = flat.flipped();
         }
-        Facet { flat, loops, face: work.face + faces }
+        Facet { flat, loops, face: work.face + faces, at: work.at }
     }
 
     fn shape(&self, works: &[Work], pool: &Pool) -> Vec<Vec<V2>> {
@@ -908,6 +956,36 @@ fn classify(
     out
 }
 
+/// Whether a solid goes from one side of the other to the other side at a cut, and still counts as on one
+/// side there. Then the cuts do not go all the way round, and whole faces can be on the wrong side.
+fn goes_through(both: [(&[Piece], &[Work], &[Kind]); 2], cuts: &FxMap<(u32, u32), ()>, pool: &Pool) -> bool {
+    // For each solid what is beside a cut: which way its facet looks, which way it goes on, and its side.
+    let beside = both.map(|(pieces, works, kinds)| {
+        let mut out = FxMap::default();
+        for (piece, kind) in pieces.iter().zip(kinds) {
+            let n = works[piece.work as usize].flat.n;
+            for l in piece.region.loops() {
+                for (i, &p) in l.iter().enumerate() {
+                    let q = l[(i + 1) % l.len()];
+                    let along = pool.points[q as usize] - pool.points[p as usize];
+                    if cuts.contains_key(&edge_key(p, q)) && along.len() > 1e-4 {
+                        out.entry(edge_key(p, q)).or_insert_with(Vec::new).push((n, n.cross(along.unit()), *kind));
+                    }
+                }
+            }
+        }
+        out
+    });
+    [(0, 1), (1, 0)].into_iter().any(|(own, other)| {
+        beside[own].iter().any(|(key, list)| {
+            let [(_, on, kind), (_, back, same)] = list[..] else { return false };
+            let Some(walls) = beside[other].get(key) else { return false };
+            let through = |n: &V3| on.dot(*n).min(back.dot(*n)) < -1e-3 && on.dot(*n).max(back.dot(*n)) > 1e-3;
+            kind == same && matches!(kind, Kind::Inside | Kind::Outside) && walls.iter().all(|(n, ..)| through(n))
+        })
+    })
+}
+
 /// Splits edges at points that lie on them, where one side of an edge was cut and the other was
 /// not: two answers a rounding error apart.
 fn mend(solid: &mut Solid) {
@@ -999,11 +1077,47 @@ fn merge_faces(solid: &mut Solid, first_of_b: u32) {
         let (p, q) = (&solid.faces[f as usize], &solid.faces[g as usize]);
         if let Some(agree) = p.surface.same(&q.surface)
             && agree == (p.flip == q.flip)
+            && p.surface.stands_for(&q.surface)
         {
             sets.join(f, g);
         }
     }
     for facet in &mut solid.facets {
-        facet.face = sets.find(facet.face);
+        let face = sets.find(facet.face);
+        if let [Some(old), Some(new)] = [facet.face, face].map(|f| solid.faces[f as usize].surface.free())
+            && old != new
+        {
+            // The same surface with other parameters.
+            let foot = new.foot(old.at(facet.at.x, facet.at.y).p, None);
+            facet.at = v2(foot.u, foot.v);
+        }
+        facet.face = face;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clearance::tests::cuboid;
+
+    #[test]
+    fn a_gap_in_a_cut_is_seen() {
+        let (a, b) = (cuboid(V3::ZERO, v3(2.0, 2.0, 2.0)), cuboid(v3(1.0, 1.0, 1.0), v3(3.0, 3.0, 3.0)));
+        let mut pool = Pool::default();
+        let (mut fa, mut fb) = (load(&mut pool, &a), load(&mut pool, &b));
+        for (i, j) in pairs(&fa, &fb) {
+            meet(&mut fa[i as usize], &mut fb[j as usize], i, j, &mut pool);
+        }
+        let mut cuts = FxMap::default();
+        let pieces = [split(&fa, &mut pool, &mut cuts, false), split(&fb, &mut pool, &mut cuts, false)];
+        let through = |cuts: &FxMap<(u32, u32), ()>| {
+            let kinds =
+                [classify(&pieces[0], &fa, &fb, cuts, &b, &pool), classify(&pieces[1], &fb, &fa, cuts, &a, &pool)];
+            goes_through([(&pieces[0], &fa, &kinds[0]), (&pieces[1], &fb, &kinds[1])], cuts, &pool)
+        };
+        assert!(!through(&cuts));
+        let gone = *cuts.keys().next().unwrap();
+        cuts.remove(&gone);
+        assert!(through(&cuts));
     }
 }

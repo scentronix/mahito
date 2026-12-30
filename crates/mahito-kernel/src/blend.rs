@@ -343,6 +343,9 @@ impl Blending {
                 continue;
             }
             let edge = &brep.edges[*e as usize];
+            if edge.faces.iter().any(|f| brep.surface(*f as usize).free().is_some()) {
+                return Err(unsupported("Blending an edge of a free-form face"));
+            }
             let track = track(edge)?;
             let section = section(brep, edge, &track, *blend, label)?;
             for (f, touch) in edge.faces.iter().zip(section.touch) {
@@ -640,7 +643,7 @@ fn corner_piece(
         }
         solid.faces.push(Face::new(Surface::Plane { o: on, n }, false, label));
         let face = solid.faces.len() as u32 - 1;
-        solid.facets.push(Facet { flat: Flat::through(on, n), loops: vec![points], face });
+        solid.facets.push(Facet::new(Flat::through(on, n), vec![points], face));
     };
     // Between each pair of touching points, along the blend that joins them.
     let mut arcs: Vec<(usize, usize, Vec<u32>)> = Vec::new();

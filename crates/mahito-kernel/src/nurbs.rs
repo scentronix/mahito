@@ -582,7 +582,8 @@ impl Nurbs {
                 let (nu, nv) = (self.within(0, u + su), self.within(1, v + sv));
                 next = self.jet::<true>(nu, nv);
                 // Past rounding, a step has to bring it nearer.
-                if next.0.p.dist(p) <= far + 1e-14 * self.size || (s.du * su).len() + (s.dv * sv).len() < 1e-12 {
+                let goes_on = (s.du * su).len() + (s.dv * sv).len() >= 1e-12;
+                if next.0.p.dist(p) <= far + 1e-14 * self.size || !goes_on {
                     break;
                 }
                 (su, sv) = (su * 0.3, sv * 0.3);
@@ -721,12 +722,34 @@ impl Nurbs {
         self.foot_on(side, p, at(first))
     }
 
-    /// Whether a border runs along another surface around the parameter `t`.
-    pub fn runs_along(&self, side: Side, t: f64, other: &Surface) -> bool {
+    /// Whether another surface goes on where this one ends, near a place on a border: both have the
+    /// border, and the same normal along it. The part of a free-form one past its own border does not
+    /// count: beside a corner that can go on just as smoothly.
+    pub fn goes_on_in(&self, side: Side, t: f64, other: &Surface) -> bool {
         const NEAR: f64 = 2e-6;
         let (low, high) = self.range(1 - side.0);
         let step = 0.03 * (high - low);
-        [t - step, t, t + step].iter().all(|t| other.dist(self.on_side(side, t.clamp(low, high)).p).abs() < NEAR)
+        [t - step, t, t + step].iter().all(|t| {
+            let t = t.clamp(low, high);
+            let p = self.on_side(side, t).p;
+            let (u, v) = if side.0 == 0 { (self.end(side), t) } else { (t, self.end(side)) };
+            let (on, n) = match other.free() {
+                Some(o) => {
+                    let foot = o.foot(p, None);
+                    (foot.p.dist(p) < NEAR && o.is_within(&foot, NEAR), o.normal_at(foot.u, foot.v))
+                }
+                None => (other.dist(p).abs() < NEAR, other.normal(p)),
+            };
+            on && self.normal_at(u, v).cross(n).len() < 1e-3
+        })
+    }
+
+    /// Whether a place is within the borders, give or take a length.
+    fn is_within(&self, s: &Spot, room: f64) -> bool {
+        [(s.u, s.du), (s.v, s.dv)].into_iter().enumerate().all(|(dir, (t, along))| {
+            let (low, high) = self.range(dir);
+            self.closed[dir] || (low - t).max(t - high) * along.len() < room
+        })
     }
 
     /// Moved by a frame read as a transform. A reflection turns u round, so that the normal goes with
@@ -772,6 +795,15 @@ impl Nurbs {
             }
         }
         agree
+    }
+
+    /// Whether all of another surface lies on this one.
+    pub fn covers(&self, other: &Nurbs, near: f64) -> bool {
+        (0..121).all(|i| {
+            let at = |dir: usize, k: usize| other.range(dir).0 + other.wide(dir) * k as f64 / 10.0;
+            let p = other.at(at(0, i / 11), at(1, i % 11)).p;
+            self.foot(p, None).p.dist(p) < near
+        })
     }
 
     /// The plane, cylinder or cone it is a piece of, if it is one of those.
