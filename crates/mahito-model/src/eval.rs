@@ -8,7 +8,7 @@ use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::{
     Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile, Registry,
-    Solid, Surface, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
+    Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::doc::*;
@@ -94,6 +94,7 @@ impl Lump {
 #[derive(Debug)]
 enum Job {
     Combined(Arc<Solid>, Arc<Solid>, Op),
+    United(Vec<Arc<Solid>>),
     Blended(Arc<Solid>, Blending),
     /// With these faces left open, and walls this thick.
     Hollowed(Arc<Solid>, Vec<usize>, f64),
@@ -105,6 +106,9 @@ impl Job {
     fn is_exactly(&self, other: &Job) -> bool {
         match (self, other) {
             (Job::Combined(a, b, op), Job::Combined(c, d, other)) => op == other && b.is_exactly(d) && a.is_exactly(c),
+            (Job::United(parts), Job::United(others)) => {
+                parts.len() == others.len() && parts.iter().zip(others).all(|(a, b)| a.is_exactly(b))
+            }
             (Job::Blended(a, how), Job::Blended(b, other)) => how.is_exactly(other) && a.is_exactly(b),
             (Job::Hollowed(a, faces, t), Job::Hollowed(b, others, u))
             | (Job::Resized(a, faces, t), Job::Resized(b, others, u)) => {
@@ -1153,6 +1157,11 @@ impl Work<'_> {
             None => {
                 let solid = match &job {
                     Job::Combined(a, b, op) => combine(a, b, *op)?,
+                    Job::United(parts) => {
+                        let mut all = United::default();
+                        parts.iter().try_for_each(|part| all.add(part))?;
+                        all.finish()
+                    }
                     // The body's own boundary, which was made to pick the edges and faces from.
                     Job::Blended(solid, how) => how.on(&self.boundary(solid))?,
                     Job::Hollowed(solid, open, thickness) => shell(&self.boundary(solid), open, *thickness)?,
@@ -1780,17 +1789,31 @@ impl Work<'_> {
             let end = (at..tools.len())
                 .find(|&i| tools[i].operation != tools[at].operation || tools[i].bodies != tools[at].bodies)
                 .unwrap_or(tools.len());
-            let mut solid = Arc::default();
-            for tool in &tools[at..end] {
-                let part = Arc::new(tool.shape.build(&mut self.model.registry)?);
-                solid =
-                    if at + 1 == end { part } else { self.made(Job::Combined(solid, part, Op::Union))?.solid.clone() };
-            }
+            let solid = self.united(&tools[at..end])?;
             self.operate(&solid, tools[at].operation, &tools[at].bodies)?;
             at = end;
         }
         self.step.output.tools.extend(tools);
         Ok(())
+    }
+
+    fn united(&mut self, tools: &[Tool]) -> Result<Arc<Solid>> {
+        let before = self.model.registry.clone();
+        let registry = &mut self.model.registry;
+        let parts: Result<Vec<_>> = tools.iter().map(|tool| Ok(Arc::new(tool.shape.build(registry)?))).collect();
+        if let Ok([one]) = parts.as_deref() {
+            return Ok(one.clone());
+        }
+        if let Ok(made) = parts.and_then(|parts| self.made(Job::United(parts))) {
+            return Ok(made.solid.clone());
+        }
+        // The registry is not to learn of what comes after the one that fails.
+        self.model.registry = before;
+        let mut all = United::default();
+        for tool in tools {
+            all.add(&tool.shape.build(&mut self.model.registry)?)?;
+        }
+        Ok(Arc::new(all.finish()))
     }
 
     fn operate(&mut self, tool: &Arc<Solid>, operation: Operation, only: &[String]) -> Result<()> {

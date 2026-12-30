@@ -1152,3 +1152,53 @@ fn a_shaft_with_a_flat_gets_another_radius() {
         }
     }
 }
+
+#[test]
+fn solids_unite_as_they_do_one_at_a_time() {
+    let mut registry = Registry::default();
+    let block = |x: f64, y: f64, r: f64| cuboid(v3(x - r, y - r, 0.0), v3(x + r, y + r, 1.0));
+    let mut seed = 7u64;
+    let mut random = |upto: f64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64 * upto
+    };
+    let mut rows: Vec<Vec<Solid>> = Vec::new();
+    // On a grid: clear of one another, a hair apart, side by side, and overlapping.
+    for step in [1.5, 1.0 + 1e-6, 1.0, 0.8] {
+        let at = |i: usize| ((i % 5) as f64 * step, (i / 5) as f64 * step);
+        rows.push((0..20).map(|i| rod(&mut registry, at(i).0, at(i).1, 0.5, 0.0, 1.0)).collect());
+        rows.push((0..20).map(|i| block(at(i).0, at(i).1, 0.5)).collect());
+    }
+    // Anywhere, so that parts get in between, and join what was apart.
+    for wide in [4.0, 8.0, 16.0, 16.0, 30.0] {
+        let mut one = |i: usize| {
+            let (x, y, r) = (random(wide), random(wide), 0.2 + random(0.6));
+            if i.is_multiple_of(3) { block(x, y, r) } else { rod(&mut registry, x, y, r, 0.0, 1.0 + random(1.0)) }
+        };
+        rows.push((0..30).map(&mut one).collect());
+    }
+    // A ring with things in it: their boxes meet, but they do not.
+    let ring = combine(
+        &rod(&mut registry, 0.0, 0.0, 5.0, 0.0, 1.0),
+        &rod(&mut registry, 0.0, 0.0, 4.0, -1.0, 2.0),
+        Op::Difference,
+    );
+    let inside = rows[0].clone();
+    rows.push([ring.unwrap()].into_iter().chain(inside).chain([block(9.0, 9.0, 1.0)]).collect());
+    let mut beside = 0;
+    for (n, parts) in rows.iter().enumerate() {
+        let (mut one_by_one, mut united) = (Ok(Solid::default()), Ok(United::default()));
+        for (i, part) in parts.iter().enumerate() {
+            one_by_one = one_by_one.and_then(|whole| combine(&whole, part, Op::Union));
+            united = united.and_then(|mut all: United| all.add(part).map(|()| all));
+            match (&one_by_one, &united) {
+                (Ok(a), Ok(b)) => {
+                    assert!(a.is_exactly(&b.whole), "row {n}, part {i}");
+                    beside += usize::from(b.ready);
+                }
+                (a, b) => assert_eq!(a.as_ref().err(), b.as_ref().err(), "row {n}, part {i}"),
+            }
+        }
+    }
+    assert!(beside > 40, "only {beside} were quick");
+}
