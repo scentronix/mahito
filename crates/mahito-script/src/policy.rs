@@ -375,6 +375,7 @@ pub enum PathError {
 /// Resolves a path a script gave: relative paths are taken from the project folder, and without
 /// `fs` the result must stay inside that folder once symlinks are followed.
 pub fn resolve_path(given: &str, project: Option<&Path>, caps: Caps) -> Result<PathBuf, PathError> {
+    let given = given.strip_prefix("file://").unwrap_or(given);
     // `~/x` means the home folder to whoever wrote it, not a folder named `~` in the project.
     let home = given
         .strip_prefix("~/")
@@ -438,5 +439,121 @@ fn real_path(path: &Path) -> PathBuf {
             }
             _ => return path.to_path_buf(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn needs(classes: &[&str], member: &str, how: Use) -> Option<&'static str> {
+        let lineage: Vec<String> = classes.iter().map(|c| (*c).to_owned()).collect();
+        class_rule_in(&lineage).or_else(|| member_rule_in(&lineage, member, how)).map(Cap::name)
+    }
+
+    #[test]
+    fn capabilities_are_known_by_name() {
+        for cap in Cap::ALL {
+            assert_eq!(Cap::parse(cap.name()), Some(cap));
+        }
+        assert_eq!(Cap::parse("everything"), None);
+    }
+
+    #[test]
+    fn what_reaches_past_the_design_needs_a_capability() {
+        use Use::{Call, Get, Set};
+        for (classes, member, how, cap) in [
+            (&["Application"][..], "executeTextCommand", Call, Some("text-commands")),
+            (&["Application"], "activeProduct", Get, None),
+            // A rule holds for what inherits from its class: scripts hold a FusionDocument.
+            (&["FusionDocument", "Document", "Base"], "close", Call, Some("cloud")),
+            (&["FusionDocument", "Document", "Base"], "name", Get, None),
+            (&["CloudFileDialog", "FileDialog", "Base"], "title", Get, Some("ui")),
+            // Cloud data: looking is free, and any verb not known to be a look is not.
+            (&["DataFile"], "name", Get, None),
+            (&["DataFile"], "name", Set, Some("cloud")),
+            (&["DataFile"], "deleteMe", Call, Some("cloud")),
+            (&["DataFile"], "someNewVerb", Call, Some("cloud")),
+            (&["DataFolders"], "itemByName", Call, None),
+            (&["SharedLink"], "isShared", Get, None),
+            (&["SharedLink"], "isShared", Set, Some("cloud")),
+            (&["DataObject"], "add", Call, None), // the clipboard's, not the cloud's
+            (&["GeneralPreferences"], "userLanguage", Get, None),
+            (&["GeneralPreferences"], "userLanguage", Set, Some("prefs")),
+            (&["SceneSettings"], "saveAsDefaults", Call, Some("prefs")),
+            (&["ToolLibraries", "CAMLibrary"], "toolLibraryAtURL", Call, None),
+            (&["ToolLibraries", "CAMLibrary"], "deleteAsset", Call, Some("libraries")),
+            (&["NCProgram"], "postProcess", Call, Some("fs")),
+            (&["CAM"], "generateSetupSheet", Call, Some("fs")),
+            (&["NCPrograms"], "add", Call, None),
+            (&["STLExportOptions"], "printUtility", Get, None),
+            (&["STLExportOptions"], "printUtility", Set, Some("ui")),
+        ] {
+            assert_eq!(needs(classes, member, how), cap, "{classes:?}.{member} {how:?}");
+        }
+        assert_eq!(switch_rule("sendToPrintUtility", true), Some(Cap::Ui));
+        assert_eq!(switch_rule("sendToPrintUtility", false), None);
+        let cam = ["CAM".to_owned(), "Product".to_owned()];
+        assert_eq!(command_only_in(&cam, "generateAllToolpaths").map(|(_, command)| command), Some("cam.generate"));
+        assert_eq!(command_only_in(&cam, "clearAllToolpaths"), None);
+    }
+
+    #[test]
+    fn names_that_hold_a_path_are_told_from_those_that_do_not() {
+        for name in [
+            "fullFilename",
+            "destFileName",
+            "filePath",
+            "exportDXFDirectory",
+            "localFolder",
+            "helpFile",
+            "htmlFileURL",
+            "defaultPathForScriptsAndAddIns",
+            "imageFile",
+            "filenames",
+        ] {
+            assert!(is_path_name(name), "{name}");
+        }
+        for name in
+            ["profile", "profiles", "folderName", "pathEntity", "stepFileContents", "fileContentsBase64", "url", "name"]
+        {
+            assert!(!is_path_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn text_that_reads_as_a_path_is_noticed() {
+        for text in
+            ["/etc/hosts", "~/x.step", "~", "C:\\Users\\x", "c:/x", "\\\\server\\share", "../x", "..", "FILE:/x"]
+        {
+            assert!(looks_like_path(text), "{text:?}");
+        }
+        for text in ["out/part.step", "6 mm", "width / 2", "/ 2", "/", "", "a:b", "https://example.com", "..x", "~x"] {
+            assert!(!looks_like_path(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn paths_stay_in_the_project_folder() {
+        let base = std::env::temp_dir().join(format!("mahito-policy-{}", std::process::id()));
+        let (project, other) = (base.join("project"), base.join("other"));
+        for folder in [&project, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let at = |given: &str, caps| resolve_path(given, Some(&project), caps);
+        let real = project.canonicalize().unwrap();
+        assert_eq!(at("out/part.step", Caps::none()), Ok(real.join("out/part.step")));
+        assert_eq!(at(&project.join("a.step").to_string_lossy(), Caps::none()), Ok(real.join("a.step")));
+        for outside in ["../other/a.step", "out/../../a.step", "/etc/hosts", "file:///etc/hosts", "~/a.step"] {
+            assert!(matches!(at(outside, Caps::none()), Err(PathError::Outside { .. })), "{outside}");
+            assert!(at(outside, Caps::none().with(Cap::Fs)).is_ok(), "{outside}");
+        }
+        assert_eq!(resolve_path("a.step", None, Caps::none()), Err(PathError::NoProject));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, project.join("way-out")).unwrap();
+            assert!(matches!(at("way-out/a.step", Caps::none()), Err(PathError::Outside { .. })));
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 }
