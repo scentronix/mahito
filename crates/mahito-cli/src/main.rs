@@ -25,6 +25,12 @@ use commands::{COMMANDS, GROUPS, Kind, Param, Place};
 use context::Context;
 pub use mahito_link::Failure;
 
+/// The releases for Linux are linked with musl. With musl's own allocator, modelling and previews are
+/// about 50% slower.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+
 const ABOUT: &str = "Mahito: parametric CAD an agent can work in, with Fusion or without it.
 
 Scripts in JavaScript against the object model of Fusion's API build a design as a document of

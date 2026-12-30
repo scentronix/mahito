@@ -9,7 +9,7 @@ Mahito is parametric CAD that an agent can work in. The agent describes a part i
 
 It has a solid modeller of its own and needs no other program. A script stays inside the project folder unless you allow more, one that fails changes nothing, and a design is a text file that you can diff.
 
-Runs on macOS (Apple silicon) and Windows. Works with Autodesk Fusion 2707, and without it.
+Runs on macOS (Apple silicon), Windows and Linux (x64). Works with Autodesk Fusion 2707, and without it.
 
 <p align="center">
   <img alt="A bearing block made feature by feature: base, housing, bore, bearing seat, rounds, screw holes, chamfers" src="assets/readme/build.gif" width="640">
@@ -41,7 +41,7 @@ $ ma push
 
 ## Install
 
-**macOS** (Apple silicon), in a terminal:
+**macOS** (Apple silicon) and **Linux** (x64), in a terminal:
 
 ```sh
 curl -fsSL https://github.com/scentronix/mahito/releases/latest/download/install.sh | sh
@@ -55,7 +55,7 @@ irm https://github.com/scentronix/mahito/releases/latest/download/install.ps1 | 
 
 This installs `ma`, puts it on your path, and adds Mahito to Fusion's add-ins if Fusion is there. No administrator is needed. Run it again to upgrade; on Windows, quit Fusion first. The files are also under [Releases](https://github.com/scentronix/mahito/releases), and the first lines of [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) say what can be chosen.
 
-**With npm**, on both, for Node.js 18 or newer:
+**With npm**, on all three, for Node.js 18 or newer:
 
 ```sh
 npm install -g mahito
@@ -65,11 +65,11 @@ If you have Fusion, also run `ma install`, which adds Mahito to its add-ins. To 
 
 Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. If you install Fusion later, run `ma install`. What the add-in keeps is in `~/.mahito`.
 
-To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion; on Windows, first quit Fusion and stop the MCP servers that run `ma`. Then `npm uninstall -g mahito`, or delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
+To remove Mahito, on Windows first quit Fusion and stop the MCP servers that run `ma`. If you have Fusion, run `ma uninstall`, which takes the add-in out of it. Then `npm uninstall -g mahito`, or delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, on Linux in `~/.zshrc` or `~/.bashrc`, and on Windows in your account's environment variables.
 
 ### From source
 
-On Linux, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer. On a Mac with an Intel processor it has to be Rust, because the Nix shell does not support it:
+On Linux on ARM, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer. On a Mac with an Intel processor it has to be Rust, because the Nix shell does not support it:
 
 ```sh
 git clone https://github.com/scentronix/mahito.git && cd mahito
@@ -86,8 +86,9 @@ This text tells an agent all it needs to begin:
 I want to design parts with Mahito: https://github.com/scentronix/mahito
 
 - Get the program `ma`. The README of that repository has the install
-  command for macOS and for Windows. On Linux, and on a Mac with an Intel
-  processor, it has to be built from source, which the README explains too.
+  command for macOS, Windows and Linux. On a Mac with an Intel processor,
+  and on Linux on ARM, it has to be built from source, which the README
+  explains too.
 - If this machine has Autodesk Fusion, ask me to restart it afterwards.
   Mahito does not need Fusion.
 - Run `ma` in the folder of my project. If you would rather use MCP, add
@@ -204,7 +205,7 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
-To release, merge the release PR. [release-please](https://github.com/googleapis/release-please) keeps that PR up to date, and takes the next version and `CHANGELOG.md` from the commit messages, which therefore follow [Conventional Commits](https://www.conventionalcommits.org). Before 1.0.0 a `feat` or a `fix` raises the last number, and a breaking change the middle one. The checks of the PR start once someone approves them there. Only they also test Windows and the npm package, because Windows is slow. GitHub lets you merge once macOS has passed, so wait for the others yourself. After the merge GitHub tests, builds and publishes the release for macOS and Windows, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
+To release, merge the release PR. [release-please](https://github.com/googleapis/release-please) keeps that PR up to date, and takes the next version and `CHANGELOG.md` from the commit messages, which therefore follow [Conventional Commits](https://www.conventionalcommits.org). Before 1.0.0 a `feat` or a `fix` raises the last number, and a breaking change the middle one. The checks of the PR start once someone approves them there. Only they also test Windows and the npm package, because Windows is slow. GitHub lets you merge once macOS and Linux have passed, so wait for the others yourself. After the merge GitHub tests, builds and publishes the release for macOS, Windows and Linux, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
 
 ## Licence
 

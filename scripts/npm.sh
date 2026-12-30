@@ -7,17 +7,20 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
 cp npm/ma.js npm/package.json "$files"
-mkdir "$files/macos-arm64" "$files/windows-x64"
+mkdir "$files/macos-arm64" "$files/linux-x64" "$files/windows-x64"
 tar -xzf dist/mahito-macos-arm64.tar.gz -C "$files/macos-arm64"
+tar -xzf dist/mahito-linux-x64.tar.gz -C "$files/linux-x64"
 unzip -q dist/mahito-windows-x64.zip -d "$files/windows-x64"
 # An archive of an earlier build has to stay out: what is on npm cannot be replaced.
-for ma in macos-arm64/ma windows-x64/ma.exe; do
+for ma in macos-arm64/ma linux-x64/ma windows-x64/ma.exe; do
   grep -aqF "\"version\": \"$version\"" "$files/$ma" || { echo "error: $ma is not $version" >&2; exit 1; }
 done
 for name in LICENSE README.md THIRD-PARTY-NOTICES; do
-  cmp "$files/macos-arm64/$name" "$files/windows-x64/$name"
+  for other in linux-x64 windows-x64; do
+    cmp "$files/macos-arm64/$name" "$files/$other/$name"
+    rm "$files/$other/$name"
+  done
   mv "$files/macos-arm64/$name" "$files/$name"
-  rm "$files/windows-x64/$name"
 done
 # npm's page is white, also for who has a dark system.
 sed -i.bak '/prefers-color-scheme: dark/d' "$files/README.md" && rm "$files/README.md.bak"
