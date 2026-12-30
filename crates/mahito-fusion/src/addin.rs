@@ -24,6 +24,9 @@ const COMMAND: &str = "MahitoStep";
 const IDLE: [&str; 3] = ["SelectCommand", COMMAND, ""];
 /// Mahito's own scripts that need no open document: they look at the API, or open one.
 const ALONE: [&str; 2] = ["describe", "restore"];
+/// The attribute a document keeps the names of its sessions in, by its group and its name. It goes
+/// where the document goes, also into an archive, and an undo leaves it alone.
+const NAMES: (&str, &str) = ("Mahito", "sessions");
 const UNITS: [(&str, &str); 5] =
     [("mm", "Millimeter"), ("cm", "Centimeter"), ("m", "Meter"), ("in", "Inch"), ("ft", "Foot")];
 
@@ -72,6 +75,7 @@ pub struct Addin {
     modules: Py<PyDict>,
     server: OnceLock<Server>,
     definition: OnceLock<Py<PyAny>>,
+    /// Those in use. A document has the names of its sessions as well, for after a restart.
     sessions: Mutex<BTreeMap<String, Py<PyAny>>>,
     step: Mutex<Step>,
     /// Fusion does not keep handlers alive.
@@ -105,6 +109,38 @@ fn yes(target: &Object<'_>, name: &str) -> PyResult<bool> {
 fn product<'py>(document: &Object<'py>, kind: &str) -> Option<Object<'py>> {
     // Raising is how Fusion says that the document has none.
     document.getattr("products").ok()?.call_method1("itemByProductType", (kind,)).ok().filter(|found| !found.is_none())
+}
+
+/// The attribute with the names of a document's sessions, if it has one.
+fn names_attribute<'py>(document: &Object<'py>) -> Option<Object<'py>> {
+    ask(document, "attributes")?.call_method1("itemByName", NAMES).ok().filter(|found| !found.is_none())
+}
+
+/// The names of the sessions that are written on a document.
+fn names_on(document: &Object<'_>) -> Vec<String> {
+    let written = names_attribute(document).and_then(|found| text(&found, "value").ok());
+    written.and_then(|names| serde_json::from_str(&names).ok()).unwrap_or_default()
+}
+
+/// Writes them in place of those that were there.
+fn write_names(document: &Object<'_>, names: &[String]) -> PyResult<()> {
+    if !names.is_empty() {
+        document.getattr("attributes")?.call_method1("add", (NAMES.0, NAMES.1, json!(names).to_string()))?;
+    } else if let Some(old) = names_attribute(document) {
+        old.call_method0("deleteMe")?;
+    }
+    Ok(())
+}
+
+/// How it went to write a session's name on its document only.
+#[derive(Default)]
+struct Written {
+    /// The name was on a document before.
+    known: bool,
+    /// The document of the session did not take it.
+    refused: bool,
+    /// The others that did not let go of it.
+    left: Vec<String>,
 }
 
 impl Addin {
@@ -259,10 +295,21 @@ impl Addin {
             "undo" => self.undo(py, request, "UndoCommand")?,
             "redo" => self.undo(py, request, "RedoCommand")?,
             "session.new" => self.session_new(py, request, name)?,
-            "session.attach" => self.session_attach(py, params["document"].as_str(), name)?,
+            "session.attach" => self.session_attach(py, request, name)?,
             "session.close" => {
-                let closed = lock(&self.sessions).remove(name);
-                closed.ok_or_else(|| self.no_session(name))?;
+                self.check_idle(py, request)?;
+                let written = self.write_owner(py, name, None)?;
+                if !written.left.is_empty() {
+                    let left = written.left.join(", ");
+                    let message = format!("Session '{name}' is not closed: its name is still on {left}.");
+                    return Err(Failure::new("FUSION_ERROR", message)
+                        .hint("Fusion did not let that document be changed. It may be read-only.")
+                        .into());
+                }
+                let held = lock(&self.sessions).remove(name);
+                if !written.known && held.is_none() {
+                    return Err(self.no_session(py, name)?.into());
+                }
                 json!({ "closed": name })
             }
             _ => return Err(Failure::new("UNKNOWN_COMMAND", format!("There is no command '{command}'.")).into()),
@@ -312,11 +359,17 @@ impl Addin {
         };
         if outcome.ok
             && mode == Mode::Direct
-            && let (Some(session), Some(now)) = (session, self.active(py)?)
+            && let Some(now) = self.active(py)?
             && !contains(&before, &now)?
         {
-            // A script that opens a document takes its session along.
-            self.remember(session, now);
+            if alone {
+                // A snapshot has the names of the document it was made of, and this is only a copy.
+                let _ = write_names(&now, &[]);
+            }
+            if let Some(session) = session {
+                // A script that opens a document takes its session along.
+                self.remember(session, now)?;
+            }
         }
         Ok(outcome.text)
     }
@@ -437,16 +490,100 @@ impl Addin {
         Ok(Some(self.app.bind(py).getattr("activeDocument")?).filter(|document| !document.is_none()))
     }
 
-    fn remember(&self, session: &str, document: Object<'_>) {
-        let replaced = lock(&self.sessions).insert(session.to_owned(), document.unbind());
+    fn hold(&self, session: &str, document: &Object<'_>) {
+        let replaced = lock(&self.sessions).insert(session.to_owned(), document.clone().unbind());
         drop(replaced);
     }
 
-    fn no_session(&self, name: &str) -> Failure {
-        let known = lock(&self.sessions).keys().cloned().collect::<Vec<_>>().join(", ");
-        let known = if known.is_empty() { "none" } else { &known };
-        Failure::new("NO_DOCUMENT", format!("There is no session '{name}'."))
-            .hint(format!("`ma fusion session new` or `attach` makes one. There are: {known}."))
+    /// Gives a document a session, and its name to find it by after a restart. Says what of that
+    /// did not work out.
+    fn remember(&self, session: &str, document: Object<'_>) -> PyResult<Option<String>> {
+        self.hold(session, &document);
+        let written = self.write_owner(document.py(), session, Some(&document))?;
+        let mut notes = Vec::new();
+        if written.refused {
+            notes.push(
+                "The name could not be written on the document: the session lasts until Fusion or the add-in is \
+                 restarted."
+                    .to_owned(),
+            );
+        }
+        if !written.left.is_empty() {
+            notes.push(format!(
+                "The name is still on {}, which could not be changed: after a restart the session has to be attached \
+                 again.",
+                written.left.join(", ")
+            ));
+        }
+        Ok(Some(notes.join(" ")).filter(|note| !note.is_empty()))
+    }
+
+    /// Writes a session's name on the document that has it, and takes it off every other that is
+    /// open. Fusion may refuse, as for a document that is read-only. Without an owner a refusal
+    /// changes nothing: the others get the name back.
+    fn write_owner(&self, py: Python<'_>, session: &str, owner: Option<&Object<'_>>) -> PyResult<Written> {
+        let (mut out, mut taken) = (Written::default(), Vec::new());
+        for (i, document) in self.documents(py)?.into_iter().enumerate() {
+            let before = names_on(&document);
+            let mut names = before.clone();
+            let has = names.iter().any(|name| name == session);
+            let owns = owner.map(|owner| document.eq(owner)).transpose()?.unwrap_or(false);
+            out.known |= has;
+            // Writing marks a document as changed, so only where it says something else.
+            if has == owns {
+                continue;
+            }
+            names.retain(|name| name != session);
+            names.extend(owns.then(|| session.to_owned()));
+            if write_names(&document, &names).is_ok() && names_on(&document) == names {
+                taken.push((document, before));
+            } else if owns {
+                out.refused = true;
+            } else {
+                out.left.push(format!("#{} '{}'", i + 1, text(&document, "name")?));
+            }
+        }
+        if owner.is_none() && !out.left.is_empty() {
+            for (document, before) in taken {
+                let _ = write_names(&document, &before);
+            }
+        }
+        Ok(out)
+    }
+
+    fn no_session(&self, py: Python<'_>, name: &str) -> PyResult<Failure> {
+        let mut known: Vec<String> = lock(&self.sessions).keys().cloned().collect();
+        known.extend(self.documents(py)?.iter().flat_map(names_on));
+        known.sort();
+        known.dedup();
+        let known = if known.is_empty() { "none".to_owned() } else { known.join(", ") };
+        Ok(Failure::new("NO_DOCUMENT", format!("There is no session '{name}'."))
+            .hint(format!("`ma fusion session new` or `attach` makes one. There are: {known}.")))
+    }
+
+    /// Finds the document of a session by the name on it, for when the add-in holds none that is
+    /// open: after a restart, or when the document was closed and is open again.
+    fn take_up<'py>(&self, py: Python<'py>, session: &str) -> Got<Option<Object<'py>>> {
+        let documents = self.documents(py)?.into_iter().enumerate();
+        let mut found: Vec<_> =
+            documents.filter(|(_, document)| names_on(document).iter().any(|name| name == session)).collect();
+        if found.len() > 1 {
+            let places = found.iter().map(|(i, document)| Ok(format!("#{} '{}'", i + 1, text(document, "name")?)));
+            let places = places.collect::<PyResult<Vec<_>>>()?.join(", ");
+            let message = format!("{} open documents have the session '{session}': {places}.", found.len());
+            return Err(Failure::new("NO_DOCUMENT", message)
+                .hint(format!(
+                    "Say which one it is: `ma fusion session attach {session} --document '#{}'`, or another of these \
+                     places, in quotes.",
+                    found[0].0 + 1
+                ))
+                .into());
+        }
+        let document = found.pop().map(|(_, document)| document);
+        if let Some(document) = &document {
+            self.hold(session, document);
+        }
+        Ok(document)
     }
 
     /// The document of a session, in front. Without a session, the one that is in front.
@@ -458,12 +595,21 @@ impl Addin {
             })?);
         };
         let held = lock(&self.sessions).get(session).map(|document| document.bind(py).clone());
-        let document = held.ok_or_else(|| self.no_session(session))?;
-        if !yes(&document, "isValid")? {
-            return Err(Failure::new("NO_DOCUMENT", format!("The document of session '{session}' was closed."))
-                .hint(format!("`ma fusion session attach {session}` gives it an open one."))
-                .into());
-        }
+        let document = match &held {
+            Some(document) if yes(document, "isValid")? => document.clone(),
+            _ => match self.take_up(py, session)? {
+                Some(document) => document,
+                None if held.is_some() => {
+                    return Err(Failure::new(
+                        "NO_DOCUMENT",
+                        format!("The document of session '{session}' was closed."),
+                    )
+                    .hint(format!("`ma fusion session attach {session}` gives it an open one."))
+                    .into());
+                }
+                None => return Err(self.no_session(py, session)?.into()),
+            },
+        };
         if !yes(&document, "isActive")? {
             document.call_method0("activate")?;
         }
@@ -488,13 +634,16 @@ impl Addin {
             let units = self.api(py, "DistanceUnits")?.getattr(units)?;
             design.getattr("fusionUnitsManager")?.setattr("distanceDisplayUnits", units)?;
         }
-        let out = json!({ "session": name, "document": text(&document, "name")? });
-        self.remember(name, document);
+        let mut out = json!({ "session": name, "document": text(&document, "name")? });
+        if let Some(note) = self.remember(name, document)? {
+            out["note"] = json!(note);
+        }
         Ok(out)
     }
 
-    fn session_attach(&self, py: Python<'_>, wanted: Option<&str>, name: &str) -> Got<Json> {
-        let document = match wanted {
+    fn session_attach(&self, py: Python<'_>, request: &Json, name: &str) -> Got<Json> {
+        self.check_idle(py, request)?;
+        let document = match request["params"]["document"].as_str() {
             None => self.document(py, None)?,
             Some(wanted) => {
                 let (mut found, mut listed) = (Vec::new(), Vec::new());
@@ -518,8 +667,10 @@ impl Addin {
                 found.remove(0)
             }
         };
-        let out = json!({ "session": name, "document": text(&document, "name")? });
-        self.remember(name, document);
+        let mut out = json!({ "session": name, "document": text(&document, "name")? });
+        if let Some(note) = self.remember(name, document)? {
+            out["note"] = json!(note);
+        }
         Ok(out)
     }
 
@@ -538,9 +689,17 @@ impl Addin {
             let mut sessions = Vec::new();
             for (name, held) in &open {
                 if held.eq(document)? {
+                    sessions.push(name.clone());
+                }
+            }
+            for name in names_on(document) {
+                // One that is held elsewhere is not this one's: this is a copy.
+                if !open.iter().any(|(held, _)| *held == name) {
+                    closed.retain(|closed| *closed != name);
                     sessions.push(name);
                 }
             }
+            sessions.sort();
             documents.push(json!({
                 "index": i + 1,
                 "name": text(document, "name")?,
