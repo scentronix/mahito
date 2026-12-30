@@ -4,9 +4,9 @@
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
-use crate::math::{Frame, V3, v3};
+use crate::math::{Frame, V3, v2, v3};
 use crate::solid::{Bounds, FxMap, Sets, Solid, edges_of};
-use crate::surface::{Surface, settle};
+use crate::surface::{Surface, circles_shared, settle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdgeCurve {
@@ -659,6 +659,53 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
     let (first, last) = (points[0], points[n - 1]);
     let closed = vertices[0] == vertices[1];
     let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length };
+    // All the way round: a short piece of many another curve is as close to a circle or an ellipse.
+    let whole = |frame: &Frame, major: f64, minor: f64| {
+        (0..12).map(|i| (TAU * i as f64 / 12.0).sin_cos()).all(|(sin, cos)| {
+            let s = frame.at(v2(major * cos, minor * sin));
+            surfaces.iter().all(|surface| surface.has(s, 1e-7 * major.max(1.0)))
+        })
+    };
+    // Where points start on a circle, or on an ellipse whose y is `scale` too short, and how far they
+    // go round: all the way if they close. None if they only go out and back again.
+    let sweep = |points: &[V3], frame: &Frame, scale: f64| {
+        let angle = |s: V3| {
+            let l = frame.local(s);
+            (l.y * scale).atan2(l.x)
+        };
+        let steps = points.windows(2).map(|w| {
+            let step = angle(w[1]) - angle(w[0]);
+            step - (step / TAU).round() * TAU
+        });
+        let total: f64 = steps.sum();
+        if closed {
+            return Some((angle(points[0]), TAU.copysign(total)));
+        }
+        (total.abs() * points[0].dist(frame.o) > 1e-6).then(|| (angle(points[0]), total))
+    };
+    let circle = |c: V3, z: V3, r: f64, start: f64, sweep: f64, x: V3| {
+        let (z, start) = if sweep < 0.0 { (-z, -start) } else { (z, start) };
+        (EdgeCurve::Circle { frame: Frame::new(c, z, x), r, start, sweep: sweep.abs() }, r * sweep.abs())
+    };
+    let off = |s: &V3, c: V3, z: V3, r: f64| (*s - c).dot(z).hypot((*s - c - z * (*s - c).dot(z)).len() - r);
+
+    for (c, z, r) in circles_shared(surfaces) {
+        let frame = Frame::new(c, z, if closed { first - c } else { z.any_perpendicular() });
+        // Points where surfaces cross are exact. Where they touch, a point can be on both and this far
+        // off the line they touch along.
+        let l = frame.local(points[n / 2]);
+        let on = c + frame.dir(v3(l.x, l.y, 0.0)).unit() * r;
+        let touch = surfaces[0].normal(on).cross(surfaces[1].normal(on)).len() < 1e-5;
+        let room = if touch { 1e-3 } else { 1e-6 } * r.max(1.0);
+        if points.iter().all(|s| off(s, c, z, r) < room)
+            && whole(&frame, r, r)
+            && let Some((start, sweep)) = sweep(&points, &frame, 1.0)
+        {
+            let (curve, length) = circle(c, z, r, start, sweep, frame.x);
+            return done(curve, length, points);
+        }
+    }
+
     let d = (last - first).unit();
     let off_line = |p: V3| {
         let q = p - first;
@@ -677,72 +724,57 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
         dense.push(settle(w[0].lerp(w[1], 0.5), surfaces));
     }
     dense.push(last);
-    let polyline: f64 = dense.windows(2).map(|w| w[0].dist(w[1])).sum();
+    let (p, q, r) = (dense[0], dense[dense.len() / 3], dense[2 * dense.len() / 3]);
+    let across = (q - p).cross(r - p);
+    let normal = (across.len() > 1e-14).then(|| across.unit());
 
-    // Where surfaces touch without crossing, finding points between is inaccurate: the points the
-    // facets have are exact, and the circle they give is checked against the surfaces instead.
-    let known = if n > 3 || !closed && n == 3 { &points } else { &dense };
-    let m = known.len();
-    let (p, q, r) = (known[0], known[m / 3], known[2 * m / 3]);
-    let normal = (q - p).cross(r - p);
-    if normal.len() > 1e-14 {
-        let z = normal.unit();
-        let size = polyline.max(1e-3);
-        if known.iter().all(|s| (*s - p).dot(z).abs() < 1e-8 * size.max(1.0)) {
-            // The circle through three of the points, if the rest agree.
-            let (u, v) = (q - p, r - p);
-            let c = p
-                + (u.cross(v).cross(u) * v.dot(v) + v.cross(u.cross(v)) * u.dot(u))
-                    * (0.5 / u.cross(v).dot(u.cross(v)));
-            let radius = c.dist(p);
-            let sweep_from = |frame: &Frame, scale: f64| {
-                let angle = |s: V3| {
-                    let l = frame.local(s);
-                    (l.y * scale).atan2(l.x)
-                };
-                let mut total = 0.0;
-                let mut before = angle(known[0]);
-                for s in &known[1..] {
-                    let a = angle(*s);
-                    let mut step = a - before;
-                    step -= (step / TAU).round() * TAU;
-                    total += step;
-                    before = a;
-                }
-                (angle(known[0]), total)
-            };
-            let near = 1e-7 * radius.max(1.0);
-            let between = |w: &[V3]| c + (w[0].lerp(w[1], 0.5) - c).unit() * radius;
-            let on_both = |s: V3| surfaces.iter().all(|surface| surface.dist(s).abs() < near);
-            if known.iter().all(|s| (s.dist(c) - radius).abs() < near) && known.windows(2).all(|w| on_both(between(w)))
-            {
-                let frame = Frame::new(c, z, if closed { p - c } else { z.any_perpendicular() });
-                let (start, sweep) = sweep_from(&frame, 1.0);
-                let (frame, start) = if sweep < 0.0 { (Frame::new(c, -z, frame.x), -start) } else { (frame, start) };
-                let sweep = if closed { TAU } else { sweep.abs() };
-                return done(EdgeCurve::Circle { frame, r: radius, start, sweep }, radius * sweep, points);
-            }
-            // A plane cuts a cylinder in an ellipse centred on the axis.
-            let across = surfaces.iter().find_map(|s| match *s {
-                Surface::Cylinder { o, axis, r } if axis.dot(z).abs() > 1e-6 => Some((o, axis, r)),
-                _ => None,
-            });
-            if let Some((o, axis, minor)) = across {
-                let slope = axis.dot(z);
-                let centre = o + axis * ((p - o).dot(z) / slope);
-                let major = minor / slope.abs();
-                let frame = Frame::new(centre, z, axis);
-                if dense.iter().all(|s| {
-                    let l = frame.local(*s);
-                    ((l.x / major).hypot(l.y / minor) - 1.0).abs() < 1e-6
-                }) {
-                    let (start, sweep) = sweep_from(&frame, major / minor);
-                    let (frame, start) =
-                        if sweep < 0.0 { (Frame::new(centre, -z, frame.x), -start) } else { (frame, start) };
-                    let sweep = if closed { TAU } else { sweep.abs() };
-                    return done(EdgeCurve::Ellipse { frame, major, minor, start, sweep }, richer(&dense), points);
-                }
-            }
+    // Another circle, such as one that lies slantwise on a torus.
+    if let Some(z) = normal {
+        let (u, v) = (q - p, r - p);
+        let c = p + (across.cross(u) * v.dot(v) + v.cross(across) * u.dot(u)) * (0.5 / across.dot(across));
+        let r = c.dist(p);
+        let frame = Frame::new(c, z, p - c);
+        if dense.iter().all(|s| off(s, c, z, r) < 1e-6 * r.max(1.0))
+            && whole(&frame, r, r)
+            && let Some((start, sweep)) = sweep(&dense, &frame, 1.0)
+        {
+            let (curve, length) = circle(c, z, r, start, sweep, frame.x);
+            return done(curve, length, points);
+        }
+    }
+
+    // A plane cuts a cylinder in an ellipse centred on the axis. So do two cylinders each other, if
+    // they are as wide and their axes meet.
+    let normals = match *surfaces {
+        [Surface::Plane { n, .. }, _] | [_, Surface::Plane { n, .. }] => vec![n],
+        [Surface::Cylinder { axis, .. }, Surface::Cylinder { axis: other, .. }] => vec![axis + other, axis - other],
+        _ => normal.into_iter().collect(),
+    };
+    let cylinder = surfaces.iter().find_map(|s| match *s {
+        Surface::Cylinder { o, axis, r } => Some((o, axis, r)),
+        _ => None,
+    });
+    for (z, (o, axis, minor)) in
+        normals.into_iter().filter(|z| z.len() > 1e-6).map(V3::unit).zip(cylinder.into_iter().cycle())
+    {
+        let slope = axis.dot(z);
+        if slope.abs() < 1e-6 {
+            continue;
+        }
+        let centre = o + axis * ((p - o).dot(z) / slope);
+        let major = minor / slope.abs();
+        let frame = Frame::new(centre, z, axis);
+        let on = |s: &V3| {
+            let l = frame.local(*s);
+            l.z.abs() < 1e-6 * major.max(1.0) && ((l.x / major).hypot(l.y / minor) - 1.0).abs() < 1e-6
+        };
+        if dense.iter().all(on)
+            && whole(&frame, major, minor)
+            && let Some((start, sweep)) = sweep(&dense, &frame, major / minor)
+        {
+            let (z, start) = if sweep < 0.0 { (-z, -start) } else { (z, start) };
+            let frame = Frame::new(centre, z, frame.x);
+            return done(EdgeCurve::Ellipse { frame, major, minor, start, sweep: sweep.abs() }, richer(&dense), points);
         }
     }
     let length = richer(&dense);
