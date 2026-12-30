@@ -88,13 +88,19 @@ impl Server {
         let listener =
             TcpListener::bind((bind.as_str(), port)).map_err(|e| format!("Cannot listen on {bind}:{port}: {e}"))?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
-        let ceiling = config["allow_ceiling"].as_array();
-        let projects = match config["project_ceiling"].as_str().map(|given| (given, Path::new(given).canonicalize())) {
-            None => None,
-            Some((_, Ok(folder))) => Some(folder),
-            Some((given, Err(e))) => {
-                return Err(format!("config.json: the project_ceiling {given} does not open: {e}"));
+        // A limit that cannot be read must not pass for none.
+        let ceiling = match &config["allow_ceiling"] {
+            Json::Null => None,
+            Json::Array(list) => Some(list),
+            other => return Err(format!("config.json: allow_ceiling is a list of capabilities, not {other}")),
+        };
+        let projects = match &config["project_ceiling"] {
+            Json::Null => None,
+            Json::String(given) => {
+                let folder = Path::new(given).canonicalize();
+                Some(folder.map_err(|e| format!("config.json: the project_ceiling {given} does not open: {e}"))?)
             }
+            other => return Err(format!("config.json: project_ceiling is one folder, not {other}")),
         };
         let (waker, wakes) = channel();
         let shared = Arc::new(Shared {

@@ -118,6 +118,18 @@ fn projects_can_be_held_to_one_folder() {
     std::fs::remove_dir_all(most).unwrap();
 }
 
+/// A limit nobody can read is not the same as none.
+#[test]
+fn limits_that_make_no_sense_stop_the_server() {
+    let home = std::env::temp_dir().join(format!("mahito-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    for config in [json!({ "project_ceiling": ["/"] }), json!({ "allow_ceiling": "fs" })] {
+        std::fs::write(home.join("config.json"), config.to_string()).unwrap();
+        assert!(Server::start(&home, "secret", "9.9", || Ok(())).is_err(), "{config}");
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 #[test]
 fn one_command_runs_at_a_time() {
     let slow = start(
