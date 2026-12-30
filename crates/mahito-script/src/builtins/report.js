@@ -37,6 +37,10 @@
     const a = [low.x, low.y, low.z], b = [high.x, high.y, high.z];
     return { min: a.map((v) => round(v)), max: b.map((v) => round(v)), size_mm: a.map((v, i) => round((b[i] - v) * 10, 4)) };
   };
+  // What a body says of itself in Fusion can be off by several per cent. An empty one, which a cut can
+  // leave there, has nothing to work out.
+  const exact = (b) => (count(read(b, "faces")) > 0 && read(b, "isSolid")
+    ? b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : read(b, "physicalProperties"));
   // Fusion's plain box is a little larger than what is in it.
   const extent = (of) => span(read(of, "preciseBoundingBox") ?? read(of, "boundingBox"));
   const listing = (items, limit, describe) => {
@@ -201,12 +205,15 @@
         grounded: read(o, "isGroundToParent") ?? read(o, "isGrounded") ?? false,
       })),
     }),
-    bodies: (limit) => listing(inEvery("bRepBodies"), limit, ({ component, item: b }) => ({
-      name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
-      volume_cm3: round(read(b, "volume")), area_cm2: round(read(b, "area")),
-      faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: extent(b),
-      material: read(b, "material", "name"),
-    })),
+    bodies: (limit) => listing(inEvery("bRepBodies"), limit, ({ component, item: b }) => {
+      const props = exact(b);
+      return {
+        name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
+        volume_cm3: round(read(props, "volume") ?? read(b, "volume")), area_cm2: round(read(props, "area") ?? read(b, "area")),
+        faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: extent(b),
+        material: read(b, "material", "name"),
+      };
+    }),
     sketches: (limit) => listing(inEvery("sketches"), limit, ({ component, item: s }) => ({
       name: read(s, "name"), component, visible: read(s, "isLightBulbOn") ?? true,
       plane: read(s, "referencePlane", "name") ?? text(read(s, "referencePlane", "objectType")).replace(/::/g, "."),
@@ -290,12 +297,14 @@
       for (const kind of kinds.sort()) out[kind] = (out[kind] ?? 0) + 1;
       return out;
     };
+    const xyz = (p) => [p.x, p.y, p.z];
     const one = (path) => (b) => {
-      const centre = read(b, "physicalProperties", "centerOfMass"), box = extent(b);
+      const faces = list(b.faces), kind = (f) => surfaces[f.geometry.surfaceType];
+      const props = exact(b), centre = read(props, "centerOfMass"), box = extent(b);
       return {
-        body: path + b.name, volume: b.volume, area: b.area,
-        centre: centre === undefined ? null : [centre.x, centre.y, centre.z], min: box?.min, max: box?.max,
-        faces: tally(list(b.faces).map((f) => surfaces[f.geometry.surfaceType])),
+        body: path + b.name, volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
+        centre: centre === undefined ? null : xyz(centre), min: box?.min, max: box?.max,
+        faces: tally(faces.map(kind)),
         // A cone's tip counts as an edge in Fusion, one with no curve and no length.
         edges: tally(list(b.edges).filter((e) => e.geometry !== null).map((e) => curves[e.geometry.curveType])),
       };

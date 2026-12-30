@@ -26,8 +26,9 @@
   // --- telling things by where they are ---------------------------------------------------------
 
   const body = (b) => {
-    const own = native(b), props = own.physicalProperties;
-    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: own.volume };
+    // At the accuracy Fusion takes by itself, a body can be off by several per cent.
+    const own = native(b), props = own.isSolid ? own.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : own.physicalProperties;
+    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: props.volume };
   };
   const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
   const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
@@ -357,7 +358,7 @@
   timeline.markerPosition = end;
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
-  const bodies = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).map((b) => ({ ...body(b), name: b.name })));
+  const bodies = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0).map((b) => ({ ...body(b), name: b.name })));
   const units = design.fusionUnitsManager.defaultLengthUnits, stamp = read(read(design, "attributes")?.itemByName("Mahito", "document"), "value");
   return {
     outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, bodies },
