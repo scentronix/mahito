@@ -274,10 +274,16 @@ impl Bench {
         let file = std::fs::File::create(&errors).map_err(say("a file for what ma says"))?;
         command.args(args).current_dir(&self.folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(file);
         command.env_remove("MAHITO_DOCUMENT").env_remove("MAHITO_SESSION");
-        if !self.fusion {
-            // An empty one, so that nothing finds a Fusion that is running.
-            command.env_remove("MAHITO_HOST").env("MAHITO_HOME", self.folder.join("home"));
+        // One of its own, so that designs kept before make nothing faster, and nothing finds a Fusion that
+        // is running unless it should.
+        let home = self.folder.join("home");
+        std::fs::create_dir_all(&home).map_err(say("a home for ma"))?;
+        if self.fusion {
+            let _ = std::fs::copy(mahito_link::home().join("endpoint.json"), home.join("endpoint.json"));
+        } else {
+            command.env_remove("MAHITO_HOST");
         }
+        command.env("MAHITO_HOME", home);
         let started = Instant::now();
         let mut child = command.spawn().map_err(say("ma does not run"))?;
         // One that does not read its input closes it.

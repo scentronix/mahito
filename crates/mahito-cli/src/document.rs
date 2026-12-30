@@ -12,7 +12,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::context::{Context, Remembered, picture, settle, unwrap};
 use crate::diff::{self, Body, Change, Shapes, Side};
 use crate::store::{self, Moment, Since, Store};
-use crate::{Failure, compare, fusion};
+use crate::{Failure, compare, fusion, kept};
 
 type Params = Map<String, Json>;
 
@@ -25,17 +25,39 @@ fn name_of(path: &Path) -> String {
 }
 
 impl Context {
-    /// Works a document out, unless it is remembered.
+    /// Works a document out, unless it is remembered or kept.
     fn model(&self, path: &Path, text: &str) -> Result<Model, Failure> {
         if let Some(model) = self.remembered().find(text) {
             return Ok(model);
         }
-        let model = Model::new(store::parse(path, text)?).map_err(|e| {
-            model_error(e)
-                .hint("The document does not work out any more. If it was edited by hand, `ma undo` goes back.")
-        })?;
+        let model = match self.kept.as_ref().and_then(|folder| kept::read(folder, text)) {
+            Some(model) => model,
+            None => {
+                let model = Model::new(store::parse(path, text)?).map_err(|e| {
+                    model_error(e)
+                        .hint("The document does not work out any more. If it was edited by hand, `ma undo` goes back.")
+                })?;
+                self.write(text, &model);
+                model
+            }
+        };
         self.remembered().add(text.to_owned(), model.clone());
         Ok(model)
+    }
+
+    /// Has a document that was changed ready for the next command, which goes by its text alone.
+    fn prepare_next(&self, model: &Model) {
+        let (text, afresh) = (model.doc.to_json(), model.afresh());
+        if let Ok(afresh) = &afresh {
+            self.write(&text, afresh);
+        }
+        self.remembered().add(text, afresh.unwrap_or_else(|_| model.clone()));
+    }
+
+    fn write(&self, text: &str, model: &Model) {
+        if let Some(folder) = &self.kept {
+            kept::write(folder, text, model);
+        }
     }
 
     fn remembered(&self) -> MutexGuard<'_, Remembered> {
@@ -152,7 +174,7 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
         let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
         let label = context.label.clone().unwrap_or_else(|| first.chars().take(60).collect());
         out["step"] = json!(store.save(&model.doc, &label)?);
-        context.remembered().add(model.doc.to_json(), model.clone());
+        context.prepare_next(&model);
     }
     if flag("preview") {
         let view = params.iter().filter(|(k, _)| *k == "view").map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -429,6 +451,7 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
     out["features"] = json!(model.doc.timeline.len());
     out["step"] = json!(store.save_pulled(&model.doc, &from)?);
     store.sync(&store::digest(&text), design)?;
+    context.prepare_next(&model);
     Ok(out)
 }
 

@@ -72,6 +72,17 @@ surface: a plane, cylinder, cone, sphere or torus.
   nothing any more, or that does not work out for another reason, is left out of the model and reported as
   an issue, so that a change can be made first and mended afterwards. Adding one that does not work out is
   an error.
+- **What was worked out is kept**, in `~/.mahito/worked-out`, for the next command. It is not beside the
+  document, because a project can come from somebody else, and what is read there goes for the design.
+  Such a file is used only for the same text of a document and the same build of `ma`, told by its
+  sources and compiler, because all builds between two releases have one version. It can never be told
+  from the answers whether there was one, so it holds exactly what the text works out to. That is not
+  always what the script left that wrote the document: round faces stay divided where a feature asked for
+  it that is gone by now. So the text is worked out once more before it is kept, with every boolean,
+  blend, shell and thread taken over whose input is the same to the last bit, and with the features
+  before the first change. The bodies after every feature would take 35 MB for a design with 111
+  features, 50 times what is there at the end, so only those 1, 3, 7, 15 … features before the end are
+  kept, which take 4 MB. A change goes on from the nearest of them.
 
 What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves
 other than lines and arcs, and fillets that meet in a free-form corner.

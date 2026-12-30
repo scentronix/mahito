@@ -174,6 +174,17 @@ impl Registry {
         Registry { turn: Some(turn.max(12)), ..Registry::default() }
     }
 
+    /// How many lines it knows.
+    pub fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// What it was when it knew only so many. No line it had then has learned an angle since, or the
+    /// registry would have become stale.
+    pub fn first(&self, count: usize) -> Registry {
+        Registry { lines: self.lines[..count.min(self.lines.len())].to_vec(), stale: false, turn: self.turn }
+    }
+
     fn turn(&self) -> usize {
         self.turn.unwrap_or(TURN)
     }

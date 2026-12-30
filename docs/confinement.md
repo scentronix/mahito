@@ -48,8 +48,13 @@ wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling
    regular expression that is broken. So an import can show a piece of a file that is not code.
    `fs` does not open other folders to imports: it is there for what Fusion's API reads and writes,
    and running code from anywhere is something else.
-6. **Limits.** Time, steps, memory, output size, and the number of objects touched.
-7. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
+6. **What was worked out** is kept in `~/.mahito/worked-out`, in files that on macOS and Linux only
+   their owner can read, and goes for the design when the text of a document is the same. A project
+   cannot bring such a file, because nothing in the project folder is looked at for it, and a script
+   cannot write one without `fs`, because the folder is outside the project. Where the project folder
+   is the home folder or one above it, `~/.mahito` is in it, with all that is there.
+7. **Limits.** Time, steps, memory, output size, and the number of objects touched.
+8. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
    where its own settings say, can send to Fusion Team and can open an editor. `cam post` does the
    same job with the output folder forced inside the project folder and the editor off, through a
    temporary NC program that is discarded afterwards.

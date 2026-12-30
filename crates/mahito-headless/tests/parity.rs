@@ -247,6 +247,63 @@ fn documents_can_be_read_back_feature_by_feature() {
     });
 }
 
+/// A design that is read back from a file, or taken over from the session that made it, is the one its
+/// text works out to: not nearly, but to the last bit. Also after it was changed.
+#[test]
+fn kept_designs_are_the_same() {
+    every_case(|name, host, _| {
+        let mut wrong = String::new();
+        // Which steps have their bodies can differ, so all of them get them.
+        let bytes_of = |model: &Model| {
+            // It tells of the bodies after every feature.
+            let _ = model.outline();
+            model.packed()
+        };
+        let mut check = |what: &str, live: &Model| {
+            let text = live.doc.to_json();
+            let whole = Document::from_json(&text).map_err(|e| e.to_string());
+            let fresh = whole.and_then(|doc| Model::new(doc).map_err(|e| e.to_string())).expect("it works out");
+            let bytes = fresh.packed().expect("nothing was changed");
+            let again = live.afresh().expect("it works out");
+            if bytes_of(&again).as_ref() != Some(&bytes) {
+                let _ = writeln!(wrong, "{name}, {what}: taken over it is another one");
+            }
+            let back = Model::unpacked(&text, &bytes).expect("it reads");
+            if bytes_of(&back).as_ref() != Some(&bytes) || back.outline() != fresh.outline() {
+                let _ = writeln!(wrong, "{name}, {what}: read back it is another one");
+            }
+            if facts(Headless::new(back.clone(), false)) != facts(Headless::new(fresh, false)) {
+                let _ = writeln!(wrong, "{name}, {what}: read back it measures otherwise");
+            }
+            back
+        };
+        let back = check("as made", &host.model());
+        let change = |at: &str| {
+            format!(
+                "const all = design.allParameters.toArray(), p = all[{at}]; p.expression = `(${{p.expression}}) * 1.01`"
+            )
+        };
+        let changes = [
+            "root.sketches.toArray().forEach((s) => { s.name += ' two' }); root.bRepBodies.toArray().forEach((b) => { b.name = 'x' })".into(),
+            // Early, in the middle and late: what is before it has to come back.
+            change("0"),
+            change("Math.floor(all.length / 2)"),
+            change("all.length - 1"),
+            "const s = root.sketches.add(root.xYConstructionPlane); s.sketchCurves.sketchCircles.addByCenterRadius(point(50.1, 0.2, 0), 0.7)
+            root.features.extrudeFeatures.addSimple(s.profiles.item(0), value('30 mm'), adsk.fusion.FeatureOperations.JoinFeatureOperation)".into(),
+        ];
+        for script in changes {
+            let headless = Arc::new(Headless::new(back.clone(), false));
+            let host: Arc<dyn Host> = headless.clone();
+            // A case may not allow it, and is as it was then.
+            let done = execute(&host, Job::Script(&script), &Options::default());
+            assert!(done["ok"] == true || script.contains("1.01"), "{name}: {}", done["error"]);
+            check(&script, &headless.model());
+        }
+        wrong
+    });
+}
+
 /// What has to be the same in two documents that mean the same.
 fn facts(headless: Headless) -> Value {
     let host: Arc<dyn Host> = Arc::new(headless);

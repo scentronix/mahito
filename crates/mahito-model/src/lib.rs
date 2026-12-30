@@ -8,6 +8,7 @@ pub mod definition;
 pub mod doc;
 pub mod eval;
 pub mod exchange;
+mod keep;
 pub mod sketch;
 pub mod thread;
 pub mod units;

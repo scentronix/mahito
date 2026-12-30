@@ -1,13 +1,14 @@
 //! Works a document out: from parameters to values, sketches to profiles, features to bodies.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::{
-    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Leg, Loop, Op, Path, Profile, Registry, Solid, Surface,
-    V2, V3, blend, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
+    Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile, Registry,
+    Solid, Surface, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::doc::*;
@@ -70,16 +71,72 @@ pub struct Body {
     pub id: String,
     pub component: String,
     pub solid: Arc<Solid>,
-    brep: OnceLock<Arc<Brep>>,
+    pub(crate) brep: Boundary,
+}
+
+/// The exact boundary of a solid, once somebody has asked for it.
+type Boundary = Arc<OnceLock<Arc<Brep>>>;
+
+/// A solid in one piece, or with cavities.
+#[derive(Clone, Debug)]
+pub(crate) struct Lump {
+    pub solid: Arc<Solid>,
+    brep: Boundary,
+}
+
+impl Lump {
+    pub fn new(solid: Arc<Solid>) -> Lump {
+        Lump { solid, brep: Boundary::default() }
+    }
+}
+
+/// What takes the time in working a feature out. All that the result depends on is in it.
+#[derive(Debug)]
+enum Job {
+    Combined(Arc<Solid>, Arc<Solid>, Op),
+    Blended(Arc<Solid>, Blending),
+    /// With these faces left open, and walls this thick.
+    Hollowed(Arc<Solid>, Vec<usize>, f64),
+    /// With these cylinders at this radius.
+    Resized(Arc<Solid>, Vec<usize>, f64),
+}
+
+impl Job {
+    fn is_exactly(&self, other: &Job) -> bool {
+        match (self, other) {
+            (Job::Combined(a, b, op), Job::Combined(c, d, other)) => op == other && b.is_exactly(d) && a.is_exactly(c),
+            (Job::Blended(a, how), Job::Blended(b, other)) => how.is_exactly(other) && a.is_exactly(b),
+            (Job::Hollowed(a, faces, t), Job::Hollowed(b, others, u))
+            | (Job::Resized(a, faces, t), Job::Resized(b, others, u)) => {
+                faces == others && t.is_exactly(u) && a.is_exactly(b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A job that is done.
+#[derive(Debug)]
+pub(crate) struct Made {
+    job: Job,
+    solid: Arc<Solid>,
+    lumps: OnceLock<Vec<Lump>>,
+}
+
+impl Made {
+    fn lumps(&self) -> &[Lump] {
+        self.lumps.get_or_init(|| lumps(&self.solid))
+    }
+}
+
+fn lumps(solid: &Arc<Solid>) -> Vec<Lump> {
+    let several = solid.parted().map(|parts| parts.into_iter().map(|part| Lump::new(Arc::new(part))).collect());
+    several.unwrap_or_else(|| vec![Lump::new(solid.clone())])
 }
 
 impl Body {
-    fn new(id: String, component: &str, solid: Solid) -> Body {
-        Body { id, component: component.to_owned(), solid: Arc::new(solid), brep: OnceLock::new() }
-    }
-
-    fn with(&self, solid: Solid) -> Body {
-        Body::new(self.id.clone(), &self.component, solid)
+    pub(crate) fn new(id: String, component: &str, lump: Lump) -> Body {
+        Body { id, component: component.to_owned(), solid: lump.solid, brep: lump.brep }
     }
 
     pub fn brep(&self) -> &Arc<Brep> {
@@ -95,30 +152,35 @@ pub struct Output {
     /// The bodies it made or changed.
     pub bodies: Vec<String>,
     /// The solids it added or took away, for patterns to repeat.
-    tools: Vec<Tool>,
+    pub(crate) tools: Vec<Tool>,
 }
 
 /// The state of the model after a feature.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Step {
-    bodies: Vec<Arc<Body>>,
+    pub bodies: Vec<Arc<Body>>,
     /// Where each occurrence is, in its parent.
-    places: BTreeMap<String, Frame>,
-    output: Output,
+    pub places: BTreeMap<String, Frame>,
+    pub output: Output,
     /// Why the feature could not be worked out. The model goes on without it.
-    issue: Option<ModelError>,
+    pub issue: Option<ModelError>,
+    /// How many lines the registry knew after it.
+    pub lines: usize,
+    /// It lacks its bodies and places, because it was read from a file.
+    pub bare: bool,
+    pub made: Vec<Arc<Made>>,
 }
 
 /// A solid as the recipe it is built from, so that a copy elsewhere is built anew and not bent.
 #[derive(Clone, Debug)]
-struct Tool {
-    shape: Recipe,
-    operation: Operation,
-    bodies: Vec<String>,
+pub(crate) struct Tool {
+    pub shape: Recipe,
+    pub operation: Operation,
+    pub bodies: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
-enum Recipe {
+pub(crate) enum Recipe {
     Prism {
         plane: Frame,
         profile: Profile,
@@ -206,24 +268,186 @@ impl Recipe {
 #[derive(Clone, Debug)]
 pub struct Model {
     pub doc: Document,
-    steps: Vec<Step>,
+    pub(crate) steps: Vec<Step>,
     registry: Registry,
     values: BTreeMap<String, (f64, Kind)>,
     /// How many features are looked at; none for all of them.
     marker: Option<usize>,
+    pub(crate) origin: Option<Arc<Origin>>,
+    /// How many of the first steps are still those of the origin.
+    pub(crate) unchanged: usize,
+    /// Those steps that lack their bodies with them, once somebody has asked for one.
+    full: Arc<OnceLock<Vec<Step>>>,
+    /// Jobs done before for the feature at the same place in the timeline. One that comes up again to
+    /// the last bit has the same result.
+    known: Vec<Vec<Arc<Made>>>,
+}
+
+/// What a model was when it was worked out from the start.
+#[derive(Debug)]
+pub(crate) struct Origin {
+    /// The document as it was read, and afterwards. Both have the same features.
+    pub before: Document,
+    pub after: Document,
+    pub registry: Registry,
+    pub values: BTreeMap<String, (f64, Kind)>,
+    /// Whether going through the timeline once was enough.
+    pub once: bool,
 }
 
 impl Model {
     pub fn new(doc: Document) -> Result<Model> {
-        let mut model =
-            Model { doc, steps: Vec::new(), registry: Registry::default(), values: BTreeMap::new(), marker: None };
-        model.update(0)?;
-        Ok(model)
+        Model::unsettled(doc).settled(0)
+    }
+
+    pub(crate) fn unsettled(doc: Document) -> Model {
+        Model {
+            doc,
+            steps: Vec::new(),
+            registry: Registry::default(),
+            values: BTreeMap::new(),
+            marker: None,
+            origin: None,
+            unchanged: 0,
+            full: Arc::default(),
+            known: Vec::new(),
+        }
+    }
+
+    /// Works out the features from one on, those before it being worked out, and notes it as an origin.
+    fn settled(mut self, from: usize) -> Result<Model> {
+        let before = self.doc.clone();
+        let once = self.update(from)?;
+        self.origin = Some(Arc::new(Origin {
+            before,
+            after: self.doc.clone(),
+            registry: self.registry.clone(),
+            values: self.values.clone(),
+            once,
+        }));
+        self.unchanged = self.steps.len();
+        Ok(self)
+    }
+
+    /// Goes on from an origin, whose steps this has.
+    pub(crate) fn resume(&mut self, origin: Origin) {
+        (self.registry, self.values) = (origin.registry.clone(), origin.values.clone());
+        self.origin = Some(Arc::new(origin));
+    }
+
+    /// The model that the text of the document works out to. This one can differ from it in how round
+    /// faces are divided, when a feature is gone that asked for a division.
+    ///
+    /// Only what differs is worked out: features that are as they were at the origin, with nothing
+    /// different before them, and jobs that were done before, are taken over.
+    pub fn afresh(&self) -> Result<Model> {
+        let text = self.doc.to_json();
+        let doc = Document::from_json(&text).map_err(|e| ModelError::new("BAD_DOCUMENT", e))?;
+        let mut model = Model::unsettled(doc);
+        model.known = self.steps.iter().map(|step| step.made.clone()).collect();
+        model.values = values(&model.doc)?;
+        let same = self.unchanged_in(&model);
+        if let (Some(last), Some(origin)) = (same.checked_sub(1), &self.origin) {
+            model.steps = self.steps_up_to(same);
+            model.registry = origin.registry.first(model.steps[last].lines);
+            for (it, was) in model.doc.timeline.iter_mut().zip(&origin.after.timeline[..same]) {
+                let name = std::mem::take(&mut it.name);
+                *it = Feature { name, ..was.clone() };
+            }
+        }
+        model.settled(same)
+    }
+
+    /// How many of the first features would come to the same in another document, step for step.
+    fn unchanged_in(&self, other: &Model) -> usize {
+        let Some(origin) = &self.origin else { return 0 };
+        let (before, doc) = (&origin.before, &other.doc);
+        if !origin.once || !before.components.iter().all(|c| doc.component(&c.id).is_some()) {
+            return 0;
+        }
+        let as_before = |i: &usize| {
+            let (was, is) = (&before.timeline[*i], &doc.timeline[*i]);
+            // The reason for an issue can name something that comes later.
+            self.steps[*i].issue.is_none() && written(was) == written(is) && {
+                let mut same = true;
+                was.what.each(&mut |_, _, q| {
+                    let value = |values: &BTreeMap<String, (f64, Kind)>| values.get(&q.name).map(|(v, _)| v.to_bits());
+                    same &= value(&origin.values) == value(&other.values);
+                });
+                same
+            }
+        };
+        let count = (0..self.unchanged.min(doc.timeline.len())).take_while(as_before).count();
+        let named = |doc: &Document| given_to(doc, &before.timeline[..count]);
+        let names = named(before);
+        if names == named(&origin.after) && names == named(doc) { count } else { 0 }
+    }
+
+    /// The first steps, of which the last has its bodies.
+    fn steps_up_to(&self, count: usize) -> Vec<Step> {
+        match self.steps[..count].last() {
+            Some(last) if last.bare => {
+                self.filled(count, self.steps[..count].iter().rposition(|step| !step.bare).unwrap_or(0))
+            }
+            _ => self.steps[..count].to_vec(),
+        }
+    }
+
+    /// The first steps of the origin, with their bodies from one on, which means working out again
+    /// those that lack them: with what the registry knew in the end, they come to the same.
+    fn filled(&self, count: usize, from: usize) -> Vec<Step> {
+        let Some(origin) = &self.origin else { return Vec::new() };
+        let before = &origin.before;
+        // Going on from the middle, the document has to be as it was there.
+        let known = origin.once && {
+            let Document { bodies, splits, counters, .. } = &origin.after;
+            (bodies, splits, counters) == (&before.bodies, &before.splits, &before.counters)
+        };
+        let mut model = Model::unsettled(before.clone());
+        (model.registry, model.values) = (origin.registry.clone(), origin.values.clone());
+        for (i, was) in self.steps[..count].iter().enumerate() {
+            let step = if known && (i < from || !was.bare) {
+                model.doc.timeline[i] = origin.after.timeline[i].clone();
+                was.clone()
+            } else {
+                Step { lines: was.lines, ..model.step(i) }
+            };
+            model.steps.push(step);
+        }
+        model.steps
+    }
+
+    /// One of the steps, if its bodies need not be worked out for it.
+    pub(crate) fn whole(&self, i: usize) -> Option<&Step> {
+        Some(&self.steps[i]).filter(|step| !step.bare).or_else(|| self.full.get()?.get(i))
+    }
+
+    /// The state after the first so many features, with its bodies.
+    fn step_after(&self, count: usize) -> Option<&Step> {
+        let step = self.steps[..count.min(self.steps.len())].last()?;
+        let Some(last) = self.steps.iter().rposition(|step| step.bare).filter(|_| step.bare) else { return Some(step) };
+        let full = self.full.get_or_init(|| {
+            let mut steps = self.filled(last + 1, 0);
+            // A body that no later feature changed is the same one in the steps that follow.
+            for i in (0..=last).rev() {
+                let (steps, later) = steps.split_at_mut(i + 1);
+                let later = later.first().or(self.steps.get(i + 1));
+                for body in &mut steps[i].bodies {
+                    let same = |b: &&Arc<Body>| b.id == body.id && b.solid.is_exactly(&body.solid);
+                    if let Some(later) = later.and_then(|step| step.bodies.iter().find(same)) {
+                        *body = later.clone();
+                    }
+                }
+            }
+            steps
+        });
+        full[..count].last()
     }
 
     /// The same model with every circle divided into this many facets, for a finer or coarser mesh.
     pub fn dividing(&self, turn: usize) -> Result<Model> {
-        let mut model = Model { registry: Registry::dividing(turn), steps: Vec::new(), ..self.clone() };
+        let mut model = Model { registry: Registry::dividing(turn), ..Model::unsettled(self.doc.clone()) };
+        model.marker = self.marker;
         model.update(0)?;
         Ok(model)
     }
@@ -339,7 +563,7 @@ impl Model {
     }
 
     fn now(&self) -> Option<&Step> {
-        self.steps[..self.marker().min(self.steps.len())].last()
+        self.step_after(self.marker())
     }
 
     pub fn value(&self, name: &str) -> Option<(f64, Kind)> {
@@ -375,9 +599,9 @@ impl Model {
         self.now().map_or(&[], |s| &s.bodies)
     }
 
-    /// The bodies there are after the first so many features.
+    /// The bodies there are after the first so many features, which must have been filled in.
     pub(crate) fn bodies_after(&self, count: usize) -> &[Arc<Body>] {
-        self.steps[..count.min(self.steps.len())].last().map_or(&[], |s| &s.bodies)
+        self.step_after(count).map_or(&[], |s| &s.bodies)
     }
 
     /// The bodies that a feature in this place of the timeline can refer to: those of its component, or
@@ -424,9 +648,14 @@ impl Model {
     /// About how many bytes its solids take, after every feature.
     pub fn size(&self) -> usize {
         let mut seen = HashSet::new();
-        let bodies = self.steps.iter().flat_map(|s| &s.bodies).filter(|b| seen.insert(Arc::as_ptr(b)));
         // An exact boundary has a solid of its own.
-        bodies.map(|b| b.solid.size() * if b.brep.get().is_some() { 2 } else { 1 }).sum()
+        let twice = |b: &&Arc<Body>| b.brep.get().is_some();
+        let steps = || self.steps.iter().chain(self.full.get().into_iter().flatten());
+        let bodies = steps().flat_map(|s| &s.bodies);
+        let exact = bodies.clone().filter(twice).map(|b| (Arc::as_ptr(&b.solid), true, &b.solid));
+        let plain = bodies.map(|b| &b.solid).chain(steps().flat_map(|s| &s.made).map(|made| &made.solid));
+        let all = exact.chain(plain.map(|solid| (Arc::as_ptr(solid), false, solid)));
+        all.filter(|(at, exact, _)| seen.insert((*at, *exact))).map(|(_, _, solid)| solid.size()).sum()
     }
 
     pub fn body(&self, id: &str) -> Option<&Arc<Body>> {
@@ -468,21 +697,31 @@ impl Model {
         .map_err(|e| ModelError::new("BAD_EXPRESSION", e))
     }
 
-    /// Works everything out again from one feature on.
-    pub fn update(&mut self, from: usize) -> Result<()> {
+    /// Works everything out again from one feature on. Tells whether once was enough.
+    fn update(&mut self, from: usize) -> Result<bool> {
         self.values = values(&self.doc)?;
-        self.steps.truncate(from);
-        for _ in 0..6 {
+        self.known.resize_with(self.steps.len().max(self.doc.timeline.len()), Vec::new);
+        for i in from..self.steps.len() {
+            self.known[i].extend(self.steps[i].made.iter().cloned());
+        }
+        self.steps = self.steps_up_to(from);
+        self.full = Arc::default();
+        self.unchanged = self.unchanged.min(from);
+        for turn in 0..6 {
             self.registry.stale = false;
             for i in self.steps.len()..self.doc.timeline.len() {
                 let step = self.step(i);
                 self.steps.push(step);
             }
             if !self.registry.stale {
-                return Ok(());
+                self.known.clear();
+                return Ok(turn == 0);
             }
             // A round surface was used before all its divisions were known. They are now.
-            self.steps.clear();
+            for (known, step) in self.known.iter_mut().zip(self.steps.drain(..)) {
+                known.extend(step.made);
+            }
+            self.unchanged = 0;
         }
         Err(ModelError::model("The model does not settle."))
     }
@@ -494,7 +733,14 @@ impl Model {
     /// What a feature added now would start from.
     pub(crate) fn work(&mut self, component: &str) -> Work<'_> {
         let step = self.steps.last().cloned().unwrap_or_default();
-        Work { model: self, step, component: component.to_owned(), feature: String::new(), splits: Vec::new() }
+        Work {
+            model: self,
+            step,
+            component: component.to_owned(),
+            feature: String::new(),
+            splits: Vec::new(),
+            known: Vec::new(),
+        }
     }
 
     /// Whether the path of a sweep goes on along the normal of its profiles' plane, and against it.
@@ -514,29 +760,31 @@ impl Model {
     pub fn sweep_closes(&mut self, feature: &str, sweep: &Sweep) -> Result<bool> {
         let i = self.doc.position(feature).unwrap_or(0);
         let component = self.doc.timeline[i].component.clone();
-        let step = self.steps[..i.min(self.steps.len())].last().cloned().unwrap_or_default();
+        let step = self.step_after(i).cloned().unwrap_or_default();
         let work = Work { step, ..self.work(&component) };
         Ok(work.path(&mut sweep.path.clone())?.closed)
     }
 
     fn step(&mut self, i: usize) -> Step {
         let before = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
-        let before = Step { output: Output::default(), issue: None, ..before };
+        let before = Step { output: Output::default(), issue: None, made: Vec::new(), ..before };
         let mut feature = self.doc.timeline[i].clone();
         if feature.suppressed {
             return before;
         }
-        let mut work = Work { step: before.clone(), feature: feature.id.clone(), ..self.work(&feature.component) };
+        let known = self.known.get(i).cloned().unwrap_or_default();
+        let mut work =
+            Work { step: before.clone(), feature: feature.id.clone(), known, ..self.work(&feature.component) };
         match work.run(&mut feature.what) {
             Ok(()) => {
-                let step = work.step;
+                let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
                 self.doc.timeline[i] = feature;
                 step
             }
             Err(e) => {
                 let name = e.feature.clone().unwrap_or_else(|| self.doc.feature_name(&self.doc.timeline[i]));
-                Step { issue: Some(ModelError { feature: Some(name), ..e }), ..before }
+                Step { issue: Some(ModelError { feature: Some(name), ..e }), lines: self.registry.count(), ..before }
             }
         }
     }
@@ -547,8 +795,22 @@ fn both_ways(path: &Path, at: f64) -> bool {
     path.closed || at > 1e-6
 }
 
+/// A feature as the document has it, but for its name, on which nothing depends.
+fn written(feature: &Feature) -> String {
+    serde_json::to_string(&Feature { name: String::new(), ..feature.clone() }).unwrap_or_default()
+}
+
+/// Which bodies of these features have names, and what is noted of pieces they left.
+fn given_to(doc: &Document, features: &[Feature]) -> String {
+    let own =
+        |key: &String| features.iter().any(|f| key.strip_prefix(&f.id).is_some_and(|k| k.starts_with([':', ' '])));
+    let bodies: Vec<&String> = doc.bodies.keys().filter(|key| own(key)).collect();
+    let splits: Vec<_> = doc.splits.iter().filter(|(key, _)| own(key)).collect();
+    serde_json::to_string(&(bodies, splits)).unwrap_or_default()
+}
+
 /// Every parameter's value.
-fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
+pub(crate) fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
     let mut source: BTreeMap<&str, (&str, Kind)> = BTreeMap::new();
     for p in &doc.parameters {
         source.insert(&p.name, (&p.expression, p.kind.into()));
@@ -880,9 +1142,36 @@ pub(crate) struct Work<'a> {
     feature: String,
     /// The bodies it has cut so far, as the document keeps their pieces.
     splits: Vec<String>,
+    known: Vec<Arc<Made>>,
 }
 
 impl Work<'_> {
+    /// Does a job, unless it was done before.
+    fn made(&mut self, job: Job) -> Result<Arc<Made>> {
+        let made = match self.known.iter().find(|made| made.job.is_exactly(&job)) {
+            Some(made) => made.clone(),
+            None => {
+                let solid = match &job {
+                    Job::Combined(a, b, op) => combine(a, b, *op)?,
+                    // The body's own boundary, which was made to pick the edges and faces from.
+                    Job::Blended(solid, how) => how.on(&self.boundary(solid))?,
+                    Job::Hollowed(solid, open, thickness) => shell(&self.boundary(solid), open, *thickness)?,
+                    Job::Resized(solid, faces, radius) => {
+                        resize(&self.boundary(solid), faces, *radius, is_blend_or_tip)?
+                    }
+                };
+                Arc::new(Made { job, solid: Arc::new(solid), lumps: OnceLock::new() })
+            }
+        };
+        self.step.made.push(made.clone());
+        Ok(made)
+    }
+
+    fn boundary(&self, solid: &Arc<Solid>) -> Arc<Brep> {
+        let body = self.step.bodies.iter().find(|b| Arc::ptr_eq(&b.solid, solid));
+        body.map_or_else(|| Arc::new(Brep::of(solid)), |b| b.brep().clone())
+    }
+
     fn value(&self, q: &Quantity) -> f64 {
         self.model.quantity_value(q)
     }
@@ -1476,14 +1765,9 @@ impl Work<'_> {
         if jobs.is_empty() {
             return Err(ModelError::model("The thread has no faces."));
         }
-        // A chamfer or fillet that a feature made keeps its size, and so does the tip of a hole.
-        let made = |label: &mahito_kernel::Label| {
-            let end = |rest: &str| ["chamfer:", "fillet:", "tip:"].iter().any(|kind| rest.starts_with(kind));
-            label.split_once(':').is_some_and(|(_, rest)| end(rest))
-        };
         for (body, faces) in jobs {
-            let solid = resize(body.brep(), &faces, radius, made)?;
-            self.replace(&body.id, solid.lumps());
+            let left = self.made(Job::Resized(body.solid.clone(), faces, radius))?;
+            self.replace(&body.id, left.lumps().to_vec());
         }
         Ok(())
     }
@@ -1496,37 +1780,39 @@ impl Work<'_> {
             let end = (at..tools.len())
                 .find(|&i| tools[i].operation != tools[at].operation || tools[i].bodies != tools[at].bodies)
                 .unwrap_or(tools.len());
-            let mut solid = Solid::default();
+            let mut solid = Arc::default();
             for tool in &tools[at..end] {
-                let part = tool.shape.build(&mut self.model.registry)?;
-                solid = combine(&solid, &part, Op::Union)?;
+                let part = Arc::new(tool.shape.build(&mut self.model.registry)?);
+                solid =
+                    if at + 1 == end { part } else { self.made(Job::Combined(solid, part, Op::Union))?.solid.clone() };
             }
-            self.operate(solid, tools[at].operation, &tools[at].bodies)?;
+            self.operate(&solid, tools[at].operation, &tools[at].bodies)?;
             at = end;
         }
         self.step.output.tools.extend(tools);
         Ok(())
     }
 
-    fn operate(&mut self, tool: Solid, operation: Operation, only: &[String]) -> Result<()> {
+    fn operate(&mut self, tool: &Arc<Solid>, operation: Operation, only: &[String]) -> Result<()> {
         let mine = |b: &Body, c: &str| b.component == c && (only.is_empty() || only.contains(&b.id));
         match operation {
             Operation::New => {
-                for lump in tool.lumps() {
+                for lump in lumps(tool) {
                     self.new_body(lump);
                 }
             }
             Operation::Join => {
-                let mut rest = tool;
+                let mut rest = tool.clone();
+                let mut pieces = OnceCell::new();
                 let mut into: Option<usize> = None;
                 let mut i = 0;
                 while i < self.step.bodies.len() {
                     let body = self.step.bodies[i].clone();
                     if mine(&body, &self.component) && body.solid.bounds().touches(&rest.bounds(), 1e-6) {
-                        let whole = combine(&body.solid, &rest, Op::Union)?;
-                        let before = 1 + rest.lumps().len();
+                        let whole = self.made(Job::Combined(body.solid.clone(), rest.clone(), Op::Union))?;
+                        let before = 1 + pieces.get_or_init(|| lumps(&rest)).len();
                         if whole.lumps().len() < before {
-                            rest = whole;
+                            (rest, pieces) = (whole.solid.clone(), whole.lumps().to_vec().into());
                             // The first body it met takes in the others.
                             if into.is_some() {
                                 self.step.bodies.remove(i);
@@ -1538,11 +1824,10 @@ impl Work<'_> {
                     i += 1;
                 }
                 match into {
-                    None => self.operate(rest, Operation::New, &[])?,
+                    None => self.operate(&rest, Operation::New, &[])?,
                     Some(i) => {
                         let id = self.step.bodies[i].id.clone();
-                        let lumps = rest.lumps();
-                        self.replace(&id, lumps);
+                        self.replace(&id, pieces.into_inner().unwrap_or_default());
                     }
                 }
             }
@@ -1553,16 +1838,16 @@ impl Work<'_> {
                     if !mine(&body, &self.component) {
                         continue;
                     }
-                    let left = combine(&body.solid, &tool, op)?;
+                    let left = self.made(Job::Combined(body.solid.clone(), tool.clone(), op))?;
                     // Only a body that the tool meets takes part.
-                    let (before, after) = (body.solid.facet_volume(), left.facet_volume());
+                    let (before, after) = (body.solid.facet_volume(), left.solid.facet_volume());
                     let met = match operation {
                         Operation::Intersect => after > 1e-12 * before,
                         _ => before - after > 1e-12 * before,
                     };
                     if met {
                         hit = true;
-                        self.replace(&body.id, left.lumps());
+                        self.replace(&body.id, left.lumps().to_vec());
                     }
                 }
                 if !hit {
@@ -1573,7 +1858,7 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn new_body(&mut self, solid: Solid) -> String {
+    fn new_body(&mut self, solid: Lump) -> String {
         // The pieces this feature left before are bodies too, also while they are gone.
         let (mine, doc) = (format!("{} ", self.feature), &self.model.doc);
         let splits = || doc.splits.iter().filter(|(split, _)| split.starts_with(&mine));
@@ -1584,7 +1869,7 @@ impl Work<'_> {
         id
     }
 
-    fn add_body(&mut self, id: String, solid: Solid) {
+    fn add_body(&mut self, id: String, solid: Lump) {
         if !self.model.doc.bodies.contains_key(&id) {
             let n = self.model.doc.count(&format!("body:{}", self.component));
             let own = self.own().map(|b| &b.id);
@@ -1597,13 +1882,15 @@ impl Work<'_> {
 
     /// Gives a body its new shape. In several lumps, the largest stays that body, and from then on
     /// every piece stays the body it was, however large it becomes.
-    fn replace(&mut self, id: &str, mut lumps: Vec<Solid>) {
+    fn replace(&mut self, id: &str, mut lumps: Vec<Lump>) {
         let Some(i) = self.step.bodies.iter().position(|b| b.id == id) else { return };
         if lumps.is_empty() {
             self.step.bodies.remove(i);
             return;
         }
-        lumps.sort_by(|a, b| b.facet_volume().total_cmp(&a.facet_volume()));
+        if lumps.len() > 1 {
+            lumps.sort_by(|a, b| b.solid.facet_volume().total_cmp(&a.solid.facet_volume()));
+        }
         // A feature can cut the same body more than once: a pattern does it for every copy.
         let start = format!("{} {id} ", self.feature);
         let key = format!("{start}{}", self.splits.iter().filter(|k| k.starts_with(&start)).count());
@@ -1614,12 +1901,12 @@ impl Work<'_> {
         } else {
             vec![Some(id.to_owned())]
         };
-        let places: Vec<V3> = lumps.iter().map(place_of).collect();
-        let faces: Vec<Vec<String>> = lumps.iter().map(names_in).collect();
+        let places: Vec<V3> = lumps.iter().map(|l| place_of(&l.solid)).collect();
+        let faces: Vec<Vec<String>> = lumps.iter().map(|l| names_in(&l.solid)).collect();
         for (k, (lump, body)) in lumps.into_iter().zip(bodies).enumerate() {
             let body = match body {
                 Some(body) if body == id => {
-                    self.step.bodies[i] = Arc::new(self.step.bodies[i].with(lump));
+                    self.step.bodies[i] = Arc::new(Body::new(body.clone(), &self.step.bodies[i].component, lump));
                     if !self.step.output.bodies.iter().any(|b| b == id) {
                         self.step.output.bodies.push(id.to_owned());
                     }
@@ -1640,12 +1927,12 @@ impl Work<'_> {
 
     /// Which body each lump is, by what the pieces were like when they were first made. The body that
     /// was cut is always one of them.
-    fn settle(&self, id: &str, lumps: &[Solid], pieces: &mut [Piece]) -> Vec<Option<String>> {
-        let places: Vec<V3> = lumps.iter().map(place_of).collect();
+    fn settle(&self, id: &str, lumps: &[Lump], pieces: &mut [Piece]) -> Vec<Option<String>> {
+        let places: Vec<V3> = lumps.iter().map(|l| place_of(&l.solid)).collect();
         let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id);
         let mut fits: Vec<(Miss, usize, usize)> = Vec::new();
         for (k, lump) in lumps.iter().enumerate() {
-            let faces = names_in(lump);
+            let faces = names_in(&lump.solid);
             for (p, piece) in pieces.iter().enumerate().filter(|(_, piece)| piece.body == id || !taken(&piece.body)) {
                 let far = astray(&places, places[k], Some(piece.among)).unwrap_or(0.0);
                 fits.push(((unlike(&faces, &piece.faces), far), k, p));
@@ -1704,8 +1991,9 @@ impl Work<'_> {
             }
         }
         for (body, picks) in jobs {
-            let solid = blend(&mut self.model.registry, body.brep(), &picks)?;
-            self.replace(&body.id, solid.lumps());
+            let how = Blending::plan(&mut self.model.registry, body.brep(), &picks)?;
+            let left = self.made(Job::Blended(body.solid.clone(), how))?;
+            self.replace(&body.id, left.lumps().to_vec());
         }
         Ok(())
     }
@@ -1729,8 +2017,8 @@ impl Work<'_> {
             return Err(ModelError::model("There is nothing to hollow out."));
         }
         for (body, open) in jobs {
-            let solid = shell(body.brep(), &open, thickness)?;
-            self.replace(&body.id, solid.lumps());
+            let left = self.made(Job::Hollowed(body.solid.clone(), open, thickness))?;
+            self.replace(&body.id, left.lumps().to_vec());
         }
         Ok(())
     }
@@ -1752,9 +2040,9 @@ impl Work<'_> {
             Operation::Intersect => Op::Intersection,
             Operation::New => return Err(ModelError::model("Combining needs join, cut or intersect.")),
         };
-        let mut solid = (*target.solid).clone();
+        let mut solid = target.solid.clone();
         for id in &c.tools {
-            solid = combine(&solid, &self.body(id)?.solid, op)?;
+            solid = self.made(Job::Combined(solid, self.body(id)?.solid.clone(), op))?.solid.clone();
         }
         if solid.is_empty() {
             return Err(ModelError::model("Combining those bodies leaves nothing."));
@@ -1762,7 +2050,7 @@ impl Work<'_> {
         if !c.keep {
             self.step.bodies.retain(|b| !c.tools.contains(&b.id));
         }
-        self.replace(&c.target, solid.lumps());
+        self.replace(&c.target, lumps(&solid));
         Ok(())
     }
 
@@ -1777,7 +2065,7 @@ impl Work<'_> {
                         for face in &mut copy.faces {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
-                        self.new_body(copy);
+                        self.new_body(Lump::new(Arc::new(copy)));
                     }
                 }
                 Ok(())
@@ -1943,6 +2231,13 @@ impl Work<'_> {
 fn thread_radius(thread: &Thread, inside: bool) -> Result<f64> {
     let is = measures(&thread.of, &thread.designation, &thread.class, inside)?;
     Ok(if inside { is.minor } else { is.major } * 0.5)
+}
+
+/// A chamfer or fillet that a feature made keeps its size when a cylinder beside it gets another, and so
+/// does the tip of a hole.
+fn is_blend_or_tip(label: &mahito_kernel::Label) -> bool {
+    let end = |rest: &str| ["chamfer:", "fillet:", "tip:"].iter().any(|kind| rest.starts_with(kind));
+    label.split_once(':').is_some_and(|(_, rest)| end(rest))
 }
 
 /// From where to where a face goes along a line.

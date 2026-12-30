@@ -58,6 +58,8 @@ pub struct Context {
     /// Whether pictures come back in the answer, for a caller that cannot open files.
     pub inline: bool,
     pub remembered: Arc<Mutex<Remembered>>,
+    /// The folder with the designs that are worked out, or nowhere.
+    pub kept: Option<PathBuf>,
 }
 
 impl Context {

@@ -11,6 +11,7 @@ mod document;
 mod fusion;
 mod guide;
 mod install;
+mod kept;
 mod mcp;
 mod store;
 
@@ -243,6 +244,7 @@ fn context(matches: &ArgMatches) -> Result<Context, Failure> {
         allow,
         force: matches.get_flag("force"),
         wait_ms: matches.get_one::<u64>("wait-ms").copied(),
+        kept: kept::folder(),
         ..Context::default()
     })
 }

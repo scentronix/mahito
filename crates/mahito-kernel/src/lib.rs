@@ -20,7 +20,7 @@ pub mod surface;
 pub mod sweep;
 mod tree;
 
-pub use blend::{Blend, blend, tangent_chain};
+pub use blend::{Blend, Blending, blend, tangent_chain};
 pub use boolean::{Op, combine};
 pub use brep::{Brep, BrepFace, Edge, EdgeCurve};
 pub use build::{Curve, Ends, Loop, Profile, Registry, prism, revolve};
