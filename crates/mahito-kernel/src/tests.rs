@@ -948,3 +948,56 @@ fn triangles_leave_pits_open_that_share_a_tip() {
         check_triangles(&s);
     }
 }
+
+/// Builds again until the round faces that lie on one another have their facets in the same places.
+fn learned(build: impl Fn(&mut Registry) -> Solid) -> Brep {
+    let mut registry = Registry::default();
+    loop {
+        registry.stale = false;
+        let solid = build(&mut registry);
+        if !registry.stale {
+            return Brep::of(&solid);
+        }
+    }
+}
+
+/// A round hole right through, along x.
+fn bored(registry: &mut Registry, s: &Solid, y: f64, z: f64, r: f64) -> Solid {
+    let across = Frame::new(v3(0.0, y, z), V3::X, V3::Y);
+    let bar = prism(registry, &across, &Profile::new(vec![disc(0.0, 0.0, r)]), -9.0, 9.0, 0.0, &ends()).unwrap();
+    combine(s, &bar, Op::Difference).unwrap()
+}
+
+#[test]
+fn a_rod_with_a_flat_or_a_hole_is_hollowed_out() {
+    let cut = learned(|r| {
+        let post = rod(r, 0.0, 0.0, 2.0, 0.0, 4.0);
+        let post = blended(r, &post, Blend::Chamfer(1.0), |e| e.points[0].z > 3.9);
+        combine(&post, &cuboid(v3(1.5, -3.0, 2.0), v3(3.0, 3.0, 5.0)), Op::Difference).unwrap()
+    });
+    let low = cut.face_at(v3(0.0, 0.0, 0.0), 1e-6).unwrap();
+    let hollow = Brep::of(&shell(&cut, &[low], 0.03).unwrap());
+    assert_eq!(hollow.faces.len(), 11);
+    assert!((hollow.volume - 1.613_703).abs() < 1e-6, "{}", hollow.volume);
+
+    let holed = learned(|r| {
+        let post = rod(r, 0.0, 0.0, 2.0, 0.0, 4.0);
+        bored(r, &post, 0.0, 2.0, 0.3)
+    });
+    let top = holed.face_at(v3(0.0, 0.0, 4.0), 1e-6).unwrap();
+    let hollow = Brep::of(&shell(&holed, &[top], 0.1).unwrap());
+    assert!((hollow.volume - 6.806_66).abs() < 1e-5, "{}", hollow.volume);
+    // As in Fusion, where two facets of a round face came to cross at the hole.
+    assert_eq!((hollow.faces.len(), hollow.vertices.len(), of_kind(&hollow, "NurbsCurve3D")), (7, 8, 4));
+    assert!(hollow.faces.iter().all(|f| f.area > 0.1));
+}
+
+/// The groove in the walls and in what is taken out of them, each a part of a disc.
+#[test]
+fn a_block_with_a_round_groove_is_hollowed_out() {
+    let block = learned(|r| bored(r, &cuboid(v3(0.0, -1.0, 0.0), v3(3.0, 1.0, 2.0)), 0.0, 1.7, 0.5));
+    let low = block.face_at(v3(1.0, 0.0, 0.0), 1e-6).unwrap();
+    let hollow = Brep::of(&shell(&block, &[low], 0.15).unwrap());
+    let below = |r: f64, h: f64| r * r * (PI - (h / r).acos()) + h * (r * r - h * h).sqrt();
+    close(hollow.volume, 3.0 * (4.0 - below(0.5, 0.3)) - 2.7 * (1.7 * 1.85 - below(0.65, 0.15)));
+}

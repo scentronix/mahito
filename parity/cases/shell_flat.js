@@ -1,0 +1,11 @@
+// The walls of a rod with a chamfer and a flat, which end past the points on its round edges.
+rod(0, 0, 2, "40 mm")
+chamfer(body().edges.toArray().filter((e) => e.pointOnEdge.z > 3.9), "10 mm")
+const s = sketch(XZ), at = (x, z) => s.modelToSketchSpace(point(x, 0, z))
+s.sketchCurves.sketchLines.addTwoPointRectangle(at(1.5, 2), at(3, 5))
+const input = root.features.extrudeFeatures.createInput(prof(s), CUT)
+input.setSymmetricExtent(value("60 mm"), true); root.features.extrudeFeatures.add(input)
+const shells = root.features.shellFeatures, hollow = shells.createInput(collection([flat(body(), "z")]), false)
+hollow.insideThickness = value("0.3 mm")
+shells.add(hollow)
+return measure()

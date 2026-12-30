@@ -132,31 +132,49 @@ fn ring(points: impl Iterator<Item = u32>) -> Vec<u32> {
     out
 }
 
-/// Takes the tangles out of a shell whose faces were moved past one another: what is left is the
-/// boundary of what it goes round once or more, in the right direction.
-pub fn untangle(solid: Solid) -> Result<Solid> {
-    let mut pool = Pool::default();
-    let mut works = load(&mut pool, &solid);
+/// The pairs of facets of a solid that cross, with where they do.
+fn tangles(pool: &mut Pool, works: &mut [Work]) -> Vec<(u32, u32)> {
+    let mut found = Vec::new();
     let mut own: FxMap<(u32, (u32, u32)), ()> = FxMap::default();
     for (i, work) in works.iter().enumerate() {
         own.extend(edges_of(&work.loops).map(|(p, q)| ((i as u32, edge_key(p, q)), ())));
     }
-    for (i, j) in pairs(&works, &works).into_iter().filter(|(i, j)| i < j) {
+    for (i, j) in pairs(works, works).into_iter().filter(|(i, j)| i < j) {
         let (head, tail) = works.split_at_mut(j as usize);
         let (a, b) = (&mut head[i as usize], &mut tail[0]);
         let seen = (a.segments.len(), b.segments.len());
-        meet(a, b, i, j, &mut pool);
+        meet(a, b, i, j, pool);
         // Two facets that share an edge meet there as they should.
         let apart = |&(p, q): &(u32, u32)| [i, j].iter().any(|&w| !own.contains_key(&(w, edge_key(p, q))));
         for (list, from) in [(&mut a.segments, seen.0), (&mut b.segments, seen.1)] {
             let new = list.split_off(from);
             list.extend(new.into_iter().filter(apart));
         }
+        if a.segments.len() > seen.0 || b.segments.len() > seen.1 {
+            found.push((i, j));
+        }
     }
+    found
+}
+
+/// The pairs of faces of a solid whose facets cross.
+pub fn crossed(solid: &Solid) -> Vec<[u32; 2]> {
+    let mut pool = Pool::default();
+    let mut works = load(&mut pool, solid);
+    let of = |i: u32| solid.facets[i as usize].face;
+    tangles(&mut pool, &mut works).into_iter().map(|(i, j)| [of(i), of(j)]).collect()
+}
+
+/// Takes the tangles out of a shell whose faces were moved past one another: what is left is the
+/// boundary of what it goes round once or more, in the right direction. None if there are none.
+pub fn untangle(solid: &Solid) -> Result<Option<Solid>> {
+    let mut pool = Pool::default();
+    let mut works = load(&mut pool, solid);
+    tangles(&mut pool, &mut works);
     let mut cuts: FxMap<(u32, u32), ()> = FxMap::default();
     let pieces = split(&works, &mut pool, &mut cuts, true);
     if cuts.is_empty() {
-        return Ok(solid);
+        return Ok(None);
     }
     let mut sets = patches(&pieces, &cuts);
     let mut speaker: FxMap<u32, (f64, u32)> = FxMap::default();
@@ -176,7 +194,7 @@ pub fn untangle(solid: Solid) -> Result<Solid> {
             (root, edge)
         })
         .collect();
-    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: solid.faces };
+    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: solid.faces.clone() };
     let mut taken: FxMap<Vec<u32>, ()> = FxMap::default();
     for (i, piece) in pieces.iter().enumerate() {
         // Where two faces came to lie on one another, one of them is enough.
@@ -190,7 +208,7 @@ pub fn untangle(solid: Solid) -> Result<Solid> {
     out.check()?;
     let out = out.dissolve();
     out.check()?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The facets of a solid with their corners in the pool.
