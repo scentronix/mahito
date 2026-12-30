@@ -107,7 +107,9 @@ pub type Result<T> = std::result::Result<T, KernelError>;
 #[derive(Default)]
 pub struct Pool {
     pub points: Vec<V3>,
-    cells: FxMap<(i64, i64, i64), Vec<u32>>,
+    /// The first and the last point of each cell, and for each point the next one in its cell.
+    cells: FxMap<(i64, i64, i64), (u32, u32)>,
+    next: Vec<u32>,
 }
 
 const CELL: f64 = WELD * 8.0;
@@ -119,19 +121,24 @@ impl Pool {
         for i in span(p.x) {
             for j in span(p.y) {
                 for k in span(p.z) {
-                    if let Some(ids) = self.cells.get(&(i, j, k)) {
-                        for &id in ids {
-                            if self.points[id as usize].dist(p) <= WELD {
-                                return id;
-                            }
+                    let mut id = self.cells.get(&(i, j, k)).map_or(u32::MAX, |(first, _)| *first);
+                    while id != u32::MAX {
+                        if self.points[id as usize].dist(p) <= WELD {
+                            return id;
                         }
+                        id = self.next[id as usize];
                     }
                 }
             }
         }
         let id = self.points.len() as u32;
         self.points.push(p);
-        self.cells.entry((cell(p.x), cell(p.y), cell(p.z))).or_default().push(id);
+        self.next.push(u32::MAX);
+        let ends = self.cells.entry((cell(p.x), cell(p.y), cell(p.z))).or_insert((id, id));
+        if ends.1 != id {
+            self.next[ends.1 as usize] = id;
+            ends.1 = id;
+        }
         id
     }
 }
