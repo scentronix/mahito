@@ -230,6 +230,32 @@ fn what_is_left_out_is_nowhere() {
     assert_eq!(left[2], 0);
 }
 
+/// A line of 2 cm turns to where its angle to a level one says, however far that is.
+#[test]
+fn a_line_turns_far() {
+    for (from, to, wanted) in [(45, 135, 135), (30, 150, 150), (135, 45, 45)] {
+        for free in [false, true] {
+            let turned = built(
+                &open(),
+                &format!(
+                    r#"
+                    const s = root.sketches.add(root.xYConstructionPlane), a = {from} * Math.PI / 180, L = s.sketchCurves.sketchLines
+                    const at = (r, a) => point(1 + r * Math.cos(a), 1 + r * Math.sin(a), 0)
+                    const p = L.addByTwoPoints(at(0, 0), at(3, 0)), q = L.addByTwoPoints(p.startSketchPoint, at(2, a))
+                    s.geometricConstraints.addHorizontal(p)
+                    if (!{free}) s.sketchDimensions.addDistanceDimension(q.startSketchPoint, q.endSketchPoint, 0, at(1, 2 * a))
+                    s.sketchDimensions.addAngularDimension(p, q, at(1, a / 2)).parameter.expression = "{to} deg"
+                    const [b, e] = [q.startSketchPoint.geometry, q.endSketchPoint.geometry]
+                    return [Math.atan2(e.y - b.y, e.x - b.x) * 180 / Math.PI, b.distanceTo(e), s.healthState]"#
+                ),
+            );
+            let (angle, length) = (turned[0].as_f64().unwrap(), turned[1].as_f64().unwrap());
+            assert!((angle - f64::from(wanted)).abs() < 1e-6 && turned[2] == 0, "{from} to {to}: {turned}");
+            assert!(if free { length > 1.0 } else { (length - 2.0).abs() < 1e-9 }, "{from} to {to}: {turned}");
+        }
+    }
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

@@ -426,6 +426,39 @@ impl System {
         if worst < 1e-9 { Ok(()) } else { Err(worst) }
     }
 
+    /// Goes where the numbers have to change sides or turn far, bit by bit, before `solve` does the
+    /// rest: in one go a line that turns flies off, or shrinks to nothing.
+    fn approach(&mut self) {
+        let meant = self.rows.clone();
+        let turns: Vec<(usize, [usize; 4], f64, f64)> = meant
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| match row {
+                Row::Angle(on, to) => Some((i, *on, *to, self.residual(row))),
+                _ => None,
+            })
+            .collect();
+        let mut steps = Vec::new();
+        if !self.leads.is_empty() {
+            steps.push(0.0);
+        }
+        let parts = (turns.iter().fold(0.0, |far: f64, t| far.max(t.3.abs())) / 0.3).ceil() as u32;
+        steps.extend((1..parts).map(|i| f64::from(i) / f64::from(parts)));
+        for done in steps {
+            for &(i, on, to, left) in &turns {
+                self.rows[i] = Row::Angle(on, to + left * (1.0 - done));
+            }
+            for (i, lead) in std::mem::take(&mut self.leads) {
+                self.rows[i] = lead;
+            }
+            let before = self.x.clone();
+            if self.solve().is_err() {
+                self.x = before;
+            }
+            self.rows.clone_from(&meant);
+        }
+    }
+
     /// How many of the rows say something the others do not.
     fn rank(&mut self) -> usize {
         let rows: Vec<Vec<(usize, f64)>> = (0..self.rows.len()).map(|i| self.gradient(i)).collect();
@@ -729,16 +762,7 @@ impl Sketch {
         for (d, way) in self.dimensions.iter_mut().zip(&s.ways) {
             d.way = *way;
         }
-        if !s.leads.is_empty() {
-            let (meant, before) = (s.rows.clone(), s.x.clone());
-            for (i, lead) in std::mem::take(&mut s.leads) {
-                s.rows[i] = lead;
-            }
-            if s.solve().is_err() {
-                s.x = before;
-            }
-            s.rows = meant;
-        }
+        s.approach();
         s.solve().map_err(|worst| {
             format!(
                 "The sketch cannot satisfy all its constraints and dimensions at once (off by {:.3} mm).",
