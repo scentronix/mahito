@@ -100,7 +100,17 @@ fn run(
     let fusion: Arc<dyn Host> = Arc::new(Fusion::new(py, objects, modules)?);
     // Python's lock is let go while the script computes, and taken back for each call into Fusion.
     let mut outcome = py.detach(|| match builtin {
-        None => edit(&fusion, given["code"].as_str().unwrap_or_default(), &options),
+        None => {
+            let mut outcome = edit(&fusion, given["code"].as_str().unwrap_or_default(), &options);
+            // Of a probe there is nothing left to look at afterwards, so its picture is taken here.
+            if outcome["ok"] == true
+                && let (Some(picture), Some(preview)) = (given.get("picture"), builtins::find("preview"))
+            {
+                let options = Options { params: picture.clone(), ..options.clone() };
+                outcome["preview"] = execute(&fusion, Job::Builtin(preview), &options);
+            }
+            outcome
+        }
         Some(builtin) => execute(&fusion, Job::Builtin(builtin), &options),
     });
     outcome["document"] = json!(document);

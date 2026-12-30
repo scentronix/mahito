@@ -62,11 +62,17 @@ fn run(context: &Context, mut params: Params) -> Result<Json, Failure> {
     if probe && !atomic {
         return Err(Failure::new("BAD_PARAMS", "Only a run that is one step can be a probe, which throws it away."));
     }
-    let outcome = ask(context, "run", Json::Object(params))?;
+    let name = context.session.as_deref().unwrap_or("fusion");
+    if wants && probe {
+        workspace(&context.project, "previews")?;
+        params.insert("picture".into(), Json::Object(picture(context, &view, name)));
+    }
+    let mut outcome = ask(context, "run", Json::Object(params))?;
     let document = outcome["document"].as_str().unwrap_or_default().to_owned();
+    let picture = outcome["preview"].take();
     let mut out = settle(outcome, &document, probe, atomic)?;
-    if wants && !probe {
-        out["preview"] = preview(context, &view, context.session.as_deref().unwrap_or("fusion"))?;
+    if wants {
+        out["preview"] = if probe { unwrap(picture, &document)? } else { preview(context, &view, name)? };
     }
     Ok(out)
 }

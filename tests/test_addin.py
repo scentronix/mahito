@@ -113,6 +113,15 @@ class Addin(unittest.TestCase):
         out = self.ma("run", "--probe", "-e", "root.sketches.add('XY'); return root.sketches.count")
         self.assertEqual((out["result"], out["would_change"]["timeline"], self.names()), (1, "+1", []))
 
+    def test_a_picture_of_a_probe_shows_what_it_made(self):
+        seen = []
+        save = adsk.core.Viewport.saveAsImageFile
+        with unittest.mock.patch.object(adsk.core.Viewport, "saveAsImageFile", autospec=True,
+                                        side_effect=lambda *args: seen.append(self.names()) or save(*args)):
+            out = self.ma("run", "--probe", "--preview", "-e", "root.sketches.add('XY')")
+        self.assertTrue(os.path.isfile(out["preview"]["path"]))
+        self.assertEqual((seen, self.names()), ([["Sketch1"]], []))
+
     def test_what_fusion_warns_about_is_reported(self):
         issues = self.ma("run", "-e", "root.sketches.add('warn')")["issues"]
         self.assertEqual((issues[0]["state"], issues[0]["message"]), ("warning", "the profile is open"))
