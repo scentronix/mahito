@@ -6,13 +6,19 @@ on:
   pull_request:
   # A release is what these same jobs built.
   workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        type: string
+        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Every release has a group of its own, so that no other run cancels it.
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -32,6 +38,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       # Only for the tests of mahito-fusion: Fusion, which they stand in for, brings its own.
       - uses: actions/setup-python@v7
         with:
@@ -104,6 +112,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/download-artifact@v8
         with:
           path: dist
