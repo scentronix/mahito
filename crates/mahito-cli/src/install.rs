@@ -1,7 +1,7 @@
 //! `ma install` and `ma uninstall`: the add-in, where Fusion looks for add-ins.
 //!
 //! Its Python files are part of this program. The native module is built apart from it
-//! (`scripts/build.sh`) and is looked for beside it.
+//! (`scripts/build.sh`) and is looked for beside it, or where `scripts/install.sh` puts it.
 
 use std::path::{Path, PathBuf};
 
@@ -85,7 +85,10 @@ fn module(matches: &ArgMatches) -> Result<PathBuf, Failure> {
         .into_iter()
         .find(|path| path.is_file())
         .ok_or_else(|| {
-            fail(format!("{MODULE} is not beside ma."), "Build it with scripts/build.sh, or name it with --module.")
+            fail(
+                format!("{MODULE} is not beside ma."),
+                "Install Mahito again, or in its source run scripts/build.sh; or name the file with --module.",
+            )
         })
 }
 
@@ -103,9 +106,23 @@ fn check(target: &Path) -> Result<bool, Failure> {
 
 /// Removes a folder, or the link to one that a developer put there.
 fn remove(target: &Path) -> Result<(), Failure> {
+    // Elsewhere a Fusion that runs keeps what it loaded. Windows does not let go of the file, and
+    // would stop halfway through the folder.
+    let module = target.join("lib").join(MODULE);
+    if cfg!(windows) && module.is_file() && std::fs::OpenOptions::new().write(true).open(&module).is_err() {
+        return Err(fail(
+            format!("{} is in use.", module.display()),
+            "Quit Fusion, which has the add-in open, and try again.",
+        ));
+    }
     let is_link = target.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
-    if is_link { std::fs::remove_file(target) } else { std::fs::remove_dir_all(target) }
-        .map_err(cannot("removed", target))
+    // On Windows a link to a folder is removed as a folder.
+    if is_link {
+        if cfg!(windows) { std::fs::remove_dir(target) } else { std::fs::remove_file(target) }
+    } else {
+        std::fs::remove_dir_all(target)
+    }
+    .map_err(cannot("removed", target))
 }
 
 pub fn install(matches: &ArgMatches) -> Result<String, Failure> {
@@ -114,7 +131,6 @@ pub fn install(matches: &ArgMatches) -> Result<String, Failure> {
     let native = std::fs::read(&module).map_err(cannot("read", &module))?;
     let replaces = check(&target)?;
     if replaces {
-        // A Fusion that runs keeps what it loaded: removing a file does not take it from who has it open.
         remove(&target)?;
     }
     let lib = target.join("lib");
