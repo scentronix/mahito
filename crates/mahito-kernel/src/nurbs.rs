@@ -1,9 +1,23 @@
-//! B-spline curves, rational ones too: what a spline or an ellipse of a sketch is.
+//! B-spline surfaces and curves, rational ones too: what the sides of a loft lie on, and what a spline or
+//! an ellipse of a sketch is.
+//!
+//! A surface is kept as it was given and, for working with it, as one polynomial for each pair of
+//! spans between its knots. The first and the last of those go on a little past the border, so that
+//! where two surfaces meet at one, both cross it and Newton's method finds it.
 
 use std::f64::consts::TAU;
 
 use crate::math::{Frame, V3, v3};
-use crate::solid::{KernelError, Result};
+use crate::solid::{Bounds, KernelError, Result};
+use crate::surface::Surface;
+
+/// How far past its border a surface goes on, as a part of the span there.
+const BEYOND: f64 = 0.1;
+/// Points in each direction of a cell that a search for the nearest one begins at.
+const SEEDS: usize = 6;
+/// A border of a surface: the direction whose parameter stands still on it, and whether at its end.
+pub type Side = (usize, bool);
+pub const SIDES: [Side; 4] = [(0, false), (0, true), (1, false), (1, true)];
 
 /// A point with its weight, all but the weight multiplied by it.
 type P4 = [f64; 4];
@@ -14,6 +28,10 @@ fn heavy(p: V3, w: f64) -> P4 {
 
 fn light(p: P4) -> (V3, f64) {
     (v3(p[0], p[1], p[2]) * (1.0 / p[3]), p[3])
+}
+
+fn mix(a: P4, b: P4, k: f64) -> P4 {
+    std::array::from_fn(|i| a[i] + b[i] * k)
 }
 
 /// The basis functions that are not zero between two knots, each as a polynomial in how far it is
@@ -132,5 +150,906 @@ impl NurbsCurve {
             }
         }
         light(d[p]).0
+    }
+}
+
+/// One of the polynomials a surface is made of.
+#[derive(Clone, Debug)]
+struct Cell {
+    /// By the power of u and then of v, both from 0 to 1 over the cell.
+    terms: Vec<P4>,
+    /// Round its control points, so round all of it.
+    bounds: Bounds,
+    seeds: Vec<V3>,
+}
+
+/// The point at two parameters, and how it moves with them.
+#[derive(Clone, Copy, Debug)]
+pub struct Spot {
+    pub u: f64,
+    pub v: f64,
+    pub p: V3,
+    pub du: V3,
+    pub dv: V3,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Bend {
+    uu: V3,
+    uv: V3,
+    vv: V3,
+}
+
+/// A B-spline surface. Its normal is `du × dv`.
+#[derive(Clone, Debug)]
+pub struct Nurbs {
+    degree: [usize; 2],
+    count: [usize; 2],
+    knots: [Vec<f64>; 2],
+    points: Vec<V3>,
+    weights: Vec<f64>,
+    /// Where each cell begins and ends, for u and for v.
+    spans: [Vec<(f64, f64)>; 2],
+    cells: Vec<Cell>,
+    rational: bool,
+    closed: [bool; 2],
+    /// Which of its four borders are only a point.
+    poles: [bool; 4],
+    /// How far its parameters go on past each border.
+    past: [f64; 4],
+    size: f64,
+}
+
+impl PartialEq for Nurbs {
+    fn eq(&self, o: &Nurbs) -> bool {
+        self.degree == o.degree && self.knots == o.knots && self.points == o.points && self.weights == o.weights
+    }
+}
+
+impl Nurbs {
+    /// From its degrees, knots, control points (all of the first row along v first) and weights.
+    pub fn new(degree: [usize; 2], knots: [Vec<f64>; 2], points: Vec<V3>, weights: Vec<f64>) -> Result<Nurbs> {
+        let count = [0, 1].map(|i| knots[i].len().saturating_sub(degree[i] + 1));
+        if points.len() != count[0] * count[1] || points.iter().any(|p| !p.len().is_finite()) {
+            return Err(KernelError::Impossible(
+                "The B-spline surface has not as many points as its knots ask for.".into(),
+            ));
+        }
+        if weights.len() != points.len() || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+            return Err(KernelError::Impossible("A B-spline surface needs a weight above zero for each point.".into()));
+        }
+        for i in 0..2 {
+            check_knots(&knots[i], degree[i], count[i])?;
+        }
+        let size = Bounds::of(points.iter().copied()).size();
+        let rational = weights.iter().any(|w| (w - weights[0]).abs() > 1e-12 * weights[0]);
+        let [us, vs] = [0, 1].map(|i| {
+            spans(&knots[i], degree[i]).into_iter().map(|s| (s, basis(&knots[i], degree[i], s))).collect::<Vec<_>>()
+        });
+        let mut cells = Vec::with_capacity(us.len() * vs.len());
+        for (su, bu) in &us {
+            for (sv, bv) in &vs {
+                let mut terms = vec![[0.0; 4]; (degree[0] + 1) * (degree[1] + 1)];
+                let mut bounds = Bounds::EMPTY;
+                for (i, fu) in bu.iter().enumerate() {
+                    for (j, fv) in bv.iter().enumerate() {
+                        let at = (su - degree[0] + i) * count[1] + sv - degree[1] + j;
+                        let p = heavy(points[at], weights[at]);
+                        bounds = bounds.join(&Bounds { min: points[at], max: points[at] });
+                        for (a, cu) in fu.iter().enumerate() {
+                            for (b, cv) in fv.iter().enumerate() {
+                                let term = &mut terms[a * (degree[1] + 1) + b];
+                                *term = mix(*term, p, cu * cv);
+                            }
+                        }
+                    }
+                }
+                cells.push(Cell { terms, bounds, seeds: Vec::new() });
+            }
+        }
+        let ends = |i: usize, list: &[(usize, Vec<Vec<f64>>)]| -> Vec<(f64, f64)> {
+            list.iter().map(|(s, _)| (knots[i][*s], knots[i][s + 1])).collect()
+        };
+        let spans = [ends(0, &us), ends(1, &vs)];
+        let mut out = Nurbs {
+            degree,
+            count,
+            points,
+            weights,
+            spans,
+            cells,
+            rational,
+            closed: [false; 2],
+            poles: [false; 4],
+            past: [0.0; 4],
+            size,
+            knots,
+        };
+        for i in 0..out.cells.len() {
+            let (iu, iv) = (i / out.spans[1].len(), i % out.spans[1].len());
+            let place = |k: usize, (a, b): (f64, f64)| a + (b - a) * k as f64 / (SEEDS - 1) as f64;
+            out.cells[i].seeds = (0..SEEDS * SEEDS)
+                .map(|k| out.jet::<false>(place(k / SEEDS, out.spans[0][iu]), place(k % SEEDS, out.spans[1][iv])).0.p)
+                .collect();
+        }
+        let near = 1e-9 * size.max(1.0);
+        for (i, side) in SIDES.into_iter().enumerate() {
+            let points = out.along(side, 8);
+            out.poles[i] = points.iter().all(|p| p.dist(points[0]) < near);
+            // Past a border that is a point there is only the surface once more.
+            out.past[i] = if out.poles[i] { 0.0 } else { out.beyond(side) };
+        }
+        for dir in 0..2 {
+            let (one, two) = (out.along((dir, false), 16), out.along((dir, true), 16));
+            // The data of other programs is rounded.
+            out.closed[dir] = !out.poles[2 * dir] && one.iter().zip(&two).all(|(p, q)| p.dist(*q) < 1e-6);
+        }
+        Ok(out)
+    }
+
+    /// The surface through curves that take the place of control points along v: each has the same
+    /// degree, knots and weights, as the sections of a loft and what is between them have.
+    pub fn over(rows: &[NurbsCurve], degree: usize, knots: Vec<f64>) -> Result<Nurbs> {
+        let Some(first) = rows.first() else {
+            return Err(KernelError::Impossible("A surface over no curves.".into()));
+        };
+        let like =
+            |c: &NurbsCurve| c.degree == first.degree && c.points.len() == first.points.len() && c.knots == first.knots;
+        if !rows.iter().all(like) {
+            return Err(KernelError::Impossible("The curves a surface is made over have different knots.".into()));
+        }
+        let each = || (0..first.points.len()).flat_map(|i| rows.iter().map(move |c| (c.points[i], c.weights[i])));
+        let (points, weights) = each().unzip();
+        Nurbs::new([first.degree, degree], [first.knots.clone(), knots], points, weights)
+    }
+
+    pub fn degree(&self) -> [usize; 2] {
+        self.degree
+    }
+
+    /// How many control points there are along u and along v.
+    pub fn count(&self) -> [usize; 2] {
+        self.count
+    }
+
+    pub fn knots(&self) -> [&[f64]; 2] {
+        [&self.knots[0], &self.knots[1]]
+    }
+
+    pub fn points(&self) -> &[V3] {
+        &self.points
+    }
+
+    pub fn weights(&self) -> &[f64] {
+        &self.weights
+    }
+
+    pub fn is_rational(&self) -> bool {
+        self.rational
+    }
+
+    /// Whether its two ends in each direction are the same curve.
+    pub fn closed(&self) -> [bool; 2] {
+        self.closed
+    }
+
+    /// Whether one of the `SIDES` is only a point.
+    pub fn is_pole(&self, side: Side) -> bool {
+        self.poles[side.0 * 2 + usize::from(side.1)]
+    }
+
+    /// The border that is a point and that a place is on.
+    pub fn pole_at(&self, u: f64, v: f64) -> Option<Side> {
+        SIDES
+            .into_iter()
+            .find(|&side| self.is_pole(side) && ([u, v][side.0] - self.end(side)).abs() < 1e-6 * self.wide(side.0))
+    }
+
+    /// How far it is across its control points.
+    pub fn size(&self) -> f64 {
+        self.size
+    }
+
+    /// Where a parameter begins and ends.
+    pub fn range(&self, dir: usize) -> (f64, f64) {
+        (self.spans[dir][0].0, self.spans[dir][self.spans[dir].len() - 1].1)
+    }
+
+    /// The stretches of a parameter with one polynomial each.
+    pub fn spans(&self, dir: usize) -> &[(f64, f64)] {
+        &self.spans[dir]
+    }
+
+    /// The parameter that does not change on a border.
+    pub fn end(&self, side: Side) -> f64 {
+        let (low, high) = self.range(side.0);
+        if side.1 { high } else { low }
+    }
+
+    /// How far a parameter goes on past a border: not so far that the weights become others there.
+    fn beyond(&self, side: Side) -> f64 {
+        let spans = &self.spans[side.0];
+        let (a, b) = if side.1 { spans[spans.len() - 1] } else { spans[0] };
+        let (low, high) = self.range(1 - side.0);
+        let weight = |t: f64, k: usize| {
+            let along = low + (high - low) * k as f64 / 16.0;
+            if side.0 == 0 { self.heavy_at(t, along)[3] } else { self.heavy_at(along, t)[3] }
+        };
+        let mut past = BEYOND * (b - a);
+        while self.rational
+            && (0..=16).any(|k| {
+                let out = if side.1 { b + past } else { a - past };
+                !(0.5..=2.0).contains(&(weight(out, k) / weight(self.end(side), k)))
+            })
+        {
+            past *= 0.5;
+        }
+        past
+    }
+
+    /// Evenly spaced points on a border.
+    fn along(&self, side: Side, n: usize) -> Vec<V3> {
+        let (low, high) = self.range(1 - side.0);
+        (0..=n).map(|i| self.on_side(side, low + (high - low) * i as f64 / n as f64).p).collect()
+    }
+
+    /// The point of a border at the parameter that runs along it.
+    pub fn on_side(&self, side: Side, t: f64) -> Spot {
+        let end = self.end(side);
+        if side.0 == 0 { self.at(end, t) } else { self.at(t, end) }
+    }
+
+    fn span(&self, dir: usize, t: f64) -> usize {
+        let spans = &self.spans[dir];
+        if spans.len() == 1 { 0 } else { spans.partition_point(|(_, b)| *b <= t).min(spans.len() - 1) }
+    }
+
+    pub fn at(&self, u: f64, v: f64) -> Spot {
+        self.jet::<false>(u, v).0
+    }
+
+    /// The point times its weight, and that.
+    fn heavy_at(&self, u: f64, v: f64) -> P4 {
+        let (iu, iv) = (self.span(0, u), self.span(1, v));
+        let part = |(a, b): (f64, f64), t: f64| (t - a) / (b - a);
+        let (tu, tv) = (part(self.spans[0][iu], u), part(self.spans[1][iv], v));
+        let terms = &self.cells[iu * self.spans[1].len() + iv].terms;
+        terms
+            .chunks_exact(self.degree[1] + 1)
+            .rev()
+            .fold([0.0; 4], |sum, row| mix(row.iter().rev().fold([0.0; 4], |sum, term| mix(*term, sum, tv)), sum, tu))
+    }
+
+    fn jet<const SECOND: bool>(&self, u: f64, v: f64) -> (Spot, Bend) {
+        let (iu, iv) = (self.span(0, u), self.span(1, v));
+        let ((ua, ub), (va, vb)) = (self.spans[0][iu], self.spans[1][iv]);
+        let (hu, hv) = (1.0 / (ub - ua), 1.0 / (vb - va));
+        let (tu, tv) = ((u - ua) * hu, (v - va) * hv);
+        let terms = &self.cells[iu * self.spans[1].len() + iv].terms;
+        const O: P4 = [0.0; 4];
+        let (mut s, mut su, mut suu, mut sv, mut suv, mut svv) = (O, O, O, O, O, O);
+        for row in terms.chunks_exact(self.degree[1] + 1).rev() {
+            let (mut r, mut rv, mut rvv) = (O, O, O);
+            for term in row.iter().rev() {
+                if SECOND {
+                    rvv = mix(rv, rvv, tv);
+                }
+                rv = mix(r, rv, tv);
+                r = mix(*term, r, tv);
+            }
+            if SECOND {
+                suu = mix(su, suu, tu);
+                suv = mix(sv, suv, tu);
+                svv = mix(rvv, svv, tu);
+            }
+            su = mix(s, su, tu);
+            s = mix(r, s, tu);
+            sv = mix(rv, sv, tu);
+        }
+        let flat = |p: P4| v3(p[0], p[1], p[2]);
+        let k = 1.0 / s[3];
+        let p = flat(s) * k;
+        let (du, dv) = ((flat(su) - p * su[3]) * k, (flat(sv) - p * sv[3]) * k);
+        let mut bend = Bend::default();
+        if SECOND {
+            // Horner's rule leaves half of a second derivative.
+            bend = Bend {
+                uu: (flat(suu) * 2.0 - du * (2.0 * su[3]) - p * (2.0 * suu[3])) * (k * hu * hu),
+                uv: (flat(suv) - du * sv[3] - dv * su[3] - p * suv[3]) * (k * hu * hv),
+                vv: (flat(svv) * 2.0 - dv * (2.0 * sv[3]) - p * (2.0 * svv[3])) * (k * hv * hv),
+            };
+        }
+        (Spot { u, v, p, du: du * hu, dv: dv * hv }, bend)
+    }
+
+    /// The unit normal at two parameters. At a border that is only a point it is what the ones beside it
+    /// come to.
+    pub fn normal_at(&self, u: f64, v: f64) -> V3 {
+        if let Some((dir, end)) = self.pole_at(u, v) {
+            // Along the border nothing moves there, but it begins to, the further from it the more.
+            let (s, bend) = self.jet::<true>(u, v);
+            let n = if dir == 0 { s.du.cross(bend.uv) } else { bend.uv.cross(s.dv) };
+            if n.len() * self.wide(0) * self.wide(1) * self.wide(dir) > 1e-7 * self.size * self.size {
+                return if end { -n.unit() } else { n.unit() };
+            }
+        }
+        let (mut u, mut v) = (u, v);
+        let mut s = self.at(u, v);
+        for _ in 0..3 {
+            let n = s.du.cross(s.dv);
+            let (wide, long) = (self.wide(0), self.wide(1));
+            if n.len() * wide * long > 1e-7 * self.size * self.size {
+                return n.unit();
+            }
+            let inward = |t: f64, dir: usize| {
+                let (low, high) = self.range(dir);
+                t + ((low + high) * 0.5 - t) * 1e-3
+            };
+            (u, v) = (inward(u, 0), inward(v, 1));
+            s = self.at(u, v);
+        }
+        s.du.cross(s.dv).unit()
+    }
+
+    /// How fast the surface bends away from the plane that touches it: along u, across, and along v.
+    pub fn bends(&self, u: f64, v: f64) -> [f64; 3] {
+        let (n, bend) = (self.normal_at(u, v), self.jet::<true>(u, v).1);
+        [bend.uu, bend.uv, bend.vv].map(|b| b.dot(n).abs())
+    }
+
+    /// The unit normal, and the two directions the surface curves most and least in, with how much. Away
+    /// from the normal counts as positive.
+    pub fn curvature(&self, u: f64, v: f64) -> (V3, [(V3, f64); 2]) {
+        let (n, (s, bend)) = (self.normal_at(u, v), self.jet::<true>(u, v));
+        let long = s.du.len();
+        let x = if long > 1e-9 * self.size { s.du * (1.0 / long) } else { n.any_perpendicular() };
+        let y = n.cross(x);
+        let (skew, high) = (s.dv.dot(x) / long, s.dv.dot(y));
+        // At a border that is only a point it goes no particular way.
+        if long.min(high) < 1e-9 * self.size {
+            return (n, [(x, 0.0), (y, 0.0)]);
+        }
+        let [uu, uv, vv] = [bend.uu, bend.uv, bend.vv].map(|b| -b.dot(n));
+        let a = uu / (long * long);
+        let b = (uv - skew * uu) / (long * high);
+        let c = (vv - 2.0 * skew * uv + skew * skew * uu) / (high * high);
+        let (sin, cos) = (0.5 * (2.0 * b).atan2(a - c)).sin_cos();
+        let (middle, half) = ((a + c) * 0.5, ((a - c) * 0.5).hypot(b));
+        (n, [(x * cos + y * sin, middle + half), (y * cos - x * sin, middle - half)])
+    }
+
+    fn wide(&self, dir: usize) -> f64 {
+        let (low, high) = self.range(dir);
+        high - low
+    }
+
+    /// A parameter brought back to where the surface is known: round it where it closes, and else to
+    /// a little past its end.
+    fn within(&self, dir: usize, t: f64) -> f64 {
+        let (low, high) = self.range(dir);
+        if self.closed[dir] {
+            if (low..=high).contains(&t) { t } else { low + (t - low).rem_euclid(high - low) }
+        } else {
+            t.clamp(low - self.past[2 * dir], high + self.past[2 * dir + 1])
+        }
+    }
+
+    /// The nearest point of the surface, looking from `near` or everywhere.
+    pub fn foot(&self, p: V3, near: Option<(f64, f64)>) -> Spot {
+        let (u, v) = near.unwrap_or_else(|| self.seed(p));
+        let (mut u, mut v) = (self.within(0, u), self.within(1, v));
+        let (mut s, mut bend) = self.jet::<true>(u, v);
+        let mut far = s.p.dist(p);
+        for _ in 0..40 {
+            if let Some(turned) = self.out_of_pole(&s, p) {
+                (u, v) = turned;
+                (s, bend) = self.jet::<true>(u, v);
+            }
+            let d = s.p - p;
+            let (gu, gv) = (d.dot(s.du), d.dot(s.dv));
+            let (euu, euv, evv) = (s.du.dot(s.du), s.du.dot(s.dv), s.dv.dot(s.dv));
+            // Newton's method where the distance curves upwards, and else that of Gauss.
+            let (a, b, c) = (euu + d.dot(bend.uu), euv + d.dot(bend.uv), evv + d.dot(bend.vv));
+            let (a, b, c) = if a > 0.0 && a * c - b * b > 1e-6 * euu * evv { (a, b, c) } else { (euu, euv, evv) };
+            // At its end a parameter stays there if the point pulls it further.
+            let held = |dir: usize, t: f64, g: f64| {
+                let to = self.within(dir, t - g.signum() * 1e-9 * self.wide(dir));
+                !self.closed[dir] && (to - t) * -g <= 0.0 && g != 0.0
+            };
+            let tiny = 1e-20 * self.size * self.size;
+            let (wu, wv) = (self.wide(0), self.wide(1));
+            let still = [held(0, u, gu) || a * wu * wu < tiny, held(1, v, gv) || c * wv * wv < tiny];
+            let (mut su, mut sv) = match still {
+                [true, true] => break,
+                [true, false] => (0.0, -gv / c),
+                [false, true] => (-gu / a, 0.0),
+                _ => {
+                    let det = a * c - b * b;
+                    if det < 1e-14 * a * c {
+                        (-gu / a, 0.0)
+                    } else {
+                        ((b * gv - c * gu) / det, (b * gu - a * gv) / det)
+                    }
+                }
+            };
+            let most = (su.abs() / (0.25 * wu)).max(sv.abs() / (0.25 * wv));
+            if most > 1.0 {
+                (su, sv) = (su / most, sv / most);
+            }
+            let moved = (s.du * su).len() + (s.dv * sv).len();
+            let mut next;
+            loop {
+                let (nu, nv) = (self.within(0, u + su), self.within(1, v + sv));
+                next = self.jet::<true>(nu, nv);
+                // Past rounding, a step has to bring it nearer.
+                if next.0.p.dist(p) <= far + 1e-14 * self.size || (s.du * su).len() + (s.dv * sv).len() < 1e-12 {
+                    break;
+                }
+                (su, sv) = (su * 0.3, sv * 0.3);
+            }
+            (s, bend) = next;
+            (u, v) = (s.u, s.v);
+            far = s.p.dist(p);
+            if moved < 1e-15 * self.size.max(1.0) + 1e-9 * far.min(1e-6) {
+                break;
+            }
+        }
+        s
+    }
+
+    /// At a border that is a point, the parameter along it that a point is seen from there at. Nothing
+    /// else says which way to go.
+    fn out_of_pole(&self, s: &Spot, p: V3) -> Option<(f64, f64)> {
+        const WAYS: usize = 16;
+        let side = self.pole_at(s.u, s.v).filter(|&side| [s.u, s.v][side.0] == self.end(side))?;
+        let (dir, spans) = (1 - side.0, &self.spans[side.0]);
+        let (a, b) = if side.1 { spans[spans.len() - 1] } else { spans[0] };
+        let inside = self.end(side) + if side.1 { a - b } else { b - a } * 1e-3;
+        let place = |t: f64, end: f64| if dir == 0 { (t, end) } else { (end, t) };
+        let way = |t: f64| {
+            let (u, v) = place(t, inside);
+            (self.at(u, v).p - s.p).unit().dot(p - s.p)
+        };
+        let (low, high) = self.range(dir);
+        let n = WAYS * self.spans[dir].len();
+        let best = (0..=n).map(|i| low + (high - low) * i as f64 / n as f64);
+        let best = best.max_by(|a, b| way(*a).total_cmp(&way(*b)))?;
+        Some(place(best, self.end(side)))
+    }
+
+    /// The place near two parameters where the surface goes furthest one way, if there is one.
+    pub fn extreme(&self, to: V3, near: (f64, f64)) -> Option<Spot> {
+        let (mut u, mut v) = near;
+        for _ in 0..30 {
+            let (s, bend) = self.jet::<true>(u, v);
+            let (gu, gv) = (s.du.dot(to), s.dv.dot(to));
+            if gu.abs() <= 1e-12 * s.du.len() && gv.abs() <= 1e-12 * s.dv.len() {
+                return Some(s);
+            }
+            let (a, b, c) = (bend.uu.dot(to), bend.uv.dot(to), bend.vv.dot(to));
+            let det = a * c - b * b;
+            let (su, sv) = ((b * gv - c * gu) / det, (b * gu - a * gv) / det);
+            // Further than this the start was not near.
+            if !(su.abs() < 0.25 * self.wide(0) && sv.abs() < 0.25 * self.wide(1)) {
+                return None;
+            }
+            let (nu, nv) = (self.within(0, u + su), self.within(1, v + sv));
+            if nu == u && nv == v {
+                return (gu.abs() < 1e-7 * s.du.len() && gv.abs() < 1e-7 * s.dv.len()).then_some(s);
+            }
+            (u, v) = (nu, nv);
+        }
+        None
+    }
+
+    /// The parameter as far as whole turns leave it from `near`, in a direction that closes.
+    pub fn unwound(&self, dir: usize, t: f64, near: f64) -> f64 {
+        if self.closed[dir] { t + ((near - t) / self.wide(dir)).round() * self.wide(dir) } else { t }
+    }
+
+    fn seed(&self, p: V3) -> (f64, f64) {
+        let gap = |b: &Bounds| {
+            let d = (b.min - p).max(p - b.max).max(V3::ZERO);
+            d.dot(d)
+        };
+        let mut best = (f64::INFINITY, 0, 0);
+        let mut order: Vec<(f64, usize)> = self.cells.iter().enumerate().map(|(i, c)| (gap(&c.bounds), i)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (least, i) in order {
+            if least > best.0 {
+                break;
+            }
+            for (k, q) in self.cells[i].seeds.iter().enumerate() {
+                let d = (*q - p).dot(*q - p);
+                if d < best.0 {
+                    best = (d, i, k);
+                }
+            }
+        }
+        let (_, i, k) = best;
+        let place = |(a, b): (f64, f64), k: usize| a + (b - a) * k as f64 / (SEEDS - 1) as f64;
+        let n = self.spans[1].len();
+        (place(self.spans[0][i / n], k / SEEDS), place(self.spans[1][i % n], k % SEEDS))
+    }
+
+    /// How far a point is from the surface, with a sign as its normal has it, and the normal there.
+    pub fn off(&self, p: V3, s: &Spot) -> (f64, V3) {
+        let n = self.normal_at(s.u, s.v);
+        let (d, along) = ((p - s.p).len(), (p - s.p).dot(n));
+        // Beyond where it ends, the point is not straight over it.
+        (if d - along.abs() > 1e-3 * d && d > 1e-9 { d.copysign(along) } else { along }, n)
+    }
+
+    /// The parameter of the point on a border that is nearest, from one that is near it.
+    pub fn foot_on(&self, side: Side, p: V3, near: f64) -> (f64, Spot) {
+        let dir = 1 - side.0;
+        let (low, high) = self.range(dir);
+        let mut t = near.clamp(low, high);
+        for _ in 0..30 {
+            let end = self.end(side);
+            let (s, bend) = if side.0 == 0 { self.jet::<true>(end, t) } else { self.jet::<true>(t, end) };
+            let (along, turn) = if dir == 0 { (s.du, bend.uu) } else { (s.dv, bend.vv) };
+            let d = s.p - p;
+            let (g, e) = (d.dot(along), along.dot(along));
+            let h = e + d.dot(turn);
+            let step = -g / if h > 0.1 * e { h } else { e };
+            let step = step.clamp(-0.25 * (high - low), 0.25 * (high - low));
+            let next = t + step;
+            let next = if self.closed[dir] && !(low..=high).contains(&next) {
+                low + (next - low).rem_euclid(high - low)
+            } else {
+                next.clamp(low, high)
+            };
+            let done = next == t || !step.is_finite() || step.abs() * e.sqrt() < 1e-15 * self.size.max(1.0);
+            if step.is_finite() {
+                t = next;
+            }
+            if done {
+                break;
+            }
+        }
+        (t, self.on_side(side, t))
+    }
+
+    /// The parameter of a point on a border, wherever that is.
+    pub fn find_on(&self, side: Side, p: V3) -> (f64, Spot) {
+        let (low, high) = self.range(1 - side.0);
+        let n = 8 * self.spans[1 - side.0].len();
+        let at = |i: usize| low + (high - low) * i as f64 / n as f64;
+        let far = |i: &usize| self.on_side(side, at(*i)).p.dist(p);
+        let first = (0..=n).min_by(|i, j| far(i).total_cmp(&far(j))).unwrap_or(0);
+        self.foot_on(side, p, at(first))
+    }
+
+    /// Whether a border runs along another surface around the parameter `t`.
+    pub fn runs_along(&self, side: Side, t: f64, other: &Surface) -> bool {
+        const NEAR: f64 = 2e-6;
+        let (low, high) = self.range(1 - side.0);
+        let step = 0.03 * (high - low);
+        [t - step, t, t + step].iter().all(|t| other.dist(self.on_side(side, t.clamp(low, high)).p).abs() < NEAR)
+    }
+
+    /// Moved by a frame read as a transform. A reflection turns u round, so that the normal goes with
+    /// the points.
+    pub fn moved(&self, by: &Frame) -> Nurbs {
+        let mut points: Vec<V3> = self.points.iter().map(|p| by.point(*p)).collect();
+        let (mut weights, mut knots) = (self.weights.clone(), self.knots.clone());
+        if by.is_mirrored() {
+            let turned = |i: usize| (self.count[0] - 1 - i / self.count[1]) * self.count[1] + i % self.count[1];
+            points = (0..points.len()).map(|i| points[turned(i)]).collect();
+            weights = (0..weights.len()).map(|i| self.weights[turned(i)]).collect();
+            let (low, high) = self.range(0);
+            knots[0] = knots[0].iter().rev().map(|k| low + high - k).collect();
+        }
+        // What was right stays so.
+        Nurbs::new(self.degree, knots, points, weights).unwrap_or_else(|_| self.clone())
+    }
+
+    /// Whether two surfaces are the same where one lies over the other, and if so whether their
+    /// normals agree. They can end in other places and have other parameters.
+    pub fn same(&self, other: &Nurbs, near: f64) -> Option<bool> {
+        let mut agree = None;
+        for (one, two) in [(self, other), (other, self)] {
+            for i in 0..100 {
+                let at = |dir: usize, k: usize| {
+                    let (low, high) = one.range(dir);
+                    low + (high - low) * (k as f64 + 0.5) / 10.0
+                };
+                let (u, v) = (at(0, i / 10), at(1, i % 10));
+                let p = one.at(u, v).p;
+                let s = two.foot(p, None);
+                let inside = |dir: usize, t: f64| {
+                    let ((low, high), room) = (two.range(dir), 1e-4 * two.wide(dir));
+                    two.closed[dir] || (low + room..=high - room).contains(&t)
+                };
+                if !inside(0, s.u) || !inside(1, s.v) {
+                    continue;
+                }
+                if s.p.dist(p) > near {
+                    return None;
+                }
+                agree = agree.or(Some(one.normal_at(u, v).dot(two.normal_at(s.u, s.v)) > 0.0));
+            }
+        }
+        agree
+    }
+
+    /// The plane, cylinder or cone it is a piece of, if it is one of those.
+    pub fn plain(&self) -> Option<Surface> {
+        let near = 1e-7 * self.size.max(1.0);
+        let spot = |i: usize, j: usize| {
+            let at = |dir: usize, k: usize| {
+                let (low, high) = self.range(dir);
+                low + (high - low) * (k as f64 + 0.5) / 12.0
+            };
+            let s = self.at(at(0, i), at(1, j));
+            (s.p, self.normal_at(s.u, s.v))
+        };
+        let spots: Vec<(V3, V3)> = (0..144).map(|i| spot(i / 12, i % 12)).collect();
+        let (p, n) = spots[0];
+        let apart = |k: V3| spots.iter().max_by(|a, b| a.1.dist(k).total_cmp(&b.1.dist(k))).map_or(k, |s| s.1);
+        let far = apart(n);
+        let fits = |s: Surface| {
+            let dense = 6 * (self.degree[0].max(self.degree[1]) + 1);
+            let on = |cell: usize| {
+                let (cu, cv) = (self.spans[0][cell / self.spans[1].len()], self.spans[1][cell % self.spans[1].len()]);
+                let place = |(a, b): (f64, f64), k: usize| a + (b - a) * k as f64 / dense as f64;
+                (0..(dense + 1) * (dense + 1)).all(|k| {
+                    let q = self.at(place(cu, k / (dense + 1)), place(cv, k % (dense + 1))).p;
+                    s.dist(q).abs() < near
+                })
+            };
+            (0..self.cells.len()).all(on).then_some(s)
+        };
+        let flat = self.points.iter().all(|q| (*q - p).dot(n).abs() < near);
+        if flat {
+            return Some(Surface::Plane { o: p, n });
+        }
+        if n.dist(far) < 1e-6 {
+            return None;
+        }
+        // A cylinder's normals are all at right angles to its axis, and a cone's all lean the same way.
+        let third = spots.iter().max_by(|a, b| {
+            let off = |s: &(V3, V3)| (n - far).cross(n - s.1).len();
+            off(a).total_cmp(&off(b))
+        })?;
+        let across = (n - far).cross(n - third.1);
+        let axis = if across.len() > 1e-7 { across.unit() } else { n.cross(far).unit() };
+        let lean = axis.dot(n);
+        if axis == V3::ZERO || spots.iter().any(|(_, m)| (axis.dot(*m) - lean).abs() > 1e-6) {
+            return None;
+        }
+        if lean.abs() < 1e-7 {
+            // Lines along the normals meet in the axis.
+            let (q, m) = *spots.iter().find(|s| s.1 == far)?;
+            let step = p - q;
+            let step = step - axis * axis.dot(step);
+            let r = step.dot(n - m) / (n - m).dot(n - m);
+            let o = p - n * r;
+            return fits(Surface::Cylinder { o: o - axis * axis.dot(o - p), axis, r: r.abs() });
+        }
+        // Every plane that touches a cone goes through its tip.
+        let rows = [spots[0], *spots.iter().find(|s| s.1 == far)?, *third];
+        let (a, b, c) = (rows[0].1, rows[1].1, rows[2].1);
+        let det = a.dot(b.cross(c));
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let h = rows.map(|(q, m)| (q - p).dot(m));
+        let tip = p + (b.cross(c) * h[0] + c.cross(a) * h[1] + a.cross(b) * h[2]) * (1.0 / det);
+        let axis = if axis.dot(p - tip) < 0.0 { -axis } else { axis };
+        fits(Surface::Cone { o: tip, axis, half: axis.dot(n).abs().asin() })
+    }
+
+    /// The part of the curve where a parameter stands still, from one value of the other to another,
+    /// which may be the smaller.
+    pub fn iso(&self, dir: usize, at: f64, from: f64, to: f64) -> NurbsCurve {
+        let run = 1 - dir;
+        let (low, high) = (from.min(to), from.max(to));
+        let degree = self.degree[run];
+        let still = self.span(dir, at);
+        let (a, b) = self.spans[dir][still];
+        let x = (at - a) / (b - a);
+        let mut pieces: Vec<(f64, Vec<P4>)> = Vec::new();
+        for (i, (a, b)) in self.spans[run].iter().enumerate() {
+            let (first, last) = (i == 0, i + 1 == self.spans[run].len());
+            let (p, q) = (if first { low } else { low.max(*a) }, if last { high } else { high.min(*b) });
+            if q - p <= 1e-12 * self.wide(run) {
+                continue;
+            }
+            let cell = if dir == 0 { still * self.spans[1].len() + i } else { i * self.spans[1].len() + still };
+            // The polynomial along the curve, and then that over the part of the cell.
+            let line: Vec<P4> = (0..=degree)
+                .map(|k| {
+                    (0..=self.degree[dir]).rev().fold([0.0; 4], |sum, m| {
+                        let (iu, iv) = if dir == 0 { (m, k) } else { (k, m) };
+                        mix(self.cells[cell].terms[iu * (self.degree[1] + 1) + iv], sum, x)
+                    })
+                })
+                .collect();
+            let (s, h) = ((p - a) / (b - a), (q - p) / (b - a));
+            let mut part = vec![[0.0; 4]; degree + 1];
+            for (k, term) in line.iter().enumerate() {
+                for (m, out) in part.iter_mut().enumerate().take(k + 1) {
+                    *out = mix(*out, *term, choose(k, m) * s.powi((k - m) as i32) * h.powi(m as i32));
+                }
+            }
+            let control = (0..=degree)
+                .map(|j| (0..=j).fold([0.0; 4], |sum, m| mix(sum, part[m], choose(j, m) / choose(degree, m))));
+            pieces.push((q, control.collect()));
+        }
+        let mut knots = vec![low; degree + 1];
+        let mut points: Vec<P4> = Vec::new();
+        for (end, control) in pieces {
+            points.extend(&control[usize::from(!points.is_empty())..]);
+            knots.extend(vec![end; degree]);
+        }
+        knots.push(high);
+        if from > to {
+            points.reverse();
+            knots = knots.iter().rev().map(|k| low + high - k).collect();
+        }
+        let (points, weights) = points.into_iter().map(light).unzip();
+        NurbsCurve { degree, knots, points, weights }
+    }
+}
+
+fn choose(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::v3;
+
+    fn clamped(degree: usize, inner: &[f64]) -> Vec<f64> {
+        [vec![0.0; degree + 1], inner.to_vec(), vec![1.0; degree + 1]].concat()
+    }
+
+    /// A wavy patch with weights, of different degrees and with knots in the middle.
+    fn wavy() -> Nurbs {
+        let wave = |i: usize, j: usize| {
+            let (x, y) = (i as f64 * 0.8, j as f64 * 1.1);
+            v3(x + 0.1 * y.sin(), y, 0.6 * (x * 1.3).sin() + 0.3 * (y * 0.9).cos())
+        };
+        let points = (0..30).map(|k| wave(k / 6, k % 6)).collect();
+        let weights = (0..30).map(|k| 1.0 + 0.3 * f64::from(k * 7 % 5)).collect();
+        Nurbs::new([2, 3], [clamped(2, &[0.3, 0.7]), clamped(3, &[0.4, 0.4])], points, weights).unwrap()
+    }
+
+    #[test]
+    fn derivatives_are_what_the_points_do() {
+        let s = wavy();
+        let e = 1e-5;
+        for (u, v) in [(0.1, 0.2), (0.35, 0.9), (0.99, 0.41), (0.6, 0.39)] {
+            let (at, bend) = s.jet::<true>(u, v);
+            let step = |du: f64, dv: f64| s.jet::<true>(u + du, v + dv).0;
+            let half = 0.5 / e;
+            let near = |a: V3, b: V3| assert!(a.dist(b) < 1e-5 * b.len().max(1.0), "{a:?} {b:?}");
+            near(at.du, (step(e, 0.0).p - step(-e, 0.0).p) * half);
+            near(at.dv, (step(0.0, e).p - step(0.0, -e).p) * half);
+            near(bend.uu, (step(e, 0.0).du - step(-e, 0.0).du) * half);
+            near(bend.uv, (step(0.0, e).du - step(0.0, -e).du) * half);
+            near(bend.vv, (step(0.0, e).dv - step(0.0, -e).dv) * half);
+        }
+    }
+
+    #[test]
+    fn it_curves_as_it_is_seen_to() {
+        let s = wavy();
+        for (u, v) in [(0.31, 0.37), (0.77, 0.9), (0.05, 0.6)] {
+            let (n, ways) = s.curvature(u, v);
+            let p = s.at(u, v).p;
+            for (d, k) in ways {
+                assert!((d.len() - 1.0).abs() < 1e-12 && d.dot(n).abs() < 1e-12);
+                // How far the surface is from its tangent plane a small step away, on either side.
+                let away = |step: f64| {
+                    let mut q = p + d * step;
+                    for _ in 0..40 {
+                        let foot = s.foot(q, None).p;
+                        q += n * (foot - q).dot(n);
+                    }
+                    (p - q).dot(n)
+                };
+                let step = 1e-3;
+                let seen = (away(step) + away(-step)) / (step * step);
+                assert!((seen - k).abs() < 1e-3 * (1.0 + k.abs()), "{seen} is not {k}");
+            }
+            assert!(ways[0].0.dot(ways[1].0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_foot_is_found_from_anywhere() {
+        let s = wavy();
+        for k in 0..400 {
+            let (u, v) = (f64::from(k * 37 % 401) / 401.0, f64::from(k * 101 % 397) / 397.0);
+            let p = s.at(u, v).p + s.normal_at(u, v) * 0.03;
+            let foot = s.foot(p, None);
+            assert!((foot.u - u).abs() < 1e-10 && (foot.v - v).abs() < 1e-10, "{u} {v}: {} {}", foot.u, foot.v);
+            assert!((s.off(p, &foot).0 - 0.03).abs() < 1e-13);
+        }
+    }
+
+    #[test]
+    fn an_iso_curve_is_on_its_surface() {
+        let s = wavy();
+        for (dir, at, from, to) in [(0, 0.45, 0.1, 0.8), (1, 0.0, 1.0, 0.0), (1, 1.0, 0.25, 0.9), (0, 1.0, 0.5, 0.2)] {
+            let c = s.iso(dir, at, from, to);
+            let c = NurbsCurve::new(c.degree, c.knots, c.points, c.weights).unwrap();
+            for i in 0..=20 {
+                let t = f64::from(i) / 20.0;
+                let (low, high) = c.range();
+                let run = from + (to - from) * t;
+                let p = if dir == 0 { s.at(at, run).p } else { s.at(run, at).p };
+                assert!(c.at(low + (high - low) * t).dist(p) < 1e-12, "{dir} {at} {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_surface_keeps_its_normal() {
+        let s = wavy();
+        for by in [Frame::rotation(v3(1.0, 2.0, 3.0), v3(1.0, 1.0, 0.3), 0.7), Frame::mirror(V3::X, v3(1.0, 2.0, 0.0))]
+        {
+            let moved = s.moved(&by);
+            let p = by.point(s.at(0.3, 0.6).p);
+            let foot = moved.foot(p, None);
+            assert!(foot.p.dist(p) < 1e-12);
+            assert!(moved.normal_at(foot.u, foot.v).dist(by.dir(s.normal_at(0.3, 0.6))) < 1e-9);
+        }
+    }
+
+    fn round(r: f64, z: f64, start: f64, sweep: f64) -> NurbsCurve {
+        NurbsCurve::arc(&Frame::translation(v3(0.0, 0.0, z)), r, start, sweep)
+    }
+
+    #[test]
+    fn plain_surfaces_are_known_for_what_they_are() {
+        let tilt = Frame::rotation(v3(1.0, 2.0, 3.0), v3(1.0, 1.0, 0.3), 0.7);
+        let ruled = |a: &NurbsCurve, b: &NurbsCurve| {
+            Nurbs::over(&[a.clone(), b.clone()], 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap().moved(&tilt)
+        };
+        for sweep in [TAU, 1.2, 4.0] {
+            match ruled(&round(2.0, 0.0, 0.3, sweep), &round(2.0, 3.0, 0.3, sweep)).plain() {
+                Some(Surface::Cylinder { axis, r, .. }) => {
+                    assert!((r - 2.0).abs() < 1e-9 && axis.cross(tilt.z).len() < 1e-9);
+                }
+                other => panic!("{other:?}"),
+            }
+            match ruled(&round(2.0, 0.0, 0.3, sweep), &round(1.0, 3.0, 0.3, sweep)).plain() {
+                Some(Surface::Cone { o, half, .. }) => {
+                    assert!((half.tan() - 1.0 / 3.0).abs() < 1e-9 && o.dist(tilt.point(v3(0.0, 0.0, 6.0))) < 1e-8);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let line = |a: V3, b: V3| NurbsCurve::line(a, b);
+        let flat = ruled(&line(V3::ZERO, V3::X), &line(v3(0.2, 1.0, 0.0), v3(3.0, 1.5, 0.0)));
+        assert!(matches!(flat.plain(), Some(Surface::Plane { .. })));
+        assert_eq!(ruled(&line(V3::ZERO, V3::X), &line(v3(0.0, 1.0, 0.0), v3(1.0, 1.0, 0.01))).plain(), None);
+        // A circle to one that is shifted is a cone, but no round one.
+        let aside = NurbsCurve::arc(&Frame::translation(v3(1.0, 0.0, 3.0)), 1.0, 0.3, TAU);
+        assert_eq!(ruled(&round(2.0, 0.0, 0.3, TAU), &aside).plain(), None);
+        assert_eq!(wavy().plain(), None);
+    }
+
+    #[test]
+    fn the_same_surface_is_known_however_it_is_given() {
+        let s = wavy();
+        assert_eq!(s.same(&s, 1e-9), Some(true));
+        // A bilinear patch, a part of it with other degrees, and one a little off.
+        let corner = |u: f64, v: f64, up: f64| v3(4.0 * u, 3.0 * v, u * v + up);
+        let patch = |degree: usize, (a, b): (f64, f64), up: f64| {
+            let place = |k: usize| a + (b - a) * k as f64 / degree as f64;
+            let n = degree + 1;
+            let points = (0..n * n).map(|k| corner(place(k / n), place(k % n), up)).collect();
+            Nurbs::new([degree; 2], [clamped(degree, &[]), clamped(degree, &[])], points, vec![1.0; n * n]).unwrap()
+        };
+        assert_eq!(patch(1, (0.0, 1.0), 0.0).same(&patch(3, (0.3, 0.6), 0.0), 1e-9), Some(true));
+        assert_eq!(patch(1, (0.0, 1.0), 0.0).same(&patch(3, (0.3, 0.6), 1e-5), 1e-6), None);
+        // Side by side they have nothing in common.
+        assert_eq!(patch(1, (0.0, 0.5), 0.0).same(&patch(1, (0.5, 1.0), 0.0), 1e-9), None);
     }
 }

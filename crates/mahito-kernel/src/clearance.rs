@@ -91,6 +91,10 @@ pub(crate) type Way = (V3, V3);
 
 /// The unit normal and the two directions of curvature with how much a surface curves in them.
 fn curvature(surface: &Surface, p: V3) -> (V3, [(V3, f64); 2]) {
+    if let Some(s) = surface.free() {
+        let foot = s.foot(p, None);
+        return s.curvature(foot.u, foot.v);
+    }
     let n = surface.normal(p);
     let (o, axis, along) = match *surface {
         Surface::Plane { .. } => {
@@ -103,6 +107,7 @@ fn curvature(surface: &Surface, p: V3) -> (V3, [(V3, f64); 2]) {
         }
         Surface::Cylinder { o, axis, .. } | Surface::Cone { o, axis, .. } => (o, axis, 0.0),
         Surface::Torus { o, axis, minor, .. } => (o, axis, 1.0 / minor),
+        Surface::Free(_) => unreachable!("it knows its own curvature"),
     };
     let d = p - o;
     let out = d - axis * d.dot(axis);

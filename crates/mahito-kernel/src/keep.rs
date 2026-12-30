@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile};
 use crate::math::{Frame, V2, V3};
+use crate::nurbs::Nurbs;
 use crate::solid::{Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
 use crate::sweep::{Leg, Path};
@@ -43,13 +44,14 @@ macro_rules! keep {
         }
     };
     // Each kind with the number it has in the file.
-    (enum $name:ident { $($number:literal $kind:ident { $($field:ident),* $(,)? }),* $(,)? }) => {
+    (enum $name:ident { $($number:literal $kind:ident $({ $($field:ident),* $(,)? })? $(($it:ident))?),* $(,)? }) => {
         impl $crate::keep::Keep for $name {
             fn put(&self, out: &mut Vec<u8>) {
                 match self {
-                    $($name::$kind { $($field),* } => {
+                    $($name::$kind $({ $($field),* })? $(($it))? => {
                         out.push($number);
-                        $($field.put(out);)*
+                        $($($field.put(out);)*)?
+                        $($it.put(out);)?
                     })*
                 }
             }
@@ -58,8 +60,9 @@ macro_rules! keep {
                 *from = rest;
                 match number {
                     $($number => {
-                        $(let $field = $crate::keep::Keep::take(from)?;)*
-                        Some($name::$kind { $($field),* })
+                        $($(let $field = $crate::keep::Keep::take(from)?;)*)?
+                        $(let $it = $crate::keep::Keep::take(from)?;)?
+                        Some($name::$kind $({ $($field),* })? $(($it))?)
                     })*
                     _ => None,
                 }
@@ -81,6 +84,7 @@ keep!(enum Surface {
     2 Cone { o, axis, half },
     3 Sphere { o, r },
     4 Torus { o, axis, major, minor },
+    5 Free(surface),
 });
 keep!(enum Curve { 0 Line { a, b }, 1 Arc { c, r, start, sweep } });
 keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {} });
@@ -94,6 +98,30 @@ keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, up });
 keep!(struct Path { pieces, closed });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
+
+/// The rest of it is worked out from these.
+impl Keep for Nurbs {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.degree().put(out);
+        self.knots().iter().for_each(|knots| knots.to_vec().put(out));
+        self.points().to_vec().put(out);
+        self.weights().to_vec().put(out);
+    }
+
+    fn take(from: &mut &[u8]) -> Option<Nurbs> {
+        let degree = Keep::take(from).filter(|degree: &[usize; 2]| degree.iter().all(|d| *d <= from.len()))?;
+        Nurbs::new(degree, Keep::take(from)?, Keep::take(from)?, Keep::take(from)?).ok()
+    }
+
+    fn is_exactly(&self, other: &Nurbs) -> bool {
+        let bytes = |s: &Nurbs| {
+            let mut out = Vec::new();
+            s.put(&mut out);
+            out
+        };
+        bytes(self) == bytes(other)
+    }
+}
 
 impl Keep for Solid {
     fn put(&self, out: &mut Vec<u8>) {
@@ -305,7 +333,7 @@ impl<T: Keep> Keep for Arc<T> {
 mod tests {
     use super::*;
     use crate::math::{v2, v3};
-    use crate::{Registry, combine, prism, revolve};
+    use crate::{NurbsCurve, Registry, combine, prism, revolve};
 
     fn bytes(it: &impl Keep) -> Vec<u8> {
         let mut out = Vec::new();
@@ -316,12 +344,15 @@ mod tests {
     #[test]
     fn everything_comes_back_to_the_last_bit() {
         let (o, axis) = (v3(-0.0, 1.0 / 3.0, 1e-300), v3(0.6, 0.0, -0.8));
+        let arcs = [1.0, 1.0 / 3.0].map(|r| NurbsCurve::arc(&Frame::WORLD, r, 0.1, 1.0));
+        let bow = Nurbs::over(&arcs, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         for surface in [
             Surface::Plane { o, n: axis },
             Surface::Cylinder { o, axis, r: 0.1 },
             Surface::Cone { o, axis, half: 0.5 },
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
+            Surface::Free(Arc::new(bow)),
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();
             assert!(back.is_exactly(&surface), "{surface:?} became {back:?}");

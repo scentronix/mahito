@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use mahito_kernel::surface::settle;
-use mahito_kernel::{Bounds, Brep, Edge, EdgeCurve, Frame, Surface, V3};
+use mahito_kernel::{Bounds, Brep, Edge, EdgeCurve, Frame, Nurbs, Surface, V3};
 
 use crate::pack::zip;
 
@@ -155,6 +155,28 @@ fn real(x: f64) -> String {
     if text.contains('.') { text } else { text + "." }
 }
 
+fn reals(list: &[f64]) -> String {
+    let list: Vec<String> = list.iter().copied().map(real).collect();
+    format!("({})", list.join(","))
+}
+
+fn logical(is: bool) -> &'static str {
+    if is { ".T." } else { ".F." }
+}
+
+/// How often each knot is there, and the knots once each.
+fn multiplicities(knots: &[f64]) -> (String, String) {
+    let mut each: Vec<(f64, usize)> = Vec::new();
+    for &knot in knots {
+        match each.last_mut() {
+            Some((last, n)) if *last == knot => *n += 1,
+            _ => each.push((knot, 1)),
+        }
+    }
+    let times: Vec<String> = each.iter().map(|(_, n)| n.to_string()).collect();
+    (format!("({})", times.join(",")), reals(&each.iter().map(|(knot, _)| *knot).collect::<Vec<_>>()))
+}
+
 fn refs(list: &[usize]) -> String {
     let list: Vec<String> = list.iter().map(|n| format!("#{n}")).collect();
     format!("({})", list.join(","))
@@ -242,6 +264,27 @@ impl Step {
         ))
     }
 
+    fn free_form(&mut self, s: &Nurbs) -> usize {
+        let along_v = s.count()[1];
+        let control: Vec<usize> = s.points().iter().map(|p| self.point(*p)).collect();
+        let rows: Vec<String> = control.chunks(along_v).map(refs).collect();
+        let [du, dv] = s.degree();
+        let [closed_u, closed_v] = s.closed().map(logical);
+        let shape = format!("{du},{dv},({}),.UNSPECIFIED.,{closed_u},{closed_v},.F.", rows.join(","));
+        let [(times_u, knots_u), (times_v, knots_v)] = s.knots().map(multiplicities);
+        let knots = format!("{times_u},{times_v},{knots_u},{knots_v},.UNSPECIFIED.");
+        self.add(if s.is_rational() {
+            let weights: Vec<String> = s.weights().chunks(along_v).map(reals).collect();
+            format!(
+                "(BOUNDED_SURFACE()B_SPLINE_SURFACE({shape})B_SPLINE_SURFACE_WITH_KNOTS({knots})\
+                 GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+                weights.join(",")
+            )
+        } else {
+            format!("B_SPLINE_SURFACE_WITH_KNOTS('',{shape},{knots})")
+        })
+    }
+
     /// The surface of a face, and whether its STEP normal points out of the body.
     fn surface(&mut self, brep: &Brep, f: usize) -> (usize, bool) {
         let face = &brep.faces[f];
@@ -249,6 +292,7 @@ impl Step {
         let surface = brep.surface(f);
         let agrees = surface.normal(face.inside).dot(out) > 0.0;
         match *surface {
+            Surface::Free(ref s) => (self.free_form(s), agrees),
             Surface::Plane { .. } => {
                 let at = self.placement(&Frame::from_normal(face.inside, out));
                 (self.add(format!("PLANE('',#{at})")), true)

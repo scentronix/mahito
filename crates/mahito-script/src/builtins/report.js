@@ -363,13 +363,27 @@
     const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0), add = (a, b, k) => a.map((v, i) => v + b[i] * k);
     // The plane, or the axis and the radii. A cone is told by its tip and the way it opens, because
     // programs differ in where on the axis they describe it, and in which direction.
+    // Any other surface is told by points of the face, and a B-spline by what it is made of too: two
+    // programs can make the same one with other parameters.
+    const shape = (f, kind, g) => {
+      const at = f.evaluator, box = at.parametricRange(), low = box.minPoint, high = box.maxPoint, steps = [0.1, 0.3, 0.5, 0.7, 0.9];
+      const places = steps.flatMap((i) => steps.map((j) => C.Point2D.create(low.x + (high.x - low.x) * i, low.y + (high.y - low.y) * j)));
+      const on = places.filter((p) => at.isParameterOnFace(p));
+      const out = { points: [xyz(f.pointOnFace), ...(on.length > 0 ? list(at.getPointsAtParameters(on)[1]).map(xyz) : [])] };
+      if (kind !== "Nurbs") return out;
+      const rational = (g.propertiesU & 8) !== 0 || (g.propertiesV & 8) !== 0;
+      return {
+        ...out, degree: [g.degreeU, g.degreeV], knots: [list(g.knotsU), list(g.knotsV)], control: list(g.controlPoints).map(xyz),
+        ...(rational ? { weights: list(g.getData()[8]) } : {}),
+      };
+    };
     const surface = (f, kind) => {
       const g = f.geometry, at = read(g, "origin") && xyz(g.origin), along = read(g, "axis") && xyz(g.axis);
       if (kind === "Plane") return { at, along: xyz(g.normal), sizes: [] };
       if (kind === "Cylinder") return { at, along, sizes: [g.radius] };
       if (kind === "Sphere") return { at, along: [0, 0, 1], sizes: [g.radius] };
       if (kind === "Torus") return { at, along, sizes: [g.majorRadius, g.minorRadius] };
-      if (kind !== "Cone") return null;
+      if (kind !== "Cone") return shape(f, kind, g);
       const off = add(xyz(f.pointOnFace), at, -1), out = add(off, along, -dot(off, along)), half = Math.abs(g.halfAngle);
       const normal = xyz(f.evaluator.getNormalAtPoint(f.pointOnFace)[1]); // leans away from the way it opens
       const opens = -Math.sign(dot(normal, along) * dot(normal, out));

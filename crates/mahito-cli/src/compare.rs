@@ -1,6 +1,8 @@
 //! Whether two programs came to the same shapes, threads and densities.
 
-use mahito_kernel::{Surface, V3};
+use std::sync::Arc;
+
+use mahito_kernel::{Bounds, Nurbs, Surface, V3};
 use serde_json::Value as Json;
 
 /// Fusion measures a body with free-form edges to about this part of its value.
@@ -122,6 +124,8 @@ struct Face<'a> {
     kind: &'a str,
     /// None for one Mahito has no such surface for.
     surface: Option<Surface>,
+    /// Points of a face that is on none of the simple surfaces.
+    points: Vec<V3>,
     area: f64,
     centre: V3,
     /// Whether it has an edge that is no line, circle or ellipse.
@@ -201,11 +205,40 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
                 _ => return None,
             })
         });
+        let surface = surface.or_else(|| free_form(told));
+        let points = told["points"].as_array().into_iter().flatten().filter_map(point).collect();
         let (area, centre) = (face["area"].as_f64().unwrap_or(f64::NAN), point(&face["centre"]).unwrap_or(nan));
         let beside = serde_json::from_value(face["beside"].clone()).unwrap_or_default();
-        Face { kind, surface, area, centre, free: face["free"] != false, beside }
+        Face { kind, surface, points, area, centre, free: face["free"] != false, beside }
     };
     body["each_face"].as_array().into_iter().flatten().map(read).collect()
+}
+
+/// The B-spline surface a face says it is on.
+fn free_form(told: &Json) -> Option<Surface> {
+    let read = |json: &Json| serde_json::from_value::<Vec<f64>>(json.clone()).ok();
+    let control: Vec<[f64; 3]> = serde_json::from_value(told["control"].clone()).ok()?;
+    let weights = read(&told["weights"]).unwrap_or_else(|| vec![1.0; control.len()]);
+    let degree = serde_json::from_value(told["degree"].clone()).ok()?;
+    let knots = [read(&told["knots"][0])?, read(&told["knots"][1])?];
+    let surface = Nurbs::new(degree, knots, control.into_iter().map(V3::from).collect(), weights);
+    Some(Surface::Free(Arc::new(surface.ok()?)))
+}
+
+/// Whether two faces are on the same surface. Free-form ones have other control points and end in
+/// other places in each program, so what is asked is whether the points of one are on the other.
+fn same_surface(a: &Face, b: &Face) -> bool {
+    if a.points.is_empty() && b.points.is_empty() {
+        return a.surface.as_ref().zip(b.surface.as_ref()).is_some_and(|(a, b)| a.same(b).is_some());
+    }
+    // Fusion makes a B-spline that is only as near to a round section as this.
+    let near = NEAR * Bounds::of(a.points.iter().chain(&b.points).copied()).size();
+    let on = |face: &Face, other: &Face| {
+        let surface = other.surface.as_ref().filter(|_| !face.points.is_empty())?;
+        Some(face.points.iter().all(|p| surface.dist(*p).abs() <= near))
+    };
+    let (one, two) = (on(a, b), on(b, a));
+    (one.is_some() || two.is_some()) && one != Some(false) && two != Some(false)
 }
 
 /// Where the surface lies is exact in both programs. How far the face reaches on it is not in
@@ -220,7 +253,8 @@ fn same_face(a: &Face, b: &Face, widths: &Widths) -> bool {
     // One that goes along a thread on one side only has nothing to follow.
     let (by, more) = if other > 0.0 { (by, more) } else { (0.0, 0.0) };
     let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach + 2.0 * by + more / area.sqrt();
-    a.surface.as_ref().zip(b.surface.as_ref()).is_some_and(|(a, b)| follows(a, b, by, widths))
+    let follow = || a.surface.as_ref().zip(b.surface.as_ref()).is_some_and(|(a, b)| follows(a, b, by, widths));
+    (same_surface(a, b) || follow())
         && (a.area - b.area).abs() <= part * area + 1e-9 + more + a.widens(by)
         && (near(a.centre) || in_ring(a).is_some_and(near))
 }

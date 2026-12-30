@@ -1,7 +1,10 @@
 //! The surfaces faces lie on, exactly. Facets only approximate a curved face; everything that is
 //! reported or exported (positions, areas, volumes, edge curves) comes from here.
 
+use std::sync::Arc;
+
 use crate::math::{Frame, V2, V3, least_step, v2, v3};
+use crate::nurbs::{self, Nurbs, SIDES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Surface {
@@ -31,6 +34,8 @@ pub enum Surface {
         major: f64,
         minor: f64,
     },
+    /// Any other shape.
+    Free(Arc<Nurbs>),
 }
 
 use Surface::*;
@@ -54,11 +59,20 @@ impl Surface {
             Cone { .. } => "Cone",
             Sphere { .. } => "Sphere",
             Torus { .. } => "Torus",
+            Free(_) => "NurbsSurface",
         }
     }
 
     pub fn is_plane(&self) -> bool {
         matches!(self, Plane { .. })
+    }
+
+    /// The surface itself if it is a free-form one.
+    pub fn free(&self) -> Option<&Nurbs> {
+        match self {
+            Free(s) => Some(s),
+            _ => None,
+        }
     }
 
     /// The line a surface of revolution turns about.
@@ -72,6 +86,7 @@ impl Surface {
     /// Signed distance: positive on the side `normal` points to.
     pub fn dist(&self, p: V3) -> f64 {
         match *self {
+            Free(ref s) => s.off(p, &s.foot(p, None)).0,
             Plane { o, n } => (p - o).dot(n),
             Cylinder { o, axis, r } => split(p, o, axis).1.len() - r,
             Cone { o, axis, half } => {
@@ -99,6 +114,10 @@ impl Surface {
     /// The unit normal at (the point of the surface nearest) `p`: away from the axis or centre.
     pub fn normal(&self, p: V3) -> V3 {
         match *self {
+            Free(ref s) => {
+                let foot = s.foot(p, None);
+                s.normal_at(foot.u, foot.v)
+            }
             Plane { n, .. } => n,
             Cylinder { o, axis, .. } => split(p, o, axis).1.unit(),
             Cone { o, axis, half } => split(p, o, axis).1.unit() * half.cos() - axis * half.sin(),
@@ -112,13 +131,24 @@ impl Surface {
 
     /// The nearest point of the surface.
     pub fn project(&self, p: V3) -> V3 {
+        if let Free(s) = self {
+            return s.foot(p, None).p;
+        }
         p - self.normal(p) * self.dist(p)
     }
 
-    /// Whether two surfaces are the same set of points, and if so whether their normals agree.
+    /// Whether two surfaces are the same set of points, and if so whether their normals agree. Of
+    /// free-form ones only what lies over each other is asked.
     pub fn same(&self, other: &Surface) -> Option<bool> {
         const T: f64 = 2e-6;
         match (self, other) {
+            (Free(a), Free(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    Some(true)
+                } else {
+                    a.same(b, T)
+                }
+            }
             (&Plane { o, n }, &Plane { o: o2, n: n2 }) => {
                 (parallel(n, n2) && (o2 - o).dot(n).abs() < T && (o2 - o).dot(n2).abs() < T).then(|| n.dot(n2) > 0.0)
             }
@@ -140,6 +170,7 @@ impl Surface {
     /// The surface moved by a frame read as a transform (a reflection is fine).
     pub fn moved(&self, by: &Frame) -> Surface {
         match *self {
+            Free(ref s) => Free(Arc::new(s.moved(by))),
             Plane { o, n } => Plane { o: by.point(o), n: by.dir(n) },
             Cylinder { o, axis, r } => Cylinder { o: by.point(o), axis: by.dir(axis), r },
             Cone { o, axis, half } => Cone { o: by.point(o), axis: by.dir(axis), half },
@@ -148,9 +179,11 @@ impl Surface {
         }
     }
 
-    /// The surface `d` away along its normal, unless it shrinks to nothing.
+    /// The surface `d` away along its normal, unless it shrinks to nothing or is a free-form one, which
+    /// has none of a kind that is known here.
     pub fn offset(&self, d: f64) -> Option<Surface> {
         match *self {
+            Free(_) => None,
             Plane { o, n } => Some(Plane { o: o + n * d, n }),
             Cylinder { o, axis, r } => (r + d > 1e-5).then_some(Cylinder { o, axis, r: r + d }),
             Cone { o, axis, half } => Some(Cone { o: o - axis * (d / half.sin()), axis, half }),
@@ -162,6 +195,7 @@ impl Surface {
     /// Coordinates for the part of the surface around `near`.
     pub fn chart(&self, near: V3) -> Chart<'_> {
         let frame = match *self {
+            Free(_) => Frame::WORLD,
             Plane { n, .. } => Frame::from_normal(self.project(near), n),
             Cylinder { o, axis, .. } | Cone { o, axis, .. } | Torus { o, axis, .. } => {
                 let out = split(near, o, axis).1;
@@ -201,6 +235,7 @@ enum Outline {
 
 fn outlines(surface: &Surface, o: V3, axis: V3) -> Vec<Outline> {
     match *surface {
+        Free(_) => vec![],
         Plane { o: at, .. } => vec![Outline::Line { n: v2(1.0, 0.0), d: (at - o).dot(axis) }],
         Cylinder { r, .. } => vec![Outline::Line { n: v2(0.0, 1.0), d: r }],
         Cone { o: apex, axis: up, half } => {
@@ -271,6 +306,7 @@ pub fn circles_shared(surfaces: [&Surface; 2]) -> Vec<(V3, V3, f64)> {
         let Torus { o, axis, major, minor } = *torus else { continue };
         // The ways from the middle of the torus to where the other surface has a tube circle too.
         let ways = match *other {
+            Free(_) => vec![],
             Plane { n, .. } => vec![axis.cross(n)],
             Cylinder { o: at, axis: along, .. } | Cone { o: at, axis: along, .. } => vec![split(o, at, along).1],
             Sphere { o: c, .. } => {
@@ -303,11 +339,15 @@ impl Chart<'_> {
     /// The coordinates of a point on the surface. `u` is `None` where it has no meaning: on the
     /// axis.
     pub fn uv(&self, p: V3) -> (Option<f64>, f64) {
+        if let Free(s) = self.surface {
+            let foot = s.foot(p, None);
+            return (Some(foot.u), foot.v);
+        }
         let q = self.frame.local(p);
         let out = q.x.hypot(q.y);
         let u = (out > 1e-9).then(|| q.y.atan2(q.x));
         match *self.surface {
-            Plane { .. } => (Some(q.x), q.y),
+            Plane { .. } | Free(_) => (Some(q.x), q.y),
             Cylinder { .. } | Cone { .. } => (u, q.z),
             Sphere { .. } => (u, q.z.atan2(out)),
             Torus { major, .. } => {
@@ -319,13 +359,17 @@ impl Chart<'_> {
 
     /// The point at `(u, v)` and the area one unit of `du dv` covers there.
     pub fn at(&self, u: f64, v: f64) -> (V3, f64) {
+        if let Free(s) = self.surface {
+            let s = s.at(u, v);
+            return (s.p, s.du.cross(s.dv).len());
+        }
         let (s, c) = match self.surface {
             Plane { .. } => (0.0, 0.0),
             _ => u.sin_cos(),
         };
         let ring = |r: f64, z: f64| self.frame.point(v3(r * c, r * s, z));
         match *self.surface {
-            Plane { .. } => (self.frame.at(V2 { x: u, y: v }), 1.0),
+            Plane { .. } | Free(_) => (self.frame.at(V2 { x: u, y: v }), 1.0),
             Cylinder { r, .. } => (ring(r, v), r),
             Cone { half, .. } => (ring(v * half.tan(), v), v * half.tan() / half.cos()),
             Sphere { r, .. } => {
@@ -344,6 +388,9 @@ impl Chart<'_> {
 /// Moves `p` onto all the surfaces at once: the exact place of a vertex or a point of an edge
 /// that the facets put nearby.
 pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
+    if surfaces.iter().any(|s| s.free().is_some()) {
+        return settle_free(p, surfaces);
+    }
     let mut q = p;
     let mut rows = Vec::with_capacity(surfaces.len());
     let mut rhs = Vec::with_capacity(surfaces.len());
@@ -368,6 +415,97 @@ pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
     }
     // Newton's method can wander off where surfaces barely meet. The facets were never wrong by
     // much, so a far-off answer is worse than none.
+    if q.dist(p).is_finite() { q } else { p }
+}
+
+/// The same where a free-form surface is among them. Two surfaces that meet at the border of one can
+/// do so without crossing, so there the border itself is what the point is moved to. The same surface
+/// twice stands for the seam where it closes.
+fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
+    // How far from a border a point can be that belongs on it, as a part of the surface's size.
+    const REACH: f64 = 0.03;
+    let mut near: Vec<(f64, f64)> = Vec::with_capacity(surfaces.len());
+    let mut borders: Vec<(&Nurbs, nurbs::Side, f64)> = Vec::new();
+    let mut done = vec![false; surfaces.len()];
+    for (i, surface) in surfaces.iter().enumerate() {
+        let Some(s) = surface.free() else {
+            near.push((0.0, 0.0));
+            continue;
+        };
+        let foot = s.foot(p, None);
+        near.push((foot.u, foot.v));
+        let reach = REACH * s.size();
+        for side in SIDES.into_iter().filter(|side| !s.is_pole(*side)) {
+            let (across, along) = if side.0 == 0 { (foot.du, foot.v) } else { (foot.dv, foot.u) };
+            let (low, high) = s.range(side.0);
+            let mut gap = ([foot.u, foot.v][side.0] - s.end(side)).abs();
+            if s.closed()[side.0] {
+                gap = gap.min(high - low - gap);
+            }
+            if gap * across.len() > 2.0 * reach {
+                continue;
+            }
+            let (t, on) = s.foot_on(side, p, along);
+            if on.p.dist(p) > reach {
+                continue;
+            }
+            for (j, other) in surfaces.iter().enumerate().filter(|(j, _)| *j != i) {
+                let seam = other.free().is_some_and(|o| std::ptr::eq(o, s));
+                if seam && (side.1 || !s.closed()[side.0]) || !seam && s.closed()[side.0] {
+                    continue;
+                }
+                if seam || s.runs_along(side, t, other) {
+                    (done[i], done[j]) = (true, true);
+                    if !borders.iter().any(|(b, k, _)| std::ptr::eq(*b, s) && *k == side) {
+                        borders.push((s, side, t));
+                    }
+                }
+            }
+        }
+    }
+    let mut q = p;
+    let (mut rows, mut rhs) = (Vec::new(), Vec::new());
+    let mut last = f64::INFINITY;
+    for _ in 0..30 {
+        rows.clear();
+        rhs.clear();
+        let mut worst: f64 = 0.0;
+        for (s, side, t) in &mut borders {
+            let (at, on) = s.foot_on(*side, q, *t);
+            *t = at;
+            let along = if side.0 == 0 { on.dv } else { on.du };
+            let x = along.any_perpendicular();
+            let to = on.p - q;
+            for n in [x, along.unit().cross(x)] {
+                worst = worst.max(to.dot(n).abs());
+                rows.push(n);
+                rhs.push(to.dot(n));
+            }
+        }
+        for (i, surface) in surfaces.iter().enumerate().filter(|(i, _)| !done[*i]) {
+            let (d, n) = match surface.free() {
+                Some(s) => {
+                    let foot = s.foot(q, Some(near[i]));
+                    near[i] = (foot.u, foot.v);
+                    s.off(q, &foot)
+                }
+                None => (surface.dist(q), surface.normal(q)),
+            };
+            worst = worst.max(d.abs());
+            rows.push(n);
+            rhs.push(-d);
+        }
+        // Where rounding is all that is left it gets no better.
+        if worst < 1e-13 || worst < 1e-11 && worst >= last {
+            break;
+        }
+        last = worst;
+        let step = least_step(&rows, &rhs);
+        if step.len() < 1e-15 {
+            break;
+        }
+        q += step;
+    }
     if q.dist(p).is_finite() { q } else { p }
 }
 
