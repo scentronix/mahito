@@ -674,3 +674,15 @@ impl What {
         walk_quantities!(self, &mut plain, iter);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A document that is read and written again must not move, not even in the last digit. That
+    /// takes a feature of `serde_json` which is off unless asked for, in the workspace's manifest.
+    #[test]
+    fn numbers_survive_a_file() {
+        for number in ["1.9942988644252977", "0.9585660863272216", "3.1415926535899286"] {
+            assert_eq!(serde_json::from_str::<f64>(number).unwrap().to_string(), number);
+        }
+    }
+}

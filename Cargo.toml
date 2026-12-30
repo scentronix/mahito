@@ -14,7 +14,8 @@ mahito-model = { path = "crates/mahito-model" }
 mahito-script = { path = "crates/mahito-script" }
 mahito-headless = { path = "crates/mahito-headless" }
 mahito-spec = { path = "crates/mahito-spec" }
-serde_json = { version = "1", features = ["preserve_order"] }
+# Without `float_roundtrip`, a number can come back from a file as its neighbour.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 [profile.release]
 lto = "thin"
