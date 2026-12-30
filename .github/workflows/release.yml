@@ -41,3 +41,21 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # npm takes it from this workflow of this repository, without a token: `npm trust list mahito`.
+  npm:
+    needs: release
+    # The package has to be on npm before npm can be told to trust this.
+    if: vars.PUBLISH_TO_NPM == 'true' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm publish ./mahito-*.tgz
