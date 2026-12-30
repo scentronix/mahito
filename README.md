@@ -202,7 +202,7 @@ cargo run --example parity record   # with Fusion open: records what Fusion make
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
-A release is a tag: set the version in `Cargo.toml` and in `addin/Mahito/Mahito.manifest`, then push the tag `v` and that version. GitHub tests, builds and publishes it for macOS and Windows.
+A release is a tag: set the version in `Cargo.toml` and in `addin/Mahito/Mahito.manifest`, then push the tag `v` and that version. GitHub tests, builds and publishes it for macOS and Windows, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
 
 ## Licence
 
