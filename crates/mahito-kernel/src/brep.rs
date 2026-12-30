@@ -333,6 +333,7 @@ impl Brep {
             around[edge.faces[0] as usize].push((e as u32, true));
             around[edge.faces[1] as usize].push((e as u32, false));
         }
+        let base = self.solid.points.first().copied().unwrap_or(V3::ZERO);
         for (f, mut rest) in around.into_iter().enumerate() {
             let mut loops: Vec<Vec<(u32, bool)>> = Vec::new();
             while let Some(first) = rest.pop() {
@@ -350,8 +351,15 @@ impl Brep {
                 }
                 loops.push(chain);
             }
-            let length = |l: &Vec<(u32, bool)>| l.iter().map(|(e, _)| self.edges[*e as usize].length).sum::<f64>();
-            loops.sort_by(|a, b| length(b).total_cmp(&length(a)));
+            let around = |l: &Vec<(u32, bool)>| {
+                let turn = l.iter().fold(V3::ZERO, |sum, (e, forward)| {
+                    let ends = self.edges[*e as usize].points.windows(2);
+                    let part = ends.fold(V3::ZERO, |s, w| s + (w[0] - base).cross(w[1] - base));
+                    if *forward { sum + part } else { sum - part }
+                });
+                turn.len()
+            };
+            loops.sort_by(|a, b| around(b).total_cmp(&around(a)));
             self.faces[f].loops = loops;
         }
     }
