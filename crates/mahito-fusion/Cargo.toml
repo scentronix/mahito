@@ -1,0 +1,21 @@
+[package]
+name = "mahito-fusion"
+description = "Mahito inside Autodesk Fusion: its script engine over Fusion's own API, as the Python module the add-in loads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "mahito_fusion"
+crate-type = ["cdylib"]
+
+[dependencies]
+mahito-link.workspace = true
+mahito-script.workspace = true
+# abi3 keeps one binary working across the Python versions Fusion has shipped (3.12 to 3.14 so far).
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+serde_json.workspace = true
+
+[build-dependencies]
+pyo3-build-config = "0.30"

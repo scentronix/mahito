@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli", "crates/mahito-kernel", "crates/mahito-model", "crates/mahito-script", "crates/mahito-headless", "crates/mahito-link"]
+members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli", "crates/mahito-kernel", "crates/mahito-model", "crates/mahito-script", "crates/mahito-headless", "crates/mahito-link", "crates/mahito-fusion"]
 
 [workspace.package]
 version = "0.1.0"
