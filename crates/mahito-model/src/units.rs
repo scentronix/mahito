@@ -485,7 +485,8 @@ pub fn name_problem(name: &str) -> Option<String> {
     }
 }
 
-/// The parameter names an expression uses.
+/// The parameter names an expression uses: every word that is looked up when it is worked out. That
+/// takes in one that could not name a parameter now, but does in an older document.
 pub fn names(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut rest = text;
@@ -497,7 +498,8 @@ pub fn names(text: &str) -> Vec<String> {
         let number = word.starts_with(|c: char| c.is_ascii_digit());
         let call = rest.trim_start().starts_with('(');
         let word = &word[..end];
-        if !(number || call || reserved(word) || out.iter().any(|n| n == word)) {
+        let known = word == "PI" || unit(word).is_some();
+        if !(number || call || known || out.iter().any(|n| n == word)) {
             out.push(word.to_owned());
         }
     }
@@ -601,6 +603,8 @@ mod tests {
         assert_eq!(Units::Millimetres.show(PI / 6.0, Kind::Angle), "30 deg");
         assert_eq!(names("1.5e1mm + 2 * mm + PI * 3deg + b2"), ["b2"]);
         assert_eq!(names("width / 2 + max(d1; 3 mm) * sin(lean)"), ["width", "d1", "lean"]);
+        // `cup` is a unit in Fusion, so no new parameter is called that, but an old one may be.
+        assert_eq!(names("cup + 2 mm"), ["cup"]);
         assert_eq!(renamed("d1 + d10", "d1", "height"), "height + d10");
     }
 
