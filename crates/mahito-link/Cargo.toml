@@ -1,0 +1,11 @@
+[package]
+name = "mahito-link"
+description = "The line between Mahito's command line and its add-in inside Fusion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mahito-script.workspace = true
+serde_json.workspace = true
