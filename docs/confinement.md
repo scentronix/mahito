@@ -34,8 +34,8 @@ with it where files go.
    open, so a method Autodesk adds later is closed until someone decides otherwise.
 4. **File paths.** Text given for a parameter or property whose name says file, folder or path is
    taken from the project folder and has to stay inside it, with symbolic links followed. Beyond
-   names: any text that reads as an absolute path, a home-relative path, a `file:` URL or a path
-   climbing out with `..` is refused wherever it is passed, unless it stays inside the project folder.
+   names: any text that reads as an absolute path, a home-relative path, a `file:` URL or a path with
+   `..` in it is refused wherever it is passed, unless it is an absolute path inside the project folder.
 5. **Limits.** Time, steps, memory, output size, and the number of objects touched.
 6. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
    where its own settings say, can send to Fusion Team and can open an editor. `cam post` does the
@@ -48,8 +48,9 @@ that no rule covers. A new version of Fusion can bring new ones.
 ## Known gaps
 
 - **A relative path under a name the rules do not recognise** is passed to Fusion as it is, and
-  Fusion takes it from its own working directory (`/` on macOS, which cannot be written to).
-  Absolute paths are caught whatever the name.
+  Fusion takes it from its own working directory. On macOS that is `/`, where the system lets nobody
+  write, but `Users/<name>/file` leads from there to a folder that can be written to. Paths that are
+  absolute or have `..` in them are caught whatever the name.
 - **Text commands, add-ins and scripts are all or nothing.** With `text-commands` or `addins` a
   script can do anything Fusion can; those capabilities are for people who know that.
 - **A post processor is a program in its own right.** `cam post` decides where the file goes; what

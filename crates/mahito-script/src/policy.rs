@@ -352,15 +352,41 @@ pub fn is_path_name(name: &str) -> bool {
 /// Fusion takes file paths in places no name gives away (a CAM parameter's value, an argument of
 /// a method whose parameters are not declared), so text like this is checked wherever it goes.
 pub fn looks_like_path(text: &str) -> bool {
+    // `a/../../b` climbs out as well.
+    if text.split(['/', '\\']).any(|part| part == "..") {
+        return true;
+    }
     let bytes = text.as_bytes();
     match bytes {
         [b'/', next, ..] => !next.is_ascii_whitespace(),
         [b'~'] | [b'~', b'/' | b'\\', ..] => true,
         [b'\\', b'\\', ..] => true,
-        [b'.', b'.'] | [b'.', b'.', b'/' | b'\\', ..] => true,
         [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => true,
         _ => bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"file:"),
     }
+}
+
+/// The path a `file:` URL names, if this is one of this machine: `file:///a%20b`, `file:/a%20b`.
+fn file_url(text: &str) -> Option<String> {
+    let rest = text.get(..5).filter(|scheme| scheme.eq_ignore_ascii_case("file:")).map(|_| &text[5..])?;
+    let path = match rest.strip_prefix("//") {
+        Some(rest) => rest.strip_prefix("localhost").filter(|path| path.starts_with('/')).unwrap_or(rest),
+        None => rest,
+    };
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%').then(|| path.get(i + 1..i + 3)).flatten();
+        if let Some(byte) = code.and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Why a path was refused.
@@ -375,7 +401,8 @@ pub enum PathError {
 /// Resolves a path a script gave: relative paths are taken from the project folder, and without
 /// `fs` the result must stay inside that folder once symlinks are followed.
 pub fn resolve_path(given: &str, project: Option<&Path>, caps: Caps) -> Result<PathBuf, PathError> {
-    let given = given.strip_prefix("file://").unwrap_or(given);
+    let told = file_url(given);
+    let given = told.as_deref().unwrap_or(given);
     // `~/x` means the home folder to whoever wrote it, not a folder named `~` in the project.
     let home = given
         .strip_prefix("~/")
@@ -523,9 +550,18 @@ mod tests {
 
     #[test]
     fn text_that_reads_as_a_path_is_noticed() {
-        for text in
-            ["/etc/hosts", "~/x.step", "~", "C:\\Users\\x", "c:/x", "\\\\server\\share", "../x", "..", "FILE:/x"]
-        {
+        for text in [
+            "/etc/hosts",
+            "~/x.step",
+            "~",
+            "C:\\Users\\x",
+            "c:/x",
+            "\\\\server\\share",
+            "../x",
+            "..",
+            "a/../x",
+            "FILE:/x",
+        ] {
             assert!(looks_like_path(text), "{text:?}");
         }
         for text in ["out/part.step", "6 mm", "width / 2", "/ 2", "/", "", "a:b", "https://example.com", "..x", "~x"] {
@@ -544,7 +580,20 @@ mod tests {
         let real = project.canonicalize().unwrap();
         assert_eq!(at("out/part.step", Caps::none()), Ok(real.join("out/part.step")));
         assert_eq!(at(&project.join("a.step").to_string_lossy(), Caps::none()), Ok(real.join("a.step")));
-        for outside in ["../other/a.step", "out/../../a.step", "/etc/hosts", "file:///etc/hosts", "~/a.step"] {
+        let url = |of: &str| format!("file://{of}{}", project.join("a b.step").to_string_lossy().replace(' ', "%20"));
+        for of in ["", "localhost"] {
+            assert_eq!(at(&url(of), Caps::none()), Ok(real.join("a b.step")), "{of}");
+        }
+        for outside in [
+            "../other/a.step",
+            "out/../../a.step",
+            "/etc/hosts",
+            "file:///etc/hosts",
+            "file:/etc/hosts",
+            "file://localhost/etc/hosts",
+            "file:///%65tc/hosts",
+            "~/a.step",
+        ] {
             assert!(matches!(at(outside, Caps::none()), Err(PathError::Outside { .. })), "{outside}");
             assert!(at(outside, Caps::none().with(Cap::Fs)).is_ok(), "{outside}");
         }
