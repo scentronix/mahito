@@ -296,3 +296,16 @@ fn a_shell_matches_fusion() {
     assert_eq!(counts(&b), (19, 48, 32));
     assert!((b.volume - 6.861_858).abs() < 1e-5, "{}", b.volume);
 }
+
+#[test]
+fn a_plate_with_a_hundred_holes_is_hollowed_out() {
+    let mut loops = vec![rect(0.0, 0.0, 20.0, 20.0)];
+    loops.extend((0..100).map(|i| disc(1.0 + 2.0 * f64::from(i / 10), 1.0 + 2.0 * f64::from(i % 10), 0.5)));
+    let plate = prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, 0.0, &ends()).unwrap();
+    let b = Brep::of(&plate);
+    let top = b.face_at(v3(0.1, 0.1, 1.0), 1e-6).unwrap();
+    let b = Brep::of(&shell(&b, &[top], 0.1).unwrap());
+    // Outside, the sides, the bottom and the holes; the same inside; and the rims round them all.
+    assert_eq!(b.faces.len(), 105 + 105 + 101);
+    close(b.volume, 400.0 - 25.0 * PI - 0.9 * (19.8 * 19.8 - 36.0 * PI));
+}
