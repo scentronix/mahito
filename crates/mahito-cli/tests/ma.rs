@@ -15,7 +15,7 @@ impl Folder {
         let name = format!("ma-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&path).unwrap();
-        Folder(path.canonicalize().unwrap())
+        Folder(mahito_script::policy::canonical(&path).unwrap())
     }
 
     fn command(&self) -> Command {

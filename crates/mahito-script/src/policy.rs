@@ -360,8 +360,10 @@ pub fn looks_like_path(text: &str) -> bool {
     match bytes {
         [b'/', next, ..] => !next.is_ascii_whitespace(),
         [b'~'] | [b'~', b'/' | b'\\', ..] => true,
-        [b'\\', b'\\', ..] => true,
+        [b'\\', next, ..] => !next.is_ascii_whitespace(),
         [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => true,
+        // On Windows `C:a` is a file too, in the folder that drive was last in.
+        [drive, b':', next, ..] if cfg!(windows) && drive.is_ascii_alphabetic() => !next.is_ascii_whitespace(),
         _ => bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"file:"),
     }
 }
@@ -386,7 +388,10 @@ fn file_url(text: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok()
+    let path = String::from_utf8(out).ok()?;
+    // In `file:///C:/a` the drive comes after a slash that is the URL's, not the path's.
+    let drive = matches!(path.as_bytes(), [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
+    Some(if cfg!(windows) && drive { path[1..].to_owned() } else { path })
 }
 
 /// Why a path was refused.
@@ -418,15 +423,24 @@ pub fn resolve_path(given: &str, project: Option<&Path>, caps: Caps) -> Result<P
         (false, Some(project)) => project.join(given),
         (false, None) => return Err(PathError::NoProject),
     };
-    let resolved = real_path(&normalize(&joined));
+    let joined = normalize(&joined);
     if caps.has(Cap::Fs) {
-        return Ok(resolved);
+        return Ok(plain(real_path(&joined)));
     }
     let Some(project) = project else {
         return Err(PathError::NoProject);
     };
     let project = real_path(&normalize(project));
-    if resolved.starts_with(&project) { Ok(resolved) } else { Err(PathError::Outside { resolved, project }) }
+    #[cfg(windows)]
+    if is_elsewhere(&joined, &project) {
+        return Err(PathError::Outside { resolved: joined, project: plain(project) });
+    }
+    let resolved = real_path(&joined);
+    if resolved.starts_with(&project) {
+        Ok(plain(resolved))
+    } else {
+        Err(PathError::Outside { resolved: plain(resolved), project: plain(project) })
+    }
 }
 
 /// Removes `.` and `..` without touching the filesystem.
@@ -444,6 +458,70 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The path with symlinks followed, written the way people and other programs write it.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(plain)
+}
+
+/// Windows answers with `\\?\C:\a`, which not every program takes for `C:\a`. This is the second,
+/// where it means the same: in the first form names are literal, in the second Windows drops a dot
+/// or a space at the end and takes some names for devices. Compare paths before this, not after.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::Prefix::{VerbatimDisk, VerbatimUNC};
+        let start = match prefix.kind() {
+            VerbatimDisk(drive) => format!(r"{}:\", char::from(drive)),
+            VerbatimUNC(server, share) => format!(r"\\{}\{}\", server.to_string_lossy(), share.to_string_lossy()),
+            _ => return path,
+        };
+        let mut out = PathBuf::from(start);
+        for part in path.components().skip(2) {
+            match part {
+                Component::Normal(name) if name.to_str().is_some_and(is_plain_name) => out.push(name),
+                _ => return path,
+            }
+        }
+        // Written plainly, a path this long is one that Windows may not open.
+        return if out.as_os_str().encode_wide().count() < 240 { out } else { path };
+    }
+    path
+}
+
+/// Whether Windows takes a name in a path for just that name.
+#[cfg(any(windows, test))]
+fn is_plain_name(name: &str) -> bool {
+    if name.is_empty() || name.ends_with(['.', ' ']) || name.contains(['/', '\\', ':']) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_uppercase();
+    let numbered = ["COM", "LPT"].iter().filter_map(|device| stem.strip_prefix(device));
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !numbered.into_iter().any(|rest| {
+            let mut rest = rest.chars();
+            matches!((rest.next(), rest.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+        })
+}
+
+/// Whether a path is on another machine or a device, and not on the share the project is on.
+/// Only asking Windows about such a path makes it connect there.
+#[cfg(windows)]
+fn is_elsewhere(path: &Path, project: &Path) -> bool {
+    use std::path::Prefix::{Disk, UNC, VerbatimDisk, VerbatimUNC};
+    let share = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Disk(_) | VerbatimDisk(_) => None,
+            UNC(server, share) | VerbatimUNC(server, share) => {
+                Some((server.to_ascii_lowercase(), share.to_ascii_lowercase()))
+            }
+            _ => Some(Default::default()),
+        },
+        _ => None,
+    };
+    share(path).is_some_and(|there| share(project) != Some(there))
 }
 
 /// The path with symlinks followed in its longest existing prefix. The rest, which does not exist
@@ -557,6 +635,7 @@ mod tests {
             "C:\\Users\\x",
             "c:/x",
             "\\\\server\\share",
+            "\\Users\\x",
             "../x",
             "..",
             "a/../x",
@@ -564,9 +643,53 @@ mod tests {
         ] {
             assert!(looks_like_path(text), "{text:?}");
         }
-        for text in ["out/part.step", "6 mm", "width / 2", "/ 2", "/", "", "a:b", "https://example.com", "..x", "~x"] {
+        for text in ["out/part.step", "6 mm", "width / 2", "/ 2", "/", "", "a: b", "https://example.com", "..x", "~x"] {
             assert!(!looks_like_path(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn names_that_windows_reads_as_something_else_are_known() {
+        for name in ["part.step", "a b.step", "COM", "COM10.step", "console", ".mahito", "é.step", "LPTX"] {
+            assert!(is_plain_name(name), "{name}");
+        }
+        for name in ["a.", "a ", "..", "nul", "NUL.step", "com3.step", "LPT¹", "aux .txt", "a:b", "a/b", ""] {
+            assert!(!is_plain_name(name), "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_has_no_other_way_out() {
+        let base = canonical(&std::env::temp_dir()).unwrap().join(format!("mahito-windows-{}", std::process::id()));
+        let (project, other) = (base.join("project"), base.join("other"));
+        for folder in [&project, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([project.join("link"), other.clone()])
+            .output();
+        assert!(made.unwrap().status.success());
+        let at = |given: &str| resolve_path(given, Some(&project), Caps::none());
+        let outside = |given: &str| matches!(at(given), Err(PathError::Outside { .. }));
+        assert!(!at("a.step").unwrap().to_string_lossy().starts_with(r"\\?\"));
+        assert!(outside(r"link\a.step") && outside(r"link.\a.step"));
+        // Written so, the dot is part of the name, and it has to stay written so.
+        let literal = format!(r"\\?\{}\link.\a.step", project.display());
+        assert!(outside(&literal) || at(&literal).unwrap().to_string_lossy().starts_with(r"\\?\"));
+        for given in [r"\\nowhere.invalid\share\a", r"\\?\UNC\nowhere.invalid\share\a", r"\\.\pipe\a", r"\a", r"C:\a"] {
+            assert!(outside(given), "{given}");
+        }
+        // A path too long to be written plainly is still inside.
+        let long = format!("{}/a.step", vec!["a".repeat(60); 5].join("/"));
+        for _ in 0..2 {
+            let path = at(&long).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::remove_dir(project.join("link")).unwrap();
+        std::fs::remove_dir_all(base.canonicalize().unwrap()).unwrap();
     }
 
     #[test]
@@ -577,10 +700,11 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         let at = |given: &str, caps| resolve_path(given, Some(&project), caps);
-        let real = project.canonicalize().unwrap();
+        let real = canonical(&project).unwrap();
         assert_eq!(at("out/part.step", Caps::none()), Ok(real.join("out/part.step")));
         assert_eq!(at(&project.join("a.step").to_string_lossy(), Caps::none()), Ok(real.join("a.step")));
-        let url = |of: &str| format!("file://{of}{}", project.join("a b.step").to_string_lossy().replace(' ', "%20"));
+        let file = project.join("a b.step").to_string_lossy().replace('\\', "/").replace(' ', "%20");
+        let url = |of: &str| format!("file://{of}/{}", file.trim_start_matches('/'));
         for of in ["", "localhost"] {
             assert_eq!(at(&url(of), Caps::none()), Ok(real.join("a b.step")), "{of}");
         }

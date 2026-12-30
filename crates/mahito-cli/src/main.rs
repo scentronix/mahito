@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use mahito_script::policy::Cap;
+use mahito_script::policy::{Cap, canonical};
 use serde_json::{Map, Value as Json, json};
 
 use commands::{COMMANDS, GROUPS, Kind, Param, Place};
@@ -207,8 +207,7 @@ fn context(matches: &ArgMatches) -> Result<Context, Failure> {
         matches.get_one::<String>(name).cloned().or_else(|| std::env::var(variable).ok()).filter(|v| !v.is_empty())
     };
     let given = matches.get_one::<String>("project").map_or(".", String::as_str);
-    let project = Path::new(given)
-        .canonicalize()
+    let project = canonical(Path::new(given))
         .map_err(|e| Failure::new("BAD_PARAMS", format!("There is no project folder {given}: {e}.")))?;
     let mut allow = Vec::new();
     for name in matches.get_many::<String>("allow").into_iter().flatten().flat_map(|list| list.split(',')) {
