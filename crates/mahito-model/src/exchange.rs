@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
 
-use crate::doc::{Component, Document, EdgeRef, FORMAT, FaceRef, Feature, Parameter, PlaneRef, ProfileRef, ROOT, What};
+use crate::doc::{
+    Component, Document, EdgeRef, FORMAT, FaceRef, Feature, Operation, Parameter, PlaneRef, ProfileRef, ROOT, What,
+};
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
 use crate::units::{Kind, Units};
@@ -91,6 +93,16 @@ impl Model {
                 }
                 Ok(None)
             });
+            // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and
+            // then cuts on the right one. It has to be told which they are.
+            if let What::Revolve(r) = &feature.what
+                && r.bodies.is_empty()
+                && matches!(r.operation, Operation::Cut | Operation::Intersect)
+            {
+                let after = self.bodies_after(i + 1);
+                let touched = before.iter().filter(|b| !after.iter().any(|a| Arc::ptr_eq(a, b)));
+                it["meets"] = touched.map(|b| place(b)).collect();
+            }
             it["name"] = json!(self.doc.feature_name(feature));
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
                 it["frame"] = json!({ "o": frame.o.array(), "x": frame.x.array(), "y": frame.y.array() });

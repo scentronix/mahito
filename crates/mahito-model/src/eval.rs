@@ -1103,15 +1103,19 @@ impl Work<'_> {
                         continue;
                     }
                     let left = combine(&body.solid, &tool, op)?;
+                    // Only a body that the tool meets takes part.
                     let (before, after) = (body.solid.facet_volume(), left.facet_volume());
-                    if (before - after).abs() <= 1e-12 * before {
-                        continue;
+                    let met = match operation {
+                        Operation::Intersect => after > 1e-12 * before,
+                        _ => before - after > 1e-12 * before,
+                    };
+                    if met {
+                        hit = true;
+                        self.replace(&body.id, left.lumps());
                     }
-                    hit = true;
-                    self.replace(&body.id, left.lumps());
                 }
-                if !hit && operation == Operation::Cut {
-                    return Err(ModelError::model("The cut meets no body."));
+                if !hit {
+                    return Err(ModelError::model("There is no body there to cut or intersect."));
                 }
             }
         }

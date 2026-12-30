@@ -256,7 +256,7 @@
       return made;
     },
     revolve(component, f) {
-      const bodies = (f.bodies ?? []).map(bodyAt);
+      const bodies = (f.bodies ?? f.meets ?? []).map(bodyAt);
       const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation(f.operation)], (input) => {
         input.setAngleExtent(f.symmetric, amount(f.angle));
         if (bodies.length > 0) input.participantBodies = bodies;
