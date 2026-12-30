@@ -1132,10 +1132,12 @@ impl<'a> Edges<'a> {
     fn miss(&self, r: &EdgeRef, (b, e): (&Arc<Body>, usize)) -> Miss {
         let (brep, edge) = (b.brep(), &b.brep().edges[e]);
         let ends = if r.beside.is_empty() { 0 } else { unlike(&at_ends(brep, e), &r.beside) };
-        let turned = r.heading.is_some_and(|heading| {
-            let way = V3::from(heading).dot(edge.heading());
-            (if edge_names(brep, e) == r.between { way } else { -way }) < 0.0
-        });
+        // An edge with the same on both sides, as where a free-form face closes, runs either way.
+        let turned = r.between[0] != r.between[1]
+            && r.heading.is_some_and(|heading| {
+                let way = V3::from(heading).dot(edge.heading());
+                (if edge_names(brep, e) == r.between { way } else { -way }) < 0.0
+            });
         let far = astray(&self.1, edge.middle(), r.among).unwrap_or_else(|| edge.middle().dist(V3::from(r.at)));
         (ends + usize::from(turned), far)
     }
@@ -1268,7 +1270,7 @@ fn renew_face(r: &mut FaceRef, now: FaceRef) {
 fn renew_edge(r: &mut EdgeRef, now: EdgeRef) {
     let same = now.between == r.between;
     let turned = match (now.heading, r.heading) {
-        (Some(p), Some(q)) => (V3::from(p).dot(V3::from(q)) < 0.0) == same,
+        (Some(p), Some(q)) if r.between[0] != r.between[1] => (V3::from(p).dot(V3::from(q)) < 0.0) == same,
         _ => false,
     };
     if r.beside.is_empty() || !(same || now.between == reversed(&r.between)) || (now.beside == r.beside && !turned) {
@@ -2993,5 +2995,85 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
         let id = sketch.fresh("c");
         let projected = Some(edge_ref(std::iter::empty(), brep, *e as usize, &Frame::WORLD));
         sketch.curves.push(Entity { id, shape, construction: false, projected });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mahito_kernel::surface::Flat;
+    use mahito_kernel::{Cap, Nurbs, NurbsCurve, Patch, sew};
+
+    use super::*;
+
+    /// A round loft that bulges, with a rod through it along x and so through its seam, and the same
+    /// for a square one that turns.
+    fn lofts(high: f64, wide: f64, rod: f64) -> Vec<Arc<Body>> {
+        let ring = |z: f64, r: f64| {
+            let arc = NurbsCurve::arc(&Frame::translation(v3(0.0, 0.0, z)), r, 0.0, std::f64::consts::TAU);
+            vec![arc]
+        };
+        let square = |z: f64, turn: f64| -> Vec<NurbsCurve> {
+            let at = |i: usize| {
+                let (sin, cos) = (turn + std::f64::consts::PI * (0.25 + 0.5 * i as f64)).sin_cos();
+                v3(wide * cos, wide * sin, z)
+            };
+            (0..4).map(|i| NurbsCurve::line(at(i), at(i + 1))).collect()
+        };
+        let round = [ring(0.0, wide), ring(high * 0.3, wide * 1.6), ring(high * 0.6, wide * 0.4), ring(high, wide)];
+        let bodies = [(3, round.to_vec()), (1, vec![square(0.0, 0.0), square(high, 0.5)])];
+        let made = bodies.into_iter().enumerate().map(|(k, (degree, rows))| {
+            let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+            let side = |i: usize| {
+                let curves: Vec<NurbsCurve> = rows.iter().map(|row| row[i].clone()).collect();
+                let surface = Nurbs::over(&curves, degree, knots.clone()).unwrap();
+                Patch { surface: surface.into(), label: format!("f{k}:side:{i}").into() }
+            };
+            let sides: Vec<Patch> = (0..rows[0].len()).map(side).collect();
+            let cap = |z: f64, end: &str, rank: i32| Cap {
+                plane: Flat::through(v3(0.0, 0.0, z), V3::Z),
+                label: format!("f{k}:{end}").into(),
+                rank,
+                up: V3::ZERO,
+            };
+            let mut registry = Registry::default();
+            let solid = sew(&mut registry, &sides, &[cap(0.0, "start", -1), cap(high, "end", 1)]).unwrap();
+            let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, rod), 0.3), "hole".into())]]);
+            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::ZERO };
+            let along = Frame::new(V3::ZERO, V3::X, V3::Y);
+            let rod = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
+            let solid = mahito_kernel::combine(&solid, &rod, Op::Difference).unwrap();
+            Arc::new(Body::new(format!("f{k}:0"), "root", Lump::new(Arc::new(solid))))
+        });
+        made.collect()
+    }
+
+    #[test]
+    fn free_form_faces_and_edges_are_found_again() {
+        let was = lofts(4.0, 1.5, 1.8);
+        for now in [lofts(4.0, 1.5, 2.1), lofts(5.0, 1.8, 2.4), lofts(3.4, 1.1, 1.2)] {
+            for (old, new) in was.iter().zip(&now) {
+                let (a, b) = (old.brep(), new.brep());
+                assert_eq!((a.faces.len(), a.edges.len()), (b.faces.len(), b.edges.len()));
+                // In a body like it a thing is where it was, but for how much all of it has grown.
+                for f in 0..a.faces.len() {
+                    let r = face_ref(was.iter(), a, f, &Frame::WORLD);
+                    let (body, found) = find_face(now.iter(), &r).unwrap();
+                    assert_eq!((&body.id, b.label(found)), (&old.id, a.label(f)));
+                    assert_eq!(b.surface(found).kind(), a.surface(f).kind());
+                }
+                let mut taken = Vec::new();
+                for e in 0..a.edges.len() {
+                    let r = edge_ref(was.iter(), a, e, &Frame::WORLD);
+                    let (body, found) = find_edge(now.iter(), &r).unwrap();
+                    assert_eq!((&body.id, b.edges[found].kind()), (&old.id, a.edges[e].kind()));
+                    let (p, q) = (a.edges[e].middle(), b.edges[found].middle());
+                    assert!((p.x * q.x > -0.1) && (p.y * q.y > -0.1), "{p:?} is now {q:?}");
+                    taken.push(found);
+                }
+                taken.sort_unstable();
+                taken.dedup();
+                assert_eq!(taken.len(), a.edges.len(), "each is another one");
+            }
+        }
     }
 }
