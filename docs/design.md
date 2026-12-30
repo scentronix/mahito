@@ -129,6 +129,9 @@ case through a push and a pull. Some of what that settled:
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
 - Fusion measures bodies with a free-form edge to about 1 in 5000. `push`, `pull` and `verify` therefore
   call a difference below 1 in 2000 the same.
+- The curve in which Fusion cuts a torus with a plane is only near the real one: a flat face of 1.8755 cm²
+  came out 3.2e-4 cm² too large, and the volume off by 1.7e-4 cm³. So `parity cycle <from>..<to>` can
+  fail on a random part that Mahito makes right.
 - `BRepFace.area` and `centroid` are off by up to 6 % for a face with an edge that is no line, circle or
   ellipse, and there is no better way to ask. Its surface is exact. Such a face is held to 10 %, any
   other to 1 in 10 000, and all of them to their surface.
@@ -200,8 +203,9 @@ Fusion's `run` and `stop`. Events, commands and which document is meant are in t
 
 ## Tests without Fusion
 
-`scripts/test.sh` runs the modeller against the recorded shapes, the real `ma` against real files, and
-the real add-in, driven by the real `ma` over its port, on a stand-in for Fusion in
-`crates/mahito-fusion/src/tests`. That one needs a Python on the machine, as Fusion's API is Python's.
-The stand-in has Fusion's shape where the add-in touches it: events, commands that roll back, undo,
-documents with their attributes, toolpaths and posts. What Fusion itself does is only ever settled with Fusion.
+`scripts/test.sh` runs the modeller against the recorded shapes and on random parts, of which it checks
+what is true of any, the real `ma` against real files, and the real add-in, driven by the real `ma` over
+its port, on a stand-in for Fusion in `crates/mahito-fusion/src/tests`. That one needs a Python on the
+machine, as Fusion's API is Python's. The stand-in has Fusion's shape where the add-in touches it: events,
+commands that roll back, undo, documents with their attributes, toolpaths and posts. What Fusion itself
+does is only ever settled with Fusion.
