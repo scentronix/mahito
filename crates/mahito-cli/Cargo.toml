@@ -4,6 +4,7 @@ description = "ma: Mahito's command line and MCP server, for documents of its ow
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 
 [[bin]]
