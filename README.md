@@ -194,7 +194,7 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 ## Development
 
 ```sh
-nix develop               # or your own Rust and Python
+nix develop               # or your own Rust, and a Python for the tests of the add-in
 scripts/test.sh           # format, lints and every test that needs no Fusion, in half a minute
 cargo run --example parity cycle    # with Fusion open: pushes and pulls every parity case and compares
 cargo run --example parity record   # with Fusion open: records what Fusion makes of them
