@@ -142,25 +142,29 @@ fn call(context: &Context, tool: &str, arguments: &Json) -> Result<Vec<Json>, Fa
         Json::Object(map) => map.clone(),
         _ => return Err(wrong("The arguments are an object.")),
     };
-    let mut text = |name: &str| arguments.remove(name).and_then(|v| v.as_str().map(str::to_owned));
+    let mut text = |name: &str| match arguments.remove(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(word)) => Ok(Some(word)),
+        Some(_) => Err(wrong(&format!("`{name}` is text."))),
+    };
     if tool == "guide" {
-        let page = guide::page(&text("topic").unwrap_or_else(|| "start".into()))?;
+        let page = guide::page(&text("topic")?.unwrap_or_else(|| "start".into()))?;
         return Ok(vec![json!({ "type": "text", "text": page })]);
     }
-    let place = match text("in").as_deref() {
+    let place = match text("in")?.as_deref() {
         None | Some("document") => Place::Document,
         Some("fusion") => Place::Fusion,
         Some(_) => return Err(wrong("`in` is document or fusion.")),
     };
     let mut context = context.clone();
-    if let Some(document) = text("document") {
+    if let Some(document) = text("document")? {
         context.document = Some(context.inside(&document)?);
     }
-    context.session = text("session").or(context.session);
+    context.session = text("session")?.or(context.session);
     let mut result = match tool {
         "run" => context.perform(place, "run", &arguments)?,
         "call" => {
-            let name = text("command").ok_or_else(|| wrong("call needs a command."))?;
+            let name = text("command")?.ok_or_else(|| wrong("call needs a command."))?;
             if name == "run" {
                 return Err(wrong("Scripts go through the run tool."));
             }
@@ -228,6 +232,10 @@ mod tests {
             json!({ "command": "inspect", "document": "../elsewhere.mahito" }),
             json!({ "command": "run" }),
             json!({ "command": "cam.post" }),
+            // What is not text must not be passed over: it says which design is meant.
+            json!({ "command": "inspect", "document": 3 }),
+            json!({ "command": "inspect", "in": "fusion", "session": ["a"] }),
+            json!({ "command": ["inspect"] }),
         ] {
             let answer = ask("tools/call", json!({ "name": "call", "arguments": arguments }));
             assert_eq!(answer["result"]["isError"], true, "{arguments}");
