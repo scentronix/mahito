@@ -95,7 +95,9 @@ takes every case through a push and a pull, with a Fusion that is running. Some 
 - Fusion measures bodies with a free-form edge to about 1 in 5000. `push`, `pull` and `verify` therefore
   call a difference below 1 in 2000 the same.
 - A dimension below zero is measured on the other side, and the side it is drawn on first stays the
-  positive one. (At exactly zero Fusion forgets which side that was. Mahito does not.)
+  positive one. A line that such a dimension turns round takes nothing with it: what is measured from
+  the line stays on the side it was. (At exactly zero Fusion forgets which side a dimension was drawn on.
+  Mahito forgets that of an aligned distance only.)
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

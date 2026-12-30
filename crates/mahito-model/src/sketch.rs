@@ -109,7 +109,8 @@ pub struct Dimension {
     pub text: [f64; 2],
     /// Which of the ways to draw the same measure is meant: a point left or right of another, one of
     /// the angles two lines make. Settled the first time it is solved, by how the sketch is drawn
-    /// then, so that a value may pass through zero, change its sign, and come back.
+    /// then, so that a value may pass through zero, change its sign, and come back. (Points that lie
+    /// on each other are in no direction, so an aligned distance of nothing forgets which it was.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub way: Option<u8>,
 }
@@ -223,8 +224,21 @@ struct System {
     rows: Vec<Row>,
     /// Which way each dimension is drawn, where there is more than one.
     ways: Vec<Option<u8>>,
-    /// Rows to go by first, in the place of others: a distance that changes sides has to be led there.
-    leads: Vec<(usize, Row)>,
+    /// The rows of the dimensions that change sides.
+    leads: Vec<Lead>,
+    /// Which way the lines run that something is measured from, while dimensions change sides. A line
+    /// that shrinks through nothing runs the other way after that, and what is measured from it stays.
+    ran: Vec<([usize; 2], V2)>,
+}
+
+/// A measure that goes to the other side of nothing.
+#[derive(Clone, Copy)]
+struct Lead {
+    row: usize,
+    /// What measures it with a sign.
+    by: Row,
+    from: f64,
+    to: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +291,20 @@ enum Row {
     Middle(usize, usize, usize),
     /// The angle from one direction to another, less an amount.
     Angle([usize; 4], f64),
+    /// The same between two lines, whichever way they run by now.
+    Turn([usize; 4], f64),
+}
+
+impl Row {
+    /// The same measure, less another amount.
+    fn less(self, d: f64) -> Row {
+        match self {
+            Row::Toward(a, b, way, _) => Row::Toward(a, b, way, d),
+            Row::Gap(i, j, _) => Row::Gap(i, j, d),
+            Row::OffLine { p, a, b, .. } => Row::OffLine { p, a, b, d },
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -299,8 +327,15 @@ impl System {
         }
     }
 
+    /// The direction of a line, as it was before it came to run the other way.
+    fn along(&self, a: usize, b: usize) -> V2 {
+        let now = (self.p(b) - self.p(a)).unit();
+        let turned = self.ran.iter().any(|(on, was)| *on == [a, b] && now.dot(*was) < 0.0);
+        if turned { -now } else { now }
+    }
+
     fn off_line(&self, p: usize, a: usize, b: usize) -> f64 {
-        (self.p(b) - self.p(a)).unit().cross(self.p(p) - self.p(a))
+        self.along(a, b).cross(self.p(p) - self.p(a))
     }
 
     fn residual(&self, row: &Row) -> f64 {
@@ -327,6 +362,10 @@ impl System {
                 let turn = dir(c, d).angle() - dir(a, b).angle() - angle;
                 turn - (turn / TAU).round() * TAU
             }
+            Row::Turn([a, b, c, d], angle) => {
+                let turn = self.along(c, d).angle() - self.along(a, b).angle() - angle;
+                turn - (turn / TAU).round() * TAU
+            }
         }
     }
 
@@ -338,7 +377,9 @@ impl System {
             Row::Same(i, j) | Row::Gap(i, j, _) => return vec![*i, *j],
             Row::Middle(m, a, b) => return vec![*m, *a, *b],
             Row::Distance(a, b, _) | Row::Toward(a, b, ..) => [a, b].into_iter().for_each(|i| point(*i)),
-            Row::EqualLength(p) | Row::Across(p) | Row::Along(p) | Row::Angle(p, _) => p.iter().for_each(|i| point(*i)),
+            Row::EqualLength(p) | Row::Across(p) | Row::Along(p) | Row::Angle(p, _) | Row::Turn(p, _) => {
+                p.iter().for_each(|i| point(*i));
+            }
             Row::OffLine { p, a, b, .. } => [p, a, b].into_iter().for_each(|i| point(*i)),
             Row::OnCircle { p, c, r } => {
                 point(*p);
@@ -428,35 +469,73 @@ impl System {
 
     /// Goes where the numbers have to change sides or turn far, bit by bit, before `solve` does the
     /// rest: in one go a line that turns flies off, or shrinks to nothing.
-    fn approach(&mut self) {
+    fn approach(&mut self) -> Result<(), f64> {
         let meant = self.rows.clone();
         let turns: Vec<(usize, [usize; 4], f64, f64)> = meant
             .iter()
             .enumerate()
             .filter_map(|(i, row)| match row {
-                Row::Angle(on, to) => Some((i, *on, *to, self.residual(row))),
+                Row::Turn(on, to) => Some((i, *on, *to, self.residual(row))),
                 _ => None,
             })
             .collect();
-        let mut steps = Vec::new();
-        if !self.leads.is_empty() {
-            steps.push(0.0);
+        let leads = std::mem::take(&mut self.leads);
+        if !leads.is_empty() {
+            self.look();
+            // Close to nothing first, then over it in one leap: with no length there is no direction.
+            let near = |l: &Lead| l.from.abs().min(l.to.abs()).min(1.0) * 0.25;
+            let stages: [&dyn Fn(&Lead) -> f64; 3] =
+                [&|l| near(l).copysign(l.from), &|l| near(l).copysign(l.to), &|l| l.to];
+            for at in stages {
+                for &(i, on, to, left) in &turns {
+                    self.rows[i] = Row::Turn(on, to + left);
+                }
+                for l in &leads {
+                    self.rows[l.row] = l.by.less(at(l));
+                }
+                self.solve()?;
+                self.look();
+            }
         }
         let parts = (turns.iter().fold(0.0, |far: f64, t| far.max(t.3.abs())) / 0.3).ceil() as u32;
-        steps.extend((1..parts).map(|i| f64::from(i) / f64::from(parts)));
-        for done in steps {
+        for done in (1..parts).map(|i| f64::from(i) / f64::from(parts)) {
+            self.rows.clone_from(&meant);
             for &(i, on, to, left) in &turns {
-                self.rows[i] = Row::Angle(on, to + left * (1.0 - done));
-            }
-            for (i, lead) in std::mem::take(&mut self.leads) {
-                self.rows[i] = lead;
+                self.rows[i] = Row::Turn(on, to + left * (1.0 - done));
             }
             let before = self.x.clone();
             if self.solve().is_err() {
                 self.x = before;
             }
-            self.rows.clone_from(&meant);
+            if !leads.is_empty() {
+                self.look();
+            }
         }
+        self.rows = meant;
+        Ok(())
+    }
+
+    /// Takes in which way the lines run now.
+    fn look(&mut self) {
+        let mut ran: Vec<([usize; 2], V2)> = Vec::new();
+        for row in &self.rows {
+            let lines = match *row {
+                Row::OffLine { a, b, .. } | Row::TouchLine { a, b, .. } => [[a, b]; 2],
+                Row::Turn([a, b, c, d], _) => [[a, b], [c, d]],
+                _ => continue,
+            };
+            for [a, b] in lines {
+                if !ran.iter().any(|(on, _)| *on == [a, b]) {
+                    ran.push(([a, b], self.along(a, b)));
+                }
+            }
+        }
+        self.ran = ran;
+    }
+
+    /// Whether a line runs the other way than it did.
+    fn turned(&self, a: usize, b: usize) -> bool {
+        self.along(a, b).dot(self.p(b) - self.p(a)) < 0.0
     }
 
     /// How many of the rows say something the others do not.
@@ -556,7 +635,7 @@ impl Sketch {
                 free.push(c.projected.is_none());
             }
         }
-        let mut s = System { x, free, rows: Vec::new(), ways: Vec::new(), leads: Vec::new() };
+        let mut s = System { x, free, rows: Vec::new(), ways: Vec::new(), leads: Vec::new(), ran: Vec::new() };
         let point = |id: &str| self.points.iter().position(|p| p.id == id).map(|i| i * 2);
         let need = |id: &str| point(id).ok_or_else(|| format!("There is no point '{id}' in the sketch."));
         let line = |id: &str| -> Result<(usize, usize), String> {
@@ -716,15 +795,22 @@ impl Sketch {
                 way = Some(i as u8);
                 ways[i]
             };
+            let mut lead = |row: usize, by: Row, to: f64| {
+                let from = s.residual(&by.less(0.0));
+                if from * to < 0.0 && from.abs() > 1e-9 {
+                    leads.push(Lead { row, by, from, to });
+                }
+            };
             match (d.measure, on.as_slice()) {
                 (Measure::Distance, [p, q]) => {
                     let (p, q, below) = (need(p)?, need(q)?, u8::from(value < 0.0));
                     let gap = s.p(q) - s.p(p);
                     if gap.len() < 1e-9 {
                         // Any direction will do that is not across one a constraint may leave.
-                        leads.push((rows.len(), Row::Toward(p, q, v2(0.8, 0.6), value)));
-                    } else if d.way.is_some_and(|was| was != below) && value != 0.0 {
-                        leads.push((rows.len(), Row::Toward(p, q, gap.unit(), -value.abs())));
+                        let by = Row::Toward(p, q, v2(0.8, 0.6), 0.0);
+                        leads.push(Lead { row: rows.len(), by, from: value, to: value });
+                    } else if d.way.is_some_and(|was| was != below) {
+                        lead(rows.len(), Row::Toward(p, q, gap.unit(), 0.0), -value.abs());
                     }
                     way = Some(below);
                     rows.push(Row::Distance(p, q, value.abs()));
@@ -732,7 +818,9 @@ impl Sketch {
                 (Measure::DistanceX | Measure::DistanceY, [p, q]) => {
                     let axis = usize::from(d.measure == Measure::DistanceY);
                     let (p, q) = (need(p)? + axis, need(q)? + axis);
-                    rows.push(meant(&[Row::Gap(p, q, value), Row::Gap(q, p, value)]));
+                    let row = meant(&[Row::Gap(p, q, value), Row::Gap(q, p, value)]);
+                    lead(rows.len(), row, value);
+                    rows.push(row);
                 }
                 (Measure::Offset, [l, p]) => {
                     let (a, b) = line(l)?;
@@ -743,7 +831,10 @@ impl Sketch {
                             vec![c, d]
                         }
                     };
-                    rows.push(meant(&[value, -value].map(|d| Row::OffLine { p: ends[0], a, b, d })));
+                    let sides = [value, -value];
+                    let row = meant(&sides.map(|d| Row::OffLine { p: ends[0], a, b, d }));
+                    lead(rows.len(), row, sides[usize::from(way == Some(1))]);
+                    rows.push(row);
                     if let [_, end] = ends[..] {
                         rows.push(Row::Across([a, b, ends[0], end]));
                     }
@@ -758,7 +849,7 @@ impl Sketch {
                     // From whichever end of the first line, and in whichever turning sense.
                     let (ahead, back) = ([a, b, c, d], [b, a, c, d]);
                     let ways = [(ahead, value), (ahead, -value), (back, value), (back, -value)];
-                    rows.push(meant(&ways.map(|(on, turn)| Row::Angle(on, turn))));
+                    rows.push(meant(&ways.map(|(on, turn)| Row::Turn(on, turn))));
                 }
                 _ => return Err(format!("A {:?} dimension does not fit {:?}.", d.measure, d.on)),
             }
@@ -776,16 +867,35 @@ impl Sketch {
             return Ok(());
         }
         let mut s = self.system(values)?;
-        for (d, way) in self.dimensions.iter_mut().zip(&s.ways) {
-            d.way = *way;
-        }
-        s.approach();
-        s.solve().map_err(|worst| {
+        s.approach().and_then(|()| s.solve()).map_err(|worst| {
             format!(
                 "The sketch cannot satisfy all its constraints and dimensions at once (off by {:.3} mm).",
                 worst * 10.0
             )
         })?;
+        // What is measured from a line that runs the other way now is on the other side of it.
+        let turned: Vec<bool> = self
+            .dimensions
+            .iter()
+            .map(|d| {
+                let lines = d.on.iter().filter_map(|id| match self.curve(id).map(|c| &c.shape) {
+                    Some(Shape::Line { start, end }) => {
+                        Some([start, end].map(|p| self.points.iter().position(|q| q.id == *p).unwrap_or(0) * 2))
+                    }
+                    _ => None,
+                });
+                let turned = |[a, b]: [usize; 2]| s.turned(a, b);
+                match d.measure {
+                    Measure::Offset => lines.take(1).any(turned),
+                    Measure::Angle => lines.filter(|l| turned(*l)).count() == 1,
+                    _ => false,
+                }
+            })
+            .collect();
+        for ((d, way), turned) in self.dimensions.iter_mut().zip(&s.ways).zip(turned) {
+            let other = if d.measure == Measure::Angle { 2 } else { 1 };
+            d.way = way.map(|way| if turned { way ^ other } else { way });
+        }
         let mut at = 0;
         for p in &mut self.points {
             p.at = [s.x[at], s.x[at + 1]];
