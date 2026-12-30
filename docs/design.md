@@ -189,6 +189,8 @@ of its features. Some of what all that settled:
 - `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped
   hole goes by the info.
 - Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
+- The bodies a feature was limited to (`participantBodies`) can only be asked for with the timeline rolled to
+  before it. Otherwise a hole answers `Didn't roll editing feature back`.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

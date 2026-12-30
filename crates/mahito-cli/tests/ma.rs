@@ -1192,6 +1192,32 @@ impl Drop for Fusion {
     }
 }
 
+/// A hole that skips a body comes back as one, and the body it skips under its name.
+#[test]
+fn a_hole_skips_the_same_bodies_after_a_push_and_a_pull() {
+    let here = Folder::new();
+    let _fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    let script = "
+const F = adsk.fusion, NEW = F.FeatureOperations.NewBodyFeatureOperation
+const plate = (plane, name) => { const s = root.sketches.add(plane); s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(4, 4, 0))
+  const made = root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW).bodies.item(0); made.name = name; return made }
+plate(root.xYConstructionPlane, 'low')
+const level = root.constructionPlanes.createInput(); level.setByOffset(root.xYConstructionPlane, value(1))
+const high = plate(root.constructionPlanes.add(level), 'high')
+const s = root.sketches.add(high.faces.toArray().find((f) => f.centroid.z > 1.99)), holes = root.features.holeFeatures
+const input = holes.createSimpleInput(value('10 mm')); input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(2, 2, 2))))
+input.setAllExtent(F.ExtentDirections.PositiveExtentDirection); input.participantBodies = [high]; holes.add(input)";
+    here.ma(&["run", "-e", script]);
+    assert_eq!(here.ma(&["push"])["same"], true);
+    here.ma(&["new", "back"]);
+    let pulled = here.ma(&["pull", "-d", "back"]);
+    assert_eq!((&pulled["same"], &pulled["notes"]), (&json!(true), &json!([])), "{pulled:#}");
+    let document: Json = serde_json::from_str(&text_of(&here, "back.mahito")).unwrap();
+    let hole = document["timeline"].as_array().unwrap().iter().find(|f| f["type"] == "hole").unwrap();
+    assert_eq!((&document["mahito"], hole["bodies"].as_array().map(Vec::len)), (&json!(3), Some(1)), "{hole:#}");
+}
+
 const THICKER: &str = "root.features.extrudeFeatures.item(0).extentOne.distance.expression = '30 mm'";
 const RENAME: &str = "root.bRepBodies.item(0).name = 'block'";
 

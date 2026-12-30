@@ -327,9 +327,10 @@ fusion.HoleFeatureInput < Base
   tipAngle= holeTapType isModeled= isFullLength= threadLength threadOffset
   setToSimpleHole() setToTappedHole(threadInfo) setLengthAndOffset(length,offset)
   setPositionBySketchPoint(sketchPoint) setPositionBySketchPoints(sketchPoints) setDistanceExtent(distance) setAllExtent(direction)
+  participantBodies=
 fusion.HoleFeature < Feature
   holeType holeDiameter tipAngle counterboreDiameter counterboreDepth countersinkDiameter countersinkAngle extentDefinition
-  holePositionDefinition sideFaces holeTapType tappedHoleInfo thread
+  holePositionDefinition sideFaces holeTapType tappedHoleInfo thread participantBodies
 fusion.SketchPointsHolePositionDefinition < Base
   sketchPoints
 fusion.ThreadFeatures < Base

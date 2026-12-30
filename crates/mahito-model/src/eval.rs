@@ -1716,7 +1716,7 @@ impl Work<'_> {
                     ends: self.ends([1, 1]),
                 },
                 operation: Operation::Cut,
-                bodies: Vec::new(),
+                bodies: h.bodies.clone(),
             });
         }
         self.apply(tools)?;

@@ -117,6 +117,8 @@ pub struct World {
     pub selected: Vec<Py<PyAny>>,
     /// The operations whose toolpaths were in each picture.
     pub toolpaths: Vec<Vec<String>>,
+    /// A design of another make than the stand-in's own, for the first document.
+    pub design: Option<Py<PyAny>>,
     /// The side the camera looks from.
     pub camera: i64,
     /// Taking a picture raises.
@@ -563,7 +565,10 @@ fn core(core: &Bound<'_, PyModule>) {
     Class::new(core, "Products", "core.Base")
         .method("itemByProductType", "self, productType: str", "", |args| {
             match args.get_item(1)?.extract::<String>()?.as_str() {
-                "DesignProductType" => object(args.py(), "fusion.Design", at(args)),
+                "DesignProductType" => match with(|world| world.design.as_ref().map(|d| d.clone_ref(args.py()))) {
+                    Some(design) if at(args).0 == 0 => Ok(design),
+                    _ => object(args.py(), "fusion.Design", at(args)),
+                },
                 "CAMProductType" if with(|world| world.documents[at(args).0].cam.is_some()) => {
                     object(args.py(), "cam.CAM", at(args))
                 }
