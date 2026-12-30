@@ -1,0 +1,570 @@
+//! Components, their placements, and the joints between them.
+
+use std::sync::Arc;
+
+use mahito_kernel::{Bounds, Brep, Frame, V3};
+use mahito_model::doc::{Along, Component, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
+use mahito_model::eval::{edge_spot, face_spot, find_edge, find_face, joint_frame};
+use mahito_model::units::Kind;
+use mahito_script::{Failure, Value};
+
+use crate::brep::{no_path, sum};
+use crate::features::Input;
+use crate::{Args, Got, List, Obj, Path, State, needs_fusion};
+
+/// One side of a joint: a frame on a part.
+#[derive(Clone, Debug)]
+pub(crate) struct Side {
+    end: JointEnd,
+    frame: Frame,
+    /// The face or edge it was taken from.
+    entity: Box<Obj>,
+}
+
+/// Whose motion it is.
+#[derive(Clone, Debug)]
+pub(crate) enum MotionOf {
+    Input(u32),
+    Joint(String),
+}
+
+impl State {
+    fn motion(&self, of: &MotionOf) -> Motion {
+        match of {
+            MotionOf::Input(handle) => match self.at(*handle) {
+                Ok(Obj::Input(input)) => input.motion,
+                _ => Motion::Rigid,
+            },
+            MotionOf::Joint(id) => self.joint(id).map_or(Motion::Rigid, |j| j.motion),
+        }
+    }
+
+    fn joint(&self, id: &str) -> Option<&Joint> {
+        match &self.model.doc.feature(id)?.what {
+            What::Joint(j) => Some(j),
+            _ => None,
+        }
+    }
+
+    fn occurrence(&self, id: &str) -> Option<&Occurrence> {
+        match &self.model.doc.feature(id)?.what {
+            What::Occurrence(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn motion_class(&self, of: &MotionOf) -> &'static str {
+        match self.motion(of) {
+            Motion::Rigid => "fusion.RigidJointMotion",
+            Motion::Revolute { .. } => "fusion.RevoluteJointMotion",
+            Motion::Slider { .. } => "fusion.SliderJointMotion",
+        }
+    }
+
+    /// The placements directly in a component, seen through a path that leads to it.
+    fn children(&self, component: &str, path: &Path) -> Vec<Path> {
+        let timeline = &self.model.doc.timeline[..self.model.marker()];
+        let mine = timeline.iter().filter(|f| f.component == component && matches!(f.what, What::Occurrence(_)));
+        mine.map(|f| path.iter().cloned().chain([f.id.clone()]).collect()).collect()
+    }
+
+    pub fn descendants(&self, component: &str, path: &Path, out: &mut Vec<Path>) {
+        for child in self.children(component, path) {
+            let component = self.component_at(&child);
+            out.push(child.clone());
+            self.descendants(&component, &child, out);
+        }
+    }
+
+    pub(crate) fn assembly_items(&mut self, list: &List) -> Vec<Obj> {
+        let placed = |paths: Vec<Path>| paths.into_iter().map(Obj::Occurrence).collect();
+        match list {
+            List::Occurrences(component) => placed(self.children(component, &no_path())),
+            List::Children(path) => placed(self.children(&self.component_at(path), path)),
+            List::AllOccurrences(component) => {
+                let mut out = Vec::new();
+                self.descendants(component, &no_path(), &mut out);
+                placed(out)
+            }
+            List::Joints(component) => {
+                let timeline = &self.model.doc.timeline[..self.model.marker()];
+                let mine = timeline.iter().filter(|f| f.component == *component && matches!(f.what, What::Joint(_)));
+                mine.map(|f| Obj::Feature(f.id.clone())).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every body in a component and in what is placed in it, where the path puts it.
+    pub fn solids(&mut self, component: &str, path: &Path) -> Got<Vec<(Path, String, Arc<Brep>)>> {
+        let mut spots = vec![(path.clone(), component.to_owned())];
+        let mut below = Vec::new();
+        self.descendants(component, path, &mut below);
+        spots.extend(below.into_iter().map(|p| {
+            let component = self.component_at(&p);
+            (p, component)
+        }));
+        let mut out = Vec::new();
+        for (path, component) in spots {
+            let mine = self.model.bodies().iter().filter(|b| b.component == component);
+            for id in mine.map(|b| b.id.clone()).collect::<Vec<_>>() {
+                let brep = self.site(&path, &id)?.brep;
+                out.push((path.clone(), id, brep));
+            }
+        }
+        Ok(out)
+    }
+
+    fn whole(&mut self, component: &str, path: &Path, prop: &str) -> Got<Option<Value>> {
+        let parts: Vec<Arc<Brep>> = self.solids(component, path)?.into_iter().map(|p| p.2).collect();
+        let made = if prop == "boundingBox" {
+            Obj::Bounds(Bounds::of(parts.iter().flat_map(|b| [b.bounds.min, b.bounds.max])))
+        } else {
+            let (volume, area, centre) = sum(&parts);
+            Obj::Mass { volume, area, centre }
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    pub(crate) fn get_assembly(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
+        match obj {
+            Obj::Component(id) => self.get_component(id, prop),
+            Obj::Occurrence(path) => self.get_occurrence(path, prop),
+            Obj::List(List::Occurrences(component)) => Ok((prop == "asList").then(|| {
+                let all = self.children(component, &no_path()).into_iter().map(Obj::Occurrence).collect();
+                self.fixed("fusion.OccurrenceList", all)
+            })),
+            Obj::JointSide(side) => {
+                let made = match prop {
+                    "origin" => Obj::Point(side.frame.o),
+                    "primaryAxisVector" => Obj::Vector(side.frame.z),
+                    "secondaryAxisVector" => Obj::Vector(side.frame.x),
+                    "thirdAxisVector" => Obj::Vector(side.frame.y),
+                    "keyPointType" => return Ok(Some(3.0.into())),
+                    "entityOne" => (*side.entity).clone(),
+                    _ => return Ok(None),
+                };
+                Ok(Some(self.put(made)))
+            }
+            Obj::Motion(of) => {
+                let motion = self.motion(of);
+                Ok(match (motion, prop) {
+                    (Motion::Rigid, "jointType") => Some(0.0.into()),
+                    (Motion::Revolute { .. }, "jointType") => Some(1.0.into()),
+                    (Motion::Slider { .. }, "jointType") => Some(2.0.into()),
+                    (Motion::Revolute { value, .. }, "rotationValue")
+                    | (Motion::Slider { value, .. }, "slideValue") => Some(value.into()),
+                    (Motion::Revolute { axis, .. }, "rotationAxis")
+                    | (Motion::Slider { axis, .. }, "slideDirection") => Some((axis as u8 as f64).into()),
+                    (Motion::Revolute { axis, .. }, "rotationAxisVector")
+                    | (Motion::Slider { axis, .. }, "slideDirectionVector") => {
+                        let frame = match of {
+                            MotionOf::Joint(id) => self.model.output(id).and_then(|o| o.frame),
+                            MotionOf::Input(handle) => match self.at(*handle)? {
+                                Obj::Input(input) => {
+                                    let input = input.clone();
+                                    Some(self.side_of(&input, "geometryOrOriginTwo")?.frame)
+                                }
+                                _ => None,
+                            },
+                        };
+                        let f = frame.unwrap_or(Frame::WORLD);
+                        let d = match axis {
+                            Along::X => f.x,
+                            Along::Y => f.y,
+                            Along::Z => f.z,
+                        };
+                        Some(self.put(Obj::Vector(d)))
+                    }
+                    _ => None,
+                })
+            }
+            Obj::Feature(id) => self.get_joint(id, prop),
+            _ => Ok(None),
+        }
+    }
+
+    fn get_component(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
+        if self.model.doc.component(id).is_none() {
+            return Err(Failure::new("LOST_REFERENCE", "The component is no longer in the design."));
+        }
+        let own = id.to_owned();
+        let made = match prop {
+            "name" => return Ok(self.name_of(&Obj::Component(own)).map(Value::from)),
+            "id" => return Ok(Some(own.into())),
+            "parentDesign" => Obj::Design,
+            "bRepBodies" => Obj::List(List::Bodies(no_path(), own)),
+            "sketches" => Obj::List(List::Sketches(own)),
+            "features" => Obj::List(List::Features(own, None)),
+            "constructionPlanes" => Obj::List(List::Planes(own)),
+            "occurrences" => Obj::List(List::Occurrences(own)),
+            "allOccurrences" => Obj::List(List::AllOccurrences(own)),
+            "joints" => Obj::List(List::Joints(own)),
+            "allJoints" => {
+                let all: Vec<Obj> = self
+                    .model
+                    .doc
+                    .components
+                    .clone()
+                    .into_iter()
+                    .flat_map(|c| self.assembly_items(&List::Joints(c.id)))
+                    .collect();
+                return Ok(Some(self.put_all(all)));
+            }
+            "modelParameters" => Obj::List(List::ModelParameters(own)),
+            "xYConstructionPlane" => Obj::OriginPlane(own, "XY"),
+            "xZConstructionPlane" => Obj::OriginPlane(own, "XZ"),
+            "yZConstructionPlane" => Obj::OriginPlane(own, "YZ"),
+            "xConstructionAxis" => Obj::OriginAxis(own, "X"),
+            "yConstructionAxis" => Obj::OriginAxis(own, "Y"),
+            "zConstructionAxis" => Obj::OriginAxis(own, "Z"),
+            "originConstructionPoint" => Obj::OriginPoint(own),
+            "boundingBox" | "physicalProperties" => return self.whole(id, &no_path(), prop),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    fn get_occurrence(&mut self, path: &Path, prop: &str) -> Got<Option<Value>> {
+        let gone = || Failure::new("LOST_REFERENCE", "The occurrence is no longer in the design.");
+        let Some(id) = path.last().cloned() else { return Err(gone()) };
+        let (grounded, pinned) = self.occurrence(&id).map(|o| (o.grounded, o.pinned)).ok_or_else(gone)?;
+        let component = self.component_at(path);
+        let made = match prop {
+            "name" => return Ok(self.name_of(&Obj::Occurrence(path.clone())).map(Value::from)),
+            "fullPathName" => {
+                let names = (1..=path.len()).filter_map(|n| self.name_of(&Obj::Occurrence(path[..n].into())));
+                return Ok(Some(names.collect::<Vec<_>>().join("+").into()));
+            }
+            "component" => Obj::Component(component),
+            "sourceComponent" => Obj::Component(self.component_of(&id)),
+            "assemblyContext" if path.len() < 2 => return Ok(Some(Value::Null)),
+            "assemblyContext" => Obj::Occurrence(path[..path.len() - 1].into()),
+            "bRepBodies" => return Ok(Some(self.bodies_list(path.clone()))),
+            "childOccurrences" => Obj::List(List::Children(path.clone())),
+            "boundingBox" | "physicalProperties" => return self.whole(&component, path, prop),
+            "transform" | "transform2" => Obj::Matrix(self.frame_at(path).matrix()),
+            "initialTransform" => Obj::Matrix(self.occurrence(&id).map(|o| o.transform).ok_or_else(gone)?),
+            "isGrounded" => return Ok(Some(pinned.into())),
+            "isGroundToParent" => return Ok(Some(grounded.into())),
+            "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "timelineObject" => Obj::TimelineItem(id),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    fn get_joint(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
+        if let Some(value) = self.get_common(id, prop)? {
+            return Ok(Some(value));
+        }
+        let Some(joint) = self.joint(id).cloned() else { return Ok(None) };
+        let made = match prop {
+            "angle" => Obj::ModelParameter(joint.angle.name),
+            "offset" => Obj::ModelParameter(joint.offset.name),
+            "isFlipped" => return Ok(Some(joint.flip.into())),
+            "jointMotion" => Obj::Motion(MotionOf::Joint(id.to_owned())),
+            "occurrenceOne" | "occurrenceTwo" => {
+                let end = if prop == "occurrenceOne" { joint.one } else { joint.two };
+                let Some(occurrence) = end.occurrence else { return Ok(Some(Value::Null)) };
+                Obj::Occurrence([occurrence].into())
+            }
+            "geometryOrOriginOne" | "geometryOrOriginTwo" => {
+                let end = if prop == "geometryOrOriginOne" { joint.one } else { joint.two };
+                match self.side_at(&end)? {
+                    Some(side) => Obj::JointSide(side),
+                    None => return Ok(Some(Value::Null)),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    /// The side of a joint as its part stands now.
+    fn side_at(&mut self, end: &JointEnd) -> Got<Option<Side>> {
+        let path: Path = end.occurrence.iter().cloned().collect();
+        let component = self.component_at(&path);
+        let bodies = self.model.bodies().iter().filter(|b| b.component == component);
+        let hit = match &end.on {
+            Spot::Face(r) => find_face(bodies, r).map(|(b, f)| (b.id.clone(), f)),
+            Spot::Edge(r) => find_edge(bodies, r).map(|(b, e)| (b.id.clone(), e)),
+        };
+        let Some((body, i)) = hit else { return Ok(None) };
+        let site = self.site(&path, &body)?;
+        Ok(match end.on {
+            Spot::Face(_) => self.joint_side(Obj::Face(site, i)).ok(),
+            Spot::Edge(_) => self.joint_side(Obj::Edge(site, i)).ok(),
+        })
+    }
+
+    /// The joint frame on a face or edge.
+    fn joint_side(&mut self, entity: Obj) -> Got<Side> {
+        let (Obj::Face(site, _) | Obj::Edge(site, _)) = &entity else {
+            return Err(needs_fusion("A joint on anything but a flat face or a round edge"));
+        };
+        let occurrence = match &*site.path {
+            [] if self.home(&site.body) == ROOT => None,
+            [one] => Some(one.clone()),
+            [] => {
+                return Err(Failure::new("TYPE_ERROR", "The face or edge has to be seen through its occurrence.")
+                    .hint("Take it from occurrence.bRepBodies, and not from component.bRepBodies."));
+            }
+            _ => return Err(needs_fusion("A joint to a part inside a subassembly")),
+        };
+        let (on, spot) = match &entity {
+            Obj::Face(site, f) => {
+                let (site, f) = self.current_face(site, *f)?;
+                (Spot::Face(self.face_of(&site, f)), face_spot(&site.brep, f))
+            }
+            Obj::Edge(site, e) => {
+                let (site, e) = self.current_edge(site, *e)?;
+                (Spot::Edge(self.edge_of(&site, e)), edge_spot(&site.brep, e))
+            }
+            _ => return Err(needs_fusion("A joint there")),
+        };
+        let (o, n) = spot.ok_or_else(|| needs_fusion("A joint on anything but a flat face or a round edge"))?;
+        // The point is where it is in the assembly, but the axes are as they are in the part:
+        // that is how Fusion tells them, and what it lines up.
+        let frame = joint_frame(o, self.frame_at(&site.path).inverse().dir(n));
+        Ok(Side { end: JointEnd { occurrence, on }, frame, entity: Box::new(entity) })
+    }
+
+    pub(crate) fn joint_geometry(&mut self, name: &str, args: &Args) -> Got<Option<Value>> {
+        let (entity, key) = match name {
+            "createByPlanarFace" => {
+                if args.get(1).is_some() {
+                    return Err(needs_fusion("A joint at an edge of a face"));
+                }
+                (self.obj(args, 0, "a flat BRepFace")?, 2)
+            }
+            "createByCurve" => (self.obj(args, 0, "a round BRepEdge")?, 1),
+            _ => return Ok(None),
+        };
+        let fits = matches!((&entity, key), (Obj::Face(..), 2) | (Obj::Edge(..), 1));
+        if !fits {
+            return Err(args.wrong(0, if key == 2 { "a flat BRepFace" } else { "a round BRepEdge" }));
+        }
+        if args.index(key)? != 3 {
+            return Err(needs_fusion("A joint anywhere but at the centre")
+                .hint("Use adsk.fusion.JointKeyPointTypes.CenterKeyPoint."));
+        }
+        let side = self.joint_side(entity)?;
+        Ok(Some(self.put(Obj::JointSide(side))))
+    }
+
+    fn side_of(&self, input: &Input, prop: &str) -> Got<Side> {
+        input.read(prop, |a| match self.obj(a, 0, "a JointGeometry")? {
+            Obj::JointSide(side) => Ok(side),
+            _ => Err(a.wrong(0, "a JointGeometry")),
+        })
+    }
+
+    pub(crate) fn set_assembly(&mut self, obj: &Obj, prop: &str, args: &Args) -> Got<bool> {
+        let end = self.model.doc.timeline.len();
+        match (obj, prop) {
+            (Obj::Component(id), "name") => {
+                let name = args.text(0)?.trim().to_owned();
+                if id == ROOT {
+                    return Err(Failure::new("MODEL_ERROR", "The root component is called after its document."));
+                }
+                if name.is_empty() {
+                    return Err(args.wrong(0, "a name"));
+                }
+                self.change(end, |doc| {
+                    if let Some(c) = doc.components.iter_mut().find(|c| c.id == *id) {
+                        c.name = name;
+                    }
+                    Ok(())
+                })?;
+            }
+            (Obj::Body(_, id), "name") => {
+                let name = args.text(0)?.trim().to_owned();
+                if name.is_empty() {
+                    return Err(args.wrong(0, "a name"));
+                }
+                self.change(end, |doc| {
+                    doc.bodies.insert(id.to_string(), name);
+                    Ok(())
+                })?;
+            }
+            (Obj::Occurrence(path), "transform" | "transform2" | "isGrounded" | "isGroundToParent") => {
+                let Some(id) = path.last() else { return Ok(false) };
+                let on = args.flag(0, false);
+                let place = if prop.starts_with("transform") {
+                    let place = self.rigid(args, 0)?;
+                    // Given as seen from the root, kept as seen from its parent.
+                    Some(self.frame_at(&path[..path.len() - 1]).inverse().then(&place))
+                } else {
+                    None
+                };
+                let at = self.model.doc.position(id).unwrap_or(end);
+                self.change(at, |doc| {
+                    if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
+                        match (place, prop) {
+                            (Some(place), _) => o.transform = place.matrix(),
+                            (None, "isGrounded") => o.pinned = on,
+                            (None, _) => o.grounded = on,
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            (Obj::Feature(id), "name") => return self.rename_feature(id, args),
+            (Obj::Feature(id), "isSuppressed") => self.suppress(id, args.flag(0, false))?,
+            (Obj::Feature(id), "isFlipped") => {
+                let on = args.flag(0, false);
+                self.change_joint(id, |j| j.flip = on)?;
+            }
+            (Obj::Motion(MotionOf::Joint(id)), "rotationValue" | "slideValue") => {
+                let to = args.num(0)?;
+                self.change_joint(id, |j| match &mut j.motion {
+                    Motion::Revolute { value, .. } | Motion::Slider { value, .. } => *value = to,
+                    Motion::Rigid => {}
+                })?;
+            }
+            (Obj::Motion(MotionOf::Input(handle)), "rotationValue" | "slideValue") => {
+                let to = args.num(0)?;
+                if let Some(Obj::Input(input)) = self.objects.get_mut(*handle as usize)
+                    && let Motion::Revolute { value, .. } | Motion::Slider { value, .. } = &mut input.motion
+                {
+                    *value = to;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn change_joint(&mut self, id: &str, change: impl FnOnce(&mut Joint)) -> Got<()> {
+        let at = self.model.doc.position(id).unwrap_or_default();
+        self.change(at, |doc| {
+            if let Some(What::Joint(j)) = doc.feature_mut(id).map(|f| &mut f.what) {
+                change(j);
+            }
+            Ok(())
+        })
+    }
+
+    /// A placement: turned and moved, and nothing else.
+    fn rigid(&self, args: &Args, i: usize) -> Got<Frame> {
+        let m = self.matrix(args, i)?;
+        let frame = Frame::from_matrix(&m);
+        let unit = |v: V3| (v.len() - 1.0).abs() < 1e-6;
+        let straight = unit(frame.x) && unit(frame.y) && frame.x.cross(frame.y).dist(frame.z) < 1e-6;
+        if straight { Ok(frame) } else { Err(args.wrong(i, "a Matrix3D that only turns and moves")) }
+    }
+
+    fn motion_named(&self, name: &str, args: &Args) -> Got<Option<Motion>> {
+        let axis = |what: &str| match args.index(0)? {
+            0 => Ok(Along::X),
+            1 => Ok(Along::Y),
+            2 => Ok(Along::Z),
+            3 => Err(needs_fusion(what)),
+            _ => Err(args.wrong(0, "one of adsk.fusion.JointDirections")),
+        };
+        Ok(Some(match name {
+            "setAsRigidJointMotion" => Motion::Rigid,
+            "setAsRevoluteJointMotion" => {
+                Motion::Revolute { axis: axis("A joint that turns on a custom axis")?, value: 0.0 }
+            }
+            "setAsSliderJointMotion" => {
+                Motion::Slider { axis: axis("A joint that slides in a custom direction")?, value: 0.0 }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    pub(crate) fn call_joint_input(&mut self, handle: u32, name: &str, args: &Args) -> Got<Option<Value>> {
+        let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };
+        if let Some(Obj::Input(input)) = self.objects.get_mut(handle as usize) {
+            input.motion = motion;
+        }
+        Ok(Some(true.into()))
+    }
+
+    pub(crate) fn call_assembly(&mut self, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
+        match (obj, name) {
+            (Obj::Occurrence(path), "deleteMe") => match path.last() {
+                Some(id) => self.delete_feature(id),
+                None => Ok(None),
+            },
+            (Obj::Feature(id), "deleteMe") => self.delete_feature(id),
+            (Obj::Feature(id), _) => {
+                let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };
+                self.change_joint(id, |j| j.motion = motion)?;
+                Ok(Some(true.into()))
+            }
+            (Obj::List(List::Occurrences(parent)), "addNewComponent" | "addExistingComponent") => {
+                let new = name == "addNewComponent";
+                let place = self.rigid(args, if new { 0 } else { 1 })?;
+                let doc = &self.model.doc;
+                let first = !doc.timeline.iter().any(|f| matches!(f.what, What::Occurrence(_)));
+                let places = if new {
+                    let end = doc.timeline.len();
+                    self.change(end, |doc| {
+                        let n = doc.count("Component");
+                        let id = format!("c{n}");
+                        doc.components.push(Component { id: id.clone(), name: format!("Component{n}") });
+                        Ok(id)
+                    })?
+                } else {
+                    let Obj::Component(id) = self.obj(args, 0, "a Component")? else {
+                        return Err(args.wrong(0, "a Component"));
+                    };
+                    let mut inside = Vec::new();
+                    self.descendants(&id, &no_path(), &mut inside);
+                    if id == *parent || id == ROOT || inside.iter().any(|p| self.component_at(p) == *parent) {
+                        return Err(args.wrong(0, "a component that does not contain the one it is placed in"));
+                    }
+                    id
+                };
+                let others = self.model.doc.timeline.iter().filter_map(|f| match &f.what {
+                    What::Occurrence(o) if o.places == places => Some(o.number),
+                    _ => None,
+                });
+                let number = others.max().unwrap_or(0) + 1;
+                // As Fusion has it: the first part is grounded, later new ones are not.
+                let grounded = first || !new;
+                let transform = place.matrix();
+                let what = What::Occurrence(Occurrence { places, number, transform, grounded, pinned: false });
+                let id = self.add_feature(parent, what)?;
+                Ok(Some(self.put(Obj::Occurrence([id].into()))))
+            }
+            (Obj::List(List::Joints(component)), "createInput") => {
+                if component != ROOT {
+                    return Err(needs_fusion("A joint inside a component"));
+                }
+                let mut input = Input::new("fusion.JointInput", component);
+                for (i, prop) in ["geometryOrOriginOne", "geometryOrOriginTwo"].into_iter().enumerate() {
+                    if !matches!(self.obj(args, i, "a JointGeometry")?, Obj::JointSide(_)) {
+                        return Err(args.wrong(i, "a JointGeometry"));
+                    }
+                    input.given.insert(prop.into(), args.get(i).cloned().unwrap_or(Value::Null));
+                }
+                Ok(Some(self.put(Obj::Input(Box::new(input)))))
+            }
+            (Obj::List(List::Joints(component)), "add") => {
+                let input = self.input(args, "fusion.JointInput")?;
+                let amount = |prop: &str, kind: Kind| match input.given.get(prop) {
+                    Some(v) if *v != Value::Null => input.read(prop, |a| self.quantity(a, 0, kind)),
+                    _ => Ok(mahito_model::doc::Quantity {
+                        name: String::new(),
+                        expression: self.model.doc.units.show(0.0, kind),
+                    }),
+                };
+                let joint = Joint {
+                    one: self.side_of(&input, "geometryOrOriginOne")?.end,
+                    two: self.side_of(&input, "geometryOrOriginTwo")?.end,
+                    motion: input.motion,
+                    offset: amount("offset", Kind::Length)?,
+                    angle: amount("angle", Kind::Angle)?,
+                    flip: input.given.get("isFlipped") == Some(&Value::Bool(true)),
+                };
+                let id = self.add_feature(component, What::Joint(joint))?;
+                Ok(Some(self.put(Obj::Feature(id))))
+            }
+            _ => Ok(None),
+        }
+    }
+}

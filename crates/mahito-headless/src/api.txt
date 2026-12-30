@@ -1,0 +1,441 @@
+# What the headless host has of Fusion's API: the same names and arguments, for the part of it
+# that Mahito's own modeller can honour. One class a paragraph; `<` names what it inherits from,
+# `=` marks a property that can be set, `!` a static method.
+
+core.Base
+  objectType isValid
+
+core.Application < Base
+  activeDocument activeProduct activeViewport documents version pointTolerance vectorAngleTolerance
+  !get() !log(message)
+core.Documents < Base
+  count item(index)
+core.Document < Base
+  name isSaved isModified products
+fusion.FusionDocument < Document
+  design
+core.Products < Base
+  count item(index) itemByProductType(productType)
+core.Product < Base
+  productType parentDocument unitsManager
+core.UnitsManager < Base
+  defaultLengthUnits internalUnits
+  evaluateExpression(expression,units) isValidExpression(expression,units)
+  convert(valueInInputUnits,inputUnits,outputUnits) formatInternalValue(internalValue,displayUnits,showUnits)
+fusion.FusionUnitsManager < UnitsManager
+  distanceDisplayUnits= design
+core.Viewport < Base
+  camera= width height
+  fit() refresh() saveAsImageFile(filename,width,height)
+core.Camera < Base
+  eye= target= upVector= viewExtents= viewOrientation= isFitView= isSmoothTransition= cameraType=
+
+core.Point3D < Base
+  x= y= z=
+  copy() asArray() asVector() set(x,y,z) distanceTo(point) vectorTo(point) isEqualTo(point) isEqualToByTolerance(point,tolerance)
+  translateBy(vector) transformBy(matrix) !create(x,y,z)
+core.Vector3D < Base
+  x= y= z= length
+  copy() asArray() asPoint() add(vector) subtract(vector) scaleBy(scale) normalize() dotProduct(vector) crossProduct(vector)
+  angleTo(vector) isEqualTo(vector) isParallelTo(vector) isPerpendicularTo(vector) transformBy(matrix) !create(x,y,z)
+core.Point2D < Base
+  x= y=
+  copy() asArray() distanceTo(point) isEqualTo(point) !create(x,y)
+core.Matrix3D < Base
+  translation= determinant
+  copy() asArray() setWithArray(cells) setToIdentity() setToRotation(angle,axis,origin) transformBy(matrix) invert()
+  getCell(row,column) setCell(row,column,value) isEqualTo(matrix) setWithCoordinateSystem(origin,xAxis,yAxis,zAxis)
+  setToAlignCoordinateSystems(fromOrigin,fromXAxis,fromYAxis,fromZAxis,toOrigin,toXAxis,toYAxis,toZAxis)
+  getAsCoordinateSystem() !create()
+core.BoundingBox3D < Base
+  minPoint= maxPoint=
+  copy() contains(point) intersects(boundingBox) combine(boundingBox) expand(point) !create(minPoint,maxPoint)
+core.ValueInput < Base
+  valueType realValue stringValue
+  !createByReal(realValue) !createByString(stringValue)
+core.ObjectCollection < Base
+  count
+  item(index) add(item) clear() contains(item) find(item,startIndex) removeByIndex(index) removeByItem(item) asArray()
+  !create() !createWithArray(array)
+
+core.Curve3D < Base
+  curveType
+core.Line3D < Curve3D
+  startPoint endPoint
+core.InfiniteLine3D < Curve3D
+  origin direction
+core.Circle3D < Curve3D
+  center normal radius
+core.Arc3D < Curve3D
+  center normal radius referenceVector startAngle endAngle startPoint endPoint
+core.Ellipse3D < Curve3D
+  center normal majorAxis majorRadius minorRadius
+core.EllipticalArc3D < Curve3D
+  center normal majorAxis majorRadius minorRadius startAngle endAngle
+core.NurbsCurve3D < Curve3D
+core.Surface < Base
+  surfaceType
+core.Plane < Surface
+  origin normal uDirection vDirection
+  isCoPlanarTo(plane) isParallelToPlane(plane) isPerpendicularToPlane(plane) !create(origin,normal)
+core.Cylinder < Surface
+  origin axis radius
+core.Cone < Surface
+  origin axis radius halfAngle
+core.Sphere < Surface
+  origin radius
+core.Torus < Surface
+  origin axis majorRadius minorRadius
+
+fusion.Design < Product
+  rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager
+  computeAll()
+fusion.Components < Base
+  count item(index) itemById(id) itemByName(name)
+fusion.Component < Base
+  name= id parentDesign bRepBodies sketches features constructionPlanes occurrences allOccurrences joints allJoints modelParameters
+  xYConstructionPlane xZConstructionPlane yZConstructionPlane xConstructionAxis yConstructionAxis zConstructionAxis
+  originConstructionPoint boundingBox physicalProperties
+  findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly)
+fusion.Occurrences < Base
+  count asList
+  item(index) itemByName(name) addNewComponent(transform) addExistingComponent(component,transform)
+fusion.OccurrenceList < Base
+  count item(index) itemByName(name)
+fusion.Occurrence < Base
+  name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox physicalProperties
+  transform= transform2= initialTransform isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
+  deleteMe()
+
+fusion.BRepBodies < Base
+  count item(index) itemByName(name)
+fusion.BRepBody < Base
+  name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox physicalProperties material parentComponent
+  assemblyContext nativeObject
+  pointContainment(point) createForAssemblyContext(occurrence)
+core.Material < Base
+  name
+fusion.BRepFaces < Base
+  count item(index)
+fusion.BRepFace < Base
+  area centroid pointOnFace geometry evaluator edges vertices loops body boundingBox tangentiallyConnectedFaces assemblyContext nativeObject
+  isPointOnFace(point,tolerance) createForAssemblyContext(occurrence)
+core.SurfaceEvaluator < Base
+  area
+  getNormalAtPoint(point)
+fusion.BRepLoops < Base
+  count item(index)
+fusion.BRepLoop < Base
+  isOuter edges face
+fusion.BRepEdges < Base
+  count item(index)
+fusion.BRepEdge < Base
+  length geometry startVertex endVertex faces pointOnEdge body boundingBox tangentiallyConnectedEdges assemblyContext nativeObject
+  createForAssemblyContext(occurrence)
+fusion.BRepVertices < Base
+  count item(index)
+fusion.BRepVertex < Base
+  geometry edges faces body
+fusion.PhysicalProperties < Base
+  mass volume area density centerOfMass
+fusion.AreaProperties < Base
+  area centroid perimeter
+
+fusion.ConstructionPlanes < Base
+  count item(index) itemByName(name) createInput(occurrenceForCreation) add(input)
+fusion.ConstructionPlaneInput < Base
+  setByOffset(planarEntity,offset)
+fusion.ConstructionPlane < Base
+  name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage
+  deleteMe()
+fusion.ConstructionPlaneOffsetDefinition < Base
+  offset planarEntity
+fusion.ConstructionAxis < Base
+  name geometry component
+fusion.ConstructionPoint < Base
+  name geometry component
+
+fusion.Sketches < Base
+  count item(index) itemByName(name) add(planarEntity) addWithoutEdges(planarEntity)
+fusion.Sketch < Base
+  name= origin xDirection yDirection transform originPoint referencePlane parentComponent profiles sketchCurves sketchPoints
+  geometricConstraints sketchDimensions isFullyConstrained isLightBulbOn isVisible isComputeDeferred= timelineObject boundingBox
+  healthState errorOrWarningMessage
+  modelToSketchSpace(modelCoordinate) sketchToModelSpace(sketchCoordinate) project(entity) deleteMe()
+fusion.SketchCurves < Base
+  count sketchLines sketchCircles sketchArcs
+  item(index)
+fusion.SketchLines < Base
+  count item(index) addByTwoPoints(startPoint,endPoint) addTwoPointRectangle(pointOne,pointTwo)
+  addCenterPointRectangle(centerPoint,cornerPoint) addScribedPolygon(centerPoint,edgeCount,angle,radius,isInscribed)
+fusion.SketchLineList < Base
+  count item(index)
+fusion.SketchCircles < Base
+  count item(index) addByCenterRadius(centerPoint,radius) addByTwoPoints(pointOne,pointTwo) addByThreePoints(pointOne,pointTwo,pointThree)
+fusion.SketchArcs < Base
+  count item(index) addByCenterStartSweep(centerPoint,startPoint,sweepAngle) addByThreePoints(startPoint,point,endPoint)
+  addByCenterStartEnd(centerPoint,startPoint,endPoint,normal)
+  addFillet(firstEntity,firstEntityPoint,secondEntity,secondEntityPoint,radius)
+fusion.SketchPoints < Base
+  count item(index) add(point)
+fusion.SketchEntity < Base
+  parentSketch isReference geometricConstraints sketchDimensions
+  deleteMe()
+fusion.SketchPoint < SketchEntity
+  geometry worldGeometry isFixed= connectedEntities
+  move(translation) merge(point)
+fusion.SketchCurve < SketchEntity
+  isConstruction= length geometry worldGeometry referencedEntity
+fusion.SketchLine < SketchCurve
+  startSketchPoint endSketchPoint
+fusion.SketchCircle < SketchCurve
+  centerSketchPoint radius= area
+fusion.SketchArc < SketchCurve
+  centerSketchPoint startSketchPoint endSketchPoint radius
+fusion.GeometricConstraints < Base
+  count item(index) addCoincident(point,entity) addHorizontal(line) addVertical(line) addHorizontalPoints(pointOne,pointTwo)
+  addVerticalPoints(pointOne,pointTwo) addParallel(lineOne,lineTwo) addPerpendicular(lineOne,lineTwo) addCollinear(lineOne,lineTwo)
+  addTangent(curveOne,curveTwo) addEqual(curveOne,curveTwo) addConcentric(entityOne,entityTwo) addMidPoint(point,midPointCurve)
+  addSymmetry(entityOne,entityTwo,symmetryLine) addPolygon(lines)
+fusion.GeometricConstraint < Base
+  parentSketch
+  deleteMe()
+fusion.CoincidentConstraint < GeometricConstraint
+  point entity
+fusion.HorizontalConstraint < GeometricConstraint
+  line
+fusion.VerticalConstraint < GeometricConstraint
+  line
+fusion.HorizontalPointsConstraint < GeometricConstraint
+  pointOne pointTwo
+fusion.VerticalPointsConstraint < GeometricConstraint
+  pointOne pointTwo
+fusion.ParallelConstraint < GeometricConstraint
+  lineOne lineTwo
+fusion.PerpendicularConstraint < GeometricConstraint
+  lineOne lineTwo
+fusion.CollinearConstraint < GeometricConstraint
+  lineOne lineTwo
+fusion.TangentConstraint < GeometricConstraint
+  curveOne curveTwo
+fusion.EqualConstraint < GeometricConstraint
+  curveOne curveTwo
+fusion.ConcentricConstraint < GeometricConstraint
+  entityOne entityTwo
+fusion.MidPointConstraint < GeometricConstraint
+  point midPointCurve
+fusion.SymmetryConstraint < GeometricConstraint
+  entityOne entityTwo symmetryLine
+fusion.PolygonConstraint < GeometricConstraint
+  points
+fusion.SketchDimensions < Base
+  count item(index) addDistanceDimension(pointOne,pointTwo,orientation,textPoint,isDriving)
+  addOffsetDimension(line,entityTwo,textPoint,isDriving) addRadialDimension(entity,textPoint,isDriving)
+  addDiameterDimension(entity,textPoint,isDriving) addAngularDimension(lineOne,lineTwo,textPoint,isDriving)
+fusion.SketchDimension < Base
+  parameter value= textPosition= parentSketch isDriving
+  deleteMe()
+fusion.SketchLinearDimension < SketchDimension
+  entityOne entityTwo orientation
+fusion.SketchOffsetDimension < SketchDimension
+  line entityTwo
+fusion.SketchRadialDimension < SketchDimension
+  entity
+fusion.SketchDiameterDimension < SketchDimension
+  entity
+fusion.SketchAngularDimension < SketchDimension
+  lineOne lineTwo
+fusion.Profiles < Base
+  count item(index)
+fusion.Profile < Base
+  parentSketch profileLoops boundingBox
+  areaProperties(accuracy)
+fusion.ProfileLoops < Base
+  count item(index)
+fusion.ProfileLoop < Base
+  isOuter profileCurves parentProfile
+fusion.ProfileCurves < Base
+  count item(index)
+fusion.ProfileCurve < Base
+  sketchEntity geometry geometryType
+
+fusion.Features < Base
+  count extrudeFeatures revolveFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
+  rectangularPatternFeatures circularPatternFeatures
+  item(index) itemByName(name)
+fusion.Feature < Base
+  name= bodies faces isSuppressed= healthState errorOrWarningMessage parentComponent timelineObject
+  deleteMe()
+
+fusion.ExtentDefinition < Base
+fusion.DistanceExtentDefinition < ExtentDefinition
+  distance
+  !create(distance)
+fusion.ThroughAllExtentDefinition < ExtentDefinition
+  isPositiveDirection
+  !create()
+fusion.SymmetricExtentDefinition < ExtentDefinition
+  distance isFullLength taperAngle
+fusion.AngleExtentDefinition < ExtentDefinition
+  angle isSymmetric
+
+fusion.ExtrudeFeatures < Base
+  count item(index) itemByName(name) createInput(profile,operation) add(input) addSimple(profile,distance,operation)
+fusion.ExtrudeFeatureInput < Base
+  profile= operation= participantBodies= isSolid= taperAngle=
+  setDistanceExtent(isSymmetric,distance) setAllExtent(direction) setSymmetricExtent(distance,isFullLength,taperAngle)
+  setOneSideExtent(extent,direction,taperAngle) setTwoSidesExtent(sideOneExtent,sideTwoExtent,sideOneTaperAngle,sideTwoTaperAngle)
+  setTwoSidesDistanceExtent(distanceOne,distanceTwo)
+fusion.ExtrudeFeature < Feature
+  profile operation startFaces endFaces sideFaces extentType hasTwoExtents extentOne extentTwo symmetricExtent
+  taperAngleOne taperAngleTwo participantBodies
+fusion.RevolveFeatures < Base
+  count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
+fusion.RevolveFeatureInput < Base
+  profile= axis= operation= participantBodies= isSolid=
+  setAngleExtent(isSymmetric,angle)
+fusion.RevolveFeature < Feature
+  profile axis operation startFaces endFaces sideFaces extentDefinition participantBodies
+fusion.HoleFeatures < Base
+  count item(index) itemByName(name) createSimpleInput(holeDiameter)
+  createCounterboreInput(holeDiameter,counterboreDiameter,counterboreDepth)
+  createCountersinkInput(holeDiameter,countersinkDiameter,countersinkAngle) add(input)
+fusion.HoleFeatureInput < Base
+  tipAngle=
+  setPositionBySketchPoint(sketchPoint) setPositionBySketchPoints(sketchPoints) setDistanceExtent(distance) setAllExtent(direction)
+fusion.HoleFeature < Feature
+  holeType holeDiameter tipAngle counterboreDiameter counterboreDepth countersinkDiameter countersinkAngle extentDefinition
+  holePositionDefinition sideFaces
+fusion.SketchPointsHolePositionDefinition < Base
+  sketchPoints
+fusion.FilletFeatures < Base
+  count item(index) itemByName(name) createInput() add(input)
+fusion.FilletFeatureInput < Base
+  edgeSetInputs isRollingBallCorner= isTangentChain=
+  addConstantRadiusEdgeSet(edges,radius,isTangentChain)
+fusion.FilletEdgeSetInputs < Base
+  count addConstantRadiusEdgeSet(entities,radius,isTangentChain)
+fusion.FilletFeature < Feature
+  edgeSets
+fusion.FilletEdgeSets < Base
+  count item(index)
+fusion.ConstantRadiusFilletEdgeSet < Base
+  radius edges isTangentChain
+fusion.ChamferFeatures < Base
+  count item(index) itemByName(name) createInput2() createInput(edges,isTangentChain) add(input)
+fusion.ChamferFeatureInput < Base
+  chamferEdgeSets
+  setToEqualDistance(distance) setToTwoDistances(distanceOne,distanceTwo)
+fusion.ChamferEdgeSets < Base
+  count addEqualDistanceChamferEdgeSet(edges,distance,isTangentChain)
+  addTwoDistancesChamferEdgeSet(edges,distanceOne,distanceTwo,isFlipped,isTangentChain) item(index)
+fusion.ChamferFeature < Feature
+  edgeSets
+fusion.EqualDistanceChamferEdgeSet < Base
+  distance edges isTangentChain
+fusion.TwoDistancesChamferEdgeSet < Base
+  distanceOne distanceTwo edges isTangentChain
+fusion.ShellFeatures < Base
+  count item(index) itemByName(name) createInput(inputEntities,isTangentChain) add(input)
+fusion.ShellFeatureInput < Base
+  inputEntities= insideThickness=
+fusion.ShellFeature < Feature
+  inputEntities insideThickness
+fusion.CombineFeatures < Base
+  count item(index) itemByName(name) createInput(targetBody,toolBodies) add(input)
+fusion.CombineFeatureInput < Base
+  targetBody= toolBodies= operation= isKeepToolBodies=
+fusion.CombineFeature < Feature
+  targetBody toolBodies operation isKeepToolBodies
+fusion.MirrorFeatures < Base
+  count item(index) itemByName(name) createInput(inputEntities,mirrorPlane) add(input)
+fusion.MirrorFeatureInput < Base
+  inputEntities= mirrorPlane= patternComputeOption=
+fusion.MirrorFeature < Feature
+  inputEntities mirrorPlane
+fusion.RectangularPatternFeatures < Base
+  count item(index) itemByName(name) createInput(inputEntities,directionOneEntity,quantityOne,distanceOne,patternDistanceType) add(input)
+fusion.RectangularPatternFeatureInput < Base
+  inputEntities= quantityOne= distanceOne= patternDistanceType= patternComputeOption=
+  setDirectionTwo(directionTwoEntity,quantityTwo,distanceTwo)
+fusion.RectangularPatternFeature < Feature
+  inputEntities directionOneEntity quantityOne distanceOne directionTwoEntity quantityTwo distanceTwo patternDistanceType
+fusion.CircularPatternFeatures < Base
+  count item(index) itemByName(name) createInput(inputEntities,axis) add(input)
+fusion.CircularPatternFeatureInput < Base
+  inputEntities= axis= quantity= totalAngle= isSymmetric= patternComputeOption=
+fusion.CircularPatternFeature < Feature
+  inputEntities axis quantity totalAngle isSymmetric
+
+fusion.Joints < Base
+  count item(index) itemByName(name) createInput(geometryOrOriginOne,geometryOrOriginTwo) add(input)
+fusion.JointGeometry < Base
+  origin primaryAxisVector secondaryAxisVector thirdAxisVector keyPointType entityOne
+  !createByPlanarFace(face,edge,keyPointType) !createByCurve(curve,keyPointType)
+fusion.JointInput < Base
+  geometryOrOriginOne= geometryOrOriginTwo= angle= offset= isFlipped= jointMotion
+  setAsRigidJointMotion() setAsRevoluteJointMotion(rotationAxis) setAsSliderJointMotion(sliderDirection)
+fusion.Joint < Base
+  name= angle offset isFlipped= isSuppressed= jointMotion occurrenceOne occurrenceTwo geometryOrOriginOne geometryOrOriginTwo
+  healthState errorOrWarningMessage parentComponent timelineObject
+  setAsRigidJointMotion() setAsRevoluteJointMotion(rotationAxis) setAsSliderJointMotion(sliderDirection) deleteMe()
+fusion.JointMotion < Base
+  jointType
+fusion.RigidJointMotion < JointMotion
+fusion.RevoluteJointMotion < JointMotion
+  rotationAxis rotationAxisVector rotationValue=
+fusion.SliderJointMotion < JointMotion
+  slideDirection slideDirectionVector slideValue=
+
+fusion.Timeline < Base
+  count markerPosition=
+  item(index) moveToEnd() moveToBeginning()
+fusion.TimelineObject < Base
+  name= index entity isSuppressed= isRolledBack isGroup healthState errorOrWarningMessage
+  rollTo(rollBefore)
+fusion.Parameter < Base
+  name= expression= value= unit comment= isDeletable
+fusion.UserParameters < Base
+  count item(index) itemByName(name) add(name,value,units,comment)
+fusion.UserParameter < Parameter
+  deleteMe()
+fusion.ModelParameter < Parameter
+  role createdBy component
+fusion.ModelParameters < Base
+  count item(index) itemByName(name)
+fusion.ParameterList < Base
+  count item(index) itemByName(name)
+
+fusion.ExportManager < Base
+  createSTEPExportOptions(filename,geometry) createSTLExportOptions(geometry,filename) createC3MFExportOptions(geometry,filename)
+  execute(exportOptions)
+fusion.ExportOptions < Base
+  filename= geometry=
+fusion.STEPExportOptions < ExportOptions
+fusion.STLExportOptions < ExportOptions
+  isBinaryFormat= meshRefinement= sendToPrintUtility=
+fusion.C3MFExportOptions < ExportOptions
+  meshRefinement= sendToPrintUtility=
+
+enum core.SurfaceTypes PlaneSurfaceType CylinderSurfaceType ConeSurfaceType SphereSurfaceType TorusSurfaceType EllipticalCylinderSurfaceType EllipticalConeSurfaceType NurbsSurfaceType
+enum core.Curve3DTypes Line3DCurveType Arc3DCurveType Circle3DCurveType Ellipse3DCurveType EllipticalArc3DCurveType InfiniteLine3DCurveType NurbsCurve3DCurveType Polyline3DCurveType
+enum core.ValueTypes StringValueType RealValueType ObjectValueType BooleanValueType
+enum core.ViewOrientations ArbitraryViewOrientation BackViewOrientation BottomViewOrientation FrontViewOrientation IsoBottomLeftViewOrientation IsoBottomRightViewOrientation IsoTopLeftViewOrientation IsoTopRightViewOrientation LeftViewOrientation RightViewOrientation TopViewOrientation
+enum core.CameraTypes OrthographicCameraType PerspectiveCameraType PerspectiveWithOrthoFacesCameraType
+enum fusion.BRepEntityTypes BRepBodyEntityType BRepFaceEntityType BRepEdgeEntityType BRepVertexEntityType
+enum fusion.DesignTypes DirectDesignType ParametricDesignType
+enum fusion.FeatureOperations JoinFeatureOperation CutFeatureOperation IntersectFeatureOperation NewBodyFeatureOperation NewComponentFeatureOperation
+enum fusion.ExtentDirections PositiveExtentDirection NegativeExtentDirection SymmetricExtentDirection
+enum fusion.FeatureExtentTypes OneSideFeatureExtentType TwoSidesFeatureExtentType SymmetricFeatureExtentType
+enum fusion.DimensionOrientations AlignedDimensionOrientation HorizontalDimensionOrientation VerticalDimensionOrientation
+enum fusion.PatternDistanceType ExtentPatternDistanceType SpacingPatternDistanceType
+enum fusion.PatternComputeOptions OptimizedPatternCompute IdenticalPatternCompute AdjustPatternCompute
+enum fusion.HoleTypes SimpleHoleType CounterboreHoleType CountersinkHoleType
+enum fusion.JointDirections XAxisJointDirection YAxisJointDirection ZAxisJointDirection CustomJointDirection
+enum fusion.JointKeyPointTypes StartKeyPoint MiddleKeyPoint EndKeyPoint CenterKeyPoint
+enum fusion.JointTypes RigidJointType RevoluteJointType SliderJointType CylindricalJointType PinSlotJointType PlanarJointType BallJointType
+enum fusion.FeatureHealthStates HealthyFeatureHealthState WarningFeatureHealthState ErrorFeatureHealthState SuppressedFeatureHealthState RolledBackFeatureHealthState UnknownFeatureHealthState
+enum fusion.DistanceUnits MillimeterDistanceUnits CentimeterDistanceUnits MeterDistanceUnits InchDistanceUnits FootDistanceUnits YardDistanceUnits
+enum fusion.MeshRefinementSettings MeshRefinementHigh MeshRefinementMedium MeshRefinementLow MeshRefinementCustom
+enum fusion.CalculationAccuracy LowCalculationAccuracy MediumCalculationAccuracy HighCalculationAccuracy VeryHighCalculationAccuracy
+enum fusion.PointContainment PointInsidePointContainment PointOnPointContainment PointOutsidePointContainment UnknownPointContainment

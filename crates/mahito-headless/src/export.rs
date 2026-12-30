@@ -1,0 +1,450 @@
+//! Files for other programs: STEP with the exact shape, STL and 3MF as meshes.
+
+use std::fmt::Write;
+use std::sync::Arc;
+
+use mahito_kernel::surface::settle;
+use mahito_kernel::{Bounds, Brep, Edge, EdgeCurve, Frame, Surface, V3};
+
+use crate::pack::zip;
+
+/// A body by name, in the coordinates it is to be written in.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub name: String,
+    pub brep: Arc<Brep>,
+}
+
+/// A component with what is placed in it.
+#[derive(Clone, Debug)]
+pub struct Product {
+    pub name: String,
+    pub bodies: Vec<Part>,
+    /// The name of each placement, where it is, and which product it places.
+    pub children: Vec<(String, Frame, usize)>,
+}
+
+/// The facets a full turn is cut into for `MeshRefinementSettings`: high, medium and low.
+pub(crate) fn fineness(refinement: usize) -> usize {
+    [180, 72, 36].get(refinement).copied().unwrap_or(72)
+}
+
+/// Model units are centimetres; every file is in millimetres.
+const MM: f64 = 10.0;
+
+// --- meshes ------------------------------------------------------------------------------------
+
+pub fn stl(parts: &[Part], binary: bool) -> Vec<u8> {
+    let mut triangles = Vec::new();
+    for part in parts {
+        let solid = &part.brep.solid;
+        for (t, _) in solid.triangles() {
+            let [a, b, c] = t.map(|p| solid.points[p as usize] * MM);
+            let n = (b - a).cross(c - a);
+            // Corners in line make a triangle with no face, which only the mesh's seams need.
+            if n.len() > 1e-12 {
+                triangles.push([n.unit(), a, b, c]);
+            }
+        }
+    }
+    if binary {
+        let mut out = vec![0u8; 80];
+        out[..6].copy_from_slice(b"Mahito");
+        out.extend((triangles.len() as u32).to_le_bytes());
+        for t in &triangles {
+            out.extend(t.iter().flat_map(|v| v.array()).flat_map(|x| (x as f32).to_le_bytes()));
+            out.extend([0, 0]);
+        }
+        return out;
+    }
+    let mut out = String::from("solid Mahito\n");
+    let point = |v: &V3| format!("{} {} {}", v.x as f32, v.y as f32, v.z as f32);
+    for [n, corners @ ..] in &triangles {
+        let _ = writeln!(out, "facet normal {}\nouter loop", point(n));
+        for c in corners {
+            let _ = writeln!(out, "vertex {}", point(c));
+        }
+        out.push_str("endloop\nendfacet\n");
+    }
+    out.push_str("endsolid Mahito\n");
+    out.into_bytes()
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 3MF: a ZIP archive with each body as an object of its own.
+pub fn three_mf(name: &str, parts: &[Part]) -> Vec<u8> {
+    let mut model = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" \
+         xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n\
+         <metadata name=\"Title\">{}</metadata>\n<metadata name=\"Application\">Mahito</metadata>\n<resources>\n",
+        escaped(name)
+    );
+    for (i, part) in parts.iter().enumerate() {
+        let solid = &part.brep.solid;
+        let _ = writeln!(
+            model,
+            "<object id=\"{}\" type=\"model\" name=\"{}\"><mesh><vertices>",
+            i + 1,
+            escaped(&part.name)
+        );
+        for p in &solid.points {
+            let _ = writeln!(model, "<vertex x=\"{:.6}\" y=\"{:.6}\" z=\"{:.6}\"/>", p.x * MM, p.y * MM, p.z * MM);
+        }
+        model.push_str("</vertices><triangles>\n");
+        for ([a, b, c], _) in solid.triangles() {
+            let _ = writeln!(model, "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>");
+        }
+        model.push_str("</triangles></mesh></object>\n");
+    }
+    model.push_str("</resources>\n<build>\n");
+    for i in 1..=parts.len() {
+        let _ = writeln!(model, "<item objectid=\"{i}\"/>");
+    }
+    model.push_str("</build>\n</model>\n");
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+        <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>";
+    let links = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" \
+        Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>";
+    zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", links.as_bytes()),
+        ("3D/3dmodel.model", model.as_bytes()),
+    ])
+}
+
+// --- STEP --------------------------------------------------------------------------------------
+
+/// Text in a STEP file: quotes are doubled, and anything past ASCII is written as its code.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' => out.push_str("''"),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(c),
+            _ => {
+                let mut units = [0u16; 2];
+                let codes: String = c.encode_utf16(&mut units).iter().map(|u| format!("{u:04X}")).collect();
+                let _ = write!(out, "\\X2\\{codes}\\X0\\");
+            }
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// A real number, which in STEP always has a point.
+fn real(x: f64) -> String {
+    let x = if x.abs() < 1e-12 { 0.0 } else { x };
+    let text = format!("{x}");
+    if text.contains('.') { text } else { text + "." }
+}
+
+fn refs(list: &[usize]) -> String {
+    let list: Vec<String> = list.iter().map(|n| format!("#{n}")).collect();
+    format!("({})", list.join(","))
+}
+
+#[derive(Default)]
+struct Step {
+    out: String,
+    count: usize,
+}
+
+impl Step {
+    fn add(&mut self, entity: impl AsRef<str>) -> usize {
+        self.count += 1;
+        let _ = writeln!(self.out, "#{}={};", self.count, entity.as_ref());
+        self.count
+    }
+
+    fn point(&mut self, p: V3) -> usize {
+        let p = p * MM;
+        self.add(format!("CARTESIAN_POINT('',({},{},{}))", real(p.x), real(p.y), real(p.z)))
+    }
+
+    fn direction(&mut self, d: V3) -> usize {
+        self.add(format!("DIRECTION('',({},{},{}))", real(d.x), real(d.y), real(d.z)))
+    }
+
+    fn placement(&mut self, f: &Frame) -> usize {
+        let (o, z, x) = (self.point(f.o), self.direction(f.z), self.direction(f.x));
+        self.add(format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
+    }
+
+    fn curve(&mut self, brep: &Brep, edge: &Edge) -> usize {
+        match &edge.curve {
+            EdgeCurve::Line => {
+                let (a, b) = (edge.points[0], edge.points[edge.points.len() - 1]);
+                let (p, d) = (self.point(a), self.direction((b - a).unit()));
+                let v = self.add(format!("VECTOR('',#{d},1.)"));
+                self.add(format!("LINE('',#{p},#{v})"))
+            }
+            EdgeCurve::Circle { frame, r, .. } => {
+                let at = self.placement(frame);
+                self.add(format!("CIRCLE('',#{at},{})", real(r * MM)))
+            }
+            EdgeCurve::Ellipse { frame, major, minor, .. } => {
+                let at = self.placement(frame);
+                self.add(format!("ELLIPSE('',#{at},{},{})", real(major * MM), real(minor * MM)))
+            }
+            EdgeCurve::Free => self.spline(brep, edge),
+        }
+    }
+
+    /// Where two surfaces meet in no simpler curve: a cubic through exact points of both, with
+    /// the exact direction at each.
+    fn spline(&mut self, brep: &Brep, edge: &Edge) -> usize {
+        let sides = edge.faces.map(|f| *brep.surface(f as usize));
+        let mut points = Vec::new();
+        for w in edge.points.windows(2) {
+            points.extend([w[0], settle(w[0].lerp(w[1], 0.5), &sides)]);
+        }
+        points.push(edge.points[edge.points.len() - 1]);
+        let n = points.len();
+        let along = |i: usize| {
+            let step = points[(i + 1).min(n - 1)] - points[i.saturating_sub(1)];
+            let d = sides[0].normal(points[i]).cross(sides[1].normal(points[i]));
+            // Surfaces that touch there without crossing give no direction of their own.
+            if d.len() < 1e-6 { step.unit() } else { d.unit() * d.dot(step).signum() }
+        };
+        let (mut control, mut knots) = (vec![points[0]], vec![0.0]);
+        for i in 0..n - 1 {
+            let h = points[i].dist(points[i + 1]);
+            control.extend([points[i] + along(i) * (h / 3.0), points[i + 1] - along(i + 1) * (h / 3.0)]);
+            knots.push(knots[i] + h * MM);
+        }
+        control.push(points[n - 1]);
+        let control: Vec<usize> = control.into_iter().map(|p| self.point(p)).collect();
+        let times: Vec<&str> = (0..n).map(|i| if i == 0 || i == n - 1 { "4" } else { "2" }).collect();
+        let knots: Vec<String> = knots.into_iter().map(real).collect();
+        self.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,{},.UNSPECIFIED.,{},.F.,({}),({}),.UNSPECIFIED.)",
+            refs(&control),
+            if edge.closed() { ".T." } else { ".F." },
+            times.join(","),
+            knots.join(",")
+        ))
+    }
+
+    /// The surface of a face, and whether its STEP normal points out of the body.
+    fn surface(&mut self, brep: &Brep, f: usize) -> (usize, bool) {
+        let face = &brep.faces[f];
+        let out = brep.normal(f, face.inside);
+        let surface = *brep.surface(f);
+        let agrees = surface.normal(face.inside).dot(out) > 0.0;
+        match surface {
+            Surface::Plane { .. } => {
+                let at = self.placement(&Frame::from_normal(face.inside, out));
+                (self.add(format!("PLANE('',#{at})")), true)
+            }
+            Surface::Cylinder { o, axis, r } => {
+                let at = self.placement(&Frame::from_normal(o, axis));
+                (self.add(format!("CYLINDRICAL_SURFACE('',#{at},{})", real(r * MM))), agrees)
+            }
+            Surface::Cone { o, axis, half } => {
+                // Placed where the face is: a cone at its apex has no radius to give.
+                let h = (face.inside - o).dot(axis);
+                let at = self.placement(&Frame::from_normal(o + axis * h, axis));
+                let r = real(h * half.tan() * MM);
+                (self.add(format!("CONICAL_SURFACE('',#{at},{r},{})", real(half))), agrees)
+            }
+            Surface::Sphere { o, r } => {
+                let at = self.placement(&Frame { o, ..Frame::WORLD });
+                (self.add(format!("SPHERICAL_SURFACE('',#{at},{})", real(r * MM))), agrees)
+            }
+            Surface::Torus { o, axis, major, minor } => {
+                let at = self.placement(&Frame::from_normal(o, axis));
+                (self.add(format!("TOROIDAL_SURFACE('',#{at},{},{})", real(major * MM), real(minor * MM))), agrees)
+            }
+        }
+    }
+
+    fn body(&mut self, part: &Part) -> usize {
+        let brep = &*part.brep;
+        let vertices: Vec<usize> = brep
+            .vertices
+            .iter()
+            .map(|v| {
+                let p = self.point(*v);
+                self.add(format!("VERTEX_POINT('',#{p})"))
+            })
+            .collect();
+        let edges: Vec<usize> = brep
+            .edges
+            .iter()
+            .map(|e| {
+                let curve = self.curve(brep, e);
+                let [a, b] = e.vertices.map(|v| vertices[v as usize]);
+                self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))
+            })
+            .collect();
+        let faces: Vec<usize> = (0..brep.faces.len()).map(|f| self.face(brep, f, &edges)).collect();
+        // Faces that hang together by their edges make a shell: the outside, or a hollow in it.
+        let mut shells = mahito_kernel::solid::Sets::new(faces.len());
+        for e in &brep.edges {
+            shells.join(e.faces[0], e.faces[1]);
+        }
+        let mut found: Vec<(u32, Vec<usize>, Bounds)> = Vec::new();
+        for (f, face) in brep.faces.iter().enumerate() {
+            let root = shells.find(f as u32);
+            let points = face.facets.iter().flat_map(|i| brep.solid.facets[*i as usize].loops.iter().flatten());
+            let bounds = Bounds::of(points.map(|p| brep.solid.points[*p as usize]));
+            match found.iter_mut().find(|s| s.0 == root) {
+                Some((_, list, b)) => {
+                    list.push(faces[f]);
+                    *b = b.join(&bounds);
+                }
+                None => found.push((root, vec![faces[f]], bounds)),
+            }
+        }
+        found.sort_by(|a, b| b.2.size().total_cmp(&a.2.size()));
+        let mut closed: Vec<usize> =
+            found.iter().map(|(_, list, _)| self.add(format!("CLOSED_SHELL('',{})", refs(list)))).collect();
+        let outer = closed.remove(0);
+        let name = quoted(&part.name);
+        if closed.is_empty() {
+            return self.add(format!("MANIFOLD_SOLID_BREP({name},#{outer})"));
+        }
+        let hollows: Vec<usize> =
+            closed.into_iter().map(|s| self.add(format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))).collect();
+        self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows)))
+    }
+
+    fn face(&mut self, brep: &Brep, f: usize, edges: &[usize]) -> usize {
+        let face = &brep.faces[f];
+        let (surface, same) = self.surface(brep, f);
+        let mut bounds = Vec::new();
+        for (i, ring) in face.loops.iter().enumerate() {
+            let ring: Vec<usize> = ring
+                .iter()
+                .map(|(e, forward)| {
+                    let way = if *forward { ".T." } else { ".F." };
+                    self.add(format!("ORIENTED_EDGE('',*,*,#{},{way})", edges[*e as usize]))
+                })
+                .collect();
+            let ring = self.add(format!("EDGE_LOOP('',{})", refs(&ring)));
+            // Which loop is the outer one means something on a plane only.
+            let word = if i == 0 && brep.surface(f).is_plane() { "FACE_OUTER_BOUND" } else { "FACE_BOUND" };
+            bounds.push(self.add(format!("{word}('',#{ring},.T.)")));
+        }
+        // A closed face has no edge, and a cone's tip is a point: each is bounded by a vertex.
+        let tip = match *brep.surface(f) {
+            Surface::Cone { o, .. } => {
+                let mut points = face.facets.iter().flat_map(|i| brep.solid.facets[*i as usize].loops.iter().flatten());
+                points.any(|p| brep.solid.points[*p as usize].dist(o) < 1e-7).then_some(o)
+            }
+            Surface::Sphere { o, r } if bounds.is_empty() => Some(o + V3::Z * r),
+            _ if bounds.is_empty() => Some(brep.surface(f).project(face.inside)),
+            _ => None,
+        };
+        if let Some(tip) = tip {
+            let p = self.point(tip);
+            let v = self.add(format!("VERTEX_POINT('',#{p})"));
+            let ring = self.add(format!("VERTEX_LOOP('',#{v})"));
+            bounds.push(self.add(format!("FACE_BOUND('',#{ring},.T.)")));
+        }
+        let same = if same { ".T." } else { ".F." };
+        self.add(format!("ADVANCED_FACE('',{},#{surface},{same})", refs(&bounds)))
+    }
+}
+
+/// The date and time as STEP writes it.
+fn now() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, s) = ((t / 86400) as i64, t % 86400);
+    // Days since 1 March of the year 0, in eras of 400 years.
+    let z = days + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The exact shape as an AP214 file: products with their bodies, placed in one another. The
+/// first product is the whole.
+pub fn step(products: &[Product]) -> String {
+    let mut s = Step::default();
+    let app = s.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
+    s.add(format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
+    let product_context = s.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+    let part_context = s.add(format!("PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"));
+    let mm = s.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    let rad = s.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    let sr = s.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+    let near =
+        s.add(format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-5),#{mm},'distance_accuracy_value','')"));
+    let context = s.add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{near}))\
+         GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
+    ));
+    let mut made = Vec::new();
+    for product in products {
+        let name = quoted(&product.name);
+        let p = s.add(format!("PRODUCT({name},{name},'',(#{product_context}))"));
+        s.add(format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{p}))"));
+        let version = s.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{p})"));
+        let definition = s.add(format!("PRODUCT_DEFINITION('design','',#{version},#{part_context})"));
+        let origin = s.placement(&Frame::WORLD);
+        let places: Vec<usize> = product.children.iter().map(|(_, at, _)| s.placement(at)).collect();
+        let bodies: Vec<usize> = product.bodies.iter().map(|b| s.body(b)).collect();
+        let kind = if bodies.is_empty() { "SHAPE_REPRESENTATION" } else { "ADVANCED_BREP_SHAPE_REPRESENTATION" };
+        let items: Vec<usize> = std::iter::once(origin).chain(places.iter().copied()).chain(bodies).collect();
+        let shape = s.add(format!("{kind}({name},{},#{context})", refs(&items)));
+        let holder = s.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
+        s.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{holder},#{shape})"));
+        made.push((definition, shape, origin, places));
+    }
+    for (product, (parent, parent_shape, _, places)) in products.iter().zip(&made) {
+        for ((name, _, child), place) in product.children.iter().zip(places) {
+            let (definition, shape, origin, _) = &made[*child];
+            let name = quoted(name);
+            let used = s.add(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE({name},{name},'',#{parent},#{definition},$)"));
+            let holder = s.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{used})"));
+            let moved = s.add(format!("ITEM_DEFINED_TRANSFORMATION('','',#{origin},#{place})"));
+            let link = s.add(format!(
+                "(REPRESENTATION_RELATIONSHIP('','',#{shape},#{parent_shape})\
+                 REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{moved})SHAPE_REPRESENTATION_RELATIONSHIP())"
+            ));
+            s.add(format!("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{link},#{holder})"));
+        }
+    }
+    let name = quoted(products.first().map_or("", |p| &p.name));
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Mahito model'),'2;1');\n\
+         FILE_NAME({name},'{}',(''),(''),'Mahito {}','Mahito','');\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 3 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
+        now(),
+        env!("CARGO_PKG_VERSION"),
+        s.out
+    )
+}
+
+/// The box round several parts.
+pub(crate) fn bounds(parts: &[Part]) -> Bounds {
+    parts.iter().fold(Bounds::EMPTY, |b, p| b.join(&p.brep.bounds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_text_is_plain_ascii() {
+        assert_eq!(quoted("it's"), "'it''s'");
+        assert_eq!(quoted("ø5"), "'\\X2\\00F8\\X0\\5'");
+        assert_eq!(real(3.0), "3.");
+        assert_eq!(real(-1e-15), "0.");
+        assert_eq!(real(0.25), "0.25");
+    }
+}

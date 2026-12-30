@@ -417,6 +417,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mahito-headless"
+version = "0.1.0"
+dependencies = [
+ "mahito-kernel",
+ "mahito-model",
+ "mahito-script",
+ "serde_json",
+]
+
+[[package]]
 name = "mahito-kernel"
 version = "0.1.0"
 

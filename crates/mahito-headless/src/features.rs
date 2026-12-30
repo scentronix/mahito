@@ -1,0 +1,1260 @@
+//! Features: the inputs they are made from, and what can be read back from them.
+
+use std::collections::BTreeMap;
+
+use mahito_kernel::{Frame, Surface, V3};
+use mahito_model::doc::{
+    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, Extent, Extrude, FaceRef, Fillet, Head, Hole,
+    Mirror, Motion, Operation, Plane, PlaneRef, ProfileRef, Quantity, Rectangular, Repeated, Revolve, Row, Shell, Side,
+    What,
+};
+use mahito_model::eval::{find_edge, find_face, origin_plane};
+use mahito_model::sketch::{Shape, pick};
+use mahito_model::units::Kind;
+use mahito_script::{Failure, Value};
+
+use crate::brep::no_path;
+use crate::geometry::Curve3;
+use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
+
+/// The collection of each kind of feature, with the class of its members, of what they are made
+/// from, and the word the document has for them.
+const KINDS: [(&str, &str, &str, &str); 10] = [
+    ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
+    ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
+    ("fusion.HoleFeatures", "fusion.HoleFeature", "fusion.HoleFeatureInput", "Hole"),
+    ("fusion.FilletFeatures", "fusion.FilletFeature", "fusion.FilletFeatureInput", "Fillet"),
+    ("fusion.ChamferFeatures", "fusion.ChamferFeature", "fusion.ChamferFeatureInput", "Chamfer"),
+    ("fusion.ShellFeatures", "fusion.ShellFeature", "fusion.ShellFeatureInput", "Shell"),
+    ("fusion.CombineFeatures", "fusion.CombineFeature", "fusion.CombineFeatureInput", "Combine"),
+    ("fusion.MirrorFeatures", "fusion.MirrorFeature", "fusion.MirrorFeatureInput", "Mirror"),
+    (
+        "fusion.RectangularPatternFeatures",
+        "fusion.RectangularPatternFeature",
+        "fusion.RectangularPatternFeatureInput",
+        "R-Pattern",
+    ),
+    (
+        "fusion.CircularPatternFeatures",
+        "fusion.CircularPatternFeature",
+        "fusion.CircularPatternFeatureInput",
+        "C-Pattern",
+    ),
+];
+
+const ALL_WORDS: [&str; 10] =
+    ["Extrude", "Revolve", "Hole", "Fillet", "Chamfer", "Shell", "Combine", "Mirror", "R-Pattern", "C-Pattern"];
+
+/// The words of the features a collection holds.
+pub(crate) fn words(class: Option<&'static str>) -> &'static [&'static str] {
+    match class.and_then(|class| KINDS.iter().position(|k| k.0 == class)) {
+        Some(i) => &ALL_WORDS[i..=i],
+        None => &ALL_WORDS,
+    }
+}
+
+/// A feature being put together. Nothing happens until it is added.
+#[derive(Clone, Debug)]
+pub(crate) struct Input {
+    pub class: &'static str,
+    pub component: String,
+    /// The properties that were set, as they were given.
+    pub given: BTreeMap<String, Value>,
+    extent: Option<Extent>,
+    depth: Option<Quantity>,
+    head: Option<Head>,
+    points: Option<(String, Vec<String>)>,
+    second: Option<(Value, Value, Value)>,
+    sets: Vec<EdgeSet>,
+    plane: Option<(PlaneRef, Quantity)>,
+    pub motion: Motion,
+}
+
+impl Input {
+    pub fn new(class: &'static str, component: &str) -> Input {
+        Input {
+            class,
+            component: component.to_owned(),
+            given: BTreeMap::new(),
+            extent: None,
+            depth: None,
+            head: None,
+            points: None,
+            second: None,
+            sets: Vec::new(),
+            plane: None,
+            motion: Motion::Rigid,
+        }
+    }
+
+    pub fn class(&self) -> &'static str {
+        self.class
+    }
+
+    /// Reads a property that was set earlier the way an argument is read.
+    pub fn read<T>(&self, prop: &str, read: impl FnOnce(&Args) -> Got<T>) -> Got<T> {
+        let names = [prop.to_owned()];
+        let list = self.given.get(prop).cloned().into_iter().collect();
+        read(&Args { what: format!("{}.{prop}", self.class), names: &names, list })
+    }
+
+    fn missing(&self, what: &str) -> Failure {
+        Failure::new("MODEL_ERROR", format!("The {} has no {what} yet.", self.class.trim_start_matches("fusion.")))
+    }
+}
+
+/// How far something goes, as the API describes it.
+#[derive(Clone, Debug)]
+pub(crate) enum ExtentIn {
+    Distance(Value),
+    All { back: bool },
+    Symmetric { distance: Value, taper: Value, full: bool },
+    Angle { angle: Value, symmetric: bool },
+}
+
+impl ExtentIn {
+    pub fn class(&self) -> &'static str {
+        match self {
+            ExtentIn::Distance(_) => "fusion.DistanceExtentDefinition",
+            ExtentIn::All { .. } => "fusion.ThroughAllExtentDefinition",
+            ExtentIn::Symmetric { .. } => "fusion.SymmetricExtentDefinition",
+            ExtentIn::Angle { .. } => "fusion.AngleExtentDefinition",
+        }
+    }
+}
+
+const ZERO: &str = "0 deg";
+
+fn plain(expression: &str) -> Quantity {
+    Quantity { name: String::new(), expression: expression.to_owned() }
+}
+
+/// The same amount the other way.
+/// No extent takes "symmetric" for a direction, whatever its documentation says.
+fn both_ways(args: &Args, i: usize) -> Failure {
+    let all = "adsk.fusion.ThroughAllExtentDefinition.create()";
+    args.wrong(i, "PositiveExtentDirection or NegativeExtentDirection").hint(format!(
+        "For both ways, use `setSymmetricExtent`, or `setTwoSidesExtent({all}, {all})` to go through everything."
+    ))
+}
+
+fn negated(q: Quantity) -> Quantity {
+    let text = q.expression.trim();
+    let bare = text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+        && !text.contains(['+', '-', '*', '/', '(', '^']);
+    plain(&match text.strip_prefix('-') {
+        Some(rest) if !rest.contains(['+', '-', '*', '/', '(', '^']) => rest.trim_start().to_owned(),
+        _ if bare => format!("-{text}"),
+        _ => format!("-({text})"),
+    })
+}
+
+impl State {
+    pub(crate) fn feature_class(&self, id: &str) -> &'static str {
+        let Some(feature) = self.model.doc.feature(id) else { return "fusion.Feature" };
+        if matches!(feature.what, What::Joint(_)) {
+            return "fusion.Joint";
+        }
+        let word = feature.what.word();
+        KINDS.iter().find(|k| k.3 == word).map_or("fusion.Feature", |k| k.1)
+    }
+
+    fn edge_sets(&self, id: &str) -> &[EdgeSet] {
+        match self.model.doc.feature(id).map(|f| &f.what) {
+            Some(What::Fillet(Fillet { sets }) | What::Chamfer(Chamfer { sets })) => sets,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn edge_set_class(&self, id: &str, i: usize) -> &'static str {
+        match self.model.doc.feature(id).map(|f| &f.what) {
+            Some(What::Chamfer(c)) if c.sets.get(i).is_some_and(|s| s.second.is_some()) => {
+                "fusion.TwoDistancesChamferEdgeSet"
+            }
+            Some(What::Chamfer(_)) => "fusion.EqualDistanceChamferEdgeSet",
+            _ => "fusion.ConstantRadiusFilletEdgeSet",
+        }
+    }
+
+    pub fn add_feature(&mut self, component: &str, what: What) -> Got<String> {
+        let id = self.model.add(component, what).map_err(failure)?;
+        self.touched();
+        Ok(id)
+    }
+
+    pub fn delete_feature(&mut self, id: &str) -> Got<Option<Value>> {
+        self.model.remove(id).map_err(failure)?;
+        self.touched();
+        Ok(Some(true.into()))
+    }
+
+    pub fn rename_feature(&mut self, id: &str, args: &Args) -> Got<bool> {
+        let name = args.text(0)?.trim().to_owned();
+        if name.is_empty() {
+            return Err(args.wrong(0, "a name"));
+        }
+        let end = self.model.doc.timeline.len();
+        self.change(end, |doc| {
+            if let Some(f) = doc.feature_mut(id) {
+                f.name = name;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    // --- reading arguments -----------------------------------------------------------------
+
+    /// A dimension, from a `ValueInput`.
+    pub fn quantity(&self, args: &Args, i: usize, kind: Kind) -> Got<Quantity> {
+        let wanted = "a ValueInput, as adsk.core.ValueInput.createByString('10 mm') makes";
+        match self.obj(args, i, wanted)? {
+            Obj::Value(ValueIn::Real(v)) => Ok(plain(&self.model.doc.units.show(v, kind))),
+            Obj::Value(ValueIn::Text(text)) => {
+                // Checked here, where it is still known which argument it was.
+                self.model.evaluate(&text, kind).map_err(failure)?;
+                Ok(plain(&text))
+            }
+            _ => Err(args.wrong(i, wanted)),
+        }
+    }
+
+    fn quantity_or(&self, args: &Args, i: usize, kind: Kind, default: &str) -> Got<Quantity> {
+        if args.get(i).is_none() { Ok(plain(default)) } else { self.quantity(args, i, kind) }
+    }
+
+    fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
+        let wanted = "a Profile, or an ObjectCollection of them";
+        let mut out = Vec::new();
+        for obj in self.objs(args, i, wanted)? {
+            match obj {
+                Obj::Profile(s, _) if self.component_of(&s) != component => {
+                    return Err(args.wrong(i, "a profile of a sketch in the same component"));
+                }
+                Obj::Profile(s, found) => out.push(ProfileRef {
+                    sketch: s,
+                    curves: found.curves.clone(),
+                    at: [found.inside.x, found.inside.y],
+                }),
+                Obj::Face(..) => return Err(needs_fusion("A face used as a profile")),
+                _ => return Err(args.wrong(i, wanted)),
+            }
+        }
+        if out.is_empty() { Err(args.wrong(i, wanted)) } else { Ok(out) }
+    }
+
+    fn body_ids(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<String>> {
+        let mut out = Vec::new();
+        for obj in self.objs(args, i, "BRepBodies")? {
+            match obj {
+                Obj::Body(_, id) if self.home(&id) == component => out.push(id.to_string()),
+                Obj::Body(..) => return Err(needs_fusion("One feature on bodies of several components")),
+                _ => return Err(args.wrong(i, "BRepBodies")),
+            }
+        }
+        Ok(out)
+    }
+
+    fn operation(&self, args: &Args, i: usize) -> Got<Operation> {
+        match args.index(i)? {
+            0 => Ok(Operation::Join),
+            1 => Ok(Operation::Cut),
+            2 => Ok(Operation::Intersect),
+            3 => Ok(Operation::New),
+            4 => Err(needs_fusion("A feature that makes its own component").hint(
+                "Make the component first, with occurrences.addNewComponent(transform), and add the feature in it.",
+            )),
+            _ => Err(args.wrong(i, "one of adsk.fusion.FeatureOperations")),
+        }
+    }
+
+    pub fn axis_ref(&mut self, args: &Args, i: usize, component: &str) -> Got<AxisRef> {
+        let wanted = "a construction axis, a sketch line, a straight edge or a round face";
+        let other = || needs_fusion("An axis that belongs to another component");
+        match self.obj(args, i, wanted)? {
+            Obj::OriginAxis(c, name) if c == component => Ok(AxisRef::Origin(name.to_owned())),
+            Obj::SketchCurve(s, id) if self.component_of(&s) == component => {
+                match self.sketch(&s)?.curve(&id).map(|c| &c.shape) {
+                    Some(Shape::Line { .. }) => Ok(AxisRef::Line([s, id])),
+                    _ => Err(args.wrong(i, wanted)),
+                }
+            }
+            Obj::Edge(site, e) if self.home(&site.body) == component => {
+                let (site, e) = self.current_edge(&site, e)?;
+                Ok(AxisRef::Edge(self.edge_of(&site, e)))
+            }
+            Obj::Face(site, f) if self.home(&site.body) == component => {
+                let (site, f) = self.current_face(&site, f)?;
+                Ok(AxisRef::Face(self.face_of(&site, f)))
+            }
+            Obj::OriginAxis(..) | Obj::SketchCurve(..) | Obj::Edge(..) | Obj::Face(..) => Err(other()),
+            _ => Err(args.wrong(i, wanted)),
+        }
+    }
+
+    fn edge_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<EdgeRef>> {
+        let wanted = "an ObjectCollection of edges";
+        let mut out: Vec<EdgeRef> = Vec::new();
+        for obj in self.objs(args, i, wanted)? {
+            let (site, edges) = match obj {
+                Obj::Edge(site, e) => {
+                    let (site, e) = self.current_edge(&site, e)?;
+                    (site, vec![e])
+                }
+                // A face stands for all the edges round it.
+                Obj::Face(site, f) => {
+                    let (site, f) = self.current_face(&site, f)?;
+                    let edges = site.brep.faces[f].loops.iter().flatten().map(|(e, _)| *e as usize).collect();
+                    (site, edges)
+                }
+                Obj::Feature(_) => return Err(needs_fusion("Picking all the edges of a feature")),
+                _ => return Err(args.wrong(i, wanted)),
+            };
+            if self.home(&site.body) != component {
+                return Err(args.wrong(i, "edges in the component the feature is in"));
+            }
+            for e in edges {
+                let edge = self.edge_of(&site, e);
+                if !out.contains(&edge) {
+                    out.push(edge);
+                }
+            }
+        }
+        if out.is_empty() { Err(args.wrong(i, wanted)) } else { Ok(out) }
+    }
+
+    fn plane_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PlaneRef> {
+        let wanted = "a flat face or a construction plane";
+        let obj = self.obj(args, i, wanted)?;
+        self.plane_ref(&obj, component).unwrap_or_else(|| Err(args.wrong(i, wanted)))
+    }
+
+    /// What a mirror or pattern is to repeat.
+    fn repeated(&mut self, args: &Args, i: usize, component: &str) -> Got<Repeated> {
+        let wanted = "an ObjectCollection of either bodies or features";
+        let (mut bodies, mut features) = (Vec::new(), Vec::new());
+        for obj in self.objs(args, i, wanted)? {
+            match obj {
+                Obj::Body(_, id) if self.home(&id) == component => bodies.push(id.to_string()),
+                Obj::Feature(id) if self.component_of(&id) == component => features.push(id),
+                Obj::Body(..) | Obj::Feature(_) => {
+                    return Err(needs_fusion("Repeating something of another component"));
+                }
+                Obj::Face(..) => return Err(needs_fusion("Repeating faces")),
+                Obj::Occurrence(_) => return Err(needs_fusion("Repeating components")),
+                _ => return Err(args.wrong(i, wanted)),
+            }
+        }
+        match (bodies.is_empty(), features.is_empty()) {
+            (false, true) => Ok(Repeated::Bodies(bodies)),
+            (true, false) => Ok(Repeated::Features(features)),
+            _ => Err(args.wrong(i, wanted)),
+        }
+    }
+
+    pub(crate) fn new_extent(&mut self, class: &mahito_script::Class, args: &Args) -> Got<Option<Value>> {
+        let made = if class.name == "DistanceExtentDefinition" {
+            self.quantity(args, 0, Kind::Length)?;
+            ExtentIn::Distance(args.get(0).cloned().unwrap_or(Value::Null))
+        } else {
+            ExtentIn::All { back: false }
+        };
+        Ok(Some(self.put(Obj::Extent(made))))
+    }
+
+    /// One side of an extent: how far, or none for through everything.
+    fn side(&self, args: &Args, i: usize) -> Got<Option<Quantity>> {
+        match self.obj(args, i, "an ExtentDefinition")? {
+            Obj::Extent(ExtentIn::All { .. }) => Ok(None),
+            Obj::Extent(ExtentIn::Distance(value)) => {
+                let names = ["distance".to_owned()];
+                let args = Args { what: "DistanceExtentDefinition.create".into(), names: &names, list: vec![value] };
+                Ok(Some(self.quantity(&args, 0, Kind::Length)?))
+            }
+            Obj::Extent(_) => Err(args.wrong(i, "a DistanceExtentDefinition or a ThroughAllExtentDefinition")),
+            _ => Err(args.wrong(i, "an ExtentDefinition")),
+        }
+    }
+
+    // --- objects for references ------------------------------------------------------------
+
+    pub fn face_obj(&mut self, r: &FaceRef, component: &str) -> Option<Obj> {
+        let bodies = self.model.bodies().iter().filter(|b| b.component == component);
+        let (body, f) = find_face(bodies, r)?;
+        let id = body.id.clone();
+        self.site(&no_path(), &id).ok().map(|site| Obj::Face(site, f))
+    }
+
+    pub fn edge_obj(&mut self, r: &EdgeRef, component: &str) -> Option<Obj> {
+        let bodies = self.model.bodies().iter().filter(|b| b.component == component);
+        let (body, e) = find_edge(bodies, r)?;
+        let id = body.id.clone();
+        self.site(&no_path(), &id).ok().map(|site| Obj::Edge(site, e))
+    }
+
+    fn axis_obj(&mut self, axis: &AxisRef, component: &str) -> Option<Obj> {
+        match axis {
+            AxisRef::Origin(name) => {
+                let name = ["X", "Y", "Z"].into_iter().find(|n| n == name)?;
+                Some(Obj::OriginAxis(component.to_owned(), name))
+            }
+            AxisRef::Line([s, id]) => Some(Obj::SketchCurve(s.clone(), id.clone())),
+            AxisRef::Edge(r) => self.edge_obj(r, component),
+            AxisRef::Face(r) => self.face_obj(r, component),
+        }
+    }
+
+    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Value {
+        let mut out = Vec::new();
+        for r in refs {
+            let found = self.found(&r.sketch);
+            let list: Vec<_> = found.iter().map(|f| (**f).clone()).collect();
+            let hit = pick(&list, &r.curves, mahito_kernel::v2(r.at[0], r.at[1]));
+            let hit = hit.and_then(|h| found.iter().find(|f| f.curves == h.curves && f.inside.dist(h.inside) < 1e-9));
+            out.extend(hit.map(|f| Obj::Profile(r.sketch.clone(), f.clone())));
+        }
+        match <[Obj; 1]>::try_from(out) {
+            Ok([one]) => self.put(one),
+            Err(out) => self.fixed("core.ObjectCollection", out),
+        }
+    }
+
+    fn parameter(&mut self, q: &Quantity) -> Value {
+        self.put(Obj::ModelParameter(q.name.clone()))
+    }
+
+    fn bodies_of<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) -> Value {
+        let ids: Vec<&String> = ids.into_iter().filter(|id| self.model.body(id).is_some()).collect();
+        let list = ids.into_iter().map(|id| Obj::Body(no_path(), id.as_str().into())).collect();
+        self.fixed("fusion.BRepBodies", list)
+    }
+
+    /// The faces a feature left that are still there, by how their labels begin.
+    fn faces_named(&mut self, feature: &str, which: impl Fn(&str) -> bool) -> Got<Value> {
+        let component = self.component_of(feature);
+        let bodies: Vec<String> =
+            self.model.bodies().iter().filter(|b| b.component == component).map(|b| b.id.clone()).collect();
+        let mut out = Vec::new();
+        for id in bodies {
+            let site = self.site(&no_path(), &id)?;
+            for f in 0..site.brep.faces.len() {
+                // Labels are `feature:rest`, with a `#copy` behind when a later one repeated them.
+                let label = site.brep.label(f);
+                if label.split_once(':').is_some_and(|(of, rest)| of == feature && which(rest)) {
+                    out.push(Obj::Face(site.clone(), f));
+                }
+            }
+        }
+        Ok(self.fixed("fusion.BRepFaces", out))
+    }
+
+    // --- reading ---------------------------------------------------------------------------
+
+    pub(crate) fn get_construction(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
+        let (component, frame) = match obj {
+            Obj::OriginPlane(c, name) => (c.clone(), origin_plane(name).unwrap_or(Frame::WORLD)),
+            Obj::OriginAxis(c, _) | Obj::OriginPoint(c) => (c.clone(), Frame::WORLD),
+            Obj::Plane(id) | Obj::PlaneOffset(id) => {
+                (self.component_of(id), self.model.output(id).and_then(|o| o.frame).unwrap_or(Frame::WORLD))
+            }
+            _ => return Ok(None),
+        };
+        let made = match (obj, prop) {
+            (Obj::OriginPoint(_), "name") => return Ok(Some("O".into())),
+            (_, "name") => return Ok(self.name_of(obj).map(Value::from)),
+            (_, "component") => Obj::Component(component),
+            (_, "isLightBulbOn") => return Ok(Some(true.into())),
+            (_, "healthState") => return Ok(Some(0.0.into())),
+            (_, "errorOrWarningMessage") => return Ok(Some("".into())),
+            (Obj::OriginPlane(..) | Obj::Plane(_), "geometry") => {
+                Obj::Surface { surface: Surface::Plane { o: frame.o, n: frame.z }, frame, radius: 0.0 }
+            }
+            (Obj::OriginAxis(_, name), "geometry") => {
+                let d = match *name {
+                    "X" => V3::X,
+                    "Y" => V3::Y,
+                    _ => V3::Z,
+                };
+                Obj::Curve(Curve3::Infinite { o: V3::ZERO, d })
+            }
+            (Obj::OriginPoint(_), "geometry") => Obj::Point(V3::ZERO),
+            (Obj::OriginPlane(..), "definition" | "timelineObject") => return Ok(Some(Value::Null)),
+            (Obj::Plane(id), "definition") => Obj::PlaneOffset(id.clone()),
+            (Obj::Plane(id), "timelineObject") => Obj::TimelineItem(id.clone()),
+            (Obj::PlaneOffset(id), "offset" | "planarEntity") => {
+                let Some(What::Plane(plane)) = self.model.doc.feature(id).map(|f| f.what.clone()) else {
+                    return Ok(None);
+                };
+                if prop == "offset" {
+                    return Ok(Some(self.parameter(&plane.offset)));
+                }
+                return Ok(Some(self.plane_obj(&plane.from, &component).map_or(Value::Null, |p| self.put(p))));
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    pub(crate) fn get_feature(&mut self, handle: u32, obj: &Obj, prop: &str) -> Got<Option<Value>> {
+        match obj {
+            Obj::List(List::Features(component, None)) => {
+                let class = KINDS.iter().find(|k| {
+                    let name = k.0.trim_start_matches("fusion.");
+                    prop.len() == name.len() && prop[1..] == name[1..]
+                });
+                Ok(class.map(|k| self.put(Obj::List(List::Features(component.clone(), Some(k.0))))))
+            }
+            Obj::Input(input) => Ok(match prop {
+                "edgeSetInputs" | "chamferEdgeSets" => Some(self.put(Obj::EdgeSets(handle))),
+                "jointMotion" => Some(self.put(Obj::Motion(crate::assembly::MotionOf::Input(handle)))),
+                _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
+                    "isSolid" | "isTangentChain" | "isRollingBallCorner" => true.into(),
+                    "isFlipped" | "isKeepToolBodies" | "isSymmetric" => false.into(),
+                    _ => Value::Null,
+                })),
+            }),
+            Obj::EdgeSets(input) => Ok(match (self.at(*input)?, prop) {
+                (Obj::Input(input), "count") => Some((input.sets.len() as f64).into()),
+                _ => None,
+            }),
+            Obj::EdgeSet(id, i) => {
+                let Some(set) = self.edge_sets(id).get(*i).cloned() else { return Ok(None) };
+                Ok(match (prop, &set.second) {
+                    ("radius" | "distance" | "distanceOne", _) => Some(self.parameter(&set.size)),
+                    ("distanceTwo", Some(second)) => Some(self.parameter(second)),
+                    ("isTangentChain", _) => Some(set.chain.into()),
+                    ("edges", _) => {
+                        // Those that are still there: the feature itself usually took them away.
+                        let component = self.component_of(id);
+                        let edges = set.edges.iter().filter_map(|r| self.edge_obj(r, &component)).collect();
+                        Some(self.fixed("core.ObjectCollection", edges))
+                    }
+                    _ => None,
+                })
+            }
+            Obj::Extent(extent) => Ok(match (extent, prop) {
+                (ExtentIn::Distance(v), "distance")
+                | (ExtentIn::Symmetric { distance: v, .. }, "distance")
+                | (ExtentIn::Symmetric { taper: v, .. }, "taperAngle")
+                | (ExtentIn::Angle { angle: v, .. }, "angle") => Some(v.clone()),
+                (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
+                (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
+                (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
+                _ => None,
+            }),
+            Obj::HolePoints(id) => {
+                let Some(What::Hole(hole)) = self.model.doc.feature(id).map(|f| f.what.clone()) else {
+                    return Ok(None);
+                };
+                let points = hole.points.iter().map(|p| Obj::SketchPoint(hole.sketch.clone(), p.clone())).collect();
+                Ok((prop == "sketchPoints").then(|| self.fixed("core.ObjectCollection", points)))
+            }
+            Obj::Feature(id) => self.get_feature_itself(id, prop),
+            _ => Ok(None),
+        }
+    }
+
+    /// What every feature and joint has.
+    pub fn get_common(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
+        let gone = || Failure::new("LOST_REFERENCE", "The feature is no longer in the design.");
+        let feature = self.model.doc.feature(id).ok_or_else(gone)?;
+        let suppressed = feature.suppressed;
+        let made = match prop {
+            "name" => return Ok(Some(self.model.doc.feature_name(feature).into())),
+            "isSuppressed" => return Ok(Some(suppressed.into())),
+            // A document whose features do not all work out is never kept, so they are well or off.
+            "healthState" => return Ok(Some(if suppressed { 3.0 } else { 0.0 }.into())),
+            "errorOrWarningMessage" => return Ok(Some("".into())),
+            "parentComponent" => Obj::Component(feature.component.clone()),
+            "timelineObject" => Obj::TimelineItem(id.to_owned()),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    fn get_feature_itself(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
+        if let Some(value) = self.get_common(id, prop)? {
+            return Ok(Some(value));
+        }
+        match prop {
+            "bodies" => {
+                let ids = self.model.output(id).map(|o| o.bodies.clone()).unwrap_or_default();
+                return Ok(Some(self.bodies_of(&ids)));
+            }
+            "faces" => return self.faces_named(id, |_| true).map(Some),
+            "startFaces" => return self.faces_named(id, |l| l == "start").map(Some),
+            "endFaces" => return self.faces_named(id, |l| l == "end").map(Some),
+            "sideFaces" => {
+                let hole = self.feature_class(id) == "fusion.HoleFeature";
+                let begin = if hole { "wall:" } else { "side:" };
+                return self.faces_named(id, |l| l.starts_with(begin) && !l.contains('#')).map(Some);
+            }
+            _ => {}
+        }
+        let component = self.component_of(id);
+        let Some(what) = self.model.doc.feature(id).map(|f| f.what.clone()) else { return Ok(None) };
+        let operation = |o: Operation| {
+            Some(Value::Num(match o {
+                Operation::Join => 0.0,
+                Operation::Cut => 1.0,
+                Operation::Intersect => 2.0,
+                Operation::New => 3.0,
+            }))
+        };
+        let or_null = |state: &mut State, obj: Option<Obj>| Some(obj.map_or(Value::Null, |o| state.put(o)));
+        Ok(match (&what, prop) {
+            (What::Extrude(e), _) => match prop {
+                "profile" => Some(self.profile_obj(&e.profiles)),
+                "operation" => operation(e.operation),
+                "participantBodies" => Some(self.bodies_of(&e.bodies)),
+                "extentType" => Some(
+                    match e.extent {
+                        Extent::Sides { .. } | Extent::All { direction: Direction::Both } => 1.0,
+                        Extent::Symmetric { .. } => 2.0,
+                        _ => 0.0,
+                    }
+                    .into(),
+                ),
+                "hasTwoExtents" => {
+                    Some(matches!(e.extent, Extent::Sides { .. } | Extent::All { direction: Direction::Both }).into())
+                }
+                _ => {
+                    let (one, two, tapers) = match &e.extent {
+                        Extent::Distance { distance, taper } => (Some(Some(distance)), None, [Some(taper), None]),
+                        Extent::Symmetric { taper, .. } => (None, None, [Some(taper), None]),
+                        Extent::Sides { one, two } => {
+                            (Some(Some(&one.distance)), Some(Some(&two.distance)), [Some(&one.taper), Some(&two.taper)])
+                        }
+                        Extent::All { direction } => {
+                            (Some(None), (*direction == Direction::Both).then_some(None), [None, None])
+                        }
+                    };
+                    let back = matches!(e.extent, Extent::All { direction: Direction::Negative });
+                    let extent = |state: &mut State, side: Option<Option<&Quantity>>| match side {
+                        Some(Some(q)) => {
+                            let q = state.parameter(q);
+                            Some(state.put(Obj::Extent(ExtentIn::Distance(q))))
+                        }
+                        Some(None) => Some(state.put(Obj::Extent(ExtentIn::All { back }))),
+                        None => Some(Value::Null),
+                    };
+                    match prop {
+                        "extentOne" => extent(self, one),
+                        "extentTwo" => extent(self, two),
+                        "taperAngleOne" => Some(tapers[0].map_or(Value::Null, |q| self.parameter(q))),
+                        "taperAngleTwo" => Some(tapers[1].map_or(Value::Null, |q| self.parameter(q))),
+                        "symmetricExtent" => match &e.extent {
+                            Extent::Symmetric { distance, taper, full } => {
+                                let (distance, taper) = (self.parameter(distance), self.parameter(taper));
+                                Some(self.put(Obj::Extent(ExtentIn::Symmetric { distance, taper, full: *full })))
+                            }
+                            _ => Some(Value::Null),
+                        },
+                        _ => None,
+                    }
+                }
+            },
+            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)),
+            (What::Revolve(r), "operation") => operation(r.operation),
+            (What::Revolve(r), "participantBodies") => Some(self.bodies_of(&r.bodies)),
+            (What::Revolve(r), "axis") => {
+                let axis = self.axis_obj(&r.axis, &component);
+                or_null(self, axis)
+            }
+            (What::Revolve(r), "extentDefinition") => {
+                let angle = self.parameter(&r.angle);
+                Some(self.put(Obj::Extent(ExtentIn::Angle { angle, symmetric: r.symmetric })))
+            }
+            (What::Hole(h), _) => {
+                let of = |state: &mut State, q: Option<&Quantity>| Some(q.map_or(Value::Null, |q| state.parameter(q)));
+                let (bore, sink) = match &h.head {
+                    Some(Head::Counterbore { diameter, depth }) => ([Some(diameter), Some(depth)], [None, None]),
+                    Some(Head::Countersink { diameter, angle }) => ([None, None], [Some(diameter), Some(angle)]),
+                    None => ([None, None], [None, None]),
+                };
+                match prop {
+                    "holeType" => Some(
+                        match h.head {
+                            None => 0.0,
+                            Some(Head::Counterbore { .. }) => 1.0,
+                            Some(Head::Countersink { .. }) => 2.0,
+                        }
+                        .into(),
+                    ),
+                    "holeDiameter" => Some(self.parameter(&h.diameter)),
+                    "tipAngle" => Some(self.parameter(&h.tip)),
+                    "counterboreDiameter" => of(self, bore[0]),
+                    "counterboreDepth" => of(self, bore[1]),
+                    "countersinkDiameter" => of(self, sink[0]),
+                    "countersinkAngle" => of(self, sink[1]),
+                    "extentDefinition" => {
+                        let extent = match &h.depth {
+                            Some(q) => ExtentIn::Distance(self.parameter(q)),
+                            None => ExtentIn::All { back: false },
+                        };
+                        Some(self.put(Obj::Extent(extent)))
+                    }
+                    "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
+                    _ => None,
+                }
+            }
+            (What::Fillet(Fillet { sets }) | What::Chamfer(Chamfer { sets }), "edgeSets") => {
+                let list = (0..sets.len()).map(|i| Obj::EdgeSet(id.to_owned(), i)).collect();
+                let round = matches!(what, What::Fillet(_));
+                Some(self.fixed(if round { "fusion.FilletEdgeSets" } else { "fusion.ChamferEdgeSets" }, list))
+            }
+            (What::Shell(s), "insideThickness") => Some(self.parameter(&s.thickness)),
+            (What::Shell(s), "inputEntities") => {
+                let faces = s.faces.iter().filter_map(|r| self.face_obj(r, &component)).collect::<Vec<_>>();
+                let bodies = s.bodies.iter().map(|b| Obj::Body(no_path(), b.as_str().into()));
+                let list = faces.into_iter().chain(bodies).collect();
+                Some(self.fixed("core.ObjectCollection", list))
+            }
+            (What::Combine(c), "targetBody") => {
+                let body = self.model.body(&c.target).map(|b| Obj::Body(no_path(), b.id.as_str().into()));
+                or_null(self, body)
+            }
+            (What::Combine(c), "toolBodies") => Some(self.bodies_of(&c.tools)),
+            (What::Combine(c), "operation") => operation(c.operation),
+            (What::Combine(c), "isKeepToolBodies") => Some(c.keep.into()),
+            (What::Mirror(Mirror { what, .. }), "inputEntities")
+            | (What::Rectangular(Rectangular { what, .. }), "inputEntities")
+            | (What::Circular(Circular { what, .. }), "inputEntities") => {
+                let list = match what {
+                    Repeated::Bodies(ids) => ids.iter().map(|b| Obj::Body(no_path(), b.as_str().into())).collect(),
+                    Repeated::Features(ids) => ids.iter().map(|f| Obj::Feature(f.clone())).collect(),
+                };
+                Some(self.fixed("core.ObjectCollection", list))
+            }
+            (What::Mirror(m), "mirrorPlane") => {
+                let plane = self.plane_obj(&m.plane, &component);
+                or_null(self, plane)
+            }
+            (What::Rectangular(p), _) => {
+                let two = p.two.as_ref();
+                match prop {
+                    "directionOneEntity" => {
+                        let axis = self.axis_obj(&p.one.axis, &component);
+                        or_null(self, axis)
+                    }
+                    "directionTwoEntity" => {
+                        let axis = two.and_then(|row| self.axis_obj(&row.axis, &component));
+                        or_null(self, axis)
+                    }
+                    "quantityOne" => Some(self.parameter(&p.one.count)),
+                    "distanceOne" => Some(self.parameter(&p.one.distance)),
+                    "quantityTwo" => Some(two.map_or(Value::Null, |row| self.parameter(&row.count))),
+                    "distanceTwo" => Some(two.map_or(Value::Null, |row| self.parameter(&row.distance))),
+                    "patternDistanceType" => Some(if p.whole { 0.0 } else { 1.0 }.into()),
+                    _ => None,
+                }
+            }
+            (What::Circular(p), "axis") => {
+                let axis = self.axis_obj(&p.axis, &component);
+                or_null(self, axis)
+            }
+            (What::Circular(p), "quantity") => Some(self.parameter(&p.count)),
+            (What::Circular(p), "totalAngle") => Some(self.parameter(&p.angle)),
+            (What::Circular(p), "isSymmetric") => Some(p.symmetric.into()),
+            _ => None,
+        })
+    }
+
+    // --- writing ---------------------------------------------------------------------------
+
+    pub(crate) fn set_feature(&mut self, handle: u32, obj: &Obj, prop: &str, args: &Args) -> Got<bool> {
+        match (obj, prop) {
+            (Obj::Feature(id) | Obj::Plane(id), "name") => self.rename_feature(id, args),
+            (Obj::OriginPlane(..), "name") => Err(Failure::new("MODEL_ERROR", "An origin plane keeps its name.")),
+            (Obj::Feature(id), "isSuppressed") => {
+                self.suppress(id, args.flag(0, false))?;
+                Ok(true)
+            }
+            (Obj::Input(input), _) => {
+                // What is wrong is said now, and the value is kept as it was given.
+                let c = input.component.clone();
+                match prop {
+                    "profile" => drop(self.profile_refs(args, 0, &c)?),
+                    "operation" => drop(self.operation(args, 0)?),
+                    "participantBodies" | "toolBodies" => drop(self.body_ids(args, 0, &c)?),
+                    "targetBody" => drop(self.body_ids(args, 0, &c)?),
+                    "axis" => drop(self.axis_ref(args, 0, &c)?),
+                    "mirrorPlane" => drop(self.plane_arg(args, 0, &c)?),
+                    "taperAngle" | "tipAngle" | "totalAngle" | "angle" => drop(self.quantity(args, 0, Kind::Angle)?),
+                    "insideThickness" | "distanceOne" | "offset" => drop(self.quantity(args, 0, Kind::Length)?),
+                    "quantityOne" | "quantity" => drop(self.quantity(args, 0, Kind::Scalar)?),
+                    "isSolid" if !args.flag(0, true) => return Err(needs_fusion("A surface body")),
+                    "isRollingBallCorner" if !args.flag(0, true) => return Err(needs_fusion("A setback corner")),
+                    _ => {}
+                }
+                if let Some(Obj::Input(input)) = self.objects.get_mut(handle as usize) {
+                    input.given.insert(prop.to_owned(), args.get(0).cloned().unwrap_or(Value::Null));
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub fn suppress(&mut self, id: &str, on: bool) -> Got<()> {
+        let at = self.model.doc.position(id).unwrap_or_default();
+        self.change(at, |doc| {
+            if let Some(f) = doc.feature_mut(id) {
+                f.suppressed = on;
+            }
+            Ok(())
+        })
+    }
+
+    // --- calling ---------------------------------------------------------------------------
+
+    pub(crate) fn call_feature(&mut self, handle: u32, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
+        match (obj, name) {
+            (Obj::Feature(id) | Obj::Plane(id), "deleteMe") => self.delete_feature(&id.clone()),
+            (Obj::OriginPlane(..), "deleteMe") => {
+                Err(Failure::new("MODEL_ERROR", "An origin plane cannot be deleted."))
+            }
+            (Obj::List(List::Planes(c)), "createInput") => {
+                Ok(Some(self.put(Obj::Input(Box::new(Input::new("fusion.ConstructionPlaneInput", c))))))
+            }
+            (Obj::List(List::Planes(c)), "add") => {
+                let input = self.input(args, "fusion.ConstructionPlaneInput")?;
+                let (from, offset) = input.plane.clone().ok_or_else(|| input.missing("definition"))?;
+                let id = self.add_feature(c, What::Plane(Plane { from, offset }))?;
+                Ok(Some(self.put(Obj::Plane(id))))
+            }
+            (Obj::List(List::Features(c, Some(class))), _) => {
+                let Some(kind) = KINDS.iter().find(|k| k.0 == *class) else { return Ok(None) };
+                self.call_kind(kind, c, name, args)
+            }
+            (Obj::Input(_) | Obj::EdgeSets(_), _) => {
+                let at = if let Obj::EdgeSets(input) = obj { *input } else { handle };
+                let Obj::Input(input) = self.at(at)?.clone() else { return Ok(None) };
+                let mut input = *input;
+                let done = self.call_input(&mut input, name, args)?;
+                self.replace(at, Obj::Input(Box::new(input)));
+                Ok(done.then_some(Value::Bool(true)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn input(&self, args: &Args, class: &str) -> Got<Input> {
+        let wanted = format!("what {} made", args.what.replace(".add", ".createInput"));
+        match self.obj(args, 0, &wanted)? {
+            Obj::Input(input) if input.class == class => Ok(*input),
+            _ => Err(args.wrong(0, &wanted)),
+        }
+    }
+
+    fn call_kind(
+        &mut self,
+        kind: &(&str, &str, &'static str, &str),
+        c: &str,
+        name: &str,
+        args: &Args,
+    ) -> Got<Option<Value>> {
+        if name == "add" {
+            let input = self.input(args, kind.2)?;
+            let what = self.build(&input)?;
+            let id = self.add_feature(c, what)?;
+            return Ok(Some(self.put(Obj::Feature(id))));
+        }
+        let mut input = Input::new(kind.2, c);
+        let mut keep = |prop: &str, i: usize| {
+            input.given.insert(prop.to_owned(), args.get(i).cloned().unwrap_or(Value::Null));
+        };
+        match (kind.3, name) {
+            ("Extrude", "createInput") => {
+                self.profile_refs(args, 0, c)?;
+                self.operation(args, 1)?;
+                keep("profile", 0);
+                keep("operation", 1);
+            }
+            ("Extrude", "addSimple") => {
+                let profiles = self.profile_refs(args, 0, c)?;
+                let distance = self.quantity(args, 1, Kind::Length)?;
+                let operation = self.operation(args, 2)?;
+                let extent = Extent::Distance { distance, taper: plain(ZERO) };
+                let what = What::Extrude(Extrude { profiles, operation, extent, bodies: Vec::new() });
+                let id = self.add_feature(c, what)?;
+                return Ok(Some(self.put(Obj::Feature(id))));
+            }
+            ("Revolve", "createInput") => {
+                self.profile_refs(args, 0, c)?;
+                self.axis_ref(args, 1, c)?;
+                self.operation(args, 2)?;
+                keep("profile", 0);
+                keep("axis", 1);
+                keep("operation", 2);
+            }
+            ("Hole", "createSimpleInput" | "createCounterboreInput" | "createCountersinkInput") => {
+                self.quantity(args, 0, Kind::Length)?;
+                keep("diameter", 0);
+                input.head = match name {
+                    "createCounterboreInput" => Some(Head::Counterbore {
+                        diameter: self.quantity(args, 1, Kind::Length)?,
+                        depth: self.quantity(args, 2, Kind::Length)?,
+                    }),
+                    "createCountersinkInput" => Some(Head::Countersink {
+                        diameter: self.quantity(args, 1, Kind::Length)?,
+                        angle: self.quantity(args, 2, Kind::Angle)?,
+                    }),
+                    _ => None,
+                };
+            }
+            ("Fillet", "createInput") | ("Chamfer", "createInput2") => {}
+            ("Chamfer", "createInput") => {
+                self.edge_refs(args, 0, c)?;
+                keep("edges", 0);
+                input.given.insert("isTangentChain".into(), args.flag(1, true).into());
+            }
+            ("Shell", "createInput") => {
+                keep("inputEntities", 0);
+                input.given.insert("isTangentChain".into(), args.flag(1, true).into());
+            }
+            ("Combine", "createInput") => {
+                self.body_ids(args, 0, c)?;
+                self.body_ids(args, 1, c)?;
+                keep("targetBody", 0);
+                keep("toolBodies", 1);
+                input.given.insert("operation".into(), 0.0.into());
+            }
+            ("Mirror", "createInput") => {
+                self.repeated(args, 0, c)?;
+                self.plane_arg(args, 1, c)?;
+                keep("inputEntities", 0);
+                keep("mirrorPlane", 1);
+            }
+            ("R-Pattern", "createInput") => {
+                self.repeated(args, 0, c)?;
+                self.axis_ref(args, 1, c)?;
+                self.quantity(args, 2, Kind::Scalar)?;
+                self.quantity(args, 3, Kind::Length)?;
+                keep("inputEntities", 0);
+                keep("directionOneEntity", 1);
+                keep("quantityOne", 2);
+                keep("distanceOne", 3);
+                keep("patternDistanceType", 4);
+            }
+            ("C-Pattern", "createInput") => {
+                self.repeated(args, 0, c)?;
+                self.axis_ref(args, 1, c)?;
+                keep("inputEntities", 0);
+                keep("axis", 1);
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(self.put(Obj::Input(Box::new(input)))))
+    }
+
+    /// Fills in an input. False when the method is not one of its own.
+    fn call_input(&mut self, input: &mut Input, name: &str, args: &Args) -> Got<bool> {
+        let direction = |i: usize| match args.index(i) {
+            Ok(0) => Ok(Direction::Positive),
+            Ok(1) => Ok(Direction::Negative),
+            Ok(2) => Ok(Direction::Both),
+            _ => Err(args.wrong(i, "one of adsk.fusion.ExtentDirections")),
+        };
+        let c = input.component.clone();
+        match (input.class, name) {
+            ("fusion.ConstructionPlaneInput", "setByOffset") => {
+                input.plane = Some((self.plane_arg(args, 0, &c)?, self.quantity(args, 1, Kind::Length)?));
+            }
+            ("fusion.ExtrudeFeatureInput", _) => {
+                let mut taper = None;
+                input.extent = Some(match name {
+                    "setDistanceExtent" => {
+                        let distance = self.quantity(args, 1, Kind::Length)?;
+                        if args.flag(0, false) {
+                            Extent::Symmetric { distance, taper: plain(ZERO), full: false }
+                        } else {
+                            Extent::Distance { distance, taper: plain(ZERO) }
+                        }
+                    }
+                    "setSymmetricExtent" => {
+                        taper = args.get(2).cloned();
+                        Extent::Symmetric {
+                            distance: self.quantity(args, 0, Kind::Length)?,
+                            taper: self.quantity_or(args, 2, Kind::Angle, ZERO)?,
+                            full: args.flag(1, false),
+                        }
+                    }
+                    "setAllExtent" => match direction(0)? {
+                        // Fusion takes this and then only goes against the normal.
+                        Direction::Both => return Err(both_ways(args, 0)),
+                        direction => Extent::All { direction },
+                    },
+                    "setOneSideExtent" => {
+                        taper = args.get(2).cloned();
+                        let turn = self.quantity_or(args, 2, Kind::Angle, ZERO)?;
+                        match (self.side(args, 0)?, direction(1)?) {
+                            (_, Direction::Both) => return Err(both_ways(args, 1)),
+                            (None, Direction::Positive) => Extent::All { direction: Direction::Positive },
+                            // Fusion takes this and then goes along the normal all the same.
+                            (None, Direction::Negative) => {
+                                let wanted =
+                                    "PositiveExtentDirection: Fusion ignores any other when going through everything";
+                                return Err(args.wrong(1, wanted).hint(
+                                    "Use `input.setAllExtent(adsk.fusion.ExtentDirections.NegativeExtentDirection)`.",
+                                ));
+                            }
+                            (Some(distance), Direction::Positive) => Extent::Distance { distance, taper: turn },
+                            (Some(distance), Direction::Negative) => {
+                                Extent::Distance { distance: negated(distance), taper: turn }
+                            }
+                        }
+                    }
+                    "setTwoSidesExtent" => {
+                        let tapers = (
+                            self.quantity_or(args, 2, Kind::Angle, ZERO)?,
+                            self.quantity_or(args, 3, Kind::Angle, ZERO)?,
+                        );
+                        match (self.side(args, 0)?, self.side(args, 1)?) {
+                            (Some(one), Some(two)) => Extent::Sides {
+                                one: Side { distance: one, taper: tapers.0 },
+                                two: Side { distance: two, taper: tapers.1 },
+                            },
+                            (None, None) => Extent::All { direction: Direction::Both },
+                            _ => {
+                                return Err(needs_fusion("A distance on one side and through everything on the other"));
+                            }
+                        }
+                    }
+                    "setTwoSidesDistanceExtent" => Extent::Sides {
+                        one: Side { distance: self.quantity(args, 0, Kind::Length)?, taper: plain(ZERO) },
+                        two: Side { distance: self.quantity(args, 1, Kind::Length)?, taper: plain(ZERO) },
+                    },
+                    _ => return Ok(false),
+                });
+                if let Some(taper) = taper {
+                    input.given.insert("taperAngle".into(), taper);
+                }
+            }
+            ("fusion.RevolveFeatureInput", "setAngleExtent") => {
+                self.quantity(args, 1, Kind::Angle)?;
+                input.given.insert("symmetric".into(), args.flag(0, false).into());
+                input.given.insert("angle".into(), args.get(1).cloned().unwrap_or(Value::Null));
+            }
+            ("fusion.HoleFeatureInput", _) => match name {
+                "setPositionBySketchPoint" | "setPositionBySketchPoints" => {
+                    let wanted = "points of one sketch in the same component";
+                    let mut at: Option<(String, Vec<String>)> = None;
+                    for obj in self.objs(args, 0, wanted)? {
+                        let Obj::SketchPoint(s, id) = obj else { return Err(args.wrong(0, wanted)) };
+                        let (sketch, points) = at.get_or_insert_with(|| (s.clone(), Vec::new()));
+                        if *sketch != s || self.component_of(&s) != c {
+                            return Err(args.wrong(0, wanted));
+                        }
+                        if !points.contains(&id) {
+                            points.push(id);
+                        }
+                    }
+                    input.points = Some(at.ok_or_else(|| args.wrong(0, wanted))?);
+                }
+                "setDistanceExtent" => {
+                    input.depth = Some(self.quantity(args, 0, Kind::Length)?);
+                    input.extent = None;
+                }
+                "setAllExtent" => {
+                    if direction(0)? != Direction::Positive {
+                        return Err(needs_fusion("A hole that does not go into the face it starts on"));
+                    }
+                    input.extent = Some(Extent::All { direction: Direction::Positive });
+                }
+                _ => return Ok(false),
+            },
+            ("fusion.FilletFeatureInput", "addConstantRadiusEdgeSet") => {
+                let edges = self.edge_refs(args, 0, &c)?;
+                let size = self.quantity(args, 1, Kind::Length)?;
+                input.sets.push(EdgeSet { edges, size, second: None, chain: args.flag(2, true) });
+            }
+            ("fusion.ChamferFeatureInput", "addEqualDistanceChamferEdgeSet") => {
+                let edges = self.edge_refs(args, 0, &c)?;
+                let size = self.quantity(args, 1, Kind::Length)?;
+                input.sets.push(EdgeSet { edges, size, second: None, chain: args.flag(2, true) });
+            }
+            ("fusion.ChamferFeatureInput", "addTwoDistancesChamferEdgeSet") => {
+                let edges = self.edge_refs(args, 0, &c)?;
+                let (mut one, mut two) = (self.quantity(args, 1, Kind::Length)?, self.quantity(args, 2, Kind::Length)?);
+                if args.flag(3, false) {
+                    std::mem::swap(&mut one, &mut two);
+                }
+                input.sets.push(EdgeSet { edges, size: one, second: Some(two), chain: args.flag(4, true) });
+            }
+            ("fusion.ChamferFeatureInput", "setToEqualDistance" | "setToTwoDistances") => {
+                let edges = input.read("edges", |a| self.edge_refs(a, 0, &c))?;
+                let chain = input.given.get("isTangentChain") != Some(&Value::Bool(false));
+                let second =
+                    if name == "setToEqualDistance" { None } else { Some(self.quantity(args, 1, Kind::Length)?) };
+                input.sets = vec![EdgeSet { edges, size: self.quantity(args, 0, Kind::Length)?, second, chain }];
+            }
+            ("fusion.ChamferFeatureInput", "item") => {
+                return Err(needs_fusion("Changing an edge set before the chamfer is made"));
+            }
+            ("fusion.RectangularPatternFeatureInput", "setDirectionTwo") => {
+                self.axis_ref(args, 0, &c)?;
+                self.quantity(args, 1, Kind::Scalar)?;
+                self.quantity(args, 2, Kind::Length)?;
+                let at = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
+                input.second = Some((at(0), at(1), at(2)));
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Makes the feature an input describes.
+    fn build(&mut self, input: &Input) -> Got<What> {
+        let c = input.component.clone();
+        let has = |prop: &str| input.given.get(prop).is_some_and(|v| *v != Value::Null);
+        let flag = |prop: &str, default: bool| match input.given.get(prop) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Num(n)) => *n != 0.0,
+            _ => default,
+        };
+        let quantity = |state: &State, prop: &str, kind: Kind, default: Option<&str>| match default {
+            Some(default) if !has(prop) => Ok(plain(default)),
+            _ => input.read(prop, |a| state.quantity(a, 0, kind)),
+        };
+        let bodies = |state: &mut State, prop: &str| {
+            if has(prop) { input.read(prop, |a| state.body_ids(a, 0, &c)) } else { Ok(Vec::new()) }
+        };
+        Ok(match input.class {
+            "fusion.ExtrudeFeatureInput" => {
+                let mut extent = input.extent.clone().ok_or_else(|| input.missing("extent"))?;
+                if has("taperAngle") {
+                    let turn = quantity(self, "taperAngle", Kind::Angle, None)?;
+                    match &mut extent {
+                        Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => *taper = turn,
+                        _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
+                    }
+                }
+                What::Extrude(Extrude {
+                    profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
+                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    extent,
+                    bodies: bodies(self, "participantBodies")?,
+                })
+            }
+            "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
+                profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
+                axis: input.read("axis", |a| self.axis_ref(a, 0, &c))?,
+                operation: input.read("operation", |a| self.operation(a, 0))?,
+                angle: if has("angle") {
+                    quantity(self, "angle", Kind::Angle, None)?
+                } else {
+                    return Err(input.missing("angle"));
+                },
+                symmetric: flag("symmetric", false),
+                bodies: bodies(self, "participantBodies")?,
+            }),
+            "fusion.HoleFeatureInput" => {
+                let (sketch, points) = input.points.clone().ok_or_else(|| input.missing("position"))?;
+                let depth = match (&input.extent, &input.depth) {
+                    (Some(_), _) => None,
+                    (None, Some(depth)) => Some(depth.clone()),
+                    (None, None) => return Err(input.missing("depth")),
+                };
+                What::Hole(Hole {
+                    sketch,
+                    points,
+                    diameter: quantity(self, "diameter", Kind::Length, None)?,
+                    tip: quantity(self, "tipAngle", Kind::Angle, Some("118 deg"))?,
+                    depth,
+                    head: input.head.clone(),
+                })
+            }
+            "fusion.FilletFeatureInput" | "fusion.ChamferFeatureInput" => {
+                let mut sets = input.sets.clone();
+                if sets.is_empty() {
+                    return Err(input.missing("edges"));
+                }
+                if input.class == "fusion.FilletFeatureInput" && !flag("isTangentChain", true) {
+                    sets.iter_mut().for_each(|s| s.chain = false);
+                }
+                if input.class == "fusion.FilletFeatureInput" {
+                    What::Fillet(Fillet { sets })
+                } else {
+                    What::Chamfer(Chamfer { sets })
+                }
+            }
+            "fusion.ShellFeatureInput" => {
+                let wanted = "an ObjectCollection of faces to open, or of bodies";
+                let (mut faces, mut whole): (Vec<FaceRef>, Vec<String>) = (Vec::new(), Vec::new());
+                for obj in input.read("inputEntities", |a| self.objs(a, 0, wanted))? {
+                    match obj {
+                        Obj::Body(_, id) if self.home(&id) == c => whole.push(id.to_string()),
+                        Obj::Face(site, f) if self.home(&site.body) == c => {
+                            let (site, f) = self.current_face(&site, f)?;
+                            let more = if flag("isTangentChain", true) {
+                                crate::brep::smooth_neighbours(&site.brep, f)
+                            } else {
+                                Vec::new()
+                            };
+                            for f in std::iter::once(f).chain(more) {
+                                let r = self.face_of(&site, f);
+                                if !faces.contains(&r) {
+                                    faces.push(r);
+                                }
+                            }
+                        }
+                        _ => return Err(input.read::<()>("inputEntities", |a| Err(a.wrong(0, wanted))).unwrap_err()),
+                    }
+                }
+                if !has("insideThickness") {
+                    return Err(input.missing("insideThickness"));
+                }
+                What::Shell(Shell {
+                    faces,
+                    bodies: whole,
+                    thickness: quantity(self, "insideThickness", Kind::Length, None)?,
+                })
+            }
+            "fusion.CombineFeatureInput" => What::Combine(Combine {
+                target: bodies(self, "targetBody")?.into_iter().next().ok_or_else(|| input.missing("target"))?,
+                tools: bodies(self, "toolBodies")?,
+                operation: input.read("operation", |a| self.operation(a, 0))?,
+                keep: flag("isKeepToolBodies", false),
+            }),
+            "fusion.MirrorFeatureInput" => What::Mirror(Mirror {
+                what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                plane: input.read("mirrorPlane", |a| self.plane_arg(a, 0, &c))?,
+            }),
+            "fusion.RectangularPatternFeatureInput" => {
+                let one = Row {
+                    axis: input.read("directionOneEntity", |a| self.axis_ref(a, 0, &c))?,
+                    count: quantity(self, "quantityOne", Kind::Scalar, None)?,
+                    distance: quantity(self, "distanceOne", Kind::Length, None)?,
+                };
+                let two = match input.second.clone() {
+                    None => None,
+                    Some((axis, count, distance)) => {
+                        let names = ["directionTwoEntity", "quantityTwo", "distanceTwo"].map(str::to_owned);
+                        let what = "RectangularPatternFeatureInput.setDirectionTwo".to_owned();
+                        let args = Args { what, names: &names, list: vec![axis, count, distance] };
+                        Some(Row {
+                            axis: self.axis_ref(&args, 0, &c)?,
+                            count: self.quantity(&args, 1, Kind::Scalar)?,
+                            distance: self.quantity(&args, 2, Kind::Length)?,
+                        })
+                    }
+                };
+                What::Rectangular(Rectangular {
+                    what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                    one,
+                    two,
+                    whole: !flag("patternDistanceType", false),
+                })
+            }
+            "fusion.CircularPatternFeatureInput" => What::Circular(Circular {
+                what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                axis: input.read("axis", |a| self.axis_ref(a, 0, &c))?,
+                count: quantity(self, "quantity", Kind::Scalar, Some("3"))?,
+                angle: quantity(self, "totalAngle", Kind::Angle, Some("360 deg"))?,
+                symmetric: flag("isSymmetric", false),
+            }),
+            _ => return Err(Failure::new("INTERNAL", format!("{} makes nothing.", input.class))),
+        })
+    }
+}

@@ -1,0 +1,469 @@
+//! Bodies and what bounds them.
+
+use std::sync::Arc;
+
+use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain, v3};
+use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
+use mahito_model::eval::{edge_ref, face_ref, find_edge, find_face};
+use mahito_script::{Failure, Value};
+
+use crate::geometry::Curve3;
+use crate::{Args, Got, List, Obj, Path, Site, State};
+
+/// The material Fusion gives a new design unless its owner chose another, and its kg/cm³.
+pub(crate) const MATERIAL: &str = "Steel";
+pub(crate) const DENSITY: f64 = 0.00785;
+
+pub(crate) fn no_path() -> Path {
+    Arc::from([])
+}
+
+impl State {
+    /// The component at the end of a path.
+    pub fn component_at(&self, path: &[String]) -> String {
+        path.last()
+            .and_then(|id| match &self.model.doc.feature(id)?.what {
+                What::Occurrence(o) => Some(o.places.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| ROOT.to_owned())
+    }
+
+    /// The component a body belongs to: that of the feature that made it.
+    pub fn home(&self, body: &str) -> String {
+        self.component_of(body.split(':').next().unwrap_or_default())
+    }
+
+    /// Where the end of a path stands, seen from its beginning.
+    pub fn frame_at(&self, path: &[String]) -> Frame {
+        path.iter().fold(Frame::WORLD, |at, id| at.then(&self.model.place(id)))
+    }
+
+    /// A body as it is now, where a path puts it.
+    pub fn site(&mut self, path: &Path, body: &str) -> Got<Site> {
+        let found = self
+            .model
+            .body(body)
+            .cloned()
+            .ok_or_else(|| Failure::new("LOST_REFERENCE", "The body is no longer in the design.".to_owned()))?;
+        let frame = self.frame_at(path);
+        let brep = if frame == Frame::WORLD {
+            found.brep().clone()
+        } else {
+            let key = (Arc::as_ptr(&found.solid) as usize, frame.matrix().map(f64::to_bits));
+            // The solid is kept with it, so its address stays its own.
+            let made = || (found.solid.clone(), Arc::new(Brep::of(&found.solid.moved(&frame))));
+            self.placed.entry(key).or_insert_with(made).1.clone()
+        };
+        Ok(Site { path: path.clone(), body: body.into(), brep })
+    }
+
+    /// The face as a feature refers to it, in its component's coordinates.
+    pub fn face_of(&self, site: &Site, i: usize) -> FaceRef {
+        let r = face_ref(&site.brep, i);
+        FaceRef { at: self.frame_at(&site.path).inverse().point(r.at.into()).array(), ..r }
+    }
+
+    pub fn edge_of(&self, site: &Site, i: usize) -> EdgeRef {
+        let r = edge_ref(&site.brep, i);
+        EdgeRef { at: self.frame_at(&site.path).inverse().point(r.at.into()).array(), ..r }
+    }
+
+    fn placed_brep(&self, path: &Path, body: &Arc<mahito_model::Body>) -> Arc<Brep> {
+        let frame = self.frame_at(path);
+        if frame == Frame::WORLD {
+            return body.brep().clone();
+        }
+        let key = (Arc::as_ptr(&body.solid) as usize, frame.matrix().map(f64::to_bits));
+        match self.placed.get(&key) {
+            Some((_, brep)) => brep.clone(),
+            None => Arc::new(Brep::of(&body.solid.moved(&frame))),
+        }
+    }
+
+    /// A face a script has held on to, in the design as it is now.
+    pub fn current_face(&self, site: &Site, i: usize) -> Got<(Site, usize)> {
+        let component = self.home(&site.body);
+        let own = self.model.bodies().iter().filter(|b| b.component == component);
+        if let Some(body) = own.clone().find(|b| *b.id == *site.body) {
+            let brep = self.placed_brep(&site.path, body);
+            if Arc::ptr_eq(&brep, &site.brep) {
+                return Ok((site.clone(), i));
+            }
+        }
+        let lost = || Failure::new("LOST_REFERENCE", "The face is no longer in the design.");
+        let (body, f) = find_face(own, &self.face_of(site, i)).ok_or_else(lost)?;
+        let brep = self.placed_brep(&site.path, body);
+        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, f))
+    }
+
+    pub fn current_edge(&self, site: &Site, i: usize) -> Got<(Site, usize)> {
+        let component = self.home(&site.body);
+        let own = self.model.bodies().iter().filter(|b| b.component == component);
+        if let Some(body) = own.clone().find(|b| *b.id == *site.body) {
+            let brep = self.placed_brep(&site.path, body);
+            if Arc::ptr_eq(&brep, &site.brep) {
+                return Ok((site.clone(), i));
+            }
+        }
+        let lost = || Failure::new("LOST_REFERENCE", "The edge is no longer in the design.");
+        let (body, e) = find_edge(own, &self.edge_of(site, i)).ok_or_else(lost)?;
+        let brep = self.placed_brep(&site.path, body);
+        Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, e))
+    }
+
+    pub(crate) fn get_brep(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
+        match obj {
+            Obj::Body(path, id) => self.get_body(path, id, prop),
+            Obj::Face(site, i) => {
+                let (site, i) = self.current_face(site, *i)?;
+                Ok(self.get_face(&site, i, prop))
+            }
+            Obj::Edge(site, i) => {
+                let (site, i) = self.current_edge(site, *i)?;
+                Ok(self.get_edge(&site, i, prop))
+            }
+            Obj::Vertex(site, v) => Ok(self.get_vertex(site, *v, prop)),
+            Obj::Loop(site, f, l) => {
+                let edges = site.brep.faces[*f].loops[*l].iter().map(|(e, _)| Obj::Edge(site.clone(), *e as usize));
+                let edges: Vec<Obj> = edges.collect();
+                Ok(Some(match prop {
+                    "isOuter" => (*l == 0).into(),
+                    "edges" => self.fixed("fusion.BRepEdges", edges),
+                    "face" => self.put(Obj::Face(site.clone(), *f)),
+                    _ => return Ok(None),
+                }))
+            }
+            Obj::Evaluator(site, i) => Ok((prop == "area").then(|| site.brep.faces[*i].area.into())),
+            _ => Ok(None),
+        }
+    }
+
+    fn get_body(&mut self, path: &Path, id: &Arc<str>, prop: &str) -> Got<Option<Value>> {
+        let site = self.site(path, id)?;
+        let brep = site.brep.clone();
+        let made = match prop {
+            "name" => return Ok(Some(self.model.doc.bodies.get(&**id).cloned().unwrap_or_default().into())),
+            "volume" => return Ok(Some(brep.volume.into())),
+            "area" => return Ok(Some(brep.area.into())),
+            "isSolid" | "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "faces" => {
+                let faces = (0..brep.faces.len()).map(|i| Obj::Face(site.clone(), i)).collect();
+                return Ok(Some(self.fixed("fusion.BRepFaces", faces)));
+            }
+            "edges" => {
+                let edges = (0..brep.edges.len()).map(|i| Obj::Edge(site.clone(), i)).collect();
+                return Ok(Some(self.fixed("fusion.BRepEdges", edges)));
+            }
+            "vertices" => {
+                let vertices = (0..brep.vertices.len()).map(|i| Obj::Vertex(site.clone(), i)).collect();
+                return Ok(Some(self.fixed("fusion.BRepVertices", vertices)));
+            }
+            "boundingBox" => Obj::Bounds(brep.bounds),
+            "physicalProperties" => Obj::Mass { volume: brep.volume, area: brep.area, centre: brep.centre },
+            "material" => Obj::Material,
+            "parentComponent" => Obj::Component(self.home(id)),
+            "assemblyContext" if path.is_empty() => return Ok(Some(Value::Null)),
+            "assemblyContext" => Obj::Occurrence(path.clone()),
+            "nativeObject" if path.is_empty() => return Ok(Some(Value::Null)),
+            "nativeObject" => Obj::Body(no_path(), id.clone()),
+            _ => return Ok(None),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    fn get_face(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {
+        let brep = site.brep.clone();
+        let face = &brep.faces[i];
+        let edges = || face.loops.iter().flatten().map(|(e, _)| *e as usize);
+        let made = match prop {
+            "area" => return Some(face.area.into()),
+            "centroid" => Obj::Point(face.centroid),
+            "pointOnFace" => Obj::Point(face.inside),
+            "geometry" => surface_of(&brep, i),
+            "evaluator" => Obj::Evaluator(site.clone(), i),
+            "edges" => {
+                let mut seen: Vec<usize> = Vec::new();
+                edges().for_each(|e| {
+                    if !seen.contains(&e) {
+                        seen.push(e)
+                    }
+                });
+                let list = seen.into_iter().map(|e| Obj::Edge(site.clone(), e)).collect();
+                return Some(self.fixed("fusion.BRepEdges", list));
+            }
+            "vertices" => {
+                let mut seen: Vec<usize> = Vec::new();
+                for v in edges().flat_map(|e| brep.edges[e].vertices) {
+                    if !seen.contains(&(v as usize)) {
+                        seen.push(v as usize);
+                    }
+                }
+                let list = seen.into_iter().map(|v| Obj::Vertex(site.clone(), v)).collect();
+                return Some(self.fixed("fusion.BRepVertices", list));
+            }
+            "loops" => {
+                let list = (0..face.loops.len()).map(|l| Obj::Loop(site.clone(), i, l)).collect();
+                return Some(self.fixed("fusion.BRepLoops", list));
+            }
+            "boundingBox" => {
+                let points = face.facets.iter().flat_map(|f| brep.solid.facets[*f as usize].loops.iter().flatten());
+                Obj::Bounds(mahito_kernel::Bounds::of(points.map(|p| brep.solid.points[*p as usize])))
+            }
+            "tangentiallyConnectedFaces" => {
+                let list = smooth_neighbours(&brep, i).into_iter().map(|f| Obj::Face(site.clone(), f)).collect();
+                return Some(self.fixed("fusion.BRepFaces", list));
+            }
+            _ => return self.get_shared(site, Obj::Face(native(site), i), prop),
+        };
+        Some(self.put(made))
+    }
+
+    /// What faces and edges have in common.
+    fn get_shared(&mut self, site: &Site, part: Obj, prop: &str) -> Option<Value> {
+        let made = match prop {
+            "body" => Obj::Body(site.path.clone(), site.body.clone()),
+            "assemblyContext" | "nativeObject" if site.path.is_empty() => return Some(Value::Null),
+            "assemblyContext" => Obj::Occurrence(site.path.clone()),
+            "nativeObject" => match part {
+                Obj::Face(_, i) => {
+                    let own = self.site(&no_path(), &site.body).ok()?;
+                    Obj::Face(own, i)
+                }
+                Obj::Edge(_, i) => {
+                    let own = self.site(&no_path(), &site.body).ok()?;
+                    let e =
+                        find_edge(self.model.bodies().iter().filter(|b| *b.id == *site.body), &self.edge_of(site, i))?
+                            .1;
+                    Obj::Edge(own, e)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(self.put(made))
+    }
+
+    fn get_edge(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {
+        let brep = site.brep.clone();
+        let edge = &brep.edges[i];
+        let made = match prop {
+            "length" => return Some(edge.length.into()),
+            "geometry" => Obj::Curve(match &edge.curve {
+                EdgeCurve::Line => Curve3::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
+                EdgeCurve::Circle { frame, r, .. } if edge.closed() => Curve3::Circle { frame: *frame, r: *r },
+                EdgeCurve::Circle { frame, r, start, sweep } => {
+                    Curve3::Arc { frame: *frame, r: *r, start: *start, sweep: *sweep }
+                }
+                EdgeCurve::Ellipse { frame, major, minor, .. } if edge.closed() => {
+                    Curve3::Ellipse { frame: *frame, major: *major, minor: *minor }
+                }
+                EdgeCurve::Ellipse { frame, major, minor, start, sweep } => {
+                    Curve3::EllipseArc { frame: *frame, major: *major, minor: *minor, start: *start, sweep: *sweep }
+                }
+                EdgeCurve::Free => Curve3::Free,
+            }),
+            "startVertex" => Obj::Vertex(site.clone(), edge.vertices[0] as usize),
+            "endVertex" => Obj::Vertex(site.clone(), edge.vertices[1] as usize),
+            "pointOnEdge" => Obj::Point(edge.middle()),
+            "faces" => {
+                let mut faces = edge.faces.to_vec();
+                faces.dedup();
+                let list = faces.into_iter().map(|f| Obj::Face(site.clone(), f as usize)).collect();
+                return Some(self.fixed("fusion.BRepFaces", list));
+            }
+            "boundingBox" => Obj::Bounds(mahito_kernel::Bounds::of(edge.points.iter().copied())),
+            "tangentiallyConnectedEdges" => {
+                let chain = tangent_chain(&brep, &[i as u32]);
+                let list = chain.into_iter().map(|e| Obj::Edge(site.clone(), e as usize)).collect();
+                return Some(self.fixed("fusion.BRepEdges", list));
+            }
+            _ => return self.get_shared(site, Obj::Edge(site.clone(), i), prop),
+        };
+        Some(self.put(made))
+    }
+
+    fn get_vertex(&mut self, site: &Site, v: usize, prop: &str) -> Option<Value> {
+        let brep = site.brep.clone();
+        let edges: Vec<usize> =
+            (0..brep.edges.len()).filter(|e| brep.edges[*e].vertices.contains(&(v as u32))).collect();
+        let made = match prop {
+            "geometry" => Obj::Point(brep.vertices[v]),
+            "body" => Obj::Body(site.path.clone(), site.body.clone()),
+            "edges" => {
+                let list = edges.into_iter().map(|e| Obj::Edge(site.clone(), e)).collect();
+                return Some(self.fixed("fusion.BRepEdges", list));
+            }
+            "faces" => {
+                let mut faces: Vec<u32> = edges.iter().flat_map(|e| brep.edges[*e].faces).collect();
+                faces.sort_unstable();
+                faces.dedup();
+                let list = faces.into_iter().map(|f| Obj::Face(site.clone(), f as usize)).collect();
+                return Some(self.fixed("fusion.BRepFaces", list));
+            }
+            _ => return None,
+        };
+        Some(self.put(made))
+    }
+
+    pub(crate) fn call_brep(&mut self, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
+        Ok(match (obj, name) {
+            (Obj::Body(path, id), "pointContainment") => {
+                let p = self.point(args, 0)?;
+                let brep = self.site(path, id)?.brep;
+                let on = brep.face_at(p, 1e-6).is_some();
+                let inside = !on
+                    && brep.bounds.touches(&mahito_kernel::Bounds::of([p].into_iter()), 0.0)
+                    && brep.solid.contains(p);
+                Some(
+                    if on {
+                        1.0
+                    } else if inside {
+                        0.0
+                    } else {
+                        2.0
+                    }
+                    .into(),
+                )
+            }
+            (Obj::Component(component), "findBRepUsingPoint") => {
+                let (p, kind) = (self.point(args, 0)?, args.index(1)?);
+                let reach = args.get(2).map_or(Ok(1e-6), |_| args.num(2))?.max(1e-6);
+                let mut found = Vec::new();
+                for id in self
+                    .model
+                    .bodies()
+                    .iter()
+                    .filter(|b| b.component == *component)
+                    .map(|b| b.id.clone())
+                    .collect::<Vec<_>>()
+                {
+                    let site = self.site(&no_path(), &id)?;
+                    let brep = &site.brep;
+                    if kind == 0 && (brep.face_at(p, reach).is_some() || brep.solid.contains(p)) {
+                        found.push(Obj::Body(no_path(), id.as_str().into()));
+                    }
+                    found.extend(
+                        (0..brep.faces.len())
+                            .filter(|f| kind == 1 && brep.off_face(*f, p).is_some_and(|d| d < reach))
+                            .map(|f| Obj::Face(site.clone(), f)),
+                    );
+                    let near = |e: &usize| kind == 2 && brep.edges[*e].distance(p) < reach;
+                    found.extend((0..brep.edges.len()).filter(near).map(|e| Obj::Edge(site.clone(), e)));
+                    let near = |v: &usize| kind == 3 && brep.vertices[*v].dist(p) < reach;
+                    found.extend((0..brep.vertices.len()).filter(near).map(|v| Obj::Vertex(site.clone(), v)));
+                }
+                let found = found.into_iter().map(|obj| self.register(obj)).collect();
+                Some(self.put(Obj::Group(found)))
+            }
+            (Obj::Face(site, i), "isPointOnFace") => {
+                let reach = args.get(1).map_or(Ok(1e-6), |_| args.num(1))?;
+                let p = self.point(args, 0)?;
+                let (site, i) = self.current_face(site, *i)?;
+                Some((site.brep.face_at(p, reach.max(1e-9)) == Some(i)).into())
+            }
+            (Obj::Evaluator(site, i), "getNormalAtPoint") => {
+                let p = self.point(args, 0)?;
+                let normal = self.put(Obj::Vector(site.brep.normal(*i, p)));
+                // Python's way of handing back a success flag and the answer.
+                Some(Value::List(vec![true.into(), normal]))
+            }
+            (Obj::Body(..) | Obj::Face(..) | Obj::Edge(..), "createForAssemblyContext") => {
+                let Obj::Occurrence(path) = self.obj(args, 0, "an Occurrence")? else {
+                    return Err(args.wrong(0, "an Occurrence"));
+                };
+                let body = match obj {
+                    Obj::Body(_, body) => body.clone(),
+                    Obj::Face(site, _) | Obj::Edge(site, _) => site.body.clone(),
+                    _ => return Ok(None),
+                };
+                if self.home(&body) != self.component_at(&path) {
+                    return Err(args.wrong(0, "an occurrence of the component it belongs to"));
+                }
+                let placed = self.site(&path, &body)?;
+                let made = match obj {
+                    Obj::Face(site, i) => {
+                        let (site, i) = self.current_face(site, *i)?;
+                        Obj::Face(placed, find_in(&site.brep, i))
+                    }
+                    Obj::Edge(site, i) => {
+                        let (site, i) = self.current_edge(site, *i)?;
+                        let middle = self.frame_at(&path).point(site.brep.edges[i].middle());
+                        let edges = &placed.brep.edges;
+                        let near = |e: &usize| edges[*e].middle().dist(middle);
+                        let e = (0..edges.len()).min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(i);
+                        Obj::Edge(placed, e)
+                    }
+                    _ => Obj::Body(path, body),
+                };
+                Some(self.put(made))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn bodies_list(&mut self, path: Path) -> Value {
+        let component = self.component_at(&path);
+        self.put(Obj::List(List::Bodies(path, component)))
+    }
+}
+
+/// A moved solid keeps its faces in order, so a face has one number in every placement.
+fn find_in(_: &Brep, i: usize) -> usize {
+    i
+}
+
+fn native(site: &Site) -> Site {
+    Site { path: no_path(), ..site.clone() }
+}
+
+/// Faces that carry on smoothly from one, the face itself left out.
+pub(crate) fn smooth_neighbours(brep: &Brep, face: usize) -> Vec<usize> {
+    let mut out = vec![face];
+    let mut i = 0;
+    while i < out.len() {
+        let here = out[i] as u32;
+        for edge in brep.edges.iter().filter(|e| e.faces.contains(&here)) {
+            let p = edge.middle();
+            let [a, b] = edge.faces.map(|f| brep.normal(f as usize, p));
+            if a.dist(b) < 1e-4 {
+                for f in edge.faces.map(|f| f as usize) {
+                    if !out.contains(&f) {
+                        out.push(f);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.remove(0);
+    out
+}
+
+/// A face's surface as the API describes it.
+pub(crate) fn surface_of(brep: &Brep, i: usize) -> Obj {
+    let surface = *brep.surface(i);
+    let inside = brep.faces[i].inside;
+    let mut radius = 0.0;
+    let frame = match surface {
+        // A plane's normal points out of the body here; Fusion's may point either way.
+        Surface::Plane { .. } => Frame::from_normal(inside, brep.normal(i, inside)),
+        Surface::Cylinder { o, axis, .. } | Surface::Torus { o, axis, .. } => Frame::from_normal(o, axis),
+        Surface::Cone { o, axis, half } => {
+            // Described where the face is, not at the apex.
+            let h = (inside - o).dot(axis);
+            radius = (h * half.tan()).abs();
+            Frame::from_normal(o + axis * h, axis)
+        }
+        Surface::Sphere { o, .. } => Frame { o, ..Frame::WORLD },
+    };
+    Obj::Surface { surface, frame, radius }
+}
+
+/// The bounds and mass of several bodies together.
+pub(crate) fn sum(parts: &[Arc<Brep>]) -> (f64, f64, V3) {
+    let volume: f64 = parts.iter().map(|b| b.volume).sum();
+    let area = parts.iter().map(|b| b.area).sum();
+    let centre = parts.iter().fold(v3(0.0, 0.0, 0.0), |c, b| c + b.centre * b.volume);
+    (volume, area, if volume > 0.0 { centre * (1.0 / volume) } else { centre })
+}

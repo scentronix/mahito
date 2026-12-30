@@ -1,0 +1,126 @@
+use std::collections::BTreeMap;
+
+use mahito_model::units::Units;
+use mahito_model::{Document, Model};
+use mahito_script::{Job, Options, execute};
+use serde_json::Value as Json;
+
+use super::*;
+
+fn open() -> Arc<Headless> {
+    let model = Model::new(Document::new("test", Units::Millimetres)).expect("an empty document");
+    Arc::new(Headless::new(model, false))
+}
+
+fn run(host: &Arc<Headless>, script: &str) -> Json {
+    let host: Arc<dyn Host> = host.clone();
+    let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
+    let report = execute(&host, Job::Script(script), &options);
+    assert!(report["ok"] == true, "{}", report["error"]);
+    report["result"].clone()
+}
+
+/// Something of everything, and all of it returned.
+const EVERYTHING: &str = include_str!("everything.js");
+
+/// Every member the API lists has code behind it, on every kind of object that can have it.
+#[test]
+fn every_member_has_code() {
+    let host = open();
+    run(&host, EVERYTHING);
+    let state = host.state().clone();
+    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+    let mut problems = Vec::new();
+    // Objects reached by reading properties join the queue behind those the script left.
+    let mut walk = state.clone();
+    let mut next = 0;
+    while next < walk.objects.len() {
+        let handle = next as u32;
+        next += 1;
+        let Ok(obj) = walk.at(handle).cloned() else { continue };
+        if matches!(obj, Obj::Module(_) | Obj::Class(_)) {
+            continue;
+        }
+        let name = walk.class_name(&obj);
+        let times = seen.entry(name.to_owned()).or_default();
+        *times += 1;
+        // The same class again only gets the same answers, but for the odd variant.
+        if *times > 500 {
+            continue;
+        }
+        let class = api().find(Kind::Instance, name).and_then(|c| api().class(c)).expect(name).clone();
+        for prop in &class.props {
+            if let Ok(None) = walk.get(handle, &prop.name) {
+                problems.push(format!("{name}.{} cannot be read", prop.name));
+            }
+        }
+        if class.is_collection() && *times < 100 {
+            let names = ["index".to_owned()];
+            for i in 0..60 {
+                let args = Args { what: "item".into(), names: &names, list: vec![Value::Num(f64::from(i))] };
+                if walk.call(handle, &class, "item", &args).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let mut left: Vec<String> = Vec::new();
+    for class in api().classes().filter(|c| c.kind == Kind::Instance) {
+        // What only others inherit from is never handed out itself.
+        let base = [
+            "Base",
+            "Curve3D",
+            "Surface",
+            "Document",
+            "Product",
+            "UnitsManager",
+            "Feature",
+            "SketchEntity",
+            "SketchCurve",
+            "GeometricConstraint",
+            "SketchDimension",
+            "ExtentDefinition",
+            "JointMotion",
+            "Parameter",
+            "ExportOptions",
+        ];
+        let name = class.qualified().trim_start_matches("adsk.").to_owned();
+        if !base.contains(&class.name.as_str()) && !seen.contains_key(&name) {
+            left.push(name);
+        }
+    }
+    assert!(left.is_empty(), "never seen: {left:?}");
+
+    // One object of each class, in a design as the script left it.
+    let mut found: BTreeMap<&'static str, Obj> = BTreeMap::new();
+    for obj in walk.objects.iter().filter(|o| !matches!(o, Obj::Module(_) | Obj::Class(_))) {
+        found.entry(walk.class_name(obj)).or_insert_with(|| obj.clone());
+    }
+    let mut tried: Vec<String> = Vec::new();
+    for (name, obj) in found {
+        let mut fresh = state.clone();
+        let handle = fresh.register(obj).handle;
+        let class = api().find(Kind::Instance, name).and_then(|c| api().class(c)).expect("its class").clone();
+        for method in &class.methods {
+            let mut state = fresh.clone();
+            let args = Args { what: method.name.clone(), names: &method.params, list: Vec::new() };
+            if let Ok(None) = state.call(handle, &class, &method.name, &args) {
+                problems.push(format!("{name}.{}() has no code", method.name));
+            }
+            tried.push(method.name.clone());
+        }
+        for prop in class.props.iter().filter(|p| !p.readonly) {
+            let mut state = fresh.clone();
+            let Ok(Some(value)) = state.get(handle, &prop.name) else { continue };
+            let names = [prop.name.clone()];
+            let args = Args { what: prop.name.clone(), names: &names, list: vec![value] };
+            if let Ok(false) = state.set(handle, &prop.name, &args) {
+                problems.push(format!("{name}.{} cannot be set", prop.name));
+            }
+        }
+    }
+    assert!(tried.len() > 150);
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
