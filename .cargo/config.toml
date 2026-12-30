@@ -1,0 +1,3 @@
+# Windows does not come with Microsoft's C runtime, so what is built for it carries its own.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
