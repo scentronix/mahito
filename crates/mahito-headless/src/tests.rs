@@ -152,3 +152,31 @@ fn what_no_longer_works_out_is_told_and_kept() {
     assert!(!without["says"].as_str().unwrap().is_empty());
     assert_eq!(suppress(false), before);
 }
+
+#[test]
+fn a_joint_holds_until_it_is_suppressed() {
+    let host = open();
+    built(
+        &host,
+        r#"
+        for (const name of ["a", "b"]) {
+          const c = root.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component; c.name = name
+          const s = c.sketches.add(c.xYConstructionPlane); rect(s, 0, 0, 1, 1); c.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW)
+        }
+        const top = (o) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", true), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const input = root.joints.createInput(top(root.occurrences.item(1)), top(root.occurrences.item(0)))
+        input.setAsRigidJointMotion(); root.joints.add(input)"#,
+    );
+    let to = "const o = root.occurrences.item(1), m = o.transform2; m.translation = vector(9, 0, 0)\n";
+    let held = built(
+        &host,
+        &format!("{to}try {{ o.transform2 = m }} catch (e) {{ return [e.message, o.transform2.translation.x] }}"),
+    );
+    assert!(held[0].as_str().unwrap().contains("joint holds"), "{held}");
+    assert_eq!(held[1], 0);
+    let free = built(
+        &host,
+        &format!("root.joints.item(0).isSuppressed = true\n{to}o.transform2 = m; return o.transform2.translation.x"),
+    );
+    assert_eq!(free, 9);
+}

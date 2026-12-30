@@ -1320,7 +1320,7 @@ impl Work<'_> {
         let end = self.model.doc.position(&self.feature).unwrap_or(0);
         self.model.doc.timeline[..end].iter().any(|f| match &f.what {
             What::Occurrence(o) => (o.grounded || o.pinned) && group.contains(&f.id),
-            What::Joint(j) => {
+            What::Joint(j) if !f.suppressed => {
                 let ends = [&j.one.occurrence, &j.two.occurrence];
                 ends.iter().any(|e| e.is_none()) && ends.iter().any(|e| e.as_ref().is_some_and(|id| group.contains(id)))
             }

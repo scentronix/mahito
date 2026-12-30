@@ -399,6 +399,7 @@ impl State {
                     None
                 };
                 let at = self.model.doc.position(id).unwrap_or(end);
+                let before = self.model.clone();
                 self.change(at, |doc| {
                     if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
                         match (place, prop) {
@@ -409,6 +410,13 @@ impl State {
                     }
                     Ok(())
                 })?;
+                let there = self.model.doc.feature(id).is_some_and(|f| !f.suppressed);
+                if there && place.is_some_and(|place| !self.model.place(id).near(&place, 1e-6)) {
+                    self.model = before;
+                    let name = self.name_of(obj).unwrap_or_default();
+                    return Err(Failure::new("MODEL_ERROR", format!("A joint holds {name} where it is."))
+                        .hint("Change the joint: its offset, angle or motion. Or suppress it first."));
+                }
             }
             (Obj::Feature(id), "name") => return self.rename_feature(id, args),
             (Obj::Feature(id), "isSuppressed") => self.suppress(id, args.flag(0, false))?,
