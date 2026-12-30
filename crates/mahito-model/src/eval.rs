@@ -754,11 +754,11 @@ impl Work<'_> {
                 let total = self.value(&p.angle);
                 let round = total.abs() > std::f64::consts::TAU - 1e-9;
                 let step = if round { total / f64::from(n) } else { total / f64::from((n - 1).max(1)) };
-                let from = if p.symmetric && !round { -total * 0.5 } else { 0.0 };
+                // On both sides of the original, with one more before it than after if it has to be.
+                let before = if p.symmetric { n / 2 } else { 0 };
                 let moves: Vec<Frame> = (0..n)
-                    .map(|i| from + step * f64::from(i))
-                    .filter(|a| a.abs() > 1e-12)
-                    .map(|a| Frame::rotation(o, d, a))
+                    .filter(|i| *i != before)
+                    .map(|i| Frame::rotation(o, d, step * (f64::from(i) - f64::from(before))))
                     .collect();
                 self.repeat(&p.what, &moves)
             }
