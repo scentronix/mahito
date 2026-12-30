@@ -31,6 +31,8 @@ defaults:
 
 jobs:
   build:
+    # The commit of a release is built by release.yml, which calls this with a ref.
+    if: "inputs.ref || !startsWith(github.event.head_commit.message, 'chore: release ')"
     strategy:
       fail-fast: false
       matrix:
