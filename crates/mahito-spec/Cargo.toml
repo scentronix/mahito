@@ -1,0 +1,10 @@
+[package]
+name = "mahito-spec"
+description = "Mahito's commands, wire protocol and built-in guides: the one definition the CLI, the MCP server and the Fusion add-in share."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
