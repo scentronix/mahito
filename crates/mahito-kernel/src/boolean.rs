@@ -5,11 +5,14 @@
 //! piece is on is decided once per connected patch, by winding number, so a near miss cannot tear
 //! the result; and a result that does not close is an error, never a solid.
 
-use crate::arrange::{self, Region, inside, near_boundary};
+use std::cell::{Cell, OnceCell};
+
+use crate::arrange::{self, Region};
 use crate::brep::settled_points;
-use crate::math::{V2, V3, WELD, v2};
+use crate::math::{V2, V3, WELD, v2, v3};
 use crate::solid::{Bounds, Face, Facet, FxMap, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, flatten};
+use crate::tree::Tree;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -134,22 +137,20 @@ fn ring(points: impl Iterator<Item = u32>) -> Vec<u32> {
 pub fn untangle(solid: Solid) -> Result<Solid> {
     let mut pool = Pool::default();
     let mut works = load(&mut pool, &solid);
+    let mut own: FxMap<(u32, (u32, u32)), ()> = FxMap::default();
+    for (i, work) in works.iter().enumerate() {
+        own.extend(edges_of(&work.loops).map(|(p, q)| ((i as u32, edge_key(p, q)), ())));
+    }
     for (i, j) in pairs(&works, &works).into_iter().filter(|(i, j)| i < j) {
         let (head, tail) = works.split_at_mut(j as usize);
         let (a, b) = (&mut head[i as usize], &mut tail[0]);
         let seen = (a.segments.len(), b.segments.len());
         meet(a, b, i, j, &mut pool);
         // Two facets that share an edge meet there as they should.
-        let own = |w: &Work| edges_of(&w.loops).map(|(p, q)| edge_key(p, q)).collect::<Vec<_>>();
-        if a.segments.len() > seen.0 {
-            let (own_a, own_b) = (own(a), own(b));
-            let apart = |&(p, q): &(u32, u32)| !own_a.contains(&edge_key(p, q)) || !own_b.contains(&edge_key(p, q));
-            let keep = |list: &mut Vec<(u32, u32)>, from: usize| {
-                let new = list.split_off(from);
-                list.extend(new.into_iter().filter(apart));
-            };
-            keep(&mut a.segments, seen.0);
-            keep(&mut b.segments, seen.1);
+        let apart = |&(p, q): &(u32, u32)| [i, j].iter().any(|&w| !own.contains_key(&(w, edge_key(p, q))));
+        for (list, from) in [(&mut a.segments, seen.0), (&mut b.segments, seen.1)] {
+            let new = list.split_off(from);
+            list.extend(new.into_iter().filter(apart));
         }
     }
     let mut cuts: FxMap<(u32, u32), ()> = FxMap::default();
@@ -210,7 +211,13 @@ struct Work {
     flat: Flat,
     axes: (V3, V3),
     loops: Vec<Vec<u32>>,
-    shape: Vec<Vec<V2>>,
+    /// The edges of the loops, in order.
+    sides: Vec<Side>,
+    /// The least and the greatest height of the points along the normal: the same but for rounding.
+    depth: (f64, f64),
+    /// Finds sides where there are many: their boxes, seen along the axes and the normal. Most
+    /// facets are never asked, so it is made when one is.
+    tree: OnceCell<Tree>,
     face: u32,
     bounds: Bounds,
     /// Where the other solid's facets cross this one.
@@ -219,14 +226,29 @@ struct Work {
     level: Vec<(u32, bool)>,
 }
 
+/// An edge of a facet: its points, and where they are in the facet's plane.
+struct Side {
+    ends: (u32, u32),
+    a: V2,
+    b: V2,
+}
+
+/// With fewer sides than this, looking at each is quicker than a tree.
+const MANY: usize = 24;
+
 impl Work {
     fn new(facet: &Facet, loops: Vec<Vec<u32>>, points: &[V3]) -> Work {
         let axes = facet.flat.axes();
-        let shape = loops.iter().map(|l| l.iter().map(|&v| flatten(axes, points[v as usize])).collect()).collect();
+        let at = |v: u32| flatten(axes, points[v as usize]);
+        let sides: Vec<Side> = edges_of(&loops).map(|(p, q)| Side { ends: (p, q), a: at(p), b: at(q) }).collect();
+        let heights = loops.iter().flatten().map(|&v| facet.flat.n.dot(points[v as usize]));
+        let depth = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| (low.min(h), high.max(h)));
         Work {
             flat: facet.flat,
             axes,
-            shape,
+            sides,
+            depth,
+            tree: OnceCell::new(),
             face: facet.face,
             bounds: Bounds::of(loops[0].iter().map(|&v| points[v as usize])),
             loops,
@@ -235,17 +257,83 @@ impl Work {
         }
     }
 
-    fn shape(&self) -> impl Iterator<Item = &[V2]> + Clone {
-        self.shape.iter().map(Vec::as_slice)
+    /// Hands the sides to `each`, or with many of them, those in boxes that `into` lets through.
+    fn visit(&self, into: impl FnMut(&Bounds) -> bool, mut each: impl FnMut(u32, &Side)) {
+        if self.sides.len() < MANY {
+            self.sides.iter().enumerate().for_each(|(i, side)| each(i as u32, side));
+            return;
+        }
+        let (low, high) = self.depth;
+        let round = |s: &Side| Bounds::of([v3(s.a.x, s.a.y, low), v3(s.b.x, s.b.y, high)].into_iter());
+        let tree = self.tree.get_or_init(|| Tree::new(&self.sides.iter().map(round).collect::<Vec<_>>()));
+        tree.visit(into, |i| each(i, &self.sides[i as usize]));
+    }
+
+    fn inside(&self, q: V2) -> bool {
+        let mut odd = false;
+        // The slack is for rounding in where a side is met.
+        let right = |b: &Bounds| b.min.y <= q.y && q.y <= b.max.y && q.x <= b.max.x + WELD;
+        self.visit(right, |_, s| odd ^= arrange::right_of(q, s.a, s.b));
+        odd
     }
 
     fn covers(&self, p: V3) -> bool {
         let q = flatten(self.axes, p);
-        inside(q, self.shape()) || near_boundary(q, self.shape(), WELD)
+        if self.inside(q) {
+            return true;
+        }
+        let slack = 2.0 * WELD;
+        let close = |b: &Bounds| {
+            b.min.x - slack <= q.x && q.x <= b.max.x + slack && b.min.y - slack <= q.y && q.y <= b.max.y + slack
+        };
+        let mut near = false;
+        self.visit(close, |_, s| near = near || arrange::segment_distance(q, s.a, s.b) <= WELD);
+        near
+    }
+
+    /// Where the sides reach or cross a plane: each side's number with the heights of its ends,
+    /// in order. None when the whole facet is on one side of the plane.
+    fn reach(&self, flat: &Flat, pool: &Pool) -> Option<Vec<(u32, f64, f64)>> {
+        let (above, below, on) = (Cell::new(false), Cell::new(false), Cell::new(false));
+        let n = v3(self.axes.0.dot(flat.n), self.axes.1.dot(flat.n), self.flat.n.dot(flat.n));
+        // A box clear of the plane is above or below it with all that is in it.
+        let into = |b: &Bounds| {
+            let (middle, half) = (n.dot(b.centre()) - flat.d, (b.max - b.min) * 0.5);
+            let most = n.x.abs() * half.x + n.y.abs() * half.y + n.z.abs() * half.z + 2.0 * WELD;
+            above.set(above.get() || middle > most);
+            below.set(below.get() || middle < -most);
+            middle.abs() <= most
+        };
+        let mut out = Vec::new();
+        self.visit(into, |i, side| {
+            let (from, to) = (height(flat, side.ends.0, pool), height(flat, side.ends.1, pool));
+            let seen = if from > 0.0 {
+                &above
+            } else if from < 0.0 {
+                &below
+            } else {
+                &on
+            };
+            seen.set(true);
+            if from == 0.0 || from * to < 0.0 {
+                out.push((i, from, to));
+            }
+        });
+        if !on.get() && !(above.get() && below.get()) {
+            return None;
+        }
+        out.sort_unstable_by_key(|(i, ..)| *i);
+        Some(out)
     }
 }
 
-/// The pairs of facets whose boxes touch, by a sweep along x.
+/// How far a point is above a plane, with none for what is as good as on it.
+fn height(flat: &Flat, v: u32, pool: &Pool) -> f64 {
+    let d = flat.dist(pool.points[v as usize]);
+    if d.abs() <= WELD { 0.0 } else { d }
+}
+
+/// The pairs of facets whose boxes touch, both by where they begin along x.
 fn pairs(a: &[Work], b: &[Work]) -> Vec<(u32, u32)> {
     let order = |list: &[Work]| {
         let mut ids: Vec<u32> = (0..list.len() as u32).collect();
@@ -253,47 +341,27 @@ fn pairs(a: &[Work], b: &[Work]) -> Vec<(u32, u32)> {
         ids
     };
     let (ia, ib) = (order(a), order(b));
+    let boxes: Vec<Bounds> = ib.iter().map(|&j| b[j as usize].bounds).collect();
+    let tree = Tree::new(&boxes);
     let mut out = Vec::new();
-    let mut start = 0;
-    // The widest of b bounds how far back a match can begin.
-    let widest = b.iter().map(|f| f.bounds.max.x - f.bounds.min.x).fold(0.0, f64::max);
+    let mut found = Vec::new();
     for &i in &ia {
-        let bounds = &a[i as usize].bounds;
-        while start < ib.len() && b[ib[start] as usize].bounds.min.x < bounds.min.x - widest - 2.0 * WELD {
-            start += 1;
-        }
-        for &j in &ib[start..] {
-            let other = &b[j as usize].bounds;
-            if other.min.x > bounds.max.x + WELD {
-                break;
+        let touches = |other: &Bounds| a[i as usize].bounds.touches(other, WELD);
+        tree.visit(touches, |k| {
+            if touches(&boxes[k as usize]) {
+                found.push(k);
             }
-            if bounds.touches(other, WELD) {
-                out.push((i, j));
-            }
-        }
+        });
+        found.sort_unstable();
+        out.extend(found.drain(..).map(|k| (i, ib[k as usize])));
     }
     out
 }
 
 /// Records where two facets cross, on both.
 fn meet(a: &mut Work, b: &mut Work, ia: u32, ib: u32, pool: &mut Pool) {
-    let heights = |work: &Work, flat: &Flat, pool: &Pool| -> Vec<Vec<f64>> {
-        work.loops
-            .iter()
-            .map(|l| {
-                l.iter()
-                    .map(|&v| {
-                        let d = flat.dist(pool.points[v as usize]);
-                        if d.abs() <= WELD { 0.0 } else { d }
-                    })
-                    .collect()
-            })
-            .collect()
-    };
-    let ha = heights(a, &b.flat, pool);
-    let hb = heights(b, &a.flat, pool);
-    let level = |h: &[Vec<f64>]| h.iter().flatten().all(|d| *d == 0.0);
-    if a.flat.n.dot(b.flat.n).abs() > 0.9 && (level(&ha) || level(&hb)) {
+    let level = |work: &Work, flat: &Flat| work.loops.iter().flatten().all(|&v| height(flat, v, pool) == 0.0);
+    if a.flat.n.dot(b.flat.n).abs() > 0.9 && (level(a, &b.flat) || level(b, &a.flat)) {
         let same = a.flat.n.dot(b.flat.n) > 0.0;
         a.level.push((ib, same));
         b.level.push((ia, same));
@@ -301,32 +369,24 @@ fn meet(a: &mut Work, b: &mut Work, ia: u32, ib: u32, pool: &mut Pool) {
         b.segments.extend(edges_of(&a.loops));
         return;
     }
-    let apart = |h: &[Vec<f64>]| h.iter().flatten().all(|d| *d > 0.0) || h.iter().flatten().all(|d| *d < 0.0);
-    if apart(&ha) || apart(&hb) {
-        return;
-    }
+    let Some(in_a) = a.reach(&b.flat, pool) else { return };
+    let Some(in_b) = b.reach(&a.flat, pool) else { return };
     let along = a.flat.n.cross(b.flat.n);
     if along.len() < 1e-9 {
         return;
     }
     let along = along.unit();
     let mut hits: Vec<(f64, u32)> = Vec::new();
-    for (work, h) in [(&*a, &ha), (&*b, &hb)] {
-        for (points, h) in work.loops.iter().zip(h) {
-            for i in 0..points.len() {
-                let j = (i + 1) % points.len();
-                if h[i] == 0.0 {
-                    hits.push((0.0, points[i]));
-                } else if h[i] * h[j] < 0.0 {
-                    // From the lower point number, so both facets of an edge get one answer.
-                    let ((u, du), (v, dv)) = if points[i] < points[j] {
-                        ((points[i], h[i]), (points[j], h[j]))
-                    } else {
-                        ((points[j], h[j]), (points[i], h[i]))
-                    };
-                    let p = pool.points[u as usize].lerp(pool.points[v as usize], du / (du - dv));
-                    hits.push((0.0, pool.add(p)));
-                }
+    for (work, reached) in [(&*a, in_a), (&*b, in_b)] {
+        for (i, from, to) in reached {
+            let (p, q) = work.sides[i as usize].ends;
+            if from == 0.0 {
+                hits.push((0.0, p));
+            } else {
+                // From the lower point number, so both facets of an edge get one answer.
+                let ((u, du), (v, dv)) = if p < q { ((p, from), (q, to)) } else { ((q, to), (p, from)) };
+                let p = pool.points[u as usize].lerp(pool.points[v as usize], du / (du - dv));
+                hits.push((0.0, pool.add(p)));
             }
         }
     }
@@ -335,16 +395,20 @@ fn meet(a: &mut Work, b: &mut Work, ia: u32, ib: u32, pool: &mut Pool) {
     }
     hits.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     hits.dedup_by_key(|h| h.1);
+    // Most stretches miss the smaller of the two, which is quicker to ask.
+    let (small, large) = if a.sides.len() < b.sides.len() { (&*a, &*b) } else { (&*b, &*a) };
+    let mut both = Vec::new();
     for w in hits.windows(2) {
         if w[1].0 - w[0].0 <= WELD * 0.5 {
             continue;
         }
         let mid = pool.points[w[0].1 as usize].lerp(pool.points[w[1].1 as usize], 0.5);
-        if a.covers(mid) && b.covers(mid) {
-            a.segments.push((w[0].1, w[1].1));
-            b.segments.push((w[0].1, w[1].1));
+        if small.covers(mid) && large.covers(mid) {
+            both.push((w[0].1, w[1].1));
         }
     }
+    a.segments.extend_from_slice(&both);
+    b.segments.append(&mut both);
 }
 
 /// A piece of a facet.
@@ -410,7 +474,7 @@ fn split(works: &[Work], pool: &mut Pool, cuts: &mut FxMap<(u32, u32), ()>, tang
             let shape: Vec<Vec<V2>> =
                 region.loops().map(|l| l.iter().map(|&v| net.local[v as usize]).collect()).collect();
             let Some(p) = arrange::interior_point(&shape) else { continue };
-            if !inside(p, work.shape()) {
+            if !work.inside(p) {
                 continue;
             }
             for v in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
@@ -592,7 +656,7 @@ fn classify(
         {
             let on = work.level.iter().find(|(j, _)| {
                 let o = &others[*j as usize];
-                inside(flatten(o.axes, p), o.shape())
+                o.inside(flatten(o.axes, p))
             });
             if let Some((_, same)) = on {
                 out[i] = if *same { Kind::Same } else { Kind::Opposite };

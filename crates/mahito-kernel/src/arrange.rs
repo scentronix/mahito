@@ -1,7 +1,7 @@
 //! Planar arrangements: the regions a set of segments cuts the plane into. Used for the pieces of
 //! a facet in a boolean, and for the profiles of a sketch.
 
-use crate::math::V2;
+use crate::math::{V2, WELD, v2};
 
 /// A region: its outer boundary counter-clockwise, its holes clockwise, as point numbers.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,13 +31,16 @@ pub fn inside<'a>(p: V2, loops: impl Iterator<Item = &'a [V2]>) -> bool {
             None => continue,
         };
         for &b in points {
-            if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
-                odd = !odd;
-            }
+            odd ^= right_of(p, a, b);
             a = b;
         }
     }
     odd
+}
+
+/// Whether the edge from `a` to `b` is met going right from `p`.
+pub fn right_of(p: V2, a: V2, b: V2) -> bool {
+    (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
 }
 
 pub fn segment_distance(p: V2, a: V2, b: V2) -> f64 {
@@ -171,20 +174,34 @@ pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
     outers.sort_by(|a, b| a.0.total_cmp(&b.0));
     let shapes: Vec<Vec<V2>> =
         outers.iter().map(|(_, cycle)| cycle.iter().map(|&v| points[v as usize]).collect()).collect();
+    let boxes: Vec<(V2, V2)> = shapes.iter().map(|shape| box_round(shape)).collect();
     let mut out: Vec<Region> = outers.into_iter().map(|(_, outer)| Region { outer, holes: Vec::new() }).collect();
-    for hole in holes {
-        // The smallest region around it that it is not itself the outside of.
+    let mut last_hole = vec![usize::MAX; points.len()];
+    for (h, hole) in holes.into_iter().enumerate() {
+        hole.iter().for_each(|&v| last_hole[v as usize] = h);
+        let p = points[hole[0] as usize];
+        // The smallest region around it that it is not itself the outside of. Its box is asked first,
+        // which is quick and rules out nearly all.
         let owner = (0..out.len()).find(|&i| {
-            hole.iter().find(|v| !out[i].outer.contains(v)).is_some_and(|&v| {
-                !out[i].outer.iter().any(|o| hole.contains(o))
-                    && inside(points[v as usize], std::iter::once(shapes[i].as_slice()))
-            })
+            let (min, max) = boxes[i];
+            min.x - WELD <= p.x
+                && p.x <= max.x + WELD
+                && min.y <= p.y
+                && p.y <= max.y
+                && inside(p, std::iter::once(shapes[i].as_slice()))
+                && !out[i].outer.iter().any(|&v| last_hole[v as usize] == h)
         });
         if let Some(i) = owner {
             out[i].holes.push(hole);
         }
     }
     out
+}
+
+/// The least and the greatest coordinates of some points.
+fn box_round(points: &[V2]) -> (V2, V2) {
+    let none = (v2(f64::INFINITY, f64::INFINITY), v2(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    points.iter().fold(none, |(min, max), p| (v2(min.x.min(p.x), min.y.min(p.y)), v2(max.x.max(p.x), max.y.max(p.y))))
 }
 
 /// Cuts simple loops with holes into triangles, by clipping ears after joining each hole to the
@@ -287,7 +304,6 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::v2;
 
     #[test]
     fn nested_squares_make_a_ring_and_a_core() {

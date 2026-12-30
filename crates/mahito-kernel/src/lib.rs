@@ -14,6 +14,7 @@ pub mod math;
 pub mod shell;
 pub mod solid;
 pub mod surface;
+mod tree;
 
 pub use blend::{Blend, blend, tangent_chain};
 pub use boolean::{Op, combine};
