@@ -202,6 +202,7 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 | --- | --- |
 | `nix develop` | Opens a shell with Rust and Python. Without Nix, use your own Rust, and a Python for the tests of the add-in |
 | `scripts/test.sh` | Runs format, lints and every test that needs no Fusion, in half a minute |
+| `MA=target/release/ma cargo run --release --example bench` | Times `ma` and sizes its answers against targets, after `cargo build --release`. `push` and `verify` run only when named, with Fusion open. macOS and Linux |
 | `cargo run --example parity cycle` | Pushes and pulls every parity case and compares. Fusion has to be open |
 | `cargo run --example parity record` | Records what Fusion makes of them. Fusion has to be open |
 
