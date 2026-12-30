@@ -13,6 +13,7 @@ The scripts are the same in both places. They are written against the object mod
 ma new plate                       # an empty document, plate.mahito
 ma run plate.js --preview          # a script, then a picture of what it made
 ma inspect bodies,parameters       # what is there now
+ma interference                    # do any parts overlap
 ma undo                            # that was wrong
 ma export out/plate.step           # step, stl or 3mf
 ma push                            # the same design in Fusion, timeline and all

@@ -40,6 +40,10 @@ pub struct Document {
     pub cam: Option<Cam>,
     pub units: i64,
     pub switches: Switches,
+    /// How often the lid is placed, besides the first time.
+    pub more_lids: usize,
+    /// The bodies that overlap, such as `block` and `lid:1/plate`, and by how much, if Fusion can tell.
+    pub overlaps: Vec<([&'static str; 2], Option<f64>)>,
     past: Vec<Design>,
     future: Vec<Design>,
 }
@@ -635,7 +639,23 @@ fn core(core: &Bound<'_, PyModule>) {
         .fixed("create", "url: str, method: int", "", |_| panic!("a script must not get here"))
         .done();
 
+    // Everything is 1 apart here, or its surfaces are.
+    Class::new(core, "MeasureManager", "core.Base")
+        .method("measureMinimumDistance", "self, one: 'Base', two: 'Base' -> 'MeasureResults'", "", |args| {
+            object(args.py(), "core.MeasureResults", (0, 0))
+        })
+        .done();
+    let corner = |args: Args<'_, '_>| {
+        args.py().import("adsk.core")?.getattr("Point3D")?.call_method1("create", (0.0, 0.0, 0.0)).map(Bound::unbind)
+    };
+    Class::new(core, "MeasureResults", "core.Base")
+        .get("value", "float", |args| give(args.py(), 1.0))
+        .get("positionOne", "'Point3D'", corner)
+        .get("positionTwo", "'Point3D'", corner)
+        .done();
+
     Class::new(core, "Application", "core.Base")
+        .get("measureManager", "'MeasureManager'", |args| object(args.py(), "core.MeasureManager", (0, 0)))
         .fixed("get", " -> 'Application'", "", |args| object(args.py(), "core.Application", (0, 0)))
         .get("version", "str", |args| give(args.py(), "9.9.9"))
         .get("userInterface", "'UserInterface'", |args| object(args.py(), "core.UserInterface", (0, 0)))
@@ -768,7 +788,8 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
     Ok(())
 }
 
-/// The design has a body called block, and one component, lid, with three bodies.
+/// The design has a body called block, and one component, lid, with three bodies. A body stands for
+/// `100 * lid + 10 * component + i`, with 0 for the lid where it is as in its own component.
 const BODIES: [&[&str]; 2] = [&["block"], &["plate", "knob", "knob"]];
 
 /// The bodies that show on the screen. While an occurrence is isolated, only what is in it does.
@@ -784,6 +805,54 @@ fn shown(switches: &Switches) -> Vec<&'static str> {
         out.extend(lit("lid", 1));
     }
     out
+}
+
+/// What two bodies have in common, by the names they have in the assembly.
+fn overlap(document: usize, bodies: [usize; 2]) -> PyResult<Option<f64>> {
+    let [one, two] = bodies.map(|n| {
+        let name = BODIES[n / 10 % 10][n % 10];
+        if n < 100 { name.to_owned() } else { format!("lid:{}/{name}", n / 100) }
+    });
+    let is = |pair: &[&str; 2]| *pair == [one.as_str(), two.as_str()] || *pair == [two.as_str(), one.as_str()];
+    match with(|world| world.documents[document].overlaps.iter().find(|(pair, _)| is(pair)).map(|found| found.1)) {
+        Some(None) => Err(no("the interference cannot be computed")),
+        found => Ok(found.flatten()),
+    }
+}
+
+/// `design.analyzeInterference`. Of an occurrence it leaves out the bodies whose own light bulb is
+/// off, but not a body it was given. What it finds are the bodies in their own components.
+fn interference(args: Args<'_, '_>) -> PyResult<Py<PyAny>> {
+    let (py, document) = (args.py(), at(args).0);
+    let mut bodies = Vec::new();
+    for given in args.get_item(1)?.getattr("_entities")?.getattr("_items")?.try_iter()? {
+        let given = given?;
+        let n = given.getattr("_at")?.extract::<(usize, usize)>()?.1;
+        if given.get_type().name()? == "Occurrence" {
+            let lit = |name: &str| {
+                let switch = format!("{name} isLightBulbOn");
+                with(|world| world.documents[document].switches.get(&switch).copied()).unwrap_or(true)
+            };
+            bodies.extend((0..BODIES[1].len()).filter(|i| lit(BODIES[1][*i])).map(|i| (n + 1) * 100 + 10 + i));
+        } else {
+            bodies.push(n);
+        }
+    }
+    let mut found = Vec::new();
+    for (i, one) in bodies.iter().enumerate() {
+        for two in &bodies[i + 1..] {
+            let Some(volume) = overlap(document, [*one, *two])? else { continue };
+            let result = object(py, "fusion.InterferenceResult", (document, found.len()))?;
+            for (name, n) in [("_one", one), ("_two", two)] {
+                result.setattr(py, name, object(py, "fusion.BRepBody", (document, n % 100))?)?;
+            }
+            let common = object(py, "fusion.BRepBody", (document, 0))?;
+            common.setattr(py, "_volume", volume)?;
+            result.setattr(py, "_common", common)?;
+            found.push(result);
+        }
+    }
+    collected(py, found)
 }
 
 fn fusion(fusion: &Bound<'_, PyModule>) {
@@ -870,26 +939,42 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
         class.property(name, "bool", get, Some(set))
     }
     let body = Class::new(fusion, "BRepBody", "core.Base")
-        .get("name", "str", |args| give(args.py(), BODIES[at(args).1 / 10][at(args).1 % 10]));
+        .get("name", "str", |args| give(args.py(), BODIES[at(args).1 / 10 % 10][at(args).1 % 10]))
+        .get("isSolid", "bool", |args| give(args.py(), true))
+        .get("volume", "float", |args| args.get_item(0)?.getattr("_volume").map(Bound::unbind))
+        .get("parentComponent", "'Component'", |args| {
+            object(args.py(), "fusion.Component", (at(args).0, at(args).1 / 10 % 10))
+        })
+        .get("assemblyContext", "'Occurrence'", |args| match at(args) {
+            (_, 0..100) => Ok(args.py().None()),
+            (document, n) => object(args.py(), "fusion.Occurrence", (document, n / 100 - 1)),
+        });
     switch(body, "isLightBulbOn").done();
     Class::new(fusion, "BRepBodies", "core.Base")
         .holds(
-            |(_, component)| BODIES[component].len(),
-            |py, (document, component), i| object(py, "fusion.BRepBody", (document, component * 10 + i)),
+            |(_, place)| BODIES[place % 10].len(),
+            |py, (document, place), i| object(py, "fusion.BRepBody", (document, place * 10 + i)),
         )
         .done();
     let occurrence = Class::new(fusion, "Occurrence", "core.Base")
-        .get("name", "str", |args| give(args.py(), "lid:1"))
-        .get("fullPathName", "str", |args| give(args.py(), "lid:1"))
+        .get("name", "str", |args| give(args.py(), format!("lid:{}", at(args).1 + 1)))
+        .get("fullPathName", "str", |args| give(args.py(), format!("lid:{}", at(args).1 + 1)))
         .get("component", "'Component'", |args| object(args.py(), "fusion.Component", (at(args).0, 1)))
         .get("assemblyContext", "'Occurrence'", |args| Ok(args.py().None()))
-        .get("bRepBodies", "'BRepBodies'", |args| object(args.py(), "fusion.BRepBodies", (at(args).0, 1)))
+        .get("bRepBodies", "'BRepBodies'", |args| {
+            object(args.py(), "fusion.BRepBodies", (at(args).0, (at(args).1 + 1) * 10 + 1))
+        })
         .get("childOccurrences", "'OccurrenceList'", |args| {
             object(args.py(), "fusion.OccurrenceList", (at(args).0, 1))
         });
     switch(switch(occurrence, "isLightBulbOn"), "isIsolated").done();
     Class::new(fusion, "OccurrenceList", "core.Base")
-        .holds(|(_, component)| 1 - component, |py, (document, _), _| object(py, "fusion.Occurrence", (document, 0)))
+        .holds(
+            |(document, component)| {
+                if component == 0 { 1 + with(|world| world.documents[document].more_lids) } else { 0 }
+            },
+            |py, (document, _), i| object(py, "fusion.Occurrence", (document, i)),
+        )
         .done();
     let component = Class::new(fusion, "Component", "core.Base")
         .get("name", "str", |args| give(args.py(), ["(Unsaved)", "lid"][at(args).1]))
@@ -936,7 +1021,25 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
             }),
         )
         .done();
+    let own = |args: Args<'_, '_>, name: &str| args.get_item(0)?.getattr(name).map(Bound::unbind);
+    Class::new(fusion, "InterferenceInput", "core.Base").keeps("areCoincidentFacesIncluded").done();
+    Class::new(fusion, "InterferenceResult", "core.Base")
+        .get("entityOne", "'core.Base'", move |args| own(args, "_one"))
+        .get("entityTwo", "'core.Base'", move |args| own(args, "_two"))
+        .get("interferenceBody", "'BRepBody'", move |args| own(args, "_common"))
+        .done();
     Class::new(fusion, "Design", "core.Base")
+        .method(
+            "createInterferenceInput",
+            "self, entities: 'core.ObjectCollection' -> 'InterferenceInput'",
+            "",
+            |args| {
+                let made = object(args.py(), "fusion.InterferenceInput", at(args))?;
+                made.setattr(args.py(), "_entities", args.get_item(1)?)?;
+                Ok(made)
+            },
+        )
+        .method("analyzeInterference", "self, input: 'InterferenceInput' -> 'InterferenceResults'", "", interference)
         .get("designType", "int", |args| give(args.py(), 1))
         .get("rootComponent", "'Component'", |args| object(args.py(), "fusion.Component", at(args)))
         .get("exportManager", "'ExportManager'", |args| object(args.py(), "fusion.ExportManager", at(args)))
@@ -947,12 +1050,14 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
         .get("timeline", "'Sketches'", |args| object(args.py(), "fusion.Sketches", at(args)))
         .done();
     // SWIG adds this one afterwards, as a lambda.
-    let cast = function(py, "<lambda>", "arg", "", |args| {
-        let given = args.get_item(0)?;
-        let design = args.py().import("adsk.fusion")?.getattr("Design")?;
-        Ok(if given.is_instance(&design)? { given.unbind() } else { args.py().None() })
-    });
-    fusion.getattr("Design").unwrap().setattr("cast", cast).unwrap();
+    for name in ["Design", "Occurrence", "BRepBody"] {
+        let cast = function(py, "<lambda>", "arg", "", move |args| {
+            let given = args.get_item(0)?;
+            let class = args.py().import("adsk.fusion")?.getattr(name)?;
+            Ok(if given.is_instance(&class)? { given.unbind() } else { args.py().None() })
+        });
+        fusion.getattr(name).unwrap().setattr("cast", cast).unwrap();
+    }
 }
 
 // --- manufacturing -----------------------------------------------------------------------------

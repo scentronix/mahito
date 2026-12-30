@@ -269,7 +269,7 @@ fn a_feature_that_lost_its_ground_is_an_issue() {
     let changed = here.ma(&["run", "-e", "root.features.itemByName('Hole').isSuppressed = true"]);
     assert_eq!((&changed["issues"][0]["name"], &changed["issues"][0]["state"]), (&json!("Chamfer1"), &json!("error")));
     assert_eq!(here.ma(&["inspect", "issues"])["issues"]["count"], 1);
-    for args in [&["export", "part.step"][..], &["measure"], &["preview"]] {
+    for args in [&["export", "part.step"][..], &["measure"], &["preview"], &["interference"]] {
         assert_eq!(here.ma(args)["issues"], changed["issues"], "{args:?}");
     }
     assert!(here.0.join("part.step").is_file());
@@ -316,6 +316,144 @@ fn the_guide_prints_the_skill() {
     assert!(front.lines().any(|line| line == "name: mahito"), "{front}");
     let description = front.lines().find_map(|line| line.strip_prefix("description: ")).expect("a description");
     assert!(!description.is_empty() && description.len() < 1024, "{front}");
+}
+
+/// Bars and tubes one above another: some touch, one is in another's way, and one is pressed in tight.
+const PARTS: &str = "const at = (x, y, z) => { const m = adsk.core.Matrix3D.create(); m.translation = vector(x, y, z); return m }
+const made = (name, z, height, ...radii) => {
+  const o = root.occurrences.addNewComponent(at(0, 0, z)), c = o.component; c.name = name
+  const s = c.sketches.add(c.xYConstructionPlane)
+  for (const r of radii) s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 0, 0), r)
+  const p = s.profiles.toArray().find((p) => p.profileLoops.count === radii.length)
+  c.features.extrudeFeatures.addSimple(p, value(height), 3)
+  return o
+}
+made('ring', 0, 1, 3, 1)
+const pin = made('pin', 0, 2, 1.00001)
+const turn = adsk.core.Matrix3D.create(); turn.setToRotation(0.04, vector(0, 0, 1), point(0, 0, 0)); pin.transform2 = turn
+made('shaft', 2, 1, 0.5)
+made('bead', 2.25, 0.5, 0.25)";
+
+#[test]
+fn parts_in_each_others_way_are_found() {
+    let here = Folder::new();
+    let near = |answer: &Json, name: &str, expected: f64| {
+        let got = answer[name].as_f64().unwrap();
+        assert!((got - expected).abs() < 1e-9, "{name} is {got}, not {expected}");
+    };
+    here.ma(&["new", "stack"]);
+    here.ma(&["run", "-e", PARTS]);
+    let found = here.ma(&["interference"]);
+    assert_eq!((&found["compared"], &found["not_checked"]), (&json!(4), &json!([])));
+    assert_eq!(found["overlaps"].as_array().unwrap().len(), 2);
+    let inside = &found["overlaps"][0];
+    assert_eq!((&inside["one"], &inside["two"]), (&json!("shaft:1/Body1"), &json!("bead:1/Body1")));
+    // Too thin to say how much, and both commands say that.
+    let (tight, same) = (&found["overlaps"][1], here.ma(&["clearance", "pin, ring"]));
+    assert_eq!((&tight["one"], &tight["two"]), (&json!("ring:1/Body1"), &json!("pin:1/Body1")));
+    assert_eq!((&tight["volume"], &same["volume"], &same["overlap"]), (&Json::Null, &Json::Null, &json!(true)));
+    assert!(tight["reason"].as_str().unwrap().contains("too little") && same["reason"] == tight["reason"]);
+
+    // From the rim of the bore to that of the shaft, 0.5 across and 1 up.
+    let apart = here.ma(&["clearance", "ring:1/Body1,shaft"]);
+    near(&apart, "distance", 1.25_f64.sqrt());
+    assert_eq!((&apart["one"], &apart["overlap"]), (&json!("ring:1/Body1"), &json!(false)));
+    let touching = here.ma(&["clearance", "pin,shaft"]);
+    assert_eq!((&touching["distance"], &touching["overlap"]), (&json!(0), &json!(false)));
+    let within = here.ma(&["clearance", "shaft,bead"]);
+    assert_eq!((&within["distance"], &within["overlap"]), (&json!(0), &json!(true)));
+    assert_eq!(within["volume"], inside["volume"]);
+
+    for (wrong, says) in [("ring", "not 1"), ("ring,cog", "'cog'"), ("ring,ring:1/Body1", "two different")] {
+        let message = here.fails(&["clearance", wrong])["message"].to_string();
+        assert!(message.contains(says), "{message}");
+    }
+}
+
+#[test]
+fn bodies_with_one_name_are_two_bodies() {
+    let here = Folder::new();
+    here.ma(&["new", "twins"]);
+    let script = "for (const x of [0, 3]) {
+  const s = root.sketches.add(root.xYConstructionPlane)
+  s.sketchCurves.sketchLines.addTwoPointRectangle(point(x, 0, 0), point(x + 1, 1, 0))
+  root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3).bodies.item(0).name = 'twin'
+}";
+    here.ma(&["run", "-e", script]);
+    // Names are numbered now, but a document from before can have the same one twice.
+    let file = here.0.join("twins.mahito");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("twin (1)"), "{text}");
+    std::fs::write(file, text.replace("twin (1)", "twin")).unwrap();
+    let script = "const [one, two] = root.bRepBodies.toArray()
+const refused = (...given) => { try { ma.clearance(...given) } catch (e) { return e.message } }
+return { distance: ma.clearance(one, two).distance, same: refused(one, one), none: refused(), names: refused('twin', 'twin') }";
+    let made = here.ma(&["run", "-e", script])["result"].take();
+    assert_eq!(made["distance"], 2, "{made:#}");
+    for (name, says) in [("same", "two different"), ("none", "not 0"), ("names", "any of 2")] {
+        assert!(made[name].as_str().unwrap().contains(says), "{made:#}");
+    }
+}
+
+/// Each is named by where it is, also if its component is in several places.
+#[test]
+fn a_component_in_several_places_is_told_apart() {
+    let here = Folder::new();
+    here.ma(&["new", "row"]);
+    let script =
+        "const at = (x) => { const m = adsk.core.Matrix3D.create(); m.translation = vector(x, 0, 0); return m }
+const box = (c) => {
+  const s = c.sketches.add(c.xYConstructionPlane)
+  s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(2, 1, 0))
+  c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)
+}
+const first = root.occurrences.addNewComponent(at(10)); first.component.name = 'cube'; box(first.component)
+for (const x of [11.5, 1.75]) root.occurrences.addExistingComponent(first.component, at(x))
+box(root)";
+    here.ma(&["run", "-e", script]);
+    let found = here.ma(&["interference"]);
+    let told = found["overlaps"].as_array().unwrap().iter();
+    let told: Vec<_> = told.map(|o| (o["one"].as_str().unwrap(), o["two"].as_str().unwrap())).collect();
+    assert_eq!(told, [("cube:1/Body1", "cube:2/Body1"), ("Body1", "cube:3/Body1")]);
+    for (i, expected) in [(0, 0.5), (1, 0.25)] {
+        assert!((found["overlaps"][i]["volume"].as_f64().unwrap() - expected).abs() < 1e-9, "{found:#}");
+    }
+    assert_eq!(here.ma(&["clearance", "cube:1,cube:3"])["overlap"], false);
+    let unclear = here.fails(&["clearance", "cube,cube:3"])["message"].to_string();
+    assert!(unclear.contains("any of 3: cube:1, cube:2, cube:3"), "{unclear}");
+}
+
+/// An arm on a joint: where the joint has it is what counts, not where it was drawn.
+#[test]
+fn a_joint_moves_what_is_measured() {
+    let here = Folder::new();
+    here.ma(&["new", "crane"]);
+    let script = "const bar = (name, x) => {
+  const m = adsk.core.Matrix3D.create(); m.translation = vector(x, 0, 0)
+  const o = root.occurrences.addNewComponent(m), c = o.component; c.name = name
+  const s = c.sketches.add(c.xYConstructionPlane)
+  s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(4, 1, 0))
+  c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)
+  return o
+}
+const flat = (o, z) => o.bRepBodies.item(0).faces.toArray().find((f) => Math.abs(f.geometry.normal.z) > 0.9 && Math.abs(f.pointOnFace.z - z) < 1e-6)
+const spot = (f) => adsk.fusion.JointGeometry.createByPlanarFace(f, null, adsk.fusion.JointKeyPointTypes.CenterKeyPoint)
+const base = bar('base', 0), arm = bar('arm', 10)
+bar('post', 0).transform2 = (() => { const m = adsk.core.Matrix3D.create(); m.translation = vector(0, 2, 1); return m })()
+const input = root.joints.createInput(spot(flat(arm, 0)), spot(flat(base, 1)))
+input.setAsRevoluteJointMotion(adsk.fusion.JointDirections.ZAxisJointDirection)
+input.isFlipped = true
+const joint = root.joints.add(input)
+const before = ma.clearance('arm', 'post')
+joint.jointMotion.rotationValue = deg(90)
+return { before, after: ma.clearance('arm', 'post'), all: ma.interference(), body: ma.clearance(base.bRepBodies.item(0), arm) }";
+    let made = here.ma(&["run", "-e", script])["result"].take();
+    // Along the base the arm is 1 from the post. Across it, it reaches 2.5 far, 0.5 into the post.
+    assert!((made["before"]["distance"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{made:#}");
+    assert_eq!((&made["after"]["distance"], &made["after"]["overlap"]), (&json!(0), &json!(true)));
+    assert_eq!(made["all"]["overlaps"].as_array().unwrap().len(), 1);
+    assert!((made["all"]["overlaps"][0]["volume"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{made:#}");
+    assert_eq!((&made["body"]["distance"], &made["body"]["overlap"]), (&json!(0), &json!(false)));
 }
 
 /// `ma install` gives this manifest to Fusion, so a release has to raise the version in it too.

@@ -181,7 +181,7 @@ fn params(command: &commands::Command, place: Place, matches: &ArgMatches) -> Re
             Kind::Flag if !matches.get_flag(param.name) => continue,
             Kind::Flag => json!(param.default != "true"),
             Kind::Words => match matches.get_many::<String>(param.name) {
-                Some(words) => json!(words.collect::<Vec<_>>()),
+                Some(words) => json!(words.map(|word| word.trim()).collect::<Vec<_>>()),
                 None => continue,
             },
             kind => match text(param.name) {

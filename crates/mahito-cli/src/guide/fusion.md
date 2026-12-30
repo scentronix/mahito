@@ -1,8 +1,8 @@
 # With Fusion
 
 `ma fusion <command>` works on the design that is open in Autodesk Fusion, on the person's own
-screen: `run`, `inspect`, `measure`, `preview`, `export`, `describe`, `undo` and `redo` as for a
-document, and a few more. Over MCP that is `"in": "fusion"`.
+screen: `run`, `inspect`, `measure`, `interference`, `clearance`, `preview`, `export`, `describe`,
+`undo` and `redo` as for a document, and a few more. Over MCP that is `"in": "fusion"`.
 
 It needs Mahito's add-in: `ma install` puts it where Fusion looks, and Fusion starts it with itself.
 `ma fusion status` says whether it can be reached, what is open and whether it is busy.
