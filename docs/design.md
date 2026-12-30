@@ -95,6 +95,27 @@ and stops instead of replacing it. A pull leaves the design as it is, also this 
 it read, by the id of the root component, it notes beside the document only. Every new design in Fusion
 is called Untitled, so without either note a document of that name is taken for another design's.
 
+## Comparing two steps
+
+`diff` works out the document at both steps, and reads the history without adding to it.
+
+- **Bodies** are paired by id, then by name, then by shape. A pair is the same by what `verify` calls the
+  same: 1 in 2000 for the whole body, 1 in 10 000 for each face. Of the others, each is taken from the
+  other, which is what was added and what was removed. The two have to add up: what was added less what was
+  removed is the difference of the two volumes, to 1 in a million. If they do not, or the modeller cannot
+  take one from the other, the body has a `problem` in place of numbers that may be wrong.
+- **Features** are paired by id, then by name. Where a thing it refers to lies, and even what that is
+  called, can follow from an earlier feature. So the references of both steps are looked up in one of the two
+  models, just before the feature, and are the same if they find the same thing there. It is the model where
+  both find it by its name, if there is one: another thing can lie where a lost one was.
+- **A pull numbers everything anew.** With one in between, ids mean nothing, and only names and shapes pair
+  things. Of features only the dimensions are compared then.
+- **A parameter was renamed** if another has its place in an expression that is otherwise the same. Two that
+  have the same value have nothing to do with each other.
+- **The picture** has no colour where one body lost what another got, as when two are combined. A body that
+  only came to lie in another has. Nor is there a colour, but a `problem`, for what lies in a body whose own
+  change could not be worked out.
+
 ## What is right is what Fusion does
 
 `parity/cases` holds scripts for every feature and its odd corners, and `parity/golden` what Fusion

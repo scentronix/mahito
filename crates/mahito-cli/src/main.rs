@@ -6,6 +6,7 @@
 mod commands;
 mod compare;
 mod context;
+mod diff;
 mod document;
 mod fusion;
 mod guide;
@@ -157,6 +158,7 @@ fn argument(param: &'static Param, place: Place) -> Arg {
                 .help(format!("Turn this off: {}", param.help));
         }
         Kind::Flag => return arg.long(param.flag()).action(ArgAction::SetTrue),
+        Kind::Whole if param.positional => arg.value_name(param.name.to_uppercase()),
         Kind::Whole => arg.value_name("N"),
         Kind::Any => arg.value_name("JSON"),
         Kind::Words => arg.value_name("WORDS").value_delimiter(',').num_args(1..),
@@ -187,7 +189,10 @@ fn params(command: &commands::Command, place: Place, matches: &ArgMatches) -> Re
             kind => match text(param.name) {
                 None => continue,
                 Some(given) if kind == Kind::Text => json!(given),
-                Some(given) => read(&given).ok_or_else(|| wrong(format!("--{} is not {given:?}.", param.flag())))?,
+                Some(given) => read(&given).ok_or_else(|| {
+                    let dashes = if param.positional { "" } else { "--" };
+                    wrong(format!("{dashes}{} is not {given:?}.", param.flag()))
+                })?,
             },
         };
         out.insert(param.name.to_owned(), value);

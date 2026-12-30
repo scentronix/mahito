@@ -341,6 +341,27 @@ pub const COMMANDS: &[Command] = &[
         examples: &["history"],
     },
     Command {
+        name: "diff",
+        places: &[Document],
+        summary: "Compare two steps: what happened to the shape, and to what it is made from.",
+        details: "Compares the last step with the one before it. One number compares that step with the document as it \
+                  is now, and two compare those steps. Nothing is changed, and no step is added. `bodies` has those \
+                  that were added, removed or `changed`, with what they measured before and after, and the volume \
+                  that was added and that was removed, each with the box it is in: a hole that moved shows there. \
+                  One that is the same, by what `ma verify` calls the same, is only counted. `same` says that all \
+                  of them are, though names may differ. `features`, `sketches` and `parameters` have what was \
+                  changed itself, not what only followed from that. `issues` lists the features with a warning or \
+                  an error in the later step. A `problem` is something that could not be compared, and why.",
+        params: &[
+            param("from", Kind::Whole, "The step to compare from, as `history` numbers them.").subject().default("the one before the other"),
+            param("to", Kind::Whole, "The step to compare it with.").subject().default("the document as it is now"),
+            param("preview", Kind::Flag, "Take a picture too: the later step faint, with what was added in blue and what was removed in orange. What one body lost and another got has no colour; a body that came to lie in another has."),
+            param("view", Kind::Text, "The side that picture is taken from.").one_of(VIEWS).and_ours("all", "four of them, as for the preview command.").default("iso"),
+            param("out", Kind::Text, "The file for the picture, inside the project folder. With this or `view` there is one also without `preview`."),
+        ],
+        examples: &["diff", "diff 3", "diff 3 5", "diff --preview --view all"],
+    },
+    Command {
         name: "push",
         places: &[Document],
         summary: "Rebuild the document in Fusion as a native design, with its timeline.",
@@ -560,7 +581,8 @@ mod tests {
         for (i, command) in COMMANDS.iter().enumerate() {
             assert!(COMMANDS[..i].iter().all(|other| other.name != command.name), "{} is there twice", command.name);
             assert!(command.summary.ends_with('.') && !command.examples.is_empty(), "{}", command.name);
-            assert!(command.params.iter().filter(|p| p.positional).count() <= 1, "{}", command.name);
+            let subjects = if command.name == "diff" { 2 } else { 1 };
+            assert!(command.params.iter().filter(|p| p.positional).count() <= subjects, "{}", command.name);
             if let Some((group, _)) = command.name.split_once('.') {
                 assert!(GROUPS.iter().any(|(name, _)| *name == group), "{group}");
                 assert_eq!(command.places, [Fusion]);

@@ -13,6 +13,7 @@ The scripts are the same in both places. They are written against the object mod
 ma new plate                       # an empty document, plate.mahito
 ma run plate.js --preview          # a script, then a picture of what it made
 ma inspect bodies,parameters       # what is there now
+ma diff --preview                  # what the last step did to the shape
 ma interference                    # do any parts overlap
 ma undo                            # that was wrong
 ma export out/plate.step           # step, stl or 3mf
@@ -25,7 +26,8 @@ ma push                            # the same design in Fusion, timeline and all
 3. Read what comes back: `result`, `changed`, and `issues`, the features that have a warning or an
    error now. A feature that has lost what it stood on is left out until that is mended. When the shape
    matters, look at it: `ma preview`, or `--preview` with the run. `--view all` shows it from four sides
-   in one picture, and `ma preview --component lid` only that part.
+   in one picture, and `ma preview --component lid` only that part. `ma diff` says what the last step
+   did to the shape: the volume it added and removed, and where. `--preview` shows that in colour.
 4. Not sure it will work? `ma run --probe` runs the script to the end, returns its result and throws
    the changes away.
 

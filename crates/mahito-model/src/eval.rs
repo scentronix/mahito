@@ -340,6 +340,47 @@ impl Model {
         self.steps[..count.min(self.steps.len())].last().map_or(&[], |s| &s.bodies)
     }
 
+    /// The bodies that a feature in this place of the timeline can refer to: those of its component, or
+    /// of the one that an occurrence places.
+    fn referable(
+        &self,
+        i: usize,
+        component: &str,
+        occurrence: Option<&str>,
+    ) -> impl Iterator<Item = &Arc<Body>> + Clone {
+        let component = match occurrence.map(|id| self.doc.feature(id).map(|f| &f.what)) {
+            None => Some(component.to_owned()),
+            Some(Some(What::Occurrence(o))) => Some(o.places.clone()),
+            Some(_) => None,
+        };
+        self.bodies_after(i).iter().filter(move |b| Some(&b.component) == component.as_ref())
+    }
+
+    /// How many faces came from where a reference says, and which one such a feature finds by it.
+    pub(crate) fn which_face(
+        &self,
+        i: usize,
+        component: &str,
+        occurrence: Option<&str>,
+        r: &FaceRef,
+    ) -> Option<(usize, String)> {
+        let bodies = self.referable(i, component, occurrence);
+        let several = Faces::called(&r.face, bodies.clone()).0.len();
+        find_face(bodies, r).map(|(body, f)| (several, format!("{} {f}", body.id)))
+    }
+
+    pub(crate) fn which_edge(
+        &self,
+        i: usize,
+        component: &str,
+        occurrence: Option<&str>,
+        r: &EdgeRef,
+    ) -> Option<(usize, String)> {
+        let bodies = self.referable(i, component, occurrence);
+        let several = Edges::between(&r.between, bodies.clone()).0.len();
+        find_edge(bodies, r).map(|(body, e)| (several, format!("{} {e}", body.id)))
+    }
+
     pub fn body(&self, id: &str) -> Option<&Arc<Body>> {
         self.bodies().iter().find(|b| b.id == id)
     }

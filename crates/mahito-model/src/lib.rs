@@ -4,11 +4,13 @@
 //! features, each holding expressions and references and no geometry. A [`Model`] is a document
 //! together with what it evaluates to.
 
+pub mod definition;
 pub mod doc;
 pub mod eval;
 pub mod exchange;
 pub mod sketch;
 pub mod units;
 
+pub use definition::Definition;
 pub use doc::Document;
 pub use eval::{Body, Model, ModelError, Output};

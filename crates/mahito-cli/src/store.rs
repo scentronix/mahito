@@ -84,6 +84,21 @@ pub fn digest(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Whether a step is a pull. Before `diff`, `ma` did not note that, and only what it called the step
+/// tells: a script could be labelled the same, but hardly by accident.
+fn is_pull(step: &Json) -> bool {
+    let what = step["what"].as_str().unwrap_or_default();
+    step["pulled"].as_bool().unwrap_or_else(|| what.starts_with("pulled from ") && what.ends_with(" in Fusion"))
+}
+
+/// The document as it was after a step, or as it is now.
+pub struct Moment {
+    /// None for an edit made by hand that is no step yet.
+    pub step: Option<u64>,
+    pub what: String,
+    pub text: String,
+}
+
 pub enum Since {
     Steps(Vec<Json>),
     /// So many steps were undone.
@@ -145,7 +160,7 @@ impl Store {
     }
 
     /// Adds a step after the current one. Those that were taken back are gone then.
-    fn record(&mut self, text: &str, what: &str) -> Result<(), Failure> {
+    fn record(&mut self, text: &str, what: &str, pulled: bool) -> Result<(), Failure> {
         let keep = if self.steps().is_empty() { 0 } else { self.at() + 1 };
         let next = self.steps().iter().filter_map(|s| s["number"].as_u64()).max().unwrap_or(0) + 1;
         let mut gone: Vec<PathBuf> = (keep..self.steps().len()).map(|i| self.file(i)).collect();
@@ -156,7 +171,8 @@ impl Store {
         }
         let file = format!("{next:04}.json");
         write(&self.folder.join(&file), text.as_bytes())?;
-        self.steps().push(json!({ "number": next, "time": mahito_script::now(), "what": what, "file": file }));
+        let time = mahito_script::now();
+        self.steps().push(json!({ "number": next, "time": time, "what": what, "pulled": pulled, "file": file }));
         self.index["at"] = json!(self.steps().len() - 1);
         for file in gone {
             let _ = std::fs::remove_file(file);
@@ -168,10 +184,10 @@ impl Store {
     fn notice(&mut self) -> Result<(), Failure> {
         let Ok(now) = self.text() else { return Ok(()) };
         if self.steps().is_empty() {
-            return self.record(&now, "as it was found");
+            return self.record(&now, "as it was found", false);
         }
         let known = std::fs::read_to_string(self.file(self.at())).unwrap_or_default();
-        if known == now { Ok(()) } else { self.record(&now, "edited outside Mahito") }
+        if known == now { Ok(()) } else { self.record(&now, "edited outside Mahito", false) }
     }
 
     fn write_index(&self) -> Result<(), Failure> {
@@ -180,10 +196,19 @@ impl Store {
 
     /// Writes the document as its next step, and tells that step's number. No change, no step.
     pub fn save(&mut self, document: &Document, what: &str) -> Result<u64, Failure> {
+        self.keep(document, what, false)
+    }
+
+    /// The same for one that was read from a design in Fusion.
+    pub fn save_pulled(&mut self, document: &Document, from: &str) -> Result<u64, Failure> {
+        self.keep(document, &format!("pulled from {from} in Fusion"), true)
+    }
+
+    fn keep(&mut self, document: &Document, what: &str, pulled: bool) -> Result<u64, Failure> {
         self.notice()?;
         let text = document.to_json();
         if self.text().ok().as_ref() != Some(&text) {
-            self.record(&text, what)?;
+            self.record(&text, what, pulled)?;
             write(&self.path, text.as_bytes())?;
         }
         self.write_index()?;
@@ -242,6 +267,46 @@ impl Store {
         Ok((at + 1..steps.len()).find(is).map_or(Since::Unknown, |from| Since::TakenBack(from - at)))
     }
 
+    /// Two states of the document, by the numbers of their steps: without `to` as it is now, and without
+    /// `from` one step before that. Also whether it was read from Fusion in between.
+    ///
+    /// An edit made by hand is not made a step here, which would drop the steps that were undone.
+    pub fn moments(&self, from: Option<u64>, to: Option<u64>) -> Result<([Moment; 2], bool), Failure> {
+        let steps = self.index["steps"].as_array().map_or(&[][..], Vec::as_slice);
+        let read = |i: usize| {
+            let (file, what) = (self.file(i), steps[i]["what"].as_str().unwrap_or_default().to_owned());
+            let text = std::fs::read_to_string(&file).map_err(cannot("read", &file))?;
+            Ok::<_, Failure>(Moment { step: steps[i]["number"].as_u64(), what, text })
+        };
+        let find = |number: u64| {
+            steps.iter().position(|step| step["number"] == number).ok_or_else(|| {
+                Failure::new("BAD_PARAMS", format!("There is no step {number}."))
+                    .hint("`ma history` lists the steps there are.")
+            })
+        };
+        let now = self.text()?;
+        let edited = steps.is_empty() || std::fs::read_to_string(self.file(self.at())).ok().as_ref() != Some(&now);
+        // Behind the current step, as if the edit were one.
+        let present = if edited && !steps.is_empty() { self.at() + 1 } else { self.at() };
+        let last = to.map_or(Ok(present), find)?;
+        let first = match (from, last.checked_sub(1)) {
+            (Some(number), _) => find(number)?,
+            (None, Some(before)) => before,
+            (None, None) => {
+                return Err(Failure::new("BAD_PARAMS", "There is no earlier step to compare with.")
+                    .hint("Every `ma run` that changes something is one. `ma history` lists them."));
+            }
+        };
+        let after = match to {
+            None if edited => Moment { step: None, what: "edited outside Mahito".into(), text: now },
+            _ => read(last)?,
+        };
+        // An edit by hand was made to the current step, whichever step it is compared with.
+        let made_from = if after.step.is_some() { last } else { self.at() };
+        let pulled = steps[first.min(made_from)..=first.max(made_from)].iter().skip(1).any(is_pull);
+        Ok(([read(first)?, after], pulled))
+    }
+
     pub fn history(&mut self) -> Result<Json, Failure> {
         self.notice()?;
         self.write_index()?;
@@ -298,6 +363,61 @@ mod tests {
         assert_eq!(store.history().unwrap().as_array().unwrap().len(), STEPS);
         let kept = std::fs::read_dir(&store.folder).unwrap().count();
         assert_eq!(kept, STEPS + 2, "one file for each step, the index and the lock");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Comparing steps must not drop the ones that can be done again, as making a step would.
+    #[test]
+    fn two_moments_are_read_and_nothing_is_written() {
+        let folder = std::env::temp_dir().join(format!("mahito-moments-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("part.mahito");
+        let named = |name: &str| Document::new(name, Units::Millimetres);
+        let mut store = Store::open(&path).unwrap();
+        store.save(&named("one"), "one").unwrap();
+        assert_eq!(store.moments(None, None).err().unwrap().code, "BAD_PARAMS", "nothing came before");
+        for name in ["two", "three"] {
+            store.save(&named(name), name).unwrap();
+        }
+        store.save_pulled(&named("four"), "four").unwrap();
+        store.travel(-1).unwrap();
+        let index = std::fs::read_to_string(store.folder.join("index.json")).unwrap();
+        let steps = |from, to| {
+            let ([before, after], pulled) = store.moments(from, to).unwrap();
+            for moment in [&before, &after] {
+                let own = parse(&path, &moment.text).unwrap().name;
+                assert!(moment.what.contains(&own) || moment.step.is_none(), "{own} is not {}", moment.what);
+            }
+            (before.step, after.step, pulled)
+        };
+        assert_eq!(steps(None, None), (Some(2), Some(3), false), "the step it is at, not the one taken back");
+        assert_eq!(steps(Some(1), None), (Some(1), Some(3), false));
+        assert_eq!(steps(None, Some(2)), (Some(1), Some(2), false));
+        assert_eq!(steps(Some(4), Some(2)), (Some(4), Some(2), true));
+        assert_eq!(store.moments(Some(9), None).err().unwrap().code, "BAD_PARAMS");
+        // An edit by hand counts as if it were a step, and is not made one.
+        std::fs::write(&path, named("hand").to_json()).unwrap();
+        assert_eq!(steps(None, None), (Some(3), None, false));
+        assert_eq!(steps(Some(3), Some(3)), (Some(3), Some(3), false));
+        // It was made to step 3, so the pull that was taken back lies between.
+        assert_eq!(steps(Some(4), None), (Some(4), None, true));
+        assert_eq!(std::fs::read_to_string(store.folder.join("index.json")).unwrap(), index);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Whatever a script is called, it is no pull. Steps from before that was noted go by their names.
+    #[test]
+    fn only_a_pull_counts_as_one() {
+        let step = |what: &str| json!({ "number": 2, "what": what });
+        assert!(is_pull(&step("pulled from plate in Fusion")));
+        assert!(!is_pull(&step("pulled from shelf.js")) && !is_pull(&step("plate.js")));
+        let folder = std::env::temp_dir().join(format!("mahito-pulls-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut store = Store::open(&folder.join("part.mahito")).unwrap();
+        for name in ["one", "two"] {
+            store.save(&Document::new(name, Units::Millimetres), "pulled from shelf in Fusion").unwrap();
+        }
+        assert!(!store.moments(None, None).unwrap().1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

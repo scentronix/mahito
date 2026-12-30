@@ -1,0 +1,195 @@
+//! What there is to a feature itself, to compare it with what it was before.
+
+use serde_json::Value as Json;
+
+use crate::doc::{
+    AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
+    Mirror, Occurrence, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, What,
+};
+use crate::eval::Model;
+use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
+
+/// A feature without its dimensions, and without what only follows from others: where the things it
+/// refers to are now.
+pub struct Definition {
+    /// What each is for, its name and its expression.
+    pub quantities: Vec<(&'static str, String, String)>,
+    pub rest: Json,
+}
+
+impl Definition {
+    /// The same feature in two steps. `seen` has the models to look in for what it refers to, each with
+    /// the feature's place in the timeline there.
+    pub fn both(features: [&Feature; 2], seen: &[(&Model, usize)]) -> [Definition; 2] {
+        let hits = features.map(|feature| {
+            let mut hits = Vec::new();
+            strip(&mut feature.what.clone(), &mut |r, occurrence| {
+                hits.extend(r.look(seen, &feature.component, occurrence));
+            });
+            hits
+        });
+        [0, 1].map(|side| {
+            let (mut what, mut quantities) = (features[side].what.clone(), Vec::new());
+            what.visit(&mut |role, _, q| {
+                let q = std::mem::take(q);
+                quantities.push((role, q.name, q.expression));
+            });
+            let mut meant = hits[side].iter().enumerate().map(|(i, own)| meant(own, hits[1 - side].get(i)?));
+            strip(&mut what, &mut |r, _| r.settle(&mut meant));
+            Definition { quantities, rest: serde_json::to_value(what).unwrap_or_default() }
+        })
+    }
+}
+
+/// What a reference finds in a model.
+struct Hit {
+    /// How many go by the name it has for it. None if it was found by its place.
+    named: usize,
+    which: String,
+}
+
+/// What a reference means, in the model that tells best whether it is what the other step's means: where
+/// a name finds it for both, before one where only its place does for one. Something else can lie there
+/// now. Of those, one that has several by that name: where one is left, a reference to another finds it
+/// too. Then the later model. None if no model has both, and they are compared as they are.
+fn meant(own: &[Option<Hit>], other: &[Option<Hit>]) -> Option<String> {
+    let both = own.iter().zip(other).enumerate().filter_map(|(k, (p, q))| Some((k, p.as_ref()?, q.as_ref()?)));
+    let sure = |p: &Hit, q: &Hit| {
+        let names = usize::from(p.named > 0) + usize::from(q.named > 0);
+        (names, names == 2 && p.named.max(q.named) > 1)
+    };
+    let best = both.min_by_key(|(k, p, q)| (std::cmp::Reverse(sure(p, q)), *k));
+    best.map(|(k, own, _)| format!("{} in {k}", own.which))
+}
+
+enum Reference<'a> {
+    Face(&'a mut FaceRef),
+    Edge(&'a mut EdgeRef),
+    Profiles(&'a mut [ProfileRef]),
+}
+
+impl Reference<'_> {
+    /// What each finds, in each of the models.
+    fn look(&self, seen: &[(&Model, usize)], component: &str, occurrence: Option<&str>) -> Vec<Vec<Option<Hit>>> {
+        let hit = |(named, which)| Hit { named, which };
+        match self {
+            Reference::Face(r) => {
+                vec![seen.iter().map(|(model, i)| model.which_face(*i, component, occurrence, r).map(hit)).collect()]
+            }
+            Reference::Edge(r) => {
+                vec![seen.iter().map(|(model, i)| model.which_edge(*i, component, occurrence, r).map(hit)).collect()]
+            }
+            Reference::Profiles(refs) => {
+                let found: Vec<_> = seen.iter().map(|(model, _)| model.meant(refs)).collect();
+                let hit = |i: usize, all: &Vec<(Vec<Found>, bool)>| {
+                    let region = all[i].0.first()?;
+                    let named = usize::from(region.curves.iter().any(|curve| refs[i].curves.contains(curve)));
+                    Some(Hit { named, which: format!("{} {}", region.inside.x, region.inside.y) })
+                };
+                (0..refs.len()).map(|i| found.iter().map(|all| hit(i, all)).collect()).collect()
+            }
+        }
+    }
+
+    /// Leaves only what each means, if that is known. For a face or an edge that goes before what it is
+    /// called, which something earlier can change as well.
+    fn settle(self, meant: &mut impl Iterator<Item = Option<String>>) {
+        match self {
+            Reference::Face(FaceRef { face, at, beside, among }) => {
+                if let Some(which) = meant.next().flatten() {
+                    (*face, *at, *beside, *among) = (which, [0.0; 3], Vec::new(), None);
+                }
+            }
+            Reference::Edge(EdgeRef { between, at, beside, among, heading }) => {
+                if let Some(which) = meant.next().flatten() {
+                    *between = [which, String::new()];
+                    (*at, *beside, *among, *heading) = ([0.0; 3], Vec::new(), None, None);
+                }
+            }
+            // Regions that all of the same curves bound are told apart by where they are.
+            Reference::Profiles(refs) => {
+                for ProfileRef { sketch: _, curves: _, loops, at } in refs {
+                    if let Some(which) = meant.next().flatten() {
+                        (*loops, *at) = (vec![vec![which]], [0.0; 2]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Takes out what follows from something else, and shows each reference to `visit`, with the occurrence
+/// it is in. Those of which there can be more or fewer come last, for the others to keep their places.
+///
+/// Every field is named here, also those that stay, so that a new one does not compile until somebody
+/// has said whether it follows from something else.
+fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match what {
+        What::Sketch(Sketch { plane, points, curves, constraints: _, dimensions, next }) => {
+            self::plane(plane, visit);
+            for Point { id: _, at, fixed: _ } in points {
+                *at = [0.0; 2];
+            }
+            for Entity { id: _, shape, construction: _, projected } in curves {
+                match shape {
+                    Shape::Circle { centre: _, radius } => *radius = 0.0,
+                    Shape::Line { start: _, end: _ } | Shape::Arc { centre: _, start: _, end: _ } => {}
+                }
+                projected.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
+            }
+            for Dimension { value: _, measure: _, on: _, text, way } in dimensions {
+                (*text, *way) = ([0.0; 2], None);
+            }
+            *next = 0;
+        }
+        What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
+        What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {
+            visit(Reference::Profiles(profiles), None)
+        }
+        What::Revolve(Revolve { profiles, axis, operation: _, angle: _, symmetric: _, bodies: _ }) => {
+            self::axis(axis, visit);
+            visit(Reference::Profiles(profiles), None);
+        }
+        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _ }) => {}
+        What::Fillet(Fillet { sets }) | What::Chamfer(Chamfer { sets }) => {
+            for EdgeSet { edges, size: _, second: _, chain: _ } in sets {
+                edges.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
+            }
+        }
+        What::Shell(Shell { faces, bodies: _, thickness: _ }) => {
+            faces.iter_mut().for_each(|face| visit(Reference::Face(face), None));
+        }
+        What::Combine(Combine { target: _, tools: _, operation: _, keep: _ }) => {}
+        What::Mirror(Mirror { what: _, plane }) => self::plane(plane, visit),
+        What::Rectangular(Rectangular { what: _, one, two, whole: _ }) => {
+            for Row { axis, count: _, distance: _ } in [Some(one), two.as_mut()].into_iter().flatten() {
+                self::axis(axis, visit);
+            }
+        }
+        What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _ }) => self::axis(axis, visit),
+        What::Occurrence(Occurrence { places: _, number: _, transform: _, grounded: _, pinned: _ }) => {}
+        What::Joint(Joint { one, two, motion: _, offset: _, angle: _, flip: _ }) => {
+            for JointEnd { occurrence, on } in [one, two] {
+                match on {
+                    Spot::Face(face) => visit(Reference::Face(face), occurrence.as_deref()),
+                    Spot::Edge(edge) => visit(Reference::Edge(edge), occurrence.as_deref()),
+                }
+            }
+        }
+    }
+}
+
+fn plane(r: &mut PlaneRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match r {
+        PlaneRef::Origin(_) | PlaneRef::Feature(_) => {}
+        PlaneRef::Face(face) => visit(Reference::Face(face), None),
+    }
+}
+
+fn axis(r: &mut AxisRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match r {
+        AxisRef::Origin(_) | AxisRef::Line(_) => {}
+        AxisRef::Edge(edge) => visit(Reference::Edge(edge), None),
+        AxisRef::Face(face) => visit(Reference::Face(face), None),
+    }
+}

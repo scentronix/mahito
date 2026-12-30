@@ -8,6 +8,23 @@ const NEAR: f64 = 5e-4;
 /// The most faces listed for a body on each side.
 const LISTED: usize = 4;
 
+/// What a body is compared by besides its faces.
+const MEASURES: [&str; 5] = ["volume", "area", "centre", "min", "max"];
+
+/// Whether two bodies measured with `each_face` are the same shape in the same place.
+pub fn same_body(a: &Json, b: &Json) -> bool {
+    let (p, q) = (faces(a), faces(b));
+    let (alone, others) = unmatched(&p, &q);
+    MEASURES.iter().all(|key| same(&a[key], &b[key])) && !p.is_empty() && alone.is_empty() && others.is_empty()
+}
+
+/// The faces that only one of two bodies has, in words, for each of the two.
+pub fn alone(a: &Json, b: &Json) -> [Option<String>; 2] {
+    let (p, q) = (faces(a), faces(b));
+    let (here, there) = unmatched(&p, &q);
+    [here, there].map(|faces| (!faces.is_empty()).then(|| told(faces)))
+}
+
 /// What differs between two lists of bodies measured with `each_face`, in words. Nothing if they
 /// are the same.
 ///
@@ -27,7 +44,7 @@ pub fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
             None => out.push(format!("{name} is not in Fusion's design.")),
             Some(i) => {
                 let other = theirs.remove(i);
-                for key in ["volume", "area", "centre", "min", "max"] {
+                for key in MEASURES {
                     if !same(&body[key], &other[key]) {
                         out.push(format!("{name}: its {key} is {} here and {} in Fusion.", body[key], other[key]));
                     }
