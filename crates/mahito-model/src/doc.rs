@@ -761,8 +761,8 @@ macro_rules! walk_quantities {
                         visit("CBDiameter", Kind::Length, diameter);
                     }
                     Some(Head::Countersink { diameter, angle }) => {
-                        visit("CSAngle", Kind::Angle, angle);
                         visit("CSDiameter", Kind::Length, diameter);
+                        visit("CSAngle", Kind::Angle, angle);
                     }
                     None => {}
                 }

@@ -940,3 +940,17 @@ fn a_side_in_the_plane_of_the_profile_has_to_be_farther_than_the_start() {
     assert!((volume - 1.515504).abs() < 1e-6, "{volume}");
     refused(&circle(0.51), "NEEDS_FUSION", "perpendicular");
 }
+
+/// The numbers Fusion 2707.1.38 gives the dimensions of a countersunk hole.
+#[test]
+fn a_countersink_counts_its_diameter_before_its_angle() {
+    let said = built(
+        &open(),
+        r#"
+        box(0, 0, 4, 4, "20 mm"); const s = sketch(flat(body(), "z", true)), holes = root.features.holeFeatures
+        const input = holes.createCountersinkInput(value("8.5 mm"), value("16 mm"), value("90 deg"))
+        input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("16 mm")); holes.add(input)
+        return design.allParameters.toArray().filter((p) => p.createdBy.name === "Hole1").map((p) => p.role)"#,
+    );
+    assert_eq!(said, json!(["HoleDepth", "HoleDiameter", "TipAngle", "CSDiameter", "CSAngle"]));
+}

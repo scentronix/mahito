@@ -162,6 +162,7 @@ case through a push and a pull. Some of what that settled:
   it. A `distanceTwo` is ignored without a word. Its parameter is an `AgainstDistance` if the path goes
   against the normal of the profile's plane. A distance above 1 goes on past the end of the path in
   Fusion; Mahito refuses that.
+- Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
