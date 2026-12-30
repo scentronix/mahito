@@ -73,6 +73,7 @@
           S("pump");
         }
       }
+      // The names tell them apart: Fusion gives no two operations of a document the same one.
       const states = new Map(ma.inspect({ what: ["cam"], limit: 10000 }).cam.setups.items.flatMap((s) => s.operations.items).map((o) => [`${o.setup}/${o.name}`, o]));
       const operations = covered.map((o) => {
         const out = { ...states.get(`${o.parentSetup.name}/${o.name}`) };
