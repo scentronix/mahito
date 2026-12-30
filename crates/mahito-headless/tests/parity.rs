@@ -64,7 +64,7 @@ fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
         .collect();
     assert!(cases.len() >= 40, "only {} cases", cases.len());
     // One of everything there is, in one document.
-    cases.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/everything.js"));
+    cases.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/everything.js"));
     cases.sort();
     let run = |case: &Path| -> String {
         let name = case.file_stem().and_then(|n| n.to_str()).expect("a case has a name");

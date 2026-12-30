@@ -21,7 +21,7 @@ fn run(host: &Arc<Headless>, script: &str) -> Json {
 }
 
 /// Something of everything, and all of it returned.
-const EVERYTHING: &str = include_str!("everything.js");
+const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
