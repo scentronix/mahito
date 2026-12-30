@@ -113,9 +113,20 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
 fn same_face(a: &Face, b: &Face) -> bool {
     let (part, reach) = if a.free || b.free { (0.1, 5e-4) } else { (1e-4, 1e-6) };
     let area = a.area.max(b.area);
+    let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach;
     a.surface.zip(b.surface).is_some_and(|(a, b)| a.same(&b).is_some())
         && (a.area - b.area).abs() <= part * area + 1e-9
-        && a.centre.dist(b.centre) <= part * area.sqrt() + reach
+        && (near(a.centre) || in_ring(a).is_some_and(near))
+}
+
+/// The middle of a torus face mirrored in the plane of its ring. Fusion gives that one for a hollow
+/// face that does not go all the way round: +0.31831 for a groove of radius 0.5 round a bend of 2 with
+/// its top at 0, whose own points average -0.31839. The volume, the area and the middle of the body
+/// still tell a groove on the wrong side.
+fn in_ring(face: &Face) -> Option<V3> {
+    let Some(Surface::Torus { o, axis, .. }) = face.surface else { return None };
+    let axis = axis.unit();
+    Some(face.centre - axis * (2.0 * axis.dot(face.centre - o)))
 }
 
 /// The faces on each side that are left when as many as can be are paired with one that is the same.
@@ -229,6 +240,27 @@ mod tests {
             assert_eq!(bodies(&ours, &other).len(), 2);
         }
         assert_eq!(bodies(&wall(1.0, 2.0, 0.2, false), &wall(1.001, 2.0, 0.2, false)).len(), 2);
+    }
+
+    /// The groove whose middle Fusion has on the wrong side of the ring, at three heights.
+    #[test]
+    fn a_groove_round_a_bend_is_the_same_mirrored_in_its_ring() {
+        let groove = |kind: &str, at: f64, z: f64| {
+            let surface = json!({ "at": [3, 2, at], "along": [0, 0, 1], "sizes": [2, 0.5] });
+            json!([body(
+                "a",
+                2.0,
+                &[json!({ "kind": kind, "surface": surface, "area": 4.9348, "centre": [4.2, 0.8, z], "free": false })]
+            )])
+        };
+        let middle = std::f64::consts::FRAC_1_PI;
+        for (at, ours, theirs) in [(0.0, -middle, middle), (-0.2, -0.43117, 0.03117), (0.2, -0.1953, 0.5953)] {
+            assert_eq!(bodies(&groove("Torus", at, ours), &groove("Torus", at, ours)), [""; 0]);
+            assert_eq!(bodies(&groove("Torus", at, ours), &groove("Torus", at, theirs)), [""; 0]);
+            assert_eq!(bodies(&groove("Torus", at, ours), &groove("Torus", at, theirs + 0.01)).len(), 2);
+        }
+        // Only a torus: two halves of a cylinder on either side of its middle are not the same.
+        assert_eq!(bodies(&groove("Cylinder", 0.0, -0.3), &groove("Cylinder", 0.0, 0.3)).len(), 2);
     }
 
     /// Taking the first or the nearest that fits would leave one of these over.
