@@ -70,7 +70,7 @@ const spots = [-1, 1].flatMap((x) => [-1, 1].map((y) => places.sketchPoints.add(
 const screws = holes.createCounterboreInput(value("5.5 mm"), value("10 mm"), value("5.5 mm"))
 screws.setPositionBySketchPoints(collection(spots))
 screws.setAllExtent(adsk.fusion.ExtentDirections.PositiveExtentDirection)
-holes.add(screws).name = "screws"
+holes.add(screws).name = "screw holes"
 
 // Broken edges where the shaft and the bearing go in.
 const mouths = body.edges.toArray().filter((e) => e.geometry.curveType === adsk.core.Curve3DTypes.Circle3DCurveType
