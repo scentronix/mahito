@@ -233,6 +233,28 @@
       const axis = axisOf(component, f.axis);
       return { type: "revolve", profiles: profiles(f), axis, operation: operation(f.operation), angle: quantity(turn.angle), symmetric: turn.isSymmetric, ...limited(f) };
     },
+    SweepFeature(component, f) {
+      if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");
+      if (list(read(f, "guideSurfaces")).length > 0) cannot("a sweep with a guide surface");
+      if (read(f, "isSolid") === false) cannot("a swept surface");
+      for (const more of ["taper", "twist"]) if (Math.abs(read(f, `${more}Angle`)?.value ?? 0) > 1e-9) cannot(`a sweep with a ${more}`);
+      const path = list(f.path).map(({ entity }) => {
+        const what = kind(entity);
+        if (what === "BRepEdge") return { edge: edge(entity) };
+        if (!["SketchLine", "SketchArc", "SketchCircle"].includes(what)) cannot(`a sweep along a ${words(what)}`);
+        const own = native(entity), from = idOf(own.parentSketch);
+        return { curve: [from, drawn.get(from).curve(own)] };
+      });
+      const it = { type: "sweep", profiles: profiles(f), path, operation: operation(f.operation), ...limited(f) };
+      // With the profile at an end of its path a sweep has one distance.
+      const one = read(f, "distanceOne"), two = read(f, "distanceTwo");
+      it.one = quantity(one ?? two);
+      if (one && two) it.two = quantity(two);
+      else if (read(one ?? two, "role") === "AgainstDistance") it.against = true;
+      [it.twist, it.taper] = [taper(read(f, "twistAngle")), taper(read(f, "taperAngle"))];
+      if (f.orientation === F.SweepOrientationTypes.ParallelOrientationType) it.parallel = true;
+      return it;
+    },
     HoleFeature(component, f) {
       const where = f.holePositionDefinition, how = f.extentDefinition;
       const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);

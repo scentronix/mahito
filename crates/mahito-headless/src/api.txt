@@ -270,9 +270,9 @@ fusion.ProfileCurve < Base
   sketchEntity geometry geometryType
 
 fusion.Features < Base
-  count extrudeFeatures revolveFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
+  count extrudeFeatures revolveFeatures sweepFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
   rectangularPatternFeatures circularPatternFeatures
-  item(index) itemByName(name)
+  item(index) itemByName(name) createPath(curve,isChain)
 fusion.Feature < Base
   name= bodies faces isSuppressed= healthState errorOrWarningMessage parentComponent timelineObject
   deleteMe()
@@ -306,6 +306,19 @@ fusion.RevolveFeatureInput < Base
   setAngleExtent(isSymmetric,angle)
 fusion.RevolveFeature < Feature
   profile axis operation startFaces endFaces sideFaces extentDefinition participantBodies
+fusion.Path < Base
+  count isClosed
+  item(index)
+fusion.PathEntity < Base
+  entity
+fusion.SweepFeatures < Base
+  count item(index) itemByName(name) createInput(profile,path,operation) add(input)
+fusion.SweepFeatureInput < Base
+  profile= path= operation= participantBodies= isSolid= distanceOne= distanceTwo= orientation= taperAngle= twistAngle=
+  guideRail= guideSurfaces=
+fusion.SweepFeature < Feature
+  profile path operation startFaces endFaces sideFaces distanceOne distanceTwo orientation taperAngle twistAngle
+  participantBodies
 fusion.HoleFeatures < Base
   count item(index) itemByName(name) createSimpleInput(holeDiameter)
   createCounterboreInput(holeDiameter,counterboreDiameter,counterboreDepth)
@@ -441,6 +454,7 @@ enum fusion.DimensionOrientations AlignedDimensionOrientation HorizontalDimensio
 enum fusion.PatternDistanceType ExtentPatternDistanceType SpacingPatternDistanceType
 enum fusion.PatternComputeOptions OptimizedPatternCompute IdenticalPatternCompute AdjustPatternCompute
 enum fusion.HoleTypes SimpleHoleType CounterboreHoleType CountersinkHoleType
+enum fusion.SweepOrientationTypes PerpendicularOrientationType ParallelOrientationType
 enum fusion.JointDirections XAxisJointDirection YAxisJointDirection ZAxisJointDirection CustomJointDirection
 enum fusion.JointKeyPointTypes StartKeyPoint MiddleKeyPoint EndKeyPoint CenterKeyPoint
 enum fusion.JointTypes RigidJointType RevoluteJointType SliderJointType CylindricalJointType PinSlotJointType PlanarJointType BallJointType

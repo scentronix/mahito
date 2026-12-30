@@ -189,12 +189,17 @@ fn what_cannot_be_right_is_refused() {
             "angle",
         ),
     ] {
-        let host: Arc<dyn Host> = open();
-        let script = format!("{}\n{script}", include_str!("../../../parity/lib.js"));
-        let report = execute(&host, Job::Script(&script), &Options::default());
-        assert_eq!(report["error"]["code"], code, "{report}");
-        assert!(report["error"]["message"].as_str().unwrap().contains(says), "{report}");
+        refused(script, code, says);
     }
+}
+
+#[track_caller]
+fn refused(script: &str, code: &str, says: &str) {
+    let host: Arc<dyn Host> = open();
+    let script = format!("{}\n{script}", include_str!("../../../parity/lib.js"));
+    let report = execute(&host, Job::Script(&script), &Options::default());
+    assert_eq!(report["error"]["code"], code, "{report}");
+    assert!(report["error"]["message"].as_str().unwrap().contains(says), "{report}");
 }
 
 /// What a script holds on to is looked up again after the design has changed.
@@ -715,7 +720,7 @@ fn nothing_to_repeat_says_why() {
         "'Boss' is suppressed, so there is nothing of it to repeat.",
         "",
         "'Boss' could not be worked out itself, so there is nothing of it to repeat.",
-        "Repeating 'Round', which is not an extrusion, revolution or hole, is not something Mahito's own kernel can do.",
+        "Repeating 'Round', which is not an extrusion, revolution, sweep or hole, is not something Mahito's own kernel can do.",
         "A feature it repeats is no longer there.",
     ];
     for (i, wanted) in wanted.into_iter().enumerate() {
@@ -736,4 +741,202 @@ fn a_revolution_needs_an_angle() {
         return out"#,
     );
     assert_eq!(says, json!(["400 deg", 0, "MODEL_ERROR"]));
+}
+
+/// What Fusion does not make either, and what only Fusion can.
+#[test]
+fn a_sweep_says_what_it_cannot_do() {
+    let disc =
+        "const s = sketch(), disc = prof(facing((s, at) => circle(s, ...at(0, 0), 0.5))), P = (x, y) => point(x, y, 0)";
+    let set = |text: &str| format!("return sweep(disc, elbow(), NEW, (input) => {{ {text} }})");
+    for (script, code, says) in [
+        ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3, 0.4), a.endSketchPoint, 1); return sweep(disc, a)".into(), "MODEL_ERROR", "too tight"),
+        ("const a = line(s, P(0, 0), P(3, 0)); line(s, a.endSketchPoint, P(1, 0)); return sweep(disc, a)".into(), "MODEL_ERROR", "folds back"),
+        ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3.5, 2), a.endSketchPoint, 1); return sweep(disc, a)".into(), "NEEDS_FUSION", "corner between an arc"),
+        ("return sweep(disc, line(s, P(0, 0), P(3, 1)))".into(), "NEEDS_FUSION", "not perpendicular"),
+        ("return root.features.createPath(collection([line(s, P(0, 0), P(3, 0)), line(s, P(4, 0), P(5, 0))]), false)".into(), "MODEL_ERROR", "not connected"),
+        ("return sweep(disc, turning(s, P(1, 5), P(1, 0), 1))".into(), "NEEDS_FUSION", "begins past a profile"),
+        (set("input.distanceOne = value(\"0\")"), "MODEL_ERROR", "above 0 and at most 1"),
+        (set("input.twistAngle = value(\"10 deg\")"), "NEEDS_FUSION", "twist"),
+        (set("input.taperAngle = value(\"10 deg\")"), "NEEDS_FUSION", "taper"),
+        (set("input.orientation = F.SweepOrientationTypes.ParallelOrientationType"), "NEEDS_FUSION", "parallel orientation"),
+        (set("input.guideRail = input.path"), "NEEDS_FUSION", "guide rail"),
+        (set("input.guideSurfaces = [disc]"), "NEEDS_FUSION", "guide surface"),
+        // The edge where two rods as wide cross is an ellipse.
+        (
+            "rod(20, 0, 1, \"60 mm\"); const t = sketch(YZ), m = t.modelToSketchSpace(point(0, 0, 3)); circle(t, m.x, m.y, 1); extrude(prof(t), \"300 mm\", JOIN)
+             return root.features.createPath(body().edges.toArray().find((e) => ![0, 1, 2].includes(e.geometry.curveType)), false)".into(),
+            "NEEDS_FUSION",
+            "not a line or an arc",
+        ),
+    ] {
+        refused(&format!("{disc}\n{script}"), code, says);
+    }
+}
+
+/// A chain is all that follows on a curve, and one curve is only that.
+#[test]
+fn a_path_is_what_it_was_made_of() {
+    let seen = built(
+        &open(),
+        r#"
+        const first = elbow(), paths = [true, false].map((chain) => root.features.createPath(first, chain))
+        const last = first.parentSketch.sketchCurves.sketchLines.item(1), lone = root.features.createPath(last, true)
+        const plate = box(20, 0, 24, 3, "10 mm")
+        fillet(body().edges.toArray().filter(along("z")), "5 mm")
+        const rim = root.features.createPath(body().edges.toArray().find((e) => isLine(e) && e.pointOnEdge.z > 0.9), true)
+        const disc = prof(facing((s, at) => circle(s, ...at(0, 0), 0.5)))
+        const pipe = sweep(disc, first), kept = pipe.path
+        const whole = [pipe.startFaces.count, pipe.endFaces.count, pipe.sideFaces.count, pipe.distanceOne.value]
+        pipe.distanceOne.expression = "0.5"
+        return [
+          paths.map((p) => p.count), lone.toArray().map((e) => e.entity.equals(last)), [rim.count, rim.isClosed, paths[0].isClosed],
+          kept.toArray().map((e) => e.entity.objectType), whole, pipe.bodies.item(0).volume / (Math.PI / 4 * (6 + Math.PI)),
+        ]"#,
+    );
+    assert_eq!(seen[0], json!([3, 1]));
+    assert_eq!(seen[1], json!([false, false, true]));
+    assert_eq!(seen[2], json!([8, true, false]));
+    assert_eq!(seen[3], json!(["adsk::fusion::SketchLine", "adsk::fusion::SketchArc", "adsk::fusion::SketchLine"]));
+    assert_eq!(seen[4], json!([1, 1, 3, 1]));
+    assert!((seen[5].as_f64().unwrap() - 0.5).abs() < 1e-9, "{seen}");
+}
+
+/// Curves follow on each other where they share a point, until more than one goes on. A collection is
+/// taken as it is, whatever is asked for.
+#[test]
+fn a_chain_stops_where_it_branches() {
+    let counts = built(
+        &open(),
+        r#"
+        const P = (x, y) => point(x, y, 0), long = (curve) => root.features.createPath(curve, true).count
+        const s = sketch(), a = line(s, P(0, 0), P(3, 0)), b = line(s, a.endSketchPoint, P(3, 3)); line(s, b.endSketchPoint, P(5, 3))
+        const out = [long(a)]
+        line(s, a.endSketchPoint, P(5, 0)); out.push(long(a), long(b))
+        // In the same place, but not the same point.
+        const t = sketch(), c = line(t, P(0, 0), P(3, 0)), d = line(t, P(3, 0), P(3, 3))
+        t.geometricConstraints.addCoincident(d.startSketchPoint, c.endSketchPoint)
+        const given = [undefined, true, false].map((chain) => root.features.createPath(collection([a, b]), chain).count)
+        given.push(root.features.createPath(collection([a]), true).count)
+        // A loop with a tail, and with another loop, at one corner.
+        const u = sketch(), sides = rect(u, 0, 0, 4, 3).toArray(), corner = sides[0].endSketchPoint, at = corner.geometry
+        const both = (curve) => { const p = root.features.createPath(curve, true); return [p.count, p.isClosed] }
+        const tail = line(u, corner, P(at.x + 2, at.y + 2)), loops = [sides.map(both), both(tail)]
+        const next = line(u, tail.endSketchPoint, P(at.x + 3, at.y + 1)); line(u, next.endSketchPoint, corner); loops.push(both(sides[2]), both(next))
+        return [[...out, long(c)], given, loops]"#,
+    );
+    let four = json!([4, true]);
+    assert_eq!(counts, json!([[3, 1, 2, 1], [2, 2, 2, 1], [[four, four, four, four], [1, false], four, [3, true]]]));
+}
+
+/// Fusion uses up six numbers for a sweep, and not all of them have a parameter.
+#[test]
+fn a_sweep_has_the_parameters_fusion_gives_it() {
+    let told = built(
+        &open(),
+        r#"
+        const go = (r, from) => sweep(prof(facing((s, at) => circle(s, ...at(0, 0), r))), line(sketch(), point(from, 0, 0), point(9, 0, 0)))
+        const all = () => design.allParameters.toArray().map((p) => `${p.name} ${p.role} ${p.expression}`)
+        const f = go(0.5, 0), g = go(0.6, -1), out = [all(), f.distanceTwo, g.twistAngle.name]
+        g.taperAngle.expression = "5 deg"; out.push(g.errorOrWarningMessage)
+        // At the end of the path, where another distance is ignored whatever it is.
+        const h = sweep(prof(facing((s, at) => circle(s, ...at(0, 0), 0.7))), line(sketch(), point(-9, 0, 0), point(0, 0, 0)), NEW, (i) => { i.distanceOne = value("0.5"); i.distanceTwo = value("7") })
+        return [...out, all().slice(7), h.distanceTwo, h.bodies.item(0).boundingBox.minPoint.x]"#,
+    );
+    let wanted = [
+        "d1 AlongDistance 1",
+        "d5 TwistAngle 0 deg",
+        "d6 TaperAngle 0 deg",
+        "d7 AlongDistance 1",
+        "d8 AgainstDistance 1",
+        "d11 TwistAngle 0 deg",
+        "d12 TaperAngle 0 deg",
+    ];
+    assert_eq!(told[0], json!(wanted));
+    assert_eq!((&told[1], &told[2]), (&Json::Null, &json!("d11")));
+    assert!(told[3].as_str().unwrap().contains("a taper"), "{told}");
+    assert_eq!(told[4], json!(["d14 AgainstDistance 0.5", "d17 TwistAngle 0 deg", "d18 TaperAngle 0 deg"]));
+    assert_eq!(told[5], Json::Null);
+    assert!((told[6].as_f64().unwrap() + 4.5).abs() < 1e-6, "{told}");
+}
+
+/// The edges of a mirrored sweep run as those of the first do in the mirror, those of its hole too. The
+/// outer ones Fusion measured.
+#[test]
+fn a_mirrored_sweep_runs_as_in_a_mirror() {
+    let sums = built(
+        &open(),
+        r#"
+        const s = facing((s, at) => { circle(s, ...at(1, 0), 0.4); circle(s, ...at(1, 0), 0.3) })
+        const pipe = sweep(s.profiles.toArray().find((p) => p.profileLoops.count === 2), elbow(0, 1))
+        const mirrors = root.features.mirrorFeatures; mirrors.add(mirrors.createInput(collection([pipe]), XZ))
+        const round = (r) => (b) => b.edges.toArray().filter((e) => Math.abs(e.geometry.radius - r) < 1e-9 && e.faces.toArray().some(isPlane))
+        const run = (edges) => ["x", "y"].map((k) => Math.round(edges.reduce((sum, e) => sum + e.geometry.normal[k], 0)))
+        return root.bRepBodies.toArray().map((b) => [run(round(0.4)(b)), run(round(0.3)(b))])"#,
+    );
+    assert_eq!(sums, json!([[[1, 1], [1, -1]], [[-1, 1], [-1, -1]]]));
+}
+
+/// The edges a sweep went along can be gone, by itself or by what came after it. Its path stays what
+/// it was, until the sweep has none to go along.
+#[test]
+fn the_path_of_a_sweep_outlives_its_edges() {
+    let plate = r#"
+        box(-3, 0, 3, 4, "10 mm"); const plate = root.features.extrudeFeatures.item(0)
+        fillet(body().edges.toArray().filter(along("z")), "10 mm")
+        const edge = body().edges.toArray().find((e) => isLine(e) && e.pointOnEdge.z > 0.9 && Math.abs(e.pointOnEdge.y) < 1e-6)
+        const rim = root.features.createPath(edge, true), tube = prof(facing((s, at) => circle(s, ...at(0, 1), 0.2)))
+        const go = (operation) => { const list = root.features.sweepFeatures; return list.add(list.createInput(tube, rim, operation)) }
+        const told = (path) => [path.isClosed, path.count]
+    "#;
+    let cut = built(&open(), &format!("{plate} const before = told(rim), f = go(CUT); return [before, told(f.path)]"));
+    assert_eq!(cut, json!([[true, 8], [true, 8]]));
+    let later = built(
+        &open(),
+        &format!(
+            r#"{plate} const f = go(NEW), before = told(f.path), edges = body().edges.count
+            fillet([edge], "1 mm"); return [before, told(f.path), body().edges.count > edges]"#
+        ),
+    );
+    assert_eq!(later, json!([[true, 8], [true, 8], true]));
+    refused(&format!("{plate} const f = go(NEW); plate.isSuppressed = true; return f.path"), "LOST_REFERENCE", "edge");
+}
+
+/// Round a closed path one of the distances can be 0. Volumes as Fusion has them.
+#[test]
+fn a_sweep_goes_round_a_closed_path_either_way() {
+    let volumes = built(
+        &open(),
+        r#"
+        const go = (one, two) => {
+          const s = sketch(); const a = rect(s, -5, 0, 5, 10).toArray().find((l) => Math.abs(l.startSketchPoint.geometry.y) + Math.abs(l.endSketchPoint.geometry.y) < 1e-9)
+          const f = sweep(prof(facing((s, at) => circle(s, ...at(0, 0), 0.3))), a, NEW, (i) => { i.distanceOne = value(one); i.distanceTwo = value(two) })
+          return [f.bodies.item(0).volume, f.bodies.item(0).boundingBox.maxPoint.x > 1]
+        }
+        let says; try { go("0", "0") } catch (e) { says = e.message }
+        return [go("0", "1"), go("1", "0"), go("0", "0.3"), go("0.3", "0"), says]"#,
+    );
+    let area = std::f64::consts::PI * 0.09;
+    for (i, long, right) in [(0, 40.0, true), (1, 40.0, true), (2, 12.0, false), (3, 12.0, true)] {
+        assert!((volumes[i][0].as_f64().unwrap() - area * long).abs() < 1e-6, "{volumes}");
+        assert_eq!(volumes[i][1], right, "{volumes}");
+    }
+    assert!(volumes[4].as_str().unwrap().contains("not both 0"), "{volumes}");
+}
+
+/// The profile counts from its middle, here to the start of the path and to its last side, which lies
+/// in the plane of the profile. Fusion changes over at the same place.
+#[test]
+fn a_side_in_the_plane_of_the_profile_has_to_be_farther_than_the_start() {
+    let circle = |y: f64| {
+        format!(
+            r#"const s = root.sketches.add(root.xZConstructionPlane), at = (x, z) => s.modelToSketchSpace(point(x, 0, z))
+            const a = line(s, at(0, 0), at(5, 0)); let l = a
+            for (const [x, z] of [[5, 3], [0, 3], [0, 1]]) l = line(s, l.endSketchPoint, at(x, z))
+            return sweep(prof(facing((s, at) => circle(s, ...at(0, {y}), 0.2))), a).bodies.item(0).volume"#
+        )
+    };
+    let volume = built(&open(), &circle(0.49)).as_f64().unwrap();
+    assert!((volume - 1.515504).abs() < 1e-6, "{volume}");
+    refused(&circle(0.51), "NEEDS_FUSION", "perpendicular");
 }

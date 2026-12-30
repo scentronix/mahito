@@ -121,7 +121,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 **On its own:**
 
 - **Sketches** of lines, arcs and circles, with constraints and dimensions, and parameters with expressions and units.
-- **Features**: extrude, revolve, hole, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
+- **Features**: extrude, revolve, sweep along lines and arcs, hole, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
 - **Pictures**, and exports to STEP (exact), STL and 3MF.
@@ -137,7 +137,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves the document alone; it never gives an approximation instead. Then `ma fusion run` does the work in Fusion itself. Not in Mahito's own modeller:
 
-- lofts, sweeps, ribs, threads, drafts, sheet metal, forms and surfaces;
+- lofts, sweeps along other curves than lines and arcs, ribs, threads, drafts, sheet metal, forms and surfaces;
 - moving, splitting, scaling and offsetting bodies or faces, and STEP import;
 - splines, ellipses, text and offsets in sketches, and construction axes, points and tilted planes;
 - cylindrical, pin-slot, planar and ball joints, and as-built joints;

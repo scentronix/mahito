@@ -37,6 +37,21 @@ const chamfer = (edges, d, chain = true) => {
   input.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection(edges), value(d), chain)
   return root.features.chamferFeatures.add(input)
 }
+const turning = (s, centre, start, sweep) => s.sketchCurves.sketchArcs.addByCenterStartSweep(centre, start, sweep)
+// A profile along a curve and what follows on it.
+const sweep = (profile, along, op = NEW, set = () => {}) => {
+  const list = root.features.sweepFeatures, input = list.createInput(profile, root.features.createPath(along, true), op)
+  set(input)
+  return list.add(input)
+}
+// 3 cm along x, a quarter turn of radius 2 and 3 cm along y, from (x, y). Returns the first line.
+const elbow = (x = 0, y = 0) => {
+  const s = sketch(), first = line(s, point(x, y, 0), point(x + 3, y, 0)), turn = turning(s, point(x + 3, y + 2, 0), first.endSketchPoint, Math.PI / 2)
+  line(s, turn.endSketchPoint, point(x + 5, y + 5, 0))
+  return first
+}
+// A circle or a rectangle that looks along x, in the plane x = 0: by its middle, in y and z.
+const facing = (draw) => { const s = sketch(YZ); draw(s, (y, z) => { const p = s.modelToSketchSpace(point(0, y, z)); return [p.x, p.y] }); return s }
 const count = (list) => { const out = {}; for (const k of list.sort()) out[k] = (out[k] ?? 0) + 1; return out }
 const SURFACE = Object.fromEntries(["Plane", "Cylinder", "Cone", "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "Nurbs"].map(n => [C.SurfaceTypes[n + "SurfaceType"], n]))
 const CURVE = Object.fromEntries(["Line3D", "Arc3D", "Circle3D", "Ellipse3D", "EllipticalArc3D", "InfiniteLine3D", "NurbsCurve3D"].map(n => [C.Curve3DTypes[n + "CurveType"], n]))

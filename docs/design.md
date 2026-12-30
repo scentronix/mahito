@@ -73,8 +73,8 @@ surface: a plane, cylinder, cone, sphere or torus.
   an issue, so that a change can be made first and mended afterwards. Adding one that does not work out is
   an error.
 
-What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves and
-fillets that meet in a free-form corner.
+What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves
+other than lines and arcs, and fillets that meet in a free-form corner.
 
 ## Push and pull
 
@@ -150,6 +150,15 @@ case through a push and a pull. Some of what that settled:
   bodies only look at their own kind in the component, other features at all of its features, and
   components at the whole design with its root. Of the names Fusion gives out itself, only those of
   sketches, bodies and components are numbered.
+- With its profile in the middle of the path, the first distance of a sweep is for the side the profile's
+  plane looks to, whichever way the path was drawn. A path that begins past the profile moves it from
+  where it is, as if the two were tied together.
+- `createPath` follows a single curve until more than one goes on. A collection it takes as it is, also when
+  it is told to chain.
+- With its profile at an end of an open path, a sweep has one distance, and it is `distanceOne` that sets
+  it. A `distanceTwo` is ignored without a word. Its parameter is an `AgainstDistance` if the path goes
+  against the normal of the profile's plane. A distance above 1 goes on past the end of the path in
+  Fusion; Mahito refuses that.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

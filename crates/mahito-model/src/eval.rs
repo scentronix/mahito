@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock};
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::{
-    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Loop, Op, Profile, Registry, Solid, V2, V3, blend,
-    combine, prism, revolve, shell, tangent_chain, v2, v3,
+    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Leg, Loop, Op, Path, Profile, Registry, Solid, V2, V3,
+    blend, combine, prism, revolve, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::doc::*;
@@ -118,8 +118,29 @@ struct Tool {
 
 #[derive(Clone, Debug)]
 enum Recipe {
-    Prism { plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends },
-    Turned { axis: Frame, profile: Profile, start: f64, sweep: f64, ends: Ends },
+    Prism {
+        plane: Frame,
+        profile: Profile,
+        from: f64,
+        to: f64,
+        taper: f64,
+        ends: Ends,
+    },
+    Turned {
+        axis: Frame,
+        profile: Profile,
+        start: f64,
+        sweep: f64,
+        ends: Ends,
+    },
+    /// `at` is how far along the path the profile is.
+    Swept {
+        plane: Frame,
+        profile: Profile,
+        path: Path,
+        at: f64,
+        ends: Ends,
+    },
 }
 
 impl Recipe {
@@ -131,6 +152,7 @@ impl Recipe {
             Recipe::Turned { axis, profile, start, sweep, ends } => {
                 revolve(registry, axis, profile, *start, *sweep, ends)?
             }
+            Recipe::Swept { plane, profile, path, at, ends } => sweep(registry, plane, profile, path, *at, ends)?,
         })
     }
 
@@ -142,15 +164,18 @@ impl Recipe {
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
         };
+        // A reflected frame is left-handed: turn its y round, and the drawing with it.
+        let drawn = |plane: &Frame, profile: &Profile| {
+            let moved = by.then(plane);
+            if mirrored {
+                (Frame { y: -moved.y, ..moved }, profile.mapped(|p| v2(p.x, -p.y), true))
+            } else {
+                (moved, profile.clone())
+            }
+        };
         match self {
             Recipe::Prism { plane, profile, from, to, taper, ends: e } => {
-                let moved = by.then(plane);
-                // A reflected frame is left-handed: turn its y round, and the drawing with it.
-                let (plane, profile) = if mirrored {
-                    (Frame { y: -moved.y, ..moved }, profile.mapped(|p| v2(p.x, -p.y), true))
-                } else {
-                    (moved, profile.clone())
-                };
+                let (plane, profile) = drawn(plane, profile);
                 Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends: ends(e) }
             }
             Recipe::Turned { axis, profile, start, sweep, ends: e } => {
@@ -163,6 +188,14 @@ impl Recipe {
                     sweep: sign * sweep,
                     ends: ends(e),
                 }
+            }
+            Recipe::Swept { plane, profile, path, at, ends: e } => {
+                let (plane, profile) = drawn(plane, profile);
+                // The edges of a reflection run as those of what it reflects do in the mirror.
+                let ranks = if mirrored { e.ranks.map(|rank| -rank) } else { e.ranks };
+                let ends = Ends { ranks, ..ends(e) };
+                // The names in the path come last in the labels of the sides.
+                Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
             }
         }
     }
@@ -449,6 +482,28 @@ impl Model {
         Work { model: self, step, component: component.to_owned(), feature: String::new(), splits: Vec::new() }
     }
 
+    /// Whether the path of a sweep goes on along the normal of its profiles' plane, and against it.
+    pub fn sweep_sides(&mut self, component: &str, sweep: &Sweep) -> Result<[bool; 2]> {
+        let (plane, _, path, at) = self.work(component).way(&mut sweep.clone())?;
+        let along = path.sets_off().dot(plane.z) > 0.0;
+        Ok(if both_ways(&path, at) { [true; 2] } else { [along, !along] })
+    }
+
+    /// Whether curves make a path that ends where it began. An error if they make none.
+    pub fn closes(&mut self, component: &str, path: &[PathRef]) -> Result<bool> {
+        Ok(self.work(component).path(&mut path.to_vec())?.closed)
+    }
+
+    /// The same of the path of a sweep, by the bodies there were before it. It or a later feature can
+    /// have taken the edges of the path away.
+    pub fn sweep_closes(&mut self, feature: &str, sweep: &Sweep) -> Result<bool> {
+        let i = self.doc.position(feature).unwrap_or(0);
+        let component = self.doc.timeline[i].component.clone();
+        let step = self.steps[..i.min(self.steps.len())].last().cloned().unwrap_or_default();
+        let work = Work { step, ..self.work(&component) };
+        Ok(work.path(&mut sweep.path.clone())?.closed)
+    }
+
     fn step(&mut self, i: usize) -> Step {
         let before = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
         let before = Step { output: Output::default(), issue: None, ..before };
@@ -470,6 +525,11 @@ impl Model {
             }
         }
     }
+}
+
+/// Whether a path goes on at both sides of a profile that is this far along it.
+fn both_ways(path: &Path, at: f64) -> bool {
+    path.closed || at > 1e-6
 }
 
 /// Every parameter's value.
@@ -910,6 +970,7 @@ impl Work<'_> {
             }
             What::Extrude(e) => self.extrude(e),
             What::Revolve(r) => self.revolve(r),
+            What::Sweep(s) => self.sweep(s),
             What::Hole(h) => self.hole(h),
             What::Fillet(f) => self.blends(&mut f.sets, true),
             What::Chamfer(c) => self.blends(&mut c.sets, false),
@@ -1164,6 +1225,106 @@ impl Work<'_> {
             });
         }
         self.apply(tools)
+    }
+
+    /// The curves of a path, one after the other.
+    fn path(&self, refs: &mut [PathRef]) -> Result<Path> {
+        let mut curves = Vec::new();
+        for (i, r) in refs.iter_mut().enumerate() {
+            curves.push(match r {
+                PathRef::Curve([sketch, curve]) => {
+                    let frame = self.feature_frame(sketch)?;
+                    let drawn = self.model.doc.sketch(sketch).and_then(|s| Some(s.geometry(s.curve(curve)?)));
+                    let lost = || format!("The path's curve '{curve}' is not in its sketch.");
+                    let piece = match drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))? {
+                        Curve::Line { a, b } => Leg::Line { a: frame.at(a), b: frame.at(b) },
+                        arc @ Curve::Arc { c, sweep, .. } => Leg::Arc {
+                            c: frame.at(c),
+                            z: frame.z * sweep.signum(),
+                            a: frame.at(arc.at(0.0)),
+                            sweep: sweep.abs(),
+                        },
+                    };
+                    (piece, format!("{sketch}.{curve}").into())
+                }
+                PathRef::Edge(edge) => {
+                    let (body, e) = self.edge(edge)?;
+                    let edge = &body.brep().edges[e];
+                    let piece = match &edge.curve {
+                        EdgeCurve::Line => Leg::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
+                        EdgeCurve::Circle { frame, r, start, sweep } => Leg::Arc {
+                            c: frame.o,
+                            z: frame.z,
+                            a: frame.at(v2(r * start.cos(), r * start.sin())),
+                            sweep: *sweep,
+                        },
+                        _ => {
+                            return Err(ModelError::needs_fusion("A sweep along a curve that is not a line or an arc"));
+                        }
+                    };
+                    (piece, format!("edge{i}").into())
+                }
+            });
+        }
+        Ok(Path::new(curves)?)
+    }
+
+    /// Where the profiles of a sweep are, and the path from there with how far along it they are.
+    fn way(&mut self, s: &mut Sweep) -> Result<(Frame, Vec<Profile>, Path, f64)> {
+        let (plane, profiles) = self.profiles(&mut s.profiles)?;
+        // With the point half way each curve, so that a circle counts from its middle.
+        let curves = profiles.iter().flat_map(Profile::curves);
+        let places: Vec<V3> = curves.flat_map(|(c, _)| [c.at(0.0), c.at(0.5)]).map(|p| plane.at(p)).collect();
+        let (path, at) = self.path(&mut s.path)?.from_profile(&plane, centre(&places))?;
+        Ok((plane, profiles, path, at))
+    }
+
+    fn sweep(&mut self, s: &mut Sweep) -> Result<()> {
+        let (plane, profiles, path, at) = self.way(s)?;
+        if s.parallel && !path.is_straight() {
+            return Err(ModelError::needs_fusion("A sweep in parallel orientation along more than one straight line"));
+        }
+        for (angle, what) in [(&s.twist, "A sweep with a twist"), (&s.taper, "A sweep with a taper")] {
+            if self.value(angle) != 0.0 {
+                return Err(ModelError::needs_fusion(what));
+            }
+        }
+
+        let one = self.value(&s.one);
+        let two = if both_ways(&path, at) { s.two.as_ref().map_or(1.0, |two| self.value(two)) } else { 1.0 };
+        let all = |part: f64| part > 1.0 - 1e-9;
+        let within = |part: f64| (0.0..=1.0 + 1e-9).contains(&part) && (part > 0.0 || path.closed);
+        if !within(one) || !within(two) || one + two == 0.0 {
+            return Err(ModelError::model(if path.closed {
+                "The distances of a sweep are the parts of the path it takes each way: from 0 to 1, and not both 0."
+            } else {
+                "The distance of a sweep is the part of the path it takes: above 0 and at most 1."
+            }));
+        }
+        let len = path.len();
+        let whole = if path.closed { all(one) || (one + two - 1.0).abs() < 1e-6 } else { all(one) && all(two) };
+        let (path, at) = if whole {
+            (path, at)
+        } else if path.closed {
+            // Fusion leaves out the other side where the two would overlap.
+            let two = if one + two > 1.0 { 0.0 } else { two };
+            (path.part(at - two * len, at + one * len), two * len)
+        } else {
+            (path.part(at * (1.0 - two), at + (len - at) * one), at * two)
+        };
+        let forward = !path.closed && at < 1e-6 && path.sets_off().dot(plane.z) > 0.0;
+        let tools = profiles.into_iter().map(|profile| Tool {
+            shape: Recipe::Swept {
+                plane,
+                profile: self.owned(profile),
+                path: path.clone(),
+                at,
+                ends: self.ends([if forward { -1 } else { 1 }, 1]),
+            },
+            operation: s.operation,
+            bodies: s.bodies.clone(),
+        });
+        self.apply(tools.collect())
     }
 
     fn hole(&mut self, h: &mut Hole) -> Result<()> {
@@ -1570,7 +1731,9 @@ impl Work<'_> {
         } else if self.model.output(id).is_none() {
             lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
         } else {
-            ModelError::needs_fusion(&format!("Repeating '{name}', which is not an extrusion, revolution or hole,"))
+            ModelError::needs_fusion(&format!(
+                "Repeating '{name}', which is not an extrusion, revolution, sweep or hole,"
+            ))
         }
     }
 
