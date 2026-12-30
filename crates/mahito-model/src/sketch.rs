@@ -1,5 +1,6 @@
 //! Sketches: points and curves in a plane, held by constraints and dimensions.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 use mahito_kernel::arrange;
@@ -7,7 +8,7 @@ use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::{Loop, Profile, V2, v2};
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{EdgeRef, PlaneRef, Quantity};
+use crate::doc::{EdgeRef, PlaneRef, ProfileRef, Quantity};
 use crate::units::Kind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1002,11 +1003,70 @@ pub struct Found {
     pub profile: Profile,
     /// The ids of the curves round it, sorted.
     pub curves: Vec<String>,
+    /// The curves of each loop round it in their order, and whether it is on the left of them.
+    loops: Vec<Vec<(String, bool)>>,
+    sides: Vec<Side>,
+    /// The corners of a box round it.
+    bounds: [V2; 2],
     /// A point inside.
     pub inside: V2,
 }
 
+/// Where a region lies along a stretch of a curve, from one crossing to the next.
+#[derive(Clone, Debug)]
+struct Side {
+    /// The same for every region found at the same time.
+    stretch: usize,
+    curve: String,
+    left: bool,
+}
+
 impl Found {
+    /// How to refer to it, in the sketch it is in, as a profile that was picked.
+    pub fn refer(&self, sketch: &str) -> ProfileRef {
+        ProfileRef {
+            sketch: sketch.to_owned(),
+            curves: self.curves.clone(),
+            loops: Vec::new(),
+            at: [self.inside.x, self.inside.y],
+        }
+    }
+
+    /// Whether another region of the same sketch is a piece of this one, or all of it.
+    pub fn covers(&self, other: &Found) -> bool {
+        self.inside.dist(other.inside) < 1e-9 || profile_contains(&self.profile, other.inside)
+    }
+
+    /// The same for a part of what a feature is made from.
+    fn refer_exactly(&self, sketch: &str) -> ProfileRef {
+        let name = |(curve, left): &(String, bool)| if *left { curve.clone() } else { format!("-{curve}") };
+        ProfileRef { loops: self.loops.iter().map(|l| l.iter().map(name).collect()).collect(), ..self.refer(sketch) }
+    }
+
+    /// Brings a reference up to date with this, which it was found to mean. `whole` says that it has all
+    /// of the same boundary.
+    pub fn renew(&self, r: &mut ProfileRef, whole: bool) {
+        if whole || !self.has(v2(r.at[0], r.at[1])) {
+            r.at = [self.inside.x, self.inside.y];
+        }
+        if whole {
+            let now = self.refer_exactly(&r.sketch);
+            let (is, was) = (stays_of(&now), stays_of(r));
+            if !was.iter().all(|stay| is.contains(stay)) {
+                r.loops = now.loops;
+            }
+        }
+    }
+
+    /// How far it is from a point; less than nothing if the point is in it.
+    fn miss(&self, at: V2) -> f64 {
+        if self.has(at) { -1.0 } else { self.inside.dist(at) }
+    }
+
+    pub fn has(&self, at: V2) -> bool {
+        profile_contains(&self.profile, at)
+    }
+
     /// The centroid of a profile, from Green's theorem over its curves.
     pub fn centroid(&self) -> V2 {
         const NODES: [(f64, f64); 5] = [
@@ -1035,6 +1095,74 @@ impl Found {
         }
         sum * (1.0 / area)
     }
+}
+
+/// A piece of the boundary of a region: a curve, whether the region is on its left, and the curves it
+/// meets at its ends, sorted.
+type Stay<'a> = (&'a str, bool, [&'a str; 2]);
+
+/// The pieces of loops of curves. Two regions with one in common are the same one, moved.
+fn stays<'a>(loops: impl IntoIterator<Item = Vec<(&'a str, bool)>>) -> Vec<Stay<'a>> {
+    let mut out = Vec::new();
+    for l in loops {
+        let n = l.len();
+        for (i, &(curve, left)) in l.iter().enumerate() {
+            let mut ends = [l[(i + n - 1) % n].0, l[(i + 1) % n].0];
+            ends.sort_unstable();
+            out.push((curve, left, ends));
+        }
+    }
+    out
+}
+
+fn stays_of(r: &ProfileRef) -> Vec<Stay<'_>> {
+    fn side(name: &str) -> (&str, bool) {
+        name.strip_prefix('-').map_or((name, true), |curve| (curve, false))
+    }
+    stays(r.loops.iter().map(|l| l.iter().map(|name| side(name)).collect()))
+}
+
+/// Regions that touch.
+struct Outline {
+    regions: Vec<Found>,
+    /// The stretches of curves that are round them all, so without those between two of them, each with
+    /// its curve.
+    outer: BTreeMap<usize, String>,
+}
+
+impl Outline {
+    /// The outlines of regions that were found at the same time.
+    fn round(found: Vec<Found>) -> Vec<Outline> {
+        let groups = grouped(&found, |a, b| a.sides.iter().any(|s| b.sides.iter().any(|t| s.stretch == t.stretch)));
+        let mut found: Vec<Option<Found>> = found.into_iter().map(Some).collect();
+        let of = |group: Vec<usize>| {
+            let regions: Vec<Found> = group.into_iter().filter_map(|i| found[i].take()).collect();
+            // Whether there is something on the left and on the right.
+            let mut stretches: BTreeMap<usize, (&str, [bool; 2])> = BTreeMap::new();
+            for side in regions.iter().flat_map(|f| &f.sides) {
+                stretches.entry(side.stretch).or_insert((&side.curve, [false; 2])).1[usize::from(side.left)] = true;
+            }
+            stretches.retain(|_, (_, [left, right])| left != right);
+            let outer = stretches.into_iter().map(|(stretch, (curve, _))| (stretch, curve.to_owned())).collect();
+            Outline { regions, outer }
+        };
+        groups.into_iter().map(of).collect()
+    }
+}
+
+/// The numbers of things, together with those they are joined to, also by way of others.
+fn grouped<T>(things: &[T], joined: impl Fn(&T, &T) -> bool) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, thing) in things.iter().enumerate() {
+        let mut with = groups.extract_if(.., |g| g.iter().any(|&k| joined(&things[k], thing)));
+        let mut all = with.next().unwrap_or_default();
+        all.extend(with.flatten());
+        all.push(i);
+        groups.push(all);
+    }
+    groups.iter_mut().for_each(|g| g.sort_unstable());
+    groups.sort();
+    groups
 }
 
 /// The parameters where two curves meet, on each.
@@ -1117,10 +1245,165 @@ const JOIN: f64 = 2e-6;
 impl Sketch {
     /// Every region the sketch's curves enclose. `label` names the side face a curve sweeps.
     pub fn profiles(&self, label: impl Fn(&str) -> String) -> Vec<Found> {
+        self.regions(|_| true, label)
+    }
+
+    /// The regions that each of a feature's references means, and whether it is as it was; none for one
+    /// that is lost, which the feature goes on without.
+    ///
+    /// Those that share curves are looked for among the regions that their curves make, and other curves
+    /// count for nothing. As in Fusion, one is found by any piece of its boundary that is still there.
+    pub fn meant(&self, refs: &[&ProfileRef], label: impl Fn(&str) -> String) -> Vec<(Vec<Found>, bool)> {
+        let mut out = vec![(Vec::new(), false); refs.len()];
+        let at = |r: &ProfileRef| v2(r.at[0], r.at[1]);
+        if refs.iter().any(|r| r.loops.is_empty()) {
+            let all = self.profiles(&label);
+            for (r, out) in refs.iter().zip(&mut out) {
+                out.0.extend(pick(&all, &r.curves, at(r)).cloned());
+            }
+            return out;
+        }
+        for group in grouped(refs, |a, b| a.curves.iter().any(|c| b.curves.contains(c))) {
+            let among = |id: &str| group.iter().any(|&i| refs[i].curves.iter().any(|c| c == id));
+            let found = self.regions(among, &label);
+            // A dimension below zero turns lines and arcs round, and then a region is on their other side.
+            for turned in [false, true] {
+                self.follow(refs, &group, &found, turned, &mut out);
+                if group.iter().any(|&i| !out[i].0.is_empty()) {
+                    break;
+                }
+            }
+            if group.iter().any(|&i| !out[i].0.is_empty()) {
+                continue;
+            }
+            // With nothing left of any, each is what its own curves bound on the sides it was on.
+            for i in group {
+                let r = refs[i];
+                let mut own = self.regions(|id| r.curves.iter().any(|c| c == id), &label);
+                let sides = stays_of(r);
+                own.retain(|f| {
+                    f.sides.iter().all(|s| sides.iter().any(|&(c, left, _)| c == s.curve && left == s.left))
+                });
+                out[i].0 = own;
+            }
+        }
+        // The last resort is the remembered point.
+        if out.iter().all(|(found, _)| found.is_empty()) {
+            let all = self.profiles(&label);
+            for (r, out) in refs.iter().zip(&mut out) {
+                out.0.extend(all.iter().find(|f| f.has(at(r))).cloned());
+            }
+        }
+        out
+    }
+
+    /// Finds the references of a group by the pieces of their boundaries.
+    fn follow(
+        &self,
+        refs: &[&ProfileRef],
+        group: &[usize],
+        found: &[Found],
+        turned: bool,
+        out: &mut [(Vec<Found>, bool)],
+    ) {
+        let circle = |id: &str| self.curve(id).is_some_and(|c| matches!(c.shape, Shape::Circle { .. }));
+        let forget = |all: &mut Vec<Stay>| {
+            if turned {
+                all.iter_mut().filter(|(curve, ..)| !circle(curve)).for_each(|(_, left, _)| *left = true);
+            }
+        };
+        let there: Vec<_> = found
+            .iter()
+            .map(|f| (f, stays(f.loops.iter().map(|l| l.iter().map(|(c, left)| (c.as_str(), *left)).collect()))))
+            .map(|(f, mut all)| {
+                forget(&mut all);
+                (f, all)
+            })
+            .collect();
+        // Several can have the same boundary, as the ends of a bar across a circle. Each of those takes
+        // the nearest that no other has, while there are any.
+        let mut taken: Vec<(&Vec<Vec<String>>, usize)> = Vec::new();
+        for &i in group {
+            let (r, mut own) = (refs[i], stays_of(refs[i]));
+            forget(&mut own);
+            let same = |all: &Vec<Stay>| own.iter().filter(|stay| all.contains(stay)).count();
+            let most = there.iter().map(|(_, all)| same(all)).max().unwrap_or(0);
+            if most == 0 {
+                continue;
+            }
+            let far = |k: usize| (taken.contains(&(&r.loops, k)), there[k].0.miss(v2(r.at[0], r.at[1])));
+            let best = (0..there.len())
+                .filter(|&k| same(&there[k].1) == most)
+                .min_by(|&p, &q| far(p).0.cmp(&far(q).0).then(far(p).1.total_cmp(&far(q).1)));
+            if let Some(k) = best {
+                taken.push((&r.loops, k));
+                out[i] = (vec![there[k].0.clone()], most == own.len());
+            }
+        }
+    }
+
+    /// References to picked regions, all found at the same time, that mean exactly those: the curves that
+    /// have them on one side only somewhere part the sketch into regions that are picked or not, and each
+    /// that is gets its own.
+    pub fn refer(&self, sketch: &str, mut picked: Vec<Found>) -> Vec<ProfileRef> {
+        let mut seen: Vec<V2> = Vec::new();
+        picked.retain(|p| {
+            let new = !seen.contains(&p.inside);
+            seen.push(p.inside);
+            new
+        });
+        let outlines = Outline::round(picked.clone());
+        let round: Vec<&String> = outlines.iter().flat_map(|o| o.outer.values()).collect();
+        if !picked.iter().flat_map(|p| &p.curves).all(|c| round.contains(&c)) {
+            let mut cells = self.regions(|id| round.iter().any(|c| *c == id), str::to_owned);
+            picked = picked.iter().flat_map(|p| cells.extract_if(.., |c| c.covers(p)).collect::<Vec<_>>()).collect();
+        }
+        picked.iter().map(|cell| cell.refer_exactly(sketch)).collect()
+    }
+
+    /// Makes one region of those that touch or overlap, without the curves between them.
+    pub fn together(&self, found: &[Found], label: impl Fn(&str) -> String) -> Vec<Found> {
+        let near = |a: &Found, b: &Found| {
+            let apart = |p: [V2; 2], q: [V2; 2]| p[1].x < q[0].x || p[1].y < q[0].y;
+            !apart(a.bounds, b.bounds) && !apart(b.bounds, a.bounds)
+        };
+        let one = |group: Vec<usize>| {
+            let found: Vec<&Found> = group.iter().map(|&i| &found[i]).collect();
+            if let [alone] = found[..] {
+                return vec![alone.clone()];
+            }
+            let among = |id: &str| found.iter().any(|f| f.curves.iter().any(|c| c == id));
+            let mut all = self.regions(among, &label);
+            let pieces = found.iter().flat_map(|f| all.extract_if(.., |p| f.covers(p)).collect::<Vec<_>>()).collect();
+            let one = |o: Outline| {
+                if o.regions.len() == 1 {
+                    return o.regions;
+                }
+                let mut whole = self.regions_within(among, |stretch| o.outer.contains_key(&stretch), &label);
+                whole.retain(|w| o.regions.iter().any(|piece| w.covers(piece)));
+                whole
+            };
+            Outline::round(pieces).into_iter().flat_map(one).collect()
+        };
+        grouped(found, near).into_iter().flat_map(one).collect()
+    }
+
+    /// The regions that some of the curves enclose.
+    fn regions(&self, among: impl Fn(&str) -> bool, label: impl Fn(&str) -> String) -> Vec<Found> {
+        self.regions_within(among, |_| true, label)
+    }
+
+    /// The same, of only some of the stretches that those curves cut each other into.
+    fn regions_within(
+        &self,
+        among: impl Fn(&str) -> bool,
+        within: impl Fn(usize) -> bool,
+        label: impl Fn(&str) -> String,
+    ) -> Vec<Found> {
         let curves: Vec<(&Entity, Curve)> = self
             .curves
             .iter()
-            .filter(|c| !c.construction)
+            .filter(|c| !c.construction && among(&c.id))
             .map(|c| (c, self.geometry(c)))
             .filter(|(_, g)| !g.is_empty())
             .collect();
@@ -1171,7 +1454,7 @@ impl Sketch {
                 for w in ids.windows(2) {
                     let key = (w[0].min(w[1]), w[0].max(w[1]));
                     // Two curves on top of each other count once.
-                    if w[0] != w[1] && !segments.contains(&key) {
+                    if w[0] != w[1] && within(pieces.len()) && !segments.contains(&key) {
                         segments.push(key);
                         owner.push((pieces.len(), w[0] < w[1]));
                     }
@@ -1179,14 +1462,29 @@ impl Sketch {
                 pieces.push(Piece { source, curve: piece });
             }
         }
+        let mut regions = arrange::regions(&points, &segments);
+        // A line from a hole to the edge has the same region on both sides, and bounds nothing.
+        let mut between: Vec<(u32, u32)> = Vec::new();
+        for region in &regions {
+            let steps = region.loops().flat_map(|l| (0..l.len()).map(move |i| (l[i], l[(i + 1) % l.len()])));
+            let mut keys: Vec<(u32, u32)> = steps.map(|(a, b)| (a.min(b), a.max(b))).collect();
+            keys.sort_unstable();
+            between.extend(keys.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]));
+        }
+        if !between.is_empty() {
+            (segments, owner) = segments.into_iter().zip(owner).filter(|(s, _)| !between.contains(s)).unzip();
+            regions = arrange::regions(&points, &segments);
+        }
         let segment_of = |a: u32, b: u32| segments.iter().position(|s| *s == (a.min(b), a.max(b)));
         // In the order their boundaries were drawn, as Fusion has them. Regions that share all
         // their curves have no order to go by there; from the right, here.
         let mut out: Vec<(Vec<usize>, Found)> = Vec::new();
-        for region in arrange::regions(&points, &segments) {
+        for region in regions {
             let mut drawn: Vec<usize> = Vec::new();
             let mut loops: Vec<Loop> = Vec::new();
             let mut names: Vec<String> = Vec::new();
+            let mut sides: Vec<Side> = Vec::new();
+            let mut order: Vec<Vec<(String, bool)>> = Vec::new();
             for ring in region.loops() {
                 let mut chain: Vec<(usize, bool)> = Vec::new();
                 for i in 0..ring.len() {
@@ -1203,18 +1501,26 @@ impl Sketch {
                 }
                 // Neighbouring pieces of one curve are one side.
                 let mut curves_out: Vec<(usize, Curve)> = Vec::new();
+                let mut round: Vec<(String, bool)> = Vec::new();
                 for (piece, forward) in chain {
                     let Piece { source, curve } = &pieces[piece];
+                    // A boundary runs with its region on the left.
+                    sides.push(Side { stretch: piece, curve: curves[*source].0.id.clone(), left: forward });
                     let curve = if forward { *curve } else { curve.reversed() };
                     match curves_out.last_mut() {
                         Some((s, last)) if s == source => *last = joined(last, &curve),
-                        _ => curves_out.push((*source, curve)),
+                        _ => {
+                            curves_out.push((*source, curve));
+                            round.push((curves[*source].0.id.clone(), forward));
+                        }
                     }
                 }
                 if curves_out.len() > 1 && curves_out[0].0 == curves_out[curves_out.len() - 1].0 {
                     let (_, tail) = curves_out.remove(curves_out.len() - 1);
                     curves_out[0].1 = joined(&tail, &curves_out[0].1);
+                    round.pop();
                 }
+                order.push(round);
                 if loops.is_empty() {
                     drawn.extend(curves_out.iter().map(|(source, _)| *source));
                     drawn.sort_unstable();
@@ -1234,11 +1540,27 @@ impl Sketch {
             names.dedup();
             let shape: Vec<Vec<V2>> = region.loops().map(|l| l.iter().map(|&v| points[v as usize]).collect()).collect();
             let Some(inside) = arrange::interior_point(&shape) else { continue };
-            out.push((drawn, Found { profile: Profile::new(loops), curves: names, inside }));
+            // An arc goes a little further than the straight segments it is taken as.
+            let corner = |far: fn(f64, f64) -> f64| {
+                let p = shape.iter().flatten().fold(inside, |p, q| v2(far(p.x, q.x), far(p.y, q.y)));
+                inside + (p - inside) * 1.01
+            };
+            let bounds = [corner(f64::min), corner(f64::max)];
+            out.push((
+                drawn,
+                Found { profile: Profile::new(loops), curves: names, loops: order, sides, bounds, inside },
+            ));
         }
         out.sort_by(|(p, a), (q, b)| p.cmp(q).then(b.inside.x.total_cmp(&a.inside.x)));
         out.into_iter().map(|(_, found)| found).collect()
     }
+}
+
+/// The profile that a reference without loops means: the one with the same curves round it, or when a
+/// sketch has several of those, the one nearest the remembered point.
+fn pick<'a>(found: &'a [Found], curves: &[String], at: V2) -> Option<&'a Found> {
+    let same = found.iter().filter(|f| f.curves == curves);
+    same.min_by(|p, q| p.miss(at).total_cmp(&q.miss(at))).or_else(|| found.iter().find(|f| f.has(at)))
 }
 
 fn joined(a: &Curve, b: &Curve) -> Curve {
@@ -1248,21 +1570,6 @@ fn joined(a: &Curve, b: &Curve) -> Curve {
             Curve::Arc { c, r, start, sweep: sweep + more }
         }
         _ => *a,
-    }
-}
-
-/// The profile a reference means: the one with the same curves round it, or when a sketch has
-/// several of those, the one nearest the remembered point.
-pub fn pick<'a>(found: &'a [Found], curves: &[String], at: V2) -> Option<&'a Found> {
-    let same: Vec<&Found> = found.iter().filter(|f| f.curves == curves).collect();
-    match same[..] {
-        [one] => Some(one),
-        [] => found.iter().find(|f| profile_contains(&f.profile, at)),
-        _ => same
-            .iter()
-            .copied()
-            .find(|f| profile_contains(&f.profile, at))
-            .or_else(|| same.into_iter().min_by(|p, q| p.inside.dist(at).total_cmp(&q.inside.dist(at)))),
     }
 }
 

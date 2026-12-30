@@ -128,26 +128,60 @@ fn first_difference(name: &str, was: &str, is: &str) -> String {
 #[test]
 fn documents_can_be_rebuilt_feature_by_feature() {
     every_case(|name, host, _| {
-        let model = host.model();
-        let empty = Model::new(Document::new(name, Units::Millimetres)).expect("an empty document evaluates");
-        let headless = Arc::new(Headless::new(empty, false));
-        let host: Arc<dyn Host> = headless.clone();
-        let push = builtins::find("push").expect("push is a built-in script");
-        let options = Options { params: json!({ "outline": model.outline() }), ..Options::default() };
-        let report = execute(&host, Job::Builtin(push), &options);
+        let (report, there) = pushed(&host.model());
         if report["ok"] != true || report["result"]["notes"] != json!([]) {
             return format!("{name}: {} {}\n", report["error"], report["result"]["notes"]);
         }
         let mut wrong = String::new();
-        compare(
-            name,
-            &facts(Headless::new(headless.model(), false)),
-            &facts(Headless::new(model, false)),
-            1e-9,
-            &mut wrong,
-        );
+        compare(name, &facts(there), &facts(Headless::new(host.model(), false)), 1e-9, &mut wrong);
         wrong
     });
+}
+
+/// Rebuilds a document in an empty one. Returns what the script says, and what came of it.
+fn pushed(model: &Model) -> (Value, Headless) {
+    let empty = Model::new(Document::new(&model.doc.name, Units::Millimetres)).expect("an empty document evaluates");
+    let headless = Arc::new(Headless::new(empty, false));
+    let host: Arc<dyn Host> = headless.clone();
+    let push = builtins::find("push").expect("push is a built-in script");
+    let options = Options { params: json!({ "outline": model.outline() }), ..Options::default() };
+    let report = execute(&host, Job::Builtin(push), &options);
+    (report, Headless::new(headless.model(), false))
+}
+
+fn build(script: &str) -> Model {
+    let empty = Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates");
+    let headless = Arc::new(Headless::new(empty, false));
+    let host: Arc<dyn Host> = headless.clone();
+    let shared = include_str!("../../../parity/lib.js");
+    let report = execute(&host, Job::Script(&format!("{shared}\n{script}")), &Options::default());
+    assert!(report["ok"] == true, "{}", report["error"]);
+    headless.model()
+}
+
+/// A profile that is several by the time it is pushed goes there as all of them.
+#[test]
+fn a_divided_profile_is_pushed_whole() {
+    let divided = format!(
+        "{}\nw.expression = '28 mm'",
+        include_str!("../../../parity/cases/profile_divided.js").replace("return seen", "")
+    );
+    let model = build(&divided);
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let mut wrong = String::new();
+    compare("divided", &facts(there), &facts(Headless::new(model.clone(), false)), 1e-9, &mut wrong);
+    // Read back it is made of the pieces, which are the circle again once the edge is past it.
+    let (back, _) = Model::from_outline(&model.outline()).expect("the outline reads");
+    for width in ["28 mm", "40 mm", "31 mm"] {
+        let at = |model: &Model| {
+            let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+            let script = format!("design.userParameters.itemByName('w').expression = '{width}'; return ma.measure()");
+            execute(&host, Job::Script(&script), &Options::default())["result"].take()
+        };
+        compare(width, &at(&back), &at(&model), 1e-9, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
 /// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.

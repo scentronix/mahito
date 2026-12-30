@@ -353,3 +353,287 @@ fn strips_make_one_picture() {
         }
     }
 }
+
+/// A feature is made from exactly the profiles that were picked, whatever the sketch looks like.
+#[test]
+fn a_feature_takes_what_was_picked() {
+    let rows = built(
+        &open(),
+        r#"
+        const rows = [], volume = (f) => f.healthState ? f.errorOrWarningMessage : f.bodies.toArray().reduce((sum, b) => sum + b.volume, 0)
+        const grid = (s, n) => { rect(s, 0, 0, n, n); for (let i = 1; i < n; i++) { line(s, point(i, 0, 0), point(i, n, 0)); line(s, point(0, i, 0), point(n, i, 0)) } }
+        const mid = (p) => p.areaProperties().centroid
+        const three = (s) => s.profiles.toArray().filter((p) => mid(p).x > 1 || mid(p).y > 1)
+        { const s = sketch(XZ); grid(s, 2) // turned all the way round
+          const i = root.features.revolveFeatures.createInput(collection(three(s)), root.zConstructionAxis, NEW); i.setAngleExtent(false, value("360 deg"))
+          rows.push(["revolved", 7 * Math.PI, volume(root.features.revolveFeatures.add(i))]) }
+        { const s = sketch(), n = 2; grid(s, n) // cut out of the plate below it
+          const plate = sketch(); rect(plate, 0, 0, 2, 2); const body = extrude(prof(plate), "10 mm").bodies.item(0)
+          const i = root.features.extrudeFeatures.createInput(collection(three(s)), CUT); i.setDistanceExtent(false, value("10 mm")); i.participantBodies = [body]
+          root.features.extrudeFeatures.add(i); rows.push(["cut", 1, body.volume]) }
+        { const s = sketch(); circle(s, 0, 0, 1); line(s, point(0.3, -2, 0), point(0.3, 2, 0)) // the same one twice
+          const p = smallest(s); rows.push(["twice", area(p), volume(extrude(collection([p, p]), "10 mm"))]) }
+        { const s = sketch(); rect(s, 0, 0, 3.91, 5.22); circle(s, 1.6, 1.5, 1.25) // a line joins the hole to the edge
+          line(s, point(1.48, 3.17, 0), point(6.2, 3.68, 0)); line(s, point(1.41, 2.59, 0), point(4.76, 4.1, 0))
+          const p = s.profiles.toArray().sort((p, q) => area(q) - area(p))[0]; rows.push(["joined", area(p), volume(extrude(p, "10 mm"))]) }
+        let seed = 7; const next = (a, b) => { seed = (seed * 48271) % 2147483647; return a + (b - a) * seed / 2147483647 }
+        for (let n = 0; n < 60; n++) {
+          const s = sketch(); if (n % 3) rect(s, 0, 0, next(3, 6), next(3, 6)); else grid(s, 3)
+          for (let k = next(1, 4); k > 0; k--) next(0, 1) < 0.5 ? circle(s, next(0, 6), next(0, 6), next(0.3, 2)) : line(s, point(next(-1, 7), next(-1, 7), 0), point(next(-1, 7), next(-1, 7), 0))
+          const took = s.profiles.toArray().filter(() => next(0, 1) < 0.7); if (took.length < 1) continue
+          let f; try { f = extrude(collection(took), "10 mm") } catch (e) { if (e.message.includes("touch itself")) continue; throw e }
+          const wanted = took.reduce((sum, p) => sum + area(p), 0), l = line(s, point(-1, next(0, 3), 0), point(7, next(0, 3), 0))
+          rows.push([n, wanted, volume(f)]); l.deleteMe(); rows.push([n, wanted, volume(f)])
+        }
+        return rows"#,
+    );
+    let rows = rows.as_array().unwrap();
+    let near = |r: &Json| r[1].as_f64().zip(r[2].as_f64()).is_some_and(|(a, b)| (a - b).abs() < 1e-5);
+    let wrong: Vec<&Json> = rows.iter().filter(|r| !near(r)).collect();
+    assert!(wrong.is_empty() && rows.len() > 60, "{} rows, {wrong:#?}", rows.len());
+}
+
+/// A feature made from several profiles follows each of them for itself. Fusion's volumes, 10 mm high:
+/// all cells but the lower left one of a square, all but the middle one of nine, and a plate without
+/// the lens of two circles on it.
+#[test]
+fn picked_profiles_are_followed_one_by_one() {
+    let rows = built(
+        &open(),
+        r#"
+        const L = (s, a, b, c, d) => line(s, point(a, b, 0), point(c, d, 0))
+        const shapes = {
+          ell: (s) => { rect(s, 0, 0, 4, 4); return { v: L(s, 2, 0, 2, 4), h: L(s, 0, 2, 4, 2), pick: ([x, y]) => !(x < 2 && y < 2) } },
+          ring: (s) => { rect(s, 0, 0, 3, 3); const v = L(s, 1, 0, 1, 3); L(s, 2, 0, 2, 3); const h = L(s, 0, 1, 3, 1); L(s, 0, 2, 3, 2); return { v, h, pick: ([x, y]) => Math.hypot(x - 1.5, y - 1.5) > 0.4 } },
+          lens: (s) => { rect(s, 0, 0, 6, 4); const c = circle(s, 2.5, 2, 1); circle(s, 3.5, 2, 1); return { c, pick: ([x, y], a) => !(Math.abs(x - 3) < 0.05 && a < 2) } },
+        }
+        const shift = (l, x, y) => { for (const p of [l.startSketchPoint, l.endSketchPoint]) p.move(vector(x, y, 0)) }
+        const v = (by) => (s, g) => shift(g.v, by, 0), h = (by) => (s, g) => shift(g.h, 0, by), c = (by) => (s, g) => g.c.centerSketchPoint.move(vector(by, 0, 0))
+        const both = (one, two) => (s, g) => { one(s, g); two(s, g) }
+        const lines = [(s) => L(s, 1, -1, 1, 5), (s) => L(s, 2.6, -1, 2.6, 5), (s) => L(s, -1, 0.5, 7, 1.5)]
+        const table = {
+          ell: [...lines.map((l) => [l, 12]), [v(-0.4), 12.8], [v(1), 10], [both(v(-0.4), h(1)), 11.2], [(s, g) => g.v.endSketchPoint.move(vector(0, -0.5, 0)), 12],
+            [v(2.5), 16], [(s, g) => g.v.deleteMe(), 16], [both(v(2.5), h(2.5)), 16]],
+          ring: [...lines.map((l) => [l, 8]), [v(-0.5), 7.5], [v(0.8), 8.8], [v(1.2), 8.8], [both(v(-0.5), h(1.2)), 8.7], [v(-1.5), 9], [(s, g) => g.v.deleteMe(), 9]],
+          lens: [...lines.map((l) => [l, 22.7716]), [c(0.6), 21.653], [(s, g) => g.c.radius = 0.4, 23.7701], [c(1), 20.8584], [c(-1.3), 17.7168], [c(-2), 18.331],
+            [c(-6), 20.8584], [(s, g) => g.c.deleteMe(), 20.8584]],
+        }
+        const first = { ell: 12, ring: 8, lens: 22.7716 }, rows = []
+        for (const [name, edits] of Object.entries(table)) for (const [i, [edit, wanted]] of edits.entries()) {
+          const s = sketch(), g = shapes[name](s), at = (p) => { const c = p.areaProperties().centroid; return [c.x, c.y] }
+          const took = s.profiles.toArray().filter((p) => g.pick(at(p), area(p))), f = extrude(collection(took), "10 mm")
+          const volume = () => f.healthState ? f.errorOrWarningMessage : f.bodies.toArray().reduce((sum, b) => sum + b.volume, 0)
+          const before = volume(); edit(s, g)
+          rows.push([`${name} ${i}`, before, first[name], volume(), wanted])
+          f.deleteMe(); s.deleteMe()
+        }
+        return rows"#,
+    );
+    let near = |a: &Json, b: &Json| a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| (a - b).abs() < 1e-4);
+    let wrong: Vec<&Json> =
+        rows.as_array().unwrap().iter().filter(|r| !near(&r[1], &r[2]) || !near(&r[3], &r[4])).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The arcs round the ends of an extrusion all turn the way the sketch faces, also where several
+/// profiles are picked, but for those of holes. Two circles of radius 10 that overlap by as much, with
+/// a hole of radius 2 where they do.
+#[test]
+fn arcs_of_an_outline_turn_one_way() {
+    let sums = built(
+        &open(),
+        r#"
+        const sums = []
+        for (const pick of [[3], [1], [0, 1], [1, 2, 3], [0, 1, 2, 3]]) {
+          const s = sketch(); circle(s, 0, 0, 1); circle(s, 1, 0, 1); circle(s, 0.5, 0, 0.2)
+          const all = s.profiles.toArray().sort((p, q) => area(p) - area(q))
+          const f = extrude(collection(pick.map((i) => all[i])), "10 mm"); let sum = 0
+          for (const e of f.bodies.item(0).edges.toArray()) if (e.geometry.curveType !== C.Curve3DTypes.Line3DCurveType) sum += e.geometry.normal.z * e.length
+          sums.push([f.bodies.count, sum / Math.PI])
+        }
+        return sums"#,
+    );
+    // In thirds of a turn at both ends: an outer arc is two, one between the circles is one.
+    let third = 4.0 / 3.0;
+    let wanted = [third, 2.0 * third - 0.8, 2.0 * third, 4.0 * third - 0.8, 4.0 * third];
+    for (i, wanted) in wanted.into_iter().enumerate() {
+        assert_eq!(sums[i][0], 1, "{sums}");
+        assert!((sums[i][1].as_f64().unwrap() - wanted).abs() < 1e-6, "{i}: {sums}");
+    }
+}
+
+/// What Fusion makes of a feature when the curves of its profiles move, 10 mm high.
+#[test]
+fn a_feature_takes_what_its_curves_still_bound() {
+    let builders = r#"
+        const s = sketch(), level = F.DimensionOrientations.HorizontalDimensionOrientation, L = s.sketchCurves.sketchLines
+        const plate = (w = 4, h = 3) => rect(s, 0, 0, w, h)
+        const by = (c, x, y = 0) => c.centerSketchPoint.move(vector(x, y, 0))
+        // An upright line, which `at` moves.
+        const across = (x, y0, y1) => {
+          const l = line(s, point(x, y0, 0), point(x, y1, 0)); s.geometricConstraints.addVertical(l)
+          const d = s.sketchDimensions.addDistanceDimension(s.originPoint, l.startSketchPoint, level, point(x / 2, y0 - 1, 0)).parameter
+          return { line: l, at: (x) => { d.expression = `${x * 10} mm` } }
+        }
+        const all = () => s.profiles.toArray(), by_area = () => all().sort((p, q) => area(p) - area(q))
+        const at = (p) => p.areaProperties().centroid.x, by_x = () => all().sort((p, q) => at(p) - at(q))
+        const now = (f) => { if (f.healthState !== 0) return f.errorOrWarningMessage; return f.bodies.toArray().map((b) => b.volume).sort() }
+        const made = (...profiles) => extrude(collection(profiles), "10 mm")
+    "#;
+    let disc = std::f64::consts::PI;
+    let (hole, full) = (disc / 4.0, 12.0);
+    let rows: [(&str, &str, Vec<Vec<f64>>); 19] = [
+        (
+            "a plate round a hole, a line across it, the hole off",
+            r#"plate(); const c = circle(s, 2, 1.5, 0.5), f = made(by_area().at(-1)), out = [now(f)]
+               line(s, point(3, -1, 0), point(3, 4, 0)); by(c, 10); return [...out, now(f)]"#,
+            vec![vec![full - hole], vec![full]],
+        ),
+        (
+            "the same, the hole deleted",
+            r#"plate(); const c = circle(s, 2, 1.5, 0.5), f = made(by_area().at(-1))
+               line(s, point(3, -1, 0), point(3, 4, 0)); c.deleteMe(); return [now(f)]"#,
+            vec![vec![full]],
+        ),
+        (
+            "the larger piece of a circle, the line away, another through it",
+            r#"circle(s, 0, 0, 1); const l = across(0.2, -2, 2), f = made(by_area().at(-1)), out = [now(f)]
+               l.at(5); out.push(now(f)); line(s, point(-2, 0.3, 0), point(2, 0.3, 0)); return [...out, now(f)]"#,
+            vec![vec![1.968_11], vec![disc], vec![disc]],
+        ),
+        (
+            "the lens of a plate and a circle on its edge, in and off",
+            r#"plate(); const c = circle(s, 4, 1.5, 0.5), f = made(by_x().filter((p) => area(p) < 1)[0]), out = [now(f)]
+               by(c, -2); out.push(now(f)); by(c, 8); return [...out, now(f)]"#,
+            vec![vec![hole / 2.0], vec![hole], vec![hole]],
+        ),
+        (
+            "the plate without that lens",
+            r#"plate(); const c = circle(s, 4, 1.5, 0.5), f = made(by_area().at(-1)), out = [now(f)]
+               by(c, -2); out.push(now(f)); by(c, 8); return [...out, now(f)]"#,
+            vec![vec![full - hole / 2.0], vec![full - hole], vec![full]],
+        ),
+        (
+            "the part of a circle outside the plate",
+            r#"plate(); const c = circle(s, 4.1, 1.5, 0.5), f = made(by_x().at(-1)), out = [now(f)]
+               by(c, -2); out.push(now(f)); by(c, 8); return [...out, now(f)]"#,
+            vec![vec![0.492_03], vec![hole], vec![hole]],
+        ),
+        (
+            "a plate round a hole that moves over the edge",
+            r#"plate(); const c = circle(s, 2, 1.5, 0.5), f = made(by_area().at(-1)); by(c, 2); return [now(f)]"#,
+            vec![vec![full - hole / 2.0]],
+        ),
+        (
+            "the disc of that hole, over the edge and off",
+            r#"plate(); const c = circle(s, 2, 1.5, 0.5), f = made(by_area()[0]); by(c, 2)
+               const out = [now(f)]; by(c, 5); return [...out, now(f)]"#,
+            vec![vec![hole], vec![hole]],
+        ),
+        (
+            "one circle without another, that one away",
+            r#"circle(s, 0, 0, 1); const b = circle(s, 1, 0, 0.8), f = made(by_x()[0]), out = [now(f)]
+               by(b, 5); return [...out, now(f)]"#,
+            vec![vec![2.309_83], vec![disc]],
+        ),
+        (
+            "one circle without another, that one in it",
+            r#"circle(s, 0, 0, 1); const b = circle(s, 1, 0, 0.8), f = made(by_x()[0]); by(b, -0.9); return [now(f)]"#,
+            vec![vec![0.36 * disc]],
+        ),
+        (
+            "two circles that overlap, all of them, moved and apart",
+            r#"circle(s, 0, 0, 1); const b = circle(s, 1, 0, 1), f = made(...all()), out = [now(f)]
+               by(b, 0.5); out.push(now(f)); by(b, 2); return [...out, now(f)]"#,
+            vec![vec![5.054_82], vec![5.829_87], vec![disc, disc]],
+        ),
+        (
+            "two circles apart, moved until they overlap",
+            r#"circle(s, 0, 0, 1); const b = circle(s, 4, 0, 1), f = made(...all()), out = [now(f)]
+               by(b, -3); return [...out, now(f)]"#,
+            vec![vec![disc, disc], vec![5.054_82]],
+        ),
+        (
+            "two of three fields, the line after them moved",
+            r#"plate(3, 1); line(s, point(1, 0, 0), point(1, 1, 0)); const l = across(2, 0, 1)
+               const f = made(...by_x().slice(0, 2)), out = [now(f)]; l.at(2.5); return [...out, now(f)]"#,
+            vec![vec![2.0], vec![2.5]],
+        ),
+        (
+            "a plate and its hole, the hole over the edge and off",
+            r#"plate(); const c = circle(s, 2, 1.5, 0.5), f = made(...all()), out = [now(f)]
+               by(c, 2); out.push(now(f)); by(c, 5); return [...out, now(f)]"#,
+            vec![vec![full], vec![full], vec![full]],
+        ),
+        (
+            "the left leg of a cross, the upright one moved and off",
+            r#"plate(4, 1); const r = rect(s, 1.5, -1, 2.5, 2), k = s.geometricConstraints
+               for (const l of r.toArray()) Math.abs(l.startSketchPoint.geometry.y - l.endSketchPoint.geometry.y) < 1e-9 ? k.addHorizontal(l) : k.addVertical(l)
+               const [a, b] = [r.item(0).startSketchPoint, r.item(0).endSketchPoint].sort((p, q) => p.geometry.x - q.geometry.x)
+               s.sketchDimensions.addDistanceDimension(a, b, level, point(2, -3, 0))
+               const x = s.sketchDimensions.addDistanceDimension(s.originPoint, a, level, point(1, -2, 0)).parameter
+               const f = made(by_x()[0]), out = [now(f)]
+               for (const to of ["20 mm", "35 mm", "60 mm"]) { x.expression = to; out.push(now(f)) }
+               return out"#,
+            vec![vec![1.5], vec![2.0], vec![3.5], vec![4.0]],
+        ),
+        (
+            "both ends of a bar that sticks out of a circle, moved far",
+            r#"const c = circle(s, 0, 0, 1); rect(s, -2, -0.1, 2, 0.1)
+               const f = made(by_x()[0], by_x().at(-1)), out = [now(f).length]; by(c, 0.9); return [[...out, now(f).length]]"#,
+            vec![vec![2.0, 2.0]],
+        ),
+        (
+            "what is over of a plate under two circles, and not the pocket between them",
+            r#"plate(); circle(s, 1.4, 0.5, 0.7); circle(s, 2.6, 0.5, 0.7); const f = made(by_area().at(-1)), out = [now(f)]
+               return [[Math.abs(out[0][0] - by_area().at(-1).areaProperties().area) < 1e-9 ? 1 : 0]]"#,
+            vec![vec![1.0]],
+        ),
+        (
+            "a circle that a line divides, as both of its pieces",
+            r#"circle(s, 0, 0, 1); const l = across(0.2, -2, 2), f = made(...all()), out = [now(f), [f.profile.count]]
+               l.at(5); return [...out, now(f)]"#,
+            vec![vec![disc], vec![2.0], vec![disc]],
+        ),
+        (
+            "a circle that a line divides, as two features",
+            r#"circle(s, 0, 0, 1); const l = across(0.2, -2, 2), [p, q] = by_x(), f = made(p), g = made(by_x()[1]); l.at(-0.2)
+               return [now(f), now(g)]"#,
+            vec![vec![disc - 1.968_11], vec![1.968_11]],
+        ),
+    ];
+    let mut wrong = String::new();
+    for (what, script, wanted) in rows {
+        let got = built(&open(), &format!("{builders}{script}"));
+        let near = got.as_array().is_some_and(|steps| {
+            steps.len() == wanted.len()
+                && steps.iter().zip(&wanted).all(|(step, wanted)| {
+                    let step: Vec<f64> = step.as_array().into_iter().flatten().filter_map(Json::as_f64).collect();
+                    step.len() == wanted.len() && step.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-5)
+                })
+        });
+        if !near {
+            wrong += &format!("{what}: {got}, wanted {wanted:?}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A profile that is flush with the edge of the face it is drawn on is cut when that edge moves, and is
+/// itself again once the edge is past it. In Fusion too.
+#[test]
+fn a_profile_on_an_edge_is_cut_with_it() {
+    let volumes = built(
+        &open(),
+        r#"
+        const w = design.userParameters.add("w", value("30 mm"), "mm", ""), s = sketch(), r = rect(s, 0, 0, 3, 3).toArray()
+        s.geometricConstraints.addCoincident(r[0].startSketchPoint, s.originPoint)
+        for (const l of r) Math.abs(l.startSketchPoint.geometry.y - l.endSketchPoint.geometry.y) < 1e-9 ? s.geometricConstraints.addHorizontal(l) : s.geometricConstraints.addVertical(l)
+        s.sketchDimensions.addDistanceDimension(r[0].startSketchPoint, r[0].endSketchPoint, F.DimensionOrientations.HorizontalDimensionOrientation, point(1, -1, 0)).parameter.expression = "w"
+        const top = sketch(extrude(prof(s), "8 mm").endFaces.item(0)), at = (x, y) => top.modelToSketchSpace(point(x, y, 0.8))
+        top.sketchCurves.sketchLines.addTwoPointRectangle(at(2, 1), at(3, 2))
+        const f = extrude(smallest(top), "5 mm")
+        return [30, 29, 25, 19].map((to) => { w.expression = `${to} mm`; return Math.round(f.bodies.item(0).volume * 1e6) / 1e6 })"#,
+    );
+    assert_eq!(volumes, json!([0.5, 0.45, 0.25, 0.5]));
+}

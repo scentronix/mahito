@@ -11,7 +11,7 @@ use mahito_kernel::{
 };
 
 use crate::doc::*;
-use crate::sketch::{Entity, Found, Shape, Sketch, pick};
+use crate::sketch::{Entity, Found, Shape, Sketch};
 use crate::units::{Kind, evaluate};
 
 /// Why a document, or a change to one, does not work out.
@@ -352,6 +352,20 @@ impl Model {
         self.doc.sketch(sketch).map_or_else(Vec::new, |s| s.profiles(|curve| format!("{sketch}.{curve}")))
     }
 
+    /// The regions that each of a feature's references to profiles means, and whether it is as it was.
+    pub fn meant(&self, refs: &[ProfileRef]) -> Vec<(Vec<Found>, bool)> {
+        let mut out = vec![(Vec::new(), false); refs.len()];
+        for id in sketches(refs) {
+            let Some(sketch) = self.doc.sketch(id) else { continue };
+            let (places, own): (Vec<usize>, Vec<&ProfileRef>) =
+                refs.iter().enumerate().filter(|(_, r)| r.sketch == *id).unzip();
+            for (i, found) in places.into_iter().zip(sketch.meant(&own, |curve| format!("{id}.{curve}"))) {
+                out[i] = found;
+            }
+        }
+        out
+    }
+
     /// Works out an expression with the document's parameters.
     pub fn evaluate(&self, text: &str, kind: Kind) -> Result<f64> {
         evaluate(text, kind, self.doc.units, &mut |name| {
@@ -449,6 +463,21 @@ fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
             .map_err(|e| ModelError::new("BAD_EXPRESSION", format!("Parameter '{name}': {e}")))?;
     }
     Ok(done)
+}
+
+fn no_longer_closed(r: &ProfileRef) -> ModelError {
+    ModelError::new("LOST_REFERENCE", format!("The profile bounded by {} is no longer closed.", r.curves.join(", ")))
+}
+
+/// The sketches that profiles are in.
+fn sketches(refs: &[ProfileRef]) -> Vec<&String> {
+    let mut out: Vec<&String> = Vec::new();
+    for r in refs {
+        if !out.contains(&&r.sketch) {
+            out.push(&r.sketch);
+        }
+    }
+    out
 }
 
 /// How much two lists of names differ.
@@ -930,27 +959,43 @@ impl Work<'_> {
     }
 
     /// The profiles a feature names, in their plane.
-    fn profiles(&self, refs: &mut [ProfileRef]) -> Result<(Frame, Vec<Profile>)> {
+    fn profiles(&self, refs: &mut Vec<ProfileRef>) -> Result<(Frame, Vec<Profile>)> {
         let first = refs.first().ok_or_else(|| ModelError::model("There is no profile to work on."))?.sketch.clone();
         let frame = self.feature_frame(&first)?;
-        let mut out = Vec::new();
-        let mut found: Vec<(String, Vec<Found>)> = Vec::new();
-        for r in refs {
+        for r in &*refs {
             if r.sketch != first && !self.feature_frame(&r.sketch)?.near(&frame, 1e-7) {
                 return Err(ModelError::needs_fusion("One feature from profiles in different planes"));
             }
-            if !found.iter().any(|(id, _)| *id == r.sketch) {
-                found.push((r.sketch.clone(), self.model.profiles(&r.sketch)));
+        }
+        let mut found = self.model.meant(refs);
+        if refs.iter().any(|r| r.loops.is_empty()) {
+            let mut exact = Vec::new();
+            for id in sketches(refs) {
+                let Some(sketch) = self.model.doc.sketch(id) else { continue };
+                let own = refs.iter().zip(&found).filter(|(r, _)| r.sketch == *id);
+                if let Some((lost, _)) = own.clone().find(|(_, (found, _))| found.is_empty()) {
+                    return Err(no_longer_closed(lost));
+                }
+                exact.extend(sketch.refer(id, own.flat_map(|(_, (found, _))| found.clone()).collect()));
             }
-            let Some((_, list)) = found.iter().find(|(id, _)| *id == r.sketch) else { continue };
-            let hit = pick(list, &r.curves, v2(r.at[0], r.at[1])).ok_or_else(|| {
-                ModelError::new(
-                    "LOST_REFERENCE",
-                    format!("The profile bounded by {} is no longer closed.", r.curves.join(", ")),
-                )
-            })?;
-            r.at = [hit.inside.x, hit.inside.y];
-            out.push(hit.profile.clone());
+            *refs = exact;
+            found = self.model.meant(refs);
+        }
+        if let (Some(lost), true) = (refs.first(), found.iter().all(|(found, _)| found.is_empty())) {
+            return Err(no_longer_closed(lost));
+        }
+        for (r, (found, whole)) in refs.iter_mut().zip(&found) {
+            if let Some(f) = found.first() {
+                f.renew(r, *whole);
+            }
+        }
+        // One sweep for what touches: Fusion has one outline there, whose edges all run the same way.
+        let mut out = Vec::new();
+        for id in sketches(refs) {
+            let Some(sketch) = self.model.doc.sketch(id) else { continue };
+            let own: Vec<Found> =
+                refs.iter().zip(&found).filter(|(r, _)| r.sketch == *id).flat_map(|(_, (f, _))| f).cloned().collect();
+            out.extend(sketch.together(&own, |curve| format!("{id}.{curve}")).into_iter().map(|f| f.profile));
         }
         Ok((frame, out))
     }

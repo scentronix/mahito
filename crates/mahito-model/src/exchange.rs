@@ -10,7 +10,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value as Json, json};
 
 use crate::doc::{
-    Component, Document, EdgeRef, FORMAT, FaceRef, Feature, Operation, Parameter, PlaneRef, ProfileRef, ROOT, What,
+    Component, Document, EdgeRef, Extrude, FORMAT, FaceRef, Feature, Operation, Parameter, PlaneRef, ProfileRef, ROOT,
+    Revolve, What,
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
@@ -71,14 +72,6 @@ impl Model {
                     quantity.insert("value".into(), json!(self.value(name).map(|(v, _)| v)));
                     return Ok(Some(Json::Object(quantity)));
                 }
-                if map.contains_key("curves")
-                    && let Ok(profile) = serde_json::from_value::<ProfileRef>(json.clone())
-                {
-                    return Ok(self.found(&profile).map(|(frame, found)| {
-                        let centre = frame.at(found.centroid()).array();
-                        json!({ "sketch": profile.sketch, "centre": centre, "area": found.profile.area() })
-                    }));
-                }
                 // A point can be on the faces of two bodies that touch, so the body is told as well.
                 let on = |body: Option<&Arc<Body>>| {
                     let mut with = map.clone();
@@ -93,6 +86,9 @@ impl Model {
                 }
                 Ok(None)
             });
+            if let What::Extrude(Extrude { profiles, .. }) | What::Revolve(Revolve { profiles, .. }) = &feature.what {
+                it["profiles"] = self.told(profiles);
+            }
             // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and
             // then cuts on the right one. It has to be told which they are.
             if let What::Revolve(r) = &feature.what
@@ -121,10 +117,20 @@ impl Model {
         out
     }
 
-    fn found(&self, profile: &ProfileRef) -> Option<(Frame, Found)> {
-        let list = self.profiles(&profile.sketch);
-        let hit = crate::sketch::pick(&list, &profile.curves, v2(profile.at[0], profile.at[1]))?;
-        Some((self.output(&profile.sketch)?.frame?, hit.clone()))
+    /// Profiles by where they are and how large. One that other curves divide by now is several.
+    fn told(&self, profiles: &[ProfileRef]) -> Json {
+        let mut out: Vec<Json> = Vec::new();
+        for (r, (whole, _)) in profiles.iter().zip(self.meant(profiles)) {
+            let Some(frame) = self.output(&r.sketch).and_then(|o| o.frame) else { continue };
+            for piece in self.profiles(&r.sketch).iter().filter(|f| whole.iter().any(|w| w.covers(f))) {
+                let centre = frame.at(piece.centroid()).array();
+                let one = json!({ "sketch": r.sketch, "centre": centre, "area": piece.profile.area() });
+                if !out.contains(&one) {
+                    out.push(one);
+                }
+            }
+        }
+        out.into()
     }
 
     /// Builds the document an outline describes. Also says what had to be left out of it.
@@ -260,7 +266,7 @@ impl Model {
             .iter()
             .filter(|f| (f.profile.area() - area).abs() < 1e-3 * area && near(f) < 1e-2 * area.sqrt())
             .min_by(|p, q| near(p).total_cmp(&near(q)))
-            .map(|f| json!({ "sketch": sketch, "curves": f.curves, "at": [f.inside.x, f.inside.y] }))
+            .map(|f| json!(f.refer(sketch)))
             .ok_or_else(|| lost(&format!("A profile of {:.3} mm²", area * 100.0)))
     }
 }

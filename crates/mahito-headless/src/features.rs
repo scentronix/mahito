@@ -9,7 +9,7 @@ use mahito_model::doc::{
     What,
 };
 use mahito_model::eval::{find_edge, find_face, origin_plane};
-use mahito_model::sketch::{Shape, pick};
+use mahito_model::sketch::Shape;
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
@@ -231,11 +231,7 @@ impl State {
                 Obj::Profile(s, _) if self.component_of(&s) != component => {
                     return Err(args.wrong(i, "a profile of a sketch in the same component"));
                 }
-                Obj::Profile(s, found) => out.push(ProfileRef {
-                    sketch: s,
-                    curves: found.curves.clone(),
-                    at: [found.inside.x, found.inside.y],
-                }),
+                Obj::Profile(s, found) => out.push(found.refer(&s)),
                 Obj::Face(..) => return Err(needs_fusion("A face used as a profile")),
                 _ => return Err(args.wrong(i, wanted)),
             }
@@ -406,12 +402,9 @@ impl State {
 
     fn profile_obj(&mut self, refs: &[ProfileRef]) -> Value {
         let mut out = Vec::new();
-        for r in refs {
-            let found = self.found(&r.sketch);
-            let list: Vec<_> = found.iter().map(|f| (**f).clone()).collect();
-            let hit = pick(&list, &r.curves, mahito_kernel::v2(r.at[0], r.at[1]));
-            let hit = hit.and_then(|h| found.iter().find(|f| f.curves == h.curves && f.inside.dist(h.inside) < 1e-9));
-            out.extend(hit.map(|f| Obj::Profile(r.sketch.clone(), f.clone())));
+        for (r, (whole, _)) in refs.iter().zip(self.model.meant(refs)) {
+            let pieces = self.found(&r.sketch).into_iter().filter(|f| whole.iter().any(|w| w.covers(f)));
+            out.extend(pieces.map(|f| Obj::Profile(r.sketch.clone(), f)));
         }
         match <[Obj; 1]>::try_from(out) {
             Ok([one]) => self.put(one),
