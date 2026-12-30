@@ -144,6 +144,47 @@
   H.global("inches", (v) => v * 2.54);
   H.global("deg", (v) => (v * Math.PI) / 180);
 
+  // Every import comes through here: the script's own and those of the files it imports. `kind` is
+  // 0 for a default import, 1 for all of a file, 2 for a name, 3 for nothing and 4 for `import()`.
+  function load(specifier, kind, name) {
+    specifier = String(specifier);
+    const file = H.import(specifier);
+    if (file === null) {
+      try {
+        return own(specifier, kind === 4 ? 1 : kind, name);
+      } catch (error) {
+        throw H.located(error);
+      }
+    }
+    if (kind !== 0 && kind !== 2) return file;
+    const key = kind === 0 ? "default" : name;
+    if (Object.hasOwn(file, key)) return file[key];
+    const near = nearest(key, Object.keys(file)).map((name) => "'" + name + "'");
+    const guess = near.length > 0 ? " Did you mean " + near.join(" or ") + "?" : "";
+    throw H.fail("NO_MEMBER", specifier + " has no export '" + key + "'." + guess);
+  }
+  // A JSON file gives its fields by name, and all of it as the default.
+  const { parse } = JSON;
+  function json(text) {
+    const all = parse(text), exports = {};
+    const add = (key, value) => Object.defineProperty(exports, key, { value, enumerable: true });
+    add("default", all);
+    if (all !== null && typeof all === "object" && !Array.isArray(all)) {
+      for (const [key, value] of Object.entries(all)) if (key !== "default") add(key, value);
+    }
+    return Object.freeze(exports);
+  }
+  const own = H.importer((specifier, kind, name) => {
+    if (kind !== 4) return load(specifier, kind, name);
+    try {
+      return Promise.resolve(load(specifier, kind));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }, json);
+  H.global("__mh_import", load);
+  H.global("__mh_stack", () => new Error().stack);
+
   // `ma`: the script's parameters, the API's documentation, and the built-in scripts it can call.
   const ma = {
     params: H.params(),
@@ -182,5 +223,14 @@
     seen.delete(value);
     return result;
   }
+  // Says which error the script ends with, and changes nothing about it, whatever the script did to
+  // promises.
+  const then = Function.prototype.call.bind(Promise.prototype.then);
+  H.global("__mh_ended", (run) => {
+    try {
+      then(run, undefined, H.ended);
+    } catch {}
+    return run;
+  });
   H.global("__mh_out", (value) => plain(value, 0, new Set()));
 })();

@@ -357,6 +357,25 @@ fn another_machine_gets_a_folder_of_its_own() {
 }
 
 #[test]
+fn a_script_imports_files_only_from_the_machine_fusion_is_on() {
+    let mut fusion = Fusion::new();
+    let sketch = "export const sketch = () => {\n  root.sketches.add('XY')\n  return root.sketches.nope\n}";
+    std::fs::write(fusion.folder.join("sketch.js"), sketch).unwrap();
+    let error = fusion.fails(&["run", "-e", "import { sketch } from './sketch.js'\nsketch()"]);
+    assert_eq!((&error["details"]["file"], &error["details"]["line"]), (&json!("sketch.js"), &json!(3)), "{error:#}");
+    assert!(names().is_empty());
+
+    let endpoint: Json = serde_json::from_slice(&std::fs::read(HOME.join("endpoint.json")).unwrap()).unwrap();
+    fusion.env = vec![
+        ("MAHITO_HOST", "127.0.0.1".into()),
+        ("MAHITO_PORT", endpoint["port"].to_string()),
+        ("MAHITO_TOKEN", text(&endpoint, "token").into()),
+    ];
+    let error = fusion.fails(&["run", "-e", "await import('./sketch.js')"]);
+    assert!(text(&error, "hint").contains("the machine Fusion runs on"), "{error:#}");
+}
+
+#[test]
 fn the_owner_has_the_last_word() {
     let mut fusion = Fusion::new();
     fusion.configure(json!({ "allow_ceiling": ["fs"] }));

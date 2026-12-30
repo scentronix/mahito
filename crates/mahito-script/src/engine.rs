@@ -1,14 +1,18 @@
 //! Runs a script against a host.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use psychoscript::{Args, Diagnostic, HostCtx, HostFunction, HostValue, Limits, Runtime, Val};
+use psychoscript::{
+    Args, CompileOptions, Diagnostic, HostCtx, HostFunction, HostValue, Limits, Outcome, PositionMap, Runtime, Val,
+};
 use serde_json::{Value as Json, json};
 
 use crate::builtins::{self, Builtin};
 use crate::host::{Class, Failure, Host, Kind, Object, Value};
+use crate::modules::{self, Found, Place, Source};
 use crate::policy::{self, Cap, Caps, PathError, Use};
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -87,6 +91,7 @@ pub fn execute(host: &Arc<dyn Host>, job: Job<'_>, options: &Options) -> Json {
         project: options.project.clone(),
         max_objects: options.limit("max_objects") as usize,
         max_calls: options.limit("max_host_calls"),
+        max_time: Duration::from_millis(options.limit("timeout_ms")),
         started: Instant::now(),
         state: Mutex::default(),
     });
@@ -99,7 +104,19 @@ pub fn execute(host: &Arc<dyn Host>, job: Job<'_>, options: &Options) -> Json {
     let head = format!("{}\n__mh_library({library});\n{service}\n", PRELUDE.trim_end());
     let first = head.matches('\n').count() as u32 + 2;
     let last = first + source.matches('\n').count() as u32;
-    let program = format!("{head}return __mh_out(await (async () => {{\n{source}\n}})());\n");
+    let (open, close) = (format!("{head}return __mh_out(await __mh_ended((async () => {{\n"), "\n})()));\n");
+    let imports = if trusted { Vec::new() } else { modules::leading_imports(&source) };
+    let mut program = open.clone();
+    let (mut at, mut edits) = (0, Vec::new());
+    for (range, calls) in &imports {
+        program += &source[at..range.start];
+        let start = program.len() as u32;
+        program += calls;
+        edits.push((start..program.len() as u32, &source[range.clone()]));
+        at = range.end;
+    }
+    program = program + &source[at..] + close;
+    let written = CompileOptions::new().positions(PositionMap::new(&program, edits, []));
 
     let table = bridge.table();
     let runtime = Runtime::make()
@@ -114,14 +131,31 @@ pub fn execute(host: &Arc<dyn Host>, job: Job<'_>, options: &Options) -> Json {
         })
         .program_lines(first, last);
     let started = Instant::now();
-    let outcome = runtime.execute(program.as_str());
+    let outcome = match runtime.compile_with(&program, &written) {
+        Ok(program) => runtime.execute(&program),
+        Err(mut wrong) => {
+            // The error quotes lines of the script, which should be as they were written.
+            match runtime.compile(&format!("{open}{source}{close}")) {
+                Err(d) => wrong = d,
+                Ok(_) => {
+                    let mut text = wrong.message_lossy();
+                    for (range, calls) in &imports {
+                        text = text.replace(calls.trim_end(), source[range.clone()].lines().next().unwrap_or_default());
+                    }
+                    wrong.message = text.into();
+                }
+            }
+            let (logs, metadata) = (Vec::new(), Json::Null.into());
+            Outcome { result: Err(wrong), warnings: Vec::new(), logs, truncated: false, metadata }
+        }
+    };
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
     drop(runtime);
 
     let state = bridge.state();
     let mut out = match &outcome.result {
         Ok(result) => json!({ "ok": true, "result": result.to_json() }),
-        Err(d) => json!({ "ok": false, "error": describe_error(d, first, last, state.last_failure.as_ref()) }),
+        Err(d) => json!({ "ok": false, "error": describe_error(d, first, last, &state) }),
     };
     out["logs"] = json!(outcome.log_lines());
     if outcome.truncated {
@@ -140,10 +174,10 @@ pub fn execute(host: &Arc<dyn Host>, job: Job<'_>, options: &Options) -> Json {
     out
 }
 
-fn describe_error(diagnostic: &Diagnostic, first: u32, last: u32, host: Option<&Failure>) -> Json {
+fn describe_error(diagnostic: &Diagnostic, first: u32, last: u32, state: &State) -> Json {
     let text = diagnostic.message_lossy();
     let kind = diagnostic.kind.name();
-    let mut error = match host.filter(|f| text.contains(&f.message)) {
+    let mut error = match state.last_failure.as_ref().filter(|f| text.contains(&f.message)) {
         Some(failure) => failure.to_json(),
         None => json!({ "code": match kind {
             "ParseError" | "UnsupportedSyntax" => "SYNTAX_ERROR",
@@ -152,7 +186,23 @@ fn describe_error(diagnostic: &Diagnostic, first: u32, last: u32, host: Option<&
         }}),
     };
     let mut message = renumber(&text, first, last);
+    if text.contains("An import declaration may only appear at the top level") {
+        message = "`import ... from` has to come before everything else.".to_owned();
+        error["hint"] =
+            json!("Further down, use `await import(...)`. The names in it have to be written without escapes.");
+    }
+    let named = || modules::place_in(&text, &state.files);
+    // A value that is no error is known by what it is and by where it came into the script.
+    let loose = || state.loose.as_ref().filter(|l| l.said == heading(&text) && l.from == diagnostic.location);
+    let place = state.ended.clone().or_else(named).or_else(|| Some(loose()?.place.clone()));
     match diagnostic.location {
+        _ if let Some(place) = place => {
+            error["file"] = json!(place.file);
+            if let Some((line, column)) = place.at {
+                error["line"] = json!(line);
+                error["column"] = json!(column);
+            }
+        }
         Some((line, column)) if (first..=last).contains(&line) => {
             error["line"] = json!(line - first + 1);
             error["column"] = json!(column);
@@ -164,16 +214,20 @@ fn describe_error(diagnostic: &Diagnostic, first: u32, last: u32, host: Option<&
         }
         _ => {}
     }
-    // The stack and the generic prefix say nothing the fields beside the message do not.
-    let lines: Vec<&str> = message.lines().filter(|l| !l.trim_start().starts_with("at ")).collect();
-    let message = lines.join("\n");
-    let message = message.trim();
-    error["message"] = json!(message.strip_prefix("Error: ").unwrap_or(message));
+    // The generic prefix says nothing, either.
+    let message = heading(&message);
+    error["message"] = json!(message.strip_prefix("Error: ").unwrap_or(&message));
     let suggestions = diagnostic.suggestions_lossy();
     if !suggestions.is_empty() {
         error["suggestions"] = json!(suggestions);
     }
     error
+}
+
+/// An error's text without its stack, which says nothing the fields beside it do not.
+fn heading(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("at ")).collect();
+    lines.join("\n").trim().to_owned()
 }
 
 /// A source excerpt in an error (`> 269 | const b = a +* 2;`) counts lines in the whole program.
@@ -232,6 +286,47 @@ struct State {
     calls: u64,
     first_failure: Option<Failure>,
     last_failure: Option<Failure>,
+    /// The files that ran.
+    files: Vec<Source>,
+    /// Those that are still running, each imported by the one before it, and whether it came to
+    /// its end, where it says what it exports.
+    loading: Vec<(String, bool)>,
+    /// How much text was imported.
+    read: usize,
+    /// What was imported, and for a file that failed where it did. The exports or the errors
+    /// themselves are the script's, in the same order in an array it cannot get at.
+    kept: Vec<(String, Option<Place>)>,
+    /// Where a file that cannot be read as code is wrong, for the failure about to be thrown.
+    wrong: Option<Place>,
+    /// The last errors in imported files, by their identity, and where they were. Psychoscript
+    /// does not know the place of one that comes out of the prelude, and at an `import()` it only
+    /// tells that of the import.
+    places: VecDeque<(u64, Place)>,
+    /// The last value an imported file threw that is not an error.
+    loose: Option<Loose>,
+    /// The place of the error the script ended with, if that was in an imported file.
+    ended: Option<Place>,
+}
+
+struct Loose {
+    said: String,
+    place: Place,
+    /// The line and column in the script that imported it.
+    from: Option<(u32, u32)>,
+}
+
+impl State {
+    fn place_of(&self, error: Option<u64>) -> Option<Place> {
+        self.places.iter().find(|(id, _)| Some(*id) == error).map(|(_, place)| place.clone())
+    }
+
+    fn keep_place(&mut self, error: u64, place: Place) {
+        if self.place_of(Some(error)).is_none() {
+            self.places.push_back((error, place));
+            // The one that ends the script is among the last.
+            self.places.drain(..self.places.len().saturating_sub(64));
+        }
+    }
 }
 
 /// One run's way to its host: every request passes here and is checked against the policy, so a
@@ -246,6 +341,7 @@ struct Bridge {
     project: Option<PathBuf>,
     max_objects: usize,
     max_calls: u64,
+    max_time: Duration,
     started: Instant,
     state: Mutex<State>,
 }
@@ -257,10 +353,14 @@ impl Bridge {
 
     /// The host table, the script's global `__mh`.
     fn table(self: &Arc<Self>) -> HostValue {
-        let entries: [(&str, Entry); 19] = [
+        let entries: [(&str, Entry); 24] = [
             ("dynamic", |_, cx, a| Ok(cx.host_items(a.get(0), a.get(1), a.get(2))?)),
             ("global", |_, cx, a| {
                 let name = text(cx, a.get(0));
+                // These are the engine's.
+                if name.starts_with('%') {
+                    return Err(Failure::new("DENIED", "That name is not for scripts.").into());
+                }
                 cx.set_global(&name, a.get(1))?;
                 Ok(Val::undefined())
             }),
@@ -271,6 +371,41 @@ impl Bridge {
             ("roots", |b, cx, _| {
                 let list = b.host.roots()?;
                 b.pairs(cx, list)
+            }),
+            // Puts the script's own importer in the place of Psychoscript's, and returns that one.
+            // The second one makes the exports of a JSON file from its text.
+            ("importer", |_, cx, a| {
+                if !cx.get_global("%files")?.is_undefined() {
+                    return Err(Failure::new("DENIED", "That is for the engine.").into());
+                }
+                let (own, files) = (cx.get_global("%import")?, cx.array(&[]));
+                for (name, value) in [("%files", files), ("%import", a.get(0)), ("%json", a.get(1))] {
+                    cx.set_global(name, value)?;
+                }
+                Ok(own)
+            }),
+            // Remembers where Psychoscript's own error at an import was.
+            ("located", |b, cx, a| {
+                if let (Some(id), Some(place)) = (cx.object_id(a.get(0)), b.place(cx)) {
+                    b.state().keep_place(id, place);
+                }
+                Ok(a.get(0))
+            }),
+            ("import", Bridge::import),
+            ("ended", |b, cx, a| {
+                let error = cx.object_id(a.get(0));
+                let mut state = b.state();
+                state.ended = state.place_of(error);
+                Ok(Val::undefined())
+            }),
+            ("exports", |b, cx, a| {
+                // Reads each once: one that is not there fails here, and not where it is used.
+                cx.for_each_own(a.get(0), |_, _| Ok(()))?;
+                cx.freeze(a.get(0));
+                if let Some((_, done)) = b.state().loading.last_mut() {
+                    *done = true;
+                }
+                Ok(a.get(0))
             }),
             ("params", |b, cx, _| b.give(cx, &Value::from(&b.params), 0)),
             ("class", |b, cx, a| {
@@ -328,9 +463,10 @@ impl Bridge {
                 Ok(b.throw(cx, failure.member(format!("{what}.{key}"))))
             }),
             ("fail", |b, cx, a| {
-                let code = if text(cx, a.get(0)) == "READ_ONLY" { "READ_ONLY" } else { "SCRIPT_ERROR" };
+                let given = text(cx, a.get(0));
+                let code = ["READ_ONLY", "NO_MEMBER"].into_iter().find(|code| *code == given);
                 let message = text(cx, a.get(1));
-                Ok(b.throw(cx, Failure::new(code, message)))
+                Ok(b.throw(cx, Failure::new(code.unwrap_or("SCRIPT_ERROR"), message)))
             }),
             ("service", |b, cx, a| {
                 if !b.trusted {
@@ -376,10 +512,27 @@ impl Bridge {
                 let _ = cx.set(error, key, value);
             }
         }
+        let here = self.place(cx);
         let mut state = self.state();
+        if let (Some(id), Some(place)) = (cx.object_id(error), state.wrong.take().or(here)) {
+            state.keep_place(id, place);
+        }
         state.first_failure.get_or_insert_with(|| failure.clone());
         state.last_failure = Some(failure);
         error
+    }
+
+    /// The place in an imported file that runs now, or nothing if that is the script.
+    fn place<'a>(&self, cx: &mut HostCtx<'a>) -> Option<Place> {
+        if self.state().files.is_empty() {
+            return None;
+        }
+        modules::place_in(&self.stack(cx), &self.state().files)
+    }
+
+    fn stack<'a>(&self, cx: &mut HostCtx<'a>) -> String {
+        let stack = cx.get_global("__mh_stack").and_then(|stack| cx.call(stack, Val::undefined(), &[]));
+        stack.map(|stack| text(cx, stack)).unwrap_or_default()
     }
 
     fn tick(&self) -> Result<(), Failure> {
@@ -619,6 +772,134 @@ impl Bridge {
             Value::Map(map) => map.iter().try_for_each(|(_, item)| self.guard(what, item)),
             _ => Ok(()),
         }
+    }
+
+    // --- imports ---------------------------------------------------------------------------
+
+    /// Imports a file, or answers `null` for what is not one.
+    fn import<'a>(&self, cx: &mut HostCtx<'a>, args: Args<'a>) -> Q<'a> {
+        let specifier = text(cx, args.get(0));
+        if self.trusted || !modules::is_file(&specifier) {
+            return Ok(Val::null());
+        }
+        self.tick()?;
+        let importer = self.place(cx);
+        let found = modules::find(&specifier, importer.as_ref().map(|p| p.file.as_str()), self.project.as_deref())?;
+        let all = cx.get_global("%files")?;
+        let known = self.state().kept.iter().position(|(name, _)| *name == found.name);
+        let (value, failed) = match known {
+            Some(i) => (cx.get_index(all, i as u32)?, self.state().kept[i].1.clone()),
+            None => {
+                self.may_load(&found.name)?;
+                let code = self.read(&found)?;
+                let (value, failed) = match self.load(cx, &found, &code) {
+                    Ok(value) => (value, false),
+                    Err(Refused::Thrown(value)) => (value, true),
+                    Err(Refused::Failure(failure)) => (self.throw(cx, failure), true),
+                };
+                let failed = failed.then(|| self.failed_at(cx, value, &found.name));
+                cx.array_push(all, value)?;
+                self.state().kept.push((found.name, failed.clone()));
+                (value, failed)
+            }
+        };
+        let Some(place) = failed else { return Ok(value) };
+        match cx.object_id(value) {
+            Some(id) => self.state().keep_place(id, place),
+            None => {
+                let from = modules::place_in(&self.stack(cx), &[Source::program()]).and_then(|script| script.at);
+                self.state().loose = Some(Loose { said: format!("Uncaught {}", cx.format_val(value)), place, from });
+            }
+        }
+        Err(value.into())
+    }
+
+    fn may_load(&self, name: &str) -> Result<(), Failure> {
+        let state = self.state();
+        if let Some(start) = state.loading.iter().position(|(file, _)| file == name) {
+            let circle: Vec<&str> = state.loading[start..].iter().map(|(file, _)| file.as_str()).collect();
+            let message = format!("The imports go in a circle: {} -> {name}.", circle.join(" -> "));
+            return Err(Failure::new("SCRIPT_ERROR", message).hint("Move what both need into a file of its own."));
+        }
+        Ok(())
+    }
+
+    fn read(&self, found: &Found) -> Result<String, Failure> {
+        let left = modules::MAX_BYTES - self.state().read;
+        let code = found.read(left).map_err(|failure| {
+            // In Fusion the engine cannot tell whether the person's files are on another machine. Only a
+            // file that is not there comes with a hint of its own.
+            if self.host.name() == "Fusion" && failure.code == "FILE_ERROR" && failure.hint.is_some() {
+                return failure.hint(
+                    "That is a folder of the machine Fusion runs on. If it is not the one `ma` runs on, your files \
+                     are not there and cannot be imported: put what they have into the script.",
+                );
+            }
+            failure
+        })?;
+        self.state().read += code.len();
+        Ok(code)
+    }
+
+    fn load<'a>(&self, cx: &mut HostCtx<'a>, found: &Found, code: &str) -> Q<'a> {
+        let name = &found.name;
+        let wrong = |failure: Failure, at| {
+            self.state().wrong = Some(Place { file: name.clone(), at });
+            Failure { message: format!("{name}: {}", failure.message), ..failure }
+        };
+        if found.is_json() {
+            let (make, given) = (cx.get_global("%json")?, cx.string(code));
+            return cx.call(make, Val::undefined(), &[given]).map_err(|error| {
+                if cx.is_fatal() {
+                    return error.into();
+                }
+                // That error quotes the file and does not say where. This one is the other way round.
+                match serde_json::from_str::<Json>(code) {
+                    // It stops at a depth of its own, which says nothing about the file.
+                    Err(e) if !e.to_string().starts_with("recursion limit") => {
+                        let at = Some((e.line() as u32, e.column() as u32));
+                        wrong(Failure::new("SYNTAX_ERROR", format!("this is not JSON: {e}.")), at).into()
+                    }
+                    _ => {
+                        let failure = Failure::new("SYNTAX_ERROR", "this JSON cannot be read here.");
+                        wrong(failure.hint("It may be nested too deep, or have a mistake deep inside."), None).into()
+                    }
+                }
+            });
+        }
+        let late = || self.started.elapsed() > self.max_time;
+        let (module, source) = modules::compile(code, name, late).map_err(|(failure, at)| wrong(failure, at))?;
+        {
+            let mut state = self.state();
+            state.files.push(source);
+            state.loading.push((name.clone(), false));
+        }
+        let result = cx.eval_compiled(&module);
+        let done = self.state().loading.pop().is_some_and(|(_, done)| done);
+        match result {
+            Ok(exports) if done => Ok(exports),
+            Ok(_) => {
+                let failure = Failure::new("SCRIPT_ERROR", "an imported file exports, and does not return.");
+                Err(wrong(failure.hint("Write `export` before what others use."), None).into())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Where the error was that an imported file ended with.
+    fn failed_at<'a>(&self, cx: &mut HostCtx<'a>, error: Val<'a>, name: &str) -> Place {
+        let whole = Place { file: name.to_owned(), at: None };
+        let id = cx.object_id(error);
+        if id.is_none() {
+            // Files that wait for one another end with the same value.
+            let said = format!("Uncaught {}", cx.format_val(error));
+            return self.state().loose.as_ref().filter(|l| l.said == said).map_or(whole, |l| l.place.clone());
+        }
+        if let Some(place) = self.state().place_of(id) {
+            return place;
+        }
+        let stack = cx.get(error, "stack").ok().map(|stack| text(cx, stack)).unwrap_or_default();
+        modules::place_in(&stack, &self.state().files).unwrap_or(whole)
     }
 
     // --- services --------------------------------------------------------------------------

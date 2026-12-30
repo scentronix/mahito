@@ -8,6 +8,7 @@ pub mod builtins;
 mod clock;
 mod engine;
 pub mod host;
+mod modules;
 pub mod policy;
 
 pub use clock::now;

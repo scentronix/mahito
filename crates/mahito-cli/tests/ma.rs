@@ -326,6 +326,37 @@ fn a_server_answers_over_standard_input() {
     assert!(text(4).contains("\"bodies\": \"-1\""));
 }
 
+/// From the command line and over MCP, a script's imports are taken from the project folder.
+#[test]
+fn a_script_imports_files_of_the_project() {
+    let here = Folder::new();
+    here.ma(&["new", "plate"]);
+    std::fs::create_dir(here.0.join("parts")).unwrap();
+    let shared = "import { d } from './size.js'\nexport const plate = () => {\n  const s = root.sketches.add(root.xYConstructionPlane)\n  \
+                  s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(d, 2, 0))\n  \
+                  return root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 0).bodies.item(0)\n}\n\
+                  export const typo = () => root.bRepBodys";
+    std::fs::write(here.0.join("parts/shared.js"), shared).unwrap();
+    std::fs::write(here.0.join("parts/size.js"), "export const d = mm(40)").unwrap();
+    let script = "import { plate } from './parts/shared.js'\nreturn Math.round(plate().volume)";
+    std::fs::write(here.0.join("parts/plate.js"), script).unwrap();
+    assert_eq!(here.ma(&["run", "parts/plate.js"])["result"], 8);
+
+    // An error of the API's in an imported file is at its line there, and changes nothing.
+    let error = here.fails(&["run", "-e", "const m = await import('./parts/shared.js')\nm.plate()\nm.typo()"]);
+    assert_eq!((&error["code"], &error["details"]["file"]), (&json!("NO_MEMBER"), &json!("parts/shared.js")));
+    assert_eq!(error["details"]["line"], 7);
+    assert_eq!(here.ma(&["inspect", "bodies"])["bodies"]["count"], 1);
+    assert_eq!(here.fails(&["run", "--allow", "fs", "-e", "await import('../x.js')"])["code"], "OUTSIDE_PROJECT");
+
+    let call = json!({ "name": "run", "arguments": { "code": script, "probe": true } });
+    let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call });
+    let mut server = here.command().arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    server.stdin.take().unwrap().write_all(format!("{ask}\n").as_bytes()).unwrap();
+    let out = String::from_utf8(server.wait_with_output().unwrap().stdout).unwrap();
+    assert!(out.contains("\\\"result\\\": 8"), "{out}");
+}
+
 /// Over MCP a document that is a link to one outside the project is refused, named in full, by its
 /// first name, or not at all.
 #[cfg(unix)]
