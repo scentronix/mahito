@@ -1,0 +1,5 @@
+box(0, 0, 4, 4, "5 mm")
+const s = sketch(flat(body(), "z", true)); circle(s, 2, 2, 0.8)
+extrude(smallest(s), "10 mm", JOIN)
+fillet(body().edges.toArray().filter(e => !isLine(e) && Math.abs(e.pointOnEdge.z - 0.5) < 1e-6), "2 mm")
+return measure()

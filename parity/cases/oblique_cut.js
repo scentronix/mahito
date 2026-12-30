@@ -1,0 +1,8 @@
+rod(0, 0, 1, "40 mm")
+const s = sketch(XZ), P = (x, z) => s.modelToSketchSpace(point(x, 0, z))
+const a = line(s, P(-2, 2), P(2, 3.5)), b = line(s, a.endSketchPoint, P(2, 6)), c = line(s, b.endSketchPoint, P(-2, 6))
+line(s, c.endSketchPoint, a.startSketchPoint)
+const input = root.features.extrudeFeatures.createInput(prof(s), CUT)
+input.setSymmetricExtent(value("60 mm"), true)
+root.features.extrudeFeatures.add(input)
+return measure()

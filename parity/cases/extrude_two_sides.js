@@ -1,0 +1,5 @@
+const s = sketch(); rect(s, 0, 0, 2, 1)
+const input = root.features.extrudeFeatures.createInput(prof(s), NEW)
+input.setTwoSidesExtent(F.DistanceExtentDefinition.create(value("10 mm")), F.DistanceExtentDefinition.create(value("4 mm")))
+root.features.extrudeFeatures.add(input)
+return measure()

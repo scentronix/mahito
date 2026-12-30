@@ -1,0 +1,58 @@
+// Shared by every parity case: short builders over the API, and `measure`, which describes the
+// result in terms any correct kernel agrees on.
+const F = adsk.fusion, C = adsk.core
+const NEW = F.FeatureOperations.NewBodyFeatureOperation, JOIN = F.FeatureOperations.JoinFeatureOperation
+const CUT = F.FeatureOperations.CutFeatureOperation, INTERSECT = F.FeatureOperations.IntersectFeatureOperation
+const XY = root.xYConstructionPlane, XZ = root.xZConstructionPlane, YZ = root.yZConstructionPlane
+const sketch = (plane = XY) => root.sketches.add(plane)
+const rect = (s, x0, y0, x1, y1) => s.sketchCurves.sketchLines.addTwoPointRectangle(point(x0, y0, 0), point(x1, y1, 0))
+const circle = (s, x, y, r) => s.sketchCurves.sketchCircles.addByCenterRadius(point(x, y, 0), r)
+const line = (s, a, b) => s.sketchCurves.sketchLines.addByTwoPoints(a, b)
+const extrude = (profile, distance, op = NEW) => {
+  const input = root.features.extrudeFeatures.createInput(profile, op)
+  input.setDistanceExtent(false, value(distance))
+  return root.features.extrudeFeatures.add(input)
+}
+const prof = (s, i = 0) => s.profiles.item(i)
+const box = (x0, y0, x1, y1, h, op = NEW) => { const s = sketch(); rect(s, x0, y0, x1, y1); return extrude(prof(s), h, op) }
+const rod = (x, y, r, h, op = NEW) => { const s = sketch(); circle(s, x, y, r); return extrude(prof(s), h, op) }
+const area = (p) => p.areaProperties().area
+const smallest = (s) => s.profiles.toArray().sort((a, b) => area(a) - area(b))[0]
+const body = (i = 0) => root.bRepBodies.item(i)
+const isPlane = (f) => f.geometry.surfaceType === C.SurfaceTypes.PlaneSurfaceType
+const flat = (b, axis, last) => {
+  const list = b.faces.toArray().filter(isPlane).sort((p, q) => p.centroid[axis] - q.centroid[axis])
+  return last ? list.at(-1) : list[0]
+}
+const ends = (e) => [e.startVertex.geometry, e.endVertex.geometry]
+const isLine = (e) => e.geometry?.curveType === C.Curve3DTypes.Line3DCurveType
+const along = (axis) => (e) => { if (!isLine(e)) return false; const [a, b] = ends(e); return ["x", "y", "z"].every(k => k === axis || Math.abs(a[k] - b[k]) < 1e-6) }
+const fillet = (edges, r, chain = true) => {
+  const input = root.features.filletFeatures.createInput()
+  input.edgeSetInputs.addConstantRadiusEdgeSet(collection(edges), value(r), chain)
+  return root.features.filletFeatures.add(input)
+}
+const chamfer = (edges, d, chain = true) => {
+  const input = root.features.chamferFeatures.createInput2()
+  input.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection(edges), value(d), chain)
+  return root.features.chamferFeatures.add(input)
+}
+const count = (list) => { const out = {}; for (const k of list.sort()) out[k] = (out[k] ?? 0) + 1; return out }
+const SURFACE = Object.fromEntries(["Plane", "Cylinder", "Cone", "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "Nurbs"].map(n => [C.SurfaceTypes[n + "SurfaceType"], n]))
+const CURVE = Object.fromEntries(["Line3D", "Arc3D", "Circle3D", "Ellipse3D", "EllipticalArc3D", "InfiniteLine3D", "NurbsCurve3D"].map(n => [C.Curve3DTypes[n + "CurveType"], n]))
+// Which way the round edges run, summed up: a joint on a rim faces that way. The seams between
+// the fillets of a chain run either way.
+const seam = (e) => { const kinds = e.faces.toArray().map((f) => f.geometry.surfaceType); return kinds.includes(C.SurfaceTypes.TorusSurfaceType) && !kinds.includes(C.SurfaceTypes.PlaneSurfaceType) }
+const turns = (b) => b.edges.toArray().filter((e) => e.geometry !== null && [C.Curve3DTypes.Arc3DCurveType, C.Curve3DTypes.Circle3DCurveType].includes(e.geometry.curveType) && !seam(e))
+  .reduce((sum, e) => { const n = e.geometry.normal; return [sum[0] + n.x * e.length, sum[1] + n.y * e.length, sum[2] + n.z * e.length] }, [0, 0, 0])
+const measureBody = (b) => {
+  const props = b.physicalProperties, bb = b.boundingBox, c = props.centerOfMass
+  return {
+    volume: b.volume, area: b.area, centre: [c.x, c.y, c.z],
+    min: [bb.minPoint.x, bb.minPoint.y, bb.minPoint.z], max: [bb.maxPoint.x, bb.maxPoint.y, bb.maxPoint.z],
+    faces: count(b.faces.toArray().map(f => SURFACE[f.geometry.surfaceType])),
+    edges: count(b.edges.toArray().map(e => e.geometry === null ? "None" : CURVE[e.geometry.curveType])),
+    vertices: b.vertices.count, turns: turns(b),
+  }
+}
+const measure = () => root.bRepBodies.toArray().map(measureBody).sort((a, b) => b.volume - a.volume || a.centre[0] - b.centre[0] || a.centre[1] - b.centre[1] || a.centre[2] - b.centre[2])

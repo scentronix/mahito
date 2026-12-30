@@ -1,0 +1,7 @@
+box(0, 0, 4, 2.5, "6 mm")
+const s = sketch(flat(body(), "z", true))
+circle(s, 1, 1.25, 0.25)
+const input = root.features.extrudeFeatures.createInput(smallest(s), CUT)
+input.setAllExtent(F.ExtentDirections.NegativeExtentDirection)
+root.features.extrudeFeatures.add(input)
+return measure()

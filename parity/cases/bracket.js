@@ -1,0 +1,8 @@
+box(0, 0, 6, 4, "5 mm"); box(0, 0, 0.5, 4, "40 mm", JOIN)
+fillet(body().edges.toArray().filter(e => ends(e).every(p => Math.abs(p.x - 0.5) < 1e-6 && Math.abs(p.z - 0.5) < 1e-6)), "5 mm")
+const s = sketch(flat(body(), "x", false))
+s.sketchCurves.sketchCircles.addByCenterRadius(s.modelToSketchSpace(point(0, 2, 2.8)), 0.4)
+const input = root.features.extrudeFeatures.createInput(smallest(s), CUT)
+input.setAllExtent(F.ExtentDirections.NegativeExtentDirection)
+root.features.extrudeFeatures.add(input)
+return measure()

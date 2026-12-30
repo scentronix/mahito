@@ -1,0 +1,5 @@
+const s = sketch(); rect(s, 0, 0, 2, 1)
+const input = root.features.extrudeFeatures.createInput(prof(s), NEW)
+input.setSymmetricExtent(value("10 mm"), true)
+root.features.extrudeFeatures.add(input)
+return measure()

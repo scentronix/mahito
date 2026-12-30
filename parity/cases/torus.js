@@ -1,0 +1,6 @@
+const s = sketch(XZ), c = s.modelToSketchSpace(point(3, 0, 1))
+s.sketchCurves.sketchCircles.addByCenterRadius(c, 0.5)
+const input = root.features.revolveFeatures.createInput(prof(s), root.zConstructionAxis, NEW)
+input.setAngleExtent(false, value("360 deg"))
+root.features.revolveFeatures.add(input)
+return measure()

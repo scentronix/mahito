@@ -1,0 +1,6 @@
+const input = root.constructionPlanes.createInput()
+input.setByOffset(XY, value("15 mm"))
+const plane = root.constructionPlanes.add(input)
+const s = sketch(plane); circle(s, 1, 0, 0.5)
+extrude(prof(s), "5 mm")
+return measure()

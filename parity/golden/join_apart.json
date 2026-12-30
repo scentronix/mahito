@@ -1,0 +1,64 @@
+[
+ {
+  "volume": 6,
+  "area": 22,
+  "centre": [
+   1.5,
+   1,
+   0.5
+  ],
+  "min": [
+   0,
+   0,
+   0
+  ],
+  "max": [
+   3,
+   2,
+   1
+  ],
+  "faces": {
+   "Plane": 6
+  },
+  "edges": {
+   "Line3D": 12
+  },
+  "vertices": 8,
+  "turns": [
+   0,
+   0,
+   0
+  ]
+ },
+ {
+  "volume": 2,
+  "area": 10,
+  "centre": [
+   5.5,
+   1,
+   0.5
+  ],
+  "min": [
+   5,
+   0,
+   0
+  ],
+  "max": [
+   6,
+   2,
+   1
+  ],
+  "faces": {
+   "Plane": 6
+  },
+  "edges": {
+   "Line3D": 12
+  },
+  "vertices": 8,
+  "turns": [
+   0,
+   0,
+   0
+  ]
+ }
+]

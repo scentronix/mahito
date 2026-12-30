@@ -1,0 +1,6 @@
+rod(0, 0, 1, "40 mm")
+const s = sketch(YZ); s.sketchCurves.sketchCircles.addByCenterRadius(s.modelToSketchSpace(point(0, 0, 2)), 0.4)
+const input = root.features.extrudeFeatures.createInput(prof(s), CUT)
+input.setSymmetricExtent(value("40 mm"), true)
+root.features.extrudeFeatures.add(input)
+return measure()

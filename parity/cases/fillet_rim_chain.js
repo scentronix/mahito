@@ -1,0 +1,5 @@
+box(0, 0, 4, 2.5, "6 mm")
+fillet(body().edges.toArray().filter(along("z")), "5 mm")
+const top = flat(body(), "z", true)
+fillet([top.edges.item(0)], "1 mm")
+return measure()

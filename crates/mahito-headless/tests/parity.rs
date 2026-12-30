@@ -1,0 +1,188 @@
+//! The same scripts, run on Mahito's own modeller and once on Fusion, have to come to the same
+//! shapes. What Fusion made of them is kept in `parity/golden`.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use mahito_headless::Headless;
+use mahito_model::units::Units;
+use mahito_model::{Document, Model};
+use mahito_script::{Host, Job, Options, builtins, execute};
+use serde_json::{Value, json};
+
+/// Fusion measures a body with a free-form edge only this well: the area of `cross_hole` is
+/// 35.2082059 by integration, which is what Mahito finds, and 35.2007383 by Fusion.
+const FREE_FORM: f64 = 3e-4;
+
+fn compare(path: &str, got: &Value, want: &Value, near: f64, out: &mut String) {
+    match (got, want) {
+        (Value::Object(a), Value::Object(b)) => {
+            // A cone's tip is an edge with no curve in Fusion, and a vertex.
+            let tip = !want["edges"]["None"].is_null();
+            let known = |v: &serde_json::Map<String, Value>| {
+                v.keys().filter(|k| *k != "None" && !(tip && *k == "vertices")).cloned().collect::<Vec<_>>()
+            };
+            let (mut p, mut q) = (known(a), known(b));
+            p.sort();
+            q.sort();
+            if p != q {
+                let _ = writeln!(out, "{path}: has {p:?}, wanted {q:?}");
+            }
+            for key in q {
+                if let (Some(x), Some(y)) = (a.get(&key), b.get(&key)) {
+                    compare(&format!("{path}.{key}"), x, y, near, out);
+                }
+            }
+        }
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                compare(&format!("{path}[{i}]"), x, y, near, out);
+            }
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            let (x, y) = (a.as_f64().unwrap_or(f64::NAN), b.as_f64().unwrap_or(f64::NAN));
+            if (x - y).abs() > near * y.abs().max(1.0) || x.is_nan() {
+                let _ = writeln!(out, "{path}: {x}, wanted {y}");
+            }
+        }
+        _ if got == want => {}
+        _ => {
+            let _ = writeln!(out, "{path}: {got}, wanted {want}");
+        }
+    }
+}
+
+/// Runs every case and hands its name, model and report to `check`, which answers what is wrong.
+fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
+    let shared = std::fs::read_to_string(folder.join("lib.js")).expect("parity/lib.js");
+    let mut cases: Vec<_> = std::fs::read_dir(folder.join("cases"))
+        .expect("parity/cases")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "js"))
+        .collect();
+    assert!(cases.len() >= 40, "only {} cases", cases.len());
+    // One of everything there is, in one document.
+    cases.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/everything.js"));
+    cases.sort();
+    let run = |case: &Path| -> String {
+        let name = case.file_stem().and_then(|n| n.to_str()).expect("a case has a name");
+        let script = std::fs::read_to_string(case).expect("a case reads");
+        let script = if name == "everything" { script } else { format!("{shared}\n{script}") };
+        let model = Model::new(Document::new(name, Units::Millimetres)).expect("an empty document evaluates");
+        let headless = Arc::new(Headless::new(model, false));
+        let host: Arc<dyn Host> = headless.clone();
+        let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
+        let report = execute(&host, Job::Script(&script), &options);
+        if report["ok"] != true {
+            format!("{name}: {}\n", report["error"])
+        } else {
+            check(name, &headless, &report["result"])
+        }
+    };
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let running: Vec<_> = cases.iter().map(|case| scope.spawn(|| run(case))).collect();
+        running
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|_| "a case panicked\n".into()))
+            .filter(|w| !w.is_empty())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{} of {} cases differ:\n{}", wrong.len(), cases.len(), wrong.concat());
+}
+
+#[test]
+fn shapes_agree_with_fusions() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/golden");
+    every_case(|name, _, result| {
+        let golden = std::fs::read_to_string(golden.join(format!("{name}.json"))).unwrap_or_default();
+        let golden: Value = serde_json::from_str(&golden).unwrap_or_default();
+        let free = golden.to_string().contains("NurbsCurve3D");
+        let mut wrong = String::new();
+        compare(name, result, &golden, if free { FREE_FORM } else { 1e-6 }, &mut wrong);
+        wrong
+    });
+}
+
+/// An outline tells everything by where it is and nothing by name, and still means the same.
+#[test]
+fn documents_come_back_from_their_outlines() {
+    every_case(|name, host, _| {
+        let model = host.model();
+        match Model::from_outline(&model.outline()) {
+            Err(e) => format!("{name}: {e}\n"),
+            Ok((_, notes)) if !notes.is_empty() => format!("{name}: {notes:?}\n"),
+            Ok((back, _)) => first_difference(name, &model.doc.to_json(), &back.doc.to_json()),
+        }
+    });
+}
+
+fn first_difference(name: &str, was: &str, is: &str) -> String {
+    let differs = was.lines().zip(is.lines()).enumerate().find(|(_, (a, b))| a != b);
+    differs.map_or(String::new(), |(i, (a, b))| format!("{name}: line {}: {} became {}\n", i + 1, a.trim(), b.trim()))
+}
+
+/// `ma push` runs the same script in Fusion. Here it rebuilds each document in an empty one of
+/// Mahito's own, which then has to come to the same bodies, parameters and timeline.
+#[test]
+fn documents_can_be_rebuilt_feature_by_feature() {
+    every_case(|name, host, _| {
+        let model = host.model();
+        let empty = Model::new(Document::new(name, Units::Millimetres)).expect("an empty document evaluates");
+        let headless = Arc::new(Headless::new(empty, false));
+        let host: Arc<dyn Host> = headless.clone();
+        let push = builtins::find("push").expect("push is a built-in script");
+        let options = Options { params: json!({ "outline": model.outline() }), ..Options::default() };
+        let report = execute(&host, Job::Builtin(push), &options);
+        if report["ok"] != true || report["result"]["notes"] != json!([]) {
+            return format!("{name}: {} {}\n", report["error"], report["result"]["notes"]);
+        }
+        let mut wrong = String::new();
+        compare(
+            name,
+            &facts(Headless::new(headless.model(), false)),
+            &facts(Headless::new(model, false)),
+            1e-9,
+            &mut wrong,
+        );
+        wrong
+    });
+}
+
+/// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.
+#[test]
+fn documents_can_be_read_back_feature_by_feature() {
+    every_case(|name, host, _| {
+        let model = host.model();
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+        let pull = builtins::find("pull").expect("pull is a built-in script");
+        let report = execute(&host, Job::Builtin(pull), &Options::default());
+        let (notes, beyond) = (&report["result"]["notes"], &report["result"]["beyond"]);
+        if report["ok"] != true || *notes != json!([]) || *beyond != json!([]) {
+            return format!("{name}: {} {notes} {beyond}\n", report["error"]);
+        }
+        match Model::from_outline(&report["result"]["outline"]) {
+            Err(e) => format!("{name}: {e}\n"),
+            Ok((_, notes)) if !notes.is_empty() => format!("{name}: {notes:?}\n"),
+            Ok((back, _)) => {
+                let mut wrong = String::new();
+                compare(
+                    name,
+                    &facts(Headless::new(back, false)),
+                    &facts(Headless::new(model, false)),
+                    1e-9,
+                    &mut wrong,
+                );
+                wrong
+            }
+        }
+    });
+}
+
+/// What has to be the same in two documents that mean the same.
+fn facts(headless: Headless) -> Value {
+    let host: Arc<dyn Host> = Arc::new(headless);
+    let script = "return { bodies: ma.measure(), rest: ma.inspect('parameters,timeline') }";
+    execute(&host, Job::Script(script), &Options::default())["result"].take()
+}

@@ -1,0 +1,6 @@
+const s = sketch(XZ), P = (x, z) => s.modelToSketchSpace(point(x, 0, z))
+s.sketchCurves.sketchLines.addTwoPointRectangle(P(1, 0), P(2, 1))
+const input = root.features.revolveFeatures.createInput(prof(s), root.zConstructionAxis, NEW)
+input.setAngleExtent(false, value("90 deg"))
+root.features.revolveFeatures.add(input)
+return measure()

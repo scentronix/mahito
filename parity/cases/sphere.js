@@ -1,0 +1,7 @@
+const s = sketch(XZ), P = (x, z) => s.modelToSketchSpace(point(x, 0, z))
+const arc = s.sketchCurves.sketchArcs.addByThreePoints(P(0, -1), P(1, 0), P(0, 1))
+line(s, arc.startSketchPoint, arc.endSketchPoint)
+const input = root.features.revolveFeatures.createInput(prof(s), root.zConstructionAxis, NEW)
+input.setAngleExtent(false, value("360 deg"))
+root.features.revolveFeatures.add(input)
+return measure()
