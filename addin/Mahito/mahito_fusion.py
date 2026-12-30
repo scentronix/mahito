@@ -255,7 +255,7 @@ class Addin:
 
         before = look("digest")
         done = 0
-        for _ in range(max(1, steps)):
+        for _ in range(steps):
             try:
                 self.app.executeTextCommand("Commands.Start " + command)
             except RuntimeError:

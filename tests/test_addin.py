@@ -98,6 +98,8 @@ class Addin(unittest.TestCase):
         self.assertEqual(self.names(), [])
         self.assertEqual(self.ma("undo")["steps"], 0)
         self.assertEqual(self.ma("redo")["changed"]["timeline"], "+2")
+        self.assertEqual(self.ma("undo", "--steps", "0")["steps"], 0)
+        self.assertEqual(self.names(), ["outline", "Sketch2"])
 
     def test_a_script_that_fails_leaves_nothing(self):
         error = self.fails("run", "-e", "root.sketches.add('XY')\nconsole.log('here')\nroot.sketches.item(0).name = ''")
