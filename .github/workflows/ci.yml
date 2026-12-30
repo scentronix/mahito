@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      # The add-in's tests run in it. Fusion brings its own.
+      # Only for the tests of mahito-fusion: Fusion, which they stand in for, brings its own.
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
@@ -41,6 +41,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: scripts/test.sh
       - run: scripts/build.sh
+      - name: Load the module that is shipped
+        run: cargo test -p mahito-fusion python_loads_the_module
+        env:
+          MAHITO_MODULE: ${{ github.workspace }}/addin/Mahito/lib/${{ runner.os == 'Windows' && '_mahito.pyd' || '_mahito.abi3.so' }}
       - run: scripts/package.sh
 
       - name: Install it (macOS)
@@ -73,23 +77,17 @@ jobs:
           $stored = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
           if (@($stored -eq "$env:LOCALAPPDATA\Programs\Mahito").Count -ne 1) { throw "PATH: $stored" }
           ma --version
-          # Fusion has the add-in open while it runs. Then it is left whole, and goes once Fusion quit.
+          # Fusion has the module open while it runs. Then the add-in is left whole, and goes once
+          # Fusion quit.
           $addin = "$env:APPDATA\Autodesk\Autodesk Fusion 360\API\AddIns\Mahito"
-          $fusion = New-Object Diagnostics.ProcessStartInfo (Get-Command python).Source, '-c "import _mahito; print(1, flush=True); input()"'
-          $fusion.UseShellExecute = $false
-          $fusion.RedirectStandardInput = $true
-          $fusion.RedirectStandardOutput = $true
-          $fusion.EnvironmentVariables['PYTHONPATH'] = "$addin\lib"
-          $running = [Diagnostics.Process]::Start($fusion)
-          if ($running.StandardOutput.ReadLine() -ne '1') { throw 'the add-in does not load' }
+          $open = [IO.File]::Open("$addin\lib\_mahito.pyd", 'Open', 'Read', 'Read')
           $files = @(Get-ChildItem $addin -Recurse).Count
           $ErrorActionPreference = 'Continue'
           ma install
           if ($LASTEXITCODE -eq 0) { throw 'it was to refuse' }
           $ErrorActionPreference = 'Stop'
           if (@(Get-ChildItem $addin -Recurse).Count -ne $files) { throw 'it was to stay whole' }
-          $running.StandardInput.Close()
-          $running.WaitForExit()
+          $open.Close()
           ma uninstall
           if ($LASTEXITCODE -ne 0) { throw 'uninstall failed' }
 
