@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
 cargo fetch --locked --quiet
-crates=$(for target in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
+crates=$(for target in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   cargo tree --workspace --locked --edges normal,no-proc-macro --target "$target" --prefix none --format '{p}' || exit 1
 done | awk 'NF && !/\(/ {print $1, substr($2, 2)}' | sort -u)
 

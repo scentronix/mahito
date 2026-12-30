@@ -7,16 +7,17 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
 cp npm/ma.js npm/package.json "$files"
-mkdir "$files/macos-arm64" "$files/linux-x64" "$files/windows-x64"
+mkdir "$files/macos-arm64" "$files/linux-x64" "$files/linux-arm64" "$files/windows-x64"
 tar -xzf dist/mahito-macos-arm64.tar.gz -C "$files/macos-arm64"
 tar -xzf dist/mahito-linux-x64.tar.gz -C "$files/linux-x64"
+tar -xzf dist/mahito-linux-arm64.tar.gz -C "$files/linux-arm64"
 unzip -q dist/mahito-windows-x64.zip -d "$files/windows-x64"
 # An archive of an earlier build has to stay out: what is on npm cannot be replaced.
-for ma in macos-arm64/ma linux-x64/ma windows-x64/ma.exe; do
+for ma in macos-arm64/ma linux-x64/ma linux-arm64/ma windows-x64/ma.exe; do
   grep -aqF "\"version\": \"$version\"" "$files/$ma" || { echo "error: $ma is not $version" >&2; exit 1; }
 done
 for name in LICENSE README.md THIRD-PARTY-NOTICES; do
-  for other in linux-x64 windows-x64; do
+  for other in linux-x64 linux-arm64 windows-x64; do
     cmp "$files/macos-arm64/$name" "$files/$other/$name"
     rm "$files/$other/$name"
   done

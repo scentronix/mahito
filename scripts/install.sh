@@ -26,6 +26,7 @@ main() {
   case "$(uname -s) $(uname -m)" in
     "Darwin arm64") ;;
     "Linux x86_64") archive=mahito-linux-x64.tar.gz ;;
+    "Linux aarch64" | "Linux arm64") archive=mahito-linux-arm64.tar.gz ;;
     Linux*) die "there is no release for Linux on $(uname -m). The README says how to build from source." ;;
     # A shell that itself runs under Rosetta says x86_64.
     "Darwin x86_64") [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] ||
