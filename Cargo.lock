@@ -421,6 +421,15 @@ name = "mahito-kernel"
 version = "0.1.0"
 
 [[package]]
+name = "mahito-model"
+version = "0.1.0"
+dependencies = [
+ "mahito-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mahito-spec"
 version = "0.1.0"
 dependencies = [

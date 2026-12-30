@@ -1,0 +1,676 @@
+//! The document: what a project file holds. Everything in it is text meant to be read, compared
+//! and kept in version control; all geometry is worked out from it.
+
+use serde::{Deserialize, Serialize};
+
+use crate::sketch::Sketch;
+use crate::units::{Kind, Units};
+
+/// The version of the file format.
+pub const FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    /// Marks the file as Mahito's, and says which format it is in.
+    pub mahito: u32,
+    pub name: String,
+    #[serde(default)]
+    pub units: Units,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<Parameter>,
+    /// The first is the root component.
+    pub components: Vec<Component>,
+    pub timeline: Vec<Feature>,
+    /// What bodies are called, by the feature that made them: `f2:0`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bodies: std::collections::BTreeMap<String, String>,
+    /// Counters for the names Fusion-style numbering hands out.
+    #[serde(default)]
+    pub counters: std::collections::BTreeMap<String, u32>,
+}
+
+/// A parameter the designer named.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Parameter {
+    pub name: String,
+    pub expression: String,
+    pub kind: ParameterKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParameterKind {
+    Length,
+    Angle,
+    Scalar,
+}
+
+impl From<ParameterKind> for Kind {
+    fn from(kind: ParameterKind) -> Kind {
+        match kind {
+            ParameterKind::Length => Kind::Length,
+            ParameterKind::Angle => Kind::Angle,
+            ParameterKind::Scalar => Kind::Scalar,
+        }
+    }
+}
+
+impl From<Kind> for ParameterKind {
+    fn from(kind: Kind) -> ParameterKind {
+        match kind {
+            Kind::Length => ParameterKind::Length,
+            Kind::Angle => ParameterKind::Angle,
+            Kind::Scalar => ParameterKind::Scalar,
+        }
+    }
+}
+
+/// A dimension of a feature or sketch: a parameter in its own right, named `d1`, `d2`, ...
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Quantity {
+    pub name: String,
+    pub expression: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: String,
+    pub name: String,
+    /// The component it belongs to; its coordinates are that component's.
+    pub component: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppressed: bool,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum What {
+    Sketch(Sketch),
+    Plane(Plane),
+    Extrude(Extrude),
+    Revolve(Revolve),
+    Hole(Hole),
+    Fillet(Fillet),
+    Chamfer(Chamfer),
+    Shell(Shell),
+    Combine(Combine),
+    Mirror(Mirror),
+    Rectangular(Rectangular),
+    Circular(Circular),
+    /// A component placed in another.
+    Occurrence(Occurrence),
+    Joint(Joint),
+}
+
+impl What {
+    /// The word the feature's default name begins with.
+    pub fn word(&self) -> &'static str {
+        match self {
+            What::Sketch(_) => "Sketch",
+            What::Plane(_) => "Plane",
+            What::Extrude(_) => "Extrude",
+            What::Revolve(_) => "Revolve",
+            What::Hole(_) => "Hole",
+            What::Fillet(_) => "Fillet",
+            What::Chamfer(_) => "Chamfer",
+            What::Shell(_) => "Shell",
+            What::Combine(_) => "Combine",
+            What::Mirror(_) => "Mirror",
+            What::Rectangular(_) => "R-Pattern",
+            What::Circular(_) => "C-Pattern",
+            What::Occurrence(_) => "Component",
+            What::Joint(j) => match j.motion {
+                Motion::Rigid => "Rigid",
+                Motion::Revolute { .. } => "Revolute",
+                Motion::Slider { .. } => "Slider",
+            },
+        }
+    }
+}
+
+// --- references --------------------------------------------------------------------------------
+
+/// A face, by where it came from. `at` is a point on it, kept up to date, which tells apart the
+/// pieces of a face that was cut in two.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceRef {
+    pub face: String,
+    pub at: [f64; 3],
+}
+
+/// An edge, by the faces it lies between, and its middle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeRef {
+    pub between: [String; 2],
+    pub at: [f64; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaneRef {
+    /// `XY`, `XZ` or `YZ`.
+    Origin(String),
+    /// A construction plane, by its feature.
+    Feature(String),
+    Face(FaceRef),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AxisRef {
+    /// `X`, `Y` or `Z`.
+    Origin(String),
+    /// A line of a sketch: the sketch's feature and the line.
+    Line([String; 2]),
+    Edge(EdgeRef),
+    /// The axis of a round face.
+    Face(FaceRef),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileRef {
+    pub sketch: String,
+    pub curves: Vec<String>,
+    pub at: [f64; 2],
+}
+
+// --- features ----------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Operation {
+    New,
+    Join,
+    Cut,
+    Intersect,
+}
+
+/// A plane parallel to another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plane {
+    pub from: PlaneRef,
+    pub offset: Quantity,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extrude {
+    pub profiles: Vec<ProfileRef>,
+    pub operation: Operation,
+    pub extent: Extent,
+    /// Bodies a join, cut or intersection is limited to; none means all it meets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Extent {
+    /// One way along the sketch's normal; a negative distance goes the other way.
+    Distance {
+        distance: Quantity,
+        taper: Quantity,
+    },
+    /// Both ways. `full` means the distance is the whole length and not each side's.
+    Symmetric {
+        distance: Quantity,
+        taper: Quantity,
+        full: bool,
+    },
+    Sides {
+        one: Side,
+        two: Side,
+    },
+    /// Through everything: along the normal, against it, or both.
+    All {
+        direction: Direction,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Side {
+    pub distance: Quantity,
+    pub taper: Quantity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Positive,
+    Negative,
+    Both,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Revolve {
+    pub profiles: Vec<ProfileRef>,
+    pub axis: AxisRef,
+    pub operation: Operation,
+    pub angle: Quantity,
+    #[serde(default)]
+    pub symmetric: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
+}
+
+/// Holes at points of a sketch, going into the material behind it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hole {
+    pub sketch: String,
+    pub points: Vec<String>,
+    pub diameter: Quantity,
+    pub tip: Quantity,
+    /// Missing: through everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Quantity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Head>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Head {
+    Counterbore { diameter: Quantity, depth: Quantity },
+    Countersink { diameter: Quantity, angle: Quantity },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeSet {
+    pub edges: Vec<EdgeRef>,
+    /// The radius of a fillet, the distance of a chamfer.
+    pub size: Quantity,
+    /// A chamfer's distance on the second face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<Quantity>,
+    /// Whether it carries on round smooth corners.
+    pub chain: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fillet {
+    pub sets: Vec<EdgeSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chamfer {
+    pub sets: Vec<EdgeSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shell {
+    /// The faces left open.
+    pub faces: Vec<FaceRef>,
+    /// Bodies hollowed without an opening.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
+    pub thickness: Quantity,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Combine {
+    pub target: String,
+    pub tools: Vec<String>,
+    pub operation: Operation,
+    #[serde(default)]
+    pub keep: bool,
+}
+
+/// What a mirror or pattern repeats: whole bodies, or the effect of earlier features.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeated {
+    Bodies(Vec<String>),
+    Features(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mirror {
+    pub what: Repeated,
+    pub plane: PlaneRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub axis: AxisRef,
+    pub count: Quantity,
+    pub distance: Quantity,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rectangular {
+    pub what: Repeated,
+    pub one: Row,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two: Option<Row>,
+    /// Whether the distances are the whole length of a row and not the gap between two.
+    #[serde(default)]
+    pub whole: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Circular {
+    pub what: Repeated,
+    pub axis: AxisRef,
+    pub count: Quantity,
+    pub angle: Quantity,
+    #[serde(default)]
+    pub symmetric: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Occurrence {
+    /// The component placed here.
+    pub places: String,
+    /// Which of that component's placements this is: the 2 of `wheel:2`.
+    pub number: u32,
+    /// Where it was put, row by row; a joint can move it from there.
+    pub transform: [f64; 16],
+    /// Grounded to its parent, which new parts often are without being asked.
+    #[serde(default)]
+    pub grounded: bool,
+    /// Pinned where it is on purpose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    /// The part that moves to meet the other.
+    pub one: JointEnd,
+    pub two: JointEnd,
+    pub motion: Motion,
+    pub offset: Quantity,
+    pub angle: Quantity,
+    #[serde(default)]
+    pub flip: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JointEnd {
+    /// The occurrence it is on; none for the root component's own bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<String>,
+    pub on: Spot,
+}
+
+/// The middle of a flat face, or of a round edge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spot {
+    Face(FaceRef),
+    Edge(EdgeRef),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Motion {
+    Rigid,
+    Revolute { axis: Along, value: f64 },
+    Slider { axis: Along, value: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Along {
+    X,
+    Y,
+    Z,
+}
+
+// --- reading and changing ----------------------------------------------------------------------
+
+/// The component every document has.
+pub const ROOT: &str = "root";
+
+impl Document {
+    pub fn new(name: &str, units: Units) -> Document {
+        Document {
+            mahito: FORMAT,
+            name: name.to_owned(),
+            units,
+            parameters: Vec::new(),
+            components: vec![Component { id: ROOT.into(), name: name.to_owned() }],
+            timeline: Vec::new(),
+            bodies: Default::default(),
+            counters: Default::default(),
+        }
+    }
+
+    pub fn from_json(text: &str) -> Result<Document, String> {
+        let version = serde_json::from_str::<serde_json::Value>(text)
+            .map_err(|e| format!("It is not JSON: {e}."))?
+            .get("mahito")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("It is not a Mahito document: it has no \"mahito\" field.")?;
+        if version > u64::from(FORMAT) {
+            return Err(format!("It is in format {version}, and this Mahito reads up to {FORMAT}. Use a newer one."));
+        }
+        serde_json::from_str(text).map_err(|e| format!("It does not read as a Mahito document: {e}."))
+    }
+
+    pub fn to_json(&self) -> String {
+        // Arithmetic leaves the odd -0.0, which means nothing and shows up in every comparison.
+        fn tidy(json: &mut serde_json::Value) {
+            match json {
+                serde_json::Value::Number(n) if n.as_f64() == Some(0.0) && n.is_f64() => *json = 0.0.into(),
+                serde_json::Value::Array(list) => list.iter_mut().for_each(tidy),
+                serde_json::Value::Object(map) => map.values_mut().for_each(tidy),
+                _ => {}
+            }
+        }
+        let mut json = serde_json::to_value(self).unwrap_or_default();
+        tidy(&mut json);
+        let mut text = serde_json::to_string_pretty(&json).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    /// The next number for a kind of name: `Sketch1`, `Sketch2`, ...
+    pub fn count(&mut self, word: &str) -> u32 {
+        let n = self.counters.entry(word.to_owned()).or_default();
+        *n += 1;
+        *n
+    }
+
+    /// Names the dimensions that have no name yet, as Fusion would: `d1`, `d2`, ...
+    pub fn name_quantities(&mut self, what: &mut What) {
+        let names = self.names_in_use();
+        what.visit(&mut |_, _, q| {
+            while q.name.is_empty() {
+                let name = format!("d{}", self.count("d"));
+                if !names.contains(&name) {
+                    q.name = name;
+                }
+            }
+        });
+    }
+
+    /// The name of a feature. A placement is called after its component.
+    pub fn feature_name(&self, feature: &Feature) -> String {
+        match &feature.what {
+            What::Occurrence(o) => {
+                format!("{}:{}", self.component(&o.places).map_or("?", |c| &c.name), o.number)
+            }
+            _ => feature.name.clone(),
+        }
+    }
+
+    pub fn feature(&self, id: &str) -> Option<&Feature> {
+        self.timeline.iter().find(|f| f.id == id)
+    }
+
+    pub fn feature_mut(&mut self, id: &str) -> Option<&mut Feature> {
+        self.timeline.iter_mut().find(|f| f.id == id)
+    }
+
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.timeline.iter().position(|f| f.id == id)
+    }
+
+    pub fn component(&self, id: &str) -> Option<&Component> {
+        self.components.iter().find(|c| c.id == id)
+    }
+
+    pub fn sketch(&self, id: &str) -> Option<&Sketch> {
+        match &self.feature(id)?.what {
+            What::Sketch(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn sketch_mut(&mut self, id: &str) -> Option<&mut Sketch> {
+        match &mut self.feature_mut(id)?.what {
+            What::Sketch(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Every dimension of every feature: the feature, what it is for, its kind and the quantity.
+    pub fn quantities(&self) -> Vec<(&Feature, &'static str, Kind, &Quantity)> {
+        let mut out = Vec::new();
+        for feature in &self.timeline {
+            let mut what = feature.what.clone();
+            let mut order = Vec::new();
+            what.visit(&mut |role, kind, q| order.push((role, kind, q.name.clone())));
+            // Borrowed again from the document itself, in the same order.
+            let mut found = Vec::new();
+            feature.what.each(&mut |q| found.push(q));
+            for ((role, kind, _), q) in order.into_iter().zip(found) {
+                out.push((feature, role, kind, q));
+            }
+        }
+        out
+    }
+
+    pub fn names_in_use(&self) -> Vec<String> {
+        self.parameters
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(self.quantities().into_iter().map(|(_, _, _, q)| q.name.clone()))
+            .collect()
+    }
+
+    /// Gives a parameter another name, everywhere it is used.
+    pub fn rename_parameter(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if let Some(problem) = crate::units::name_problem(to) {
+            return Err(problem);
+        }
+        if self.names_in_use().iter().any(|n| n == to) {
+            return Err(format!("There already is a parameter '{to}'."));
+        }
+        let swap = |text: &mut String| *text = crate::units::renamed(text, from, to);
+        for p in &mut self.parameters {
+            if p.name == from {
+                p.name = to.to_owned();
+            }
+            swap(&mut p.expression);
+        }
+        for f in &mut self.timeline {
+            f.what.visit(&mut |_, _, q| {
+                if q.name == from {
+                    q.name = to.to_owned();
+                }
+                swap(&mut q.expression);
+            });
+        }
+        Ok(())
+    }
+}
+
+macro_rules! walk_quantities {
+    ($self:expr, $visit:expr, $iter:ident $(, $m:tt)?) => {{
+        let visit = $visit;
+        match $self {
+            What::Sketch(s) => {
+                for d in s.dimensions.$iter() {
+                    let kind = d.measure.kind();
+                    visit("Dimension", kind, & $($m)? d.value);
+                }
+            }
+            What::Plane(p) => visit("Offset", Kind::Length, & $($m)? p.offset),
+            What::Extrude(e) => match & $($m)? e.extent {
+                Extent::Distance { distance, taper } | Extent::Symmetric { distance, taper, .. } => {
+                    visit("AlongDistance", Kind::Length, distance);
+                    visit("TaperAngle", Kind::Angle, taper);
+                }
+                Extent::Sides { one, two } => {
+                    visit("AlongDistance", Kind::Length, & $($m)? one.distance);
+                    visit("TaperAngle", Kind::Angle, & $($m)? one.taper);
+                    visit("AgainstDistance", Kind::Length, & $($m)? two.distance);
+                    visit("Side2TaperAngle", Kind::Angle, & $($m)? two.taper);
+                }
+                Extent::All { .. } => {}
+            },
+            What::Revolve(r) => visit("AlongAngle", Kind::Angle, & $($m)? r.angle),
+            What::Hole(h) => {
+                if let Some(depth) = & $($m)? h.depth {
+                    visit("HoleDepth", Kind::Length, depth);
+                }
+                visit("HoleDiameter", Kind::Length, & $($m)? h.diameter);
+                visit("TipAngle", Kind::Angle, & $($m)? h.tip);
+                match & $($m)? h.head {
+                    Some(Head::Counterbore { diameter, depth }) => {
+                        visit("CBDepth", Kind::Length, depth);
+                        visit("CBDiameter", Kind::Length, diameter);
+                    }
+                    Some(Head::Countersink { diameter, angle }) => {
+                        visit("CSAngle", Kind::Angle, angle);
+                        visit("CSDiameter", Kind::Length, diameter);
+                    }
+                    None => {}
+                }
+            }
+            What::Fillet(Fillet { sets }) => {
+                for set in sets.$iter() {
+                    visit("Radius", Kind::Length, & $($m)? set.size);
+                }
+            }
+            What::Chamfer(Chamfer { sets }) => {
+                for set in sets.$iter() {
+                    visit("Distance", Kind::Length, & $($m)? set.size);
+                    if let Some(second) = & $($m)? set.second {
+                        visit("Distance2", Kind::Length, second);
+                    }
+                }
+            }
+            What::Shell(s) => visit("Thickness", Kind::Length, & $($m)? s.thickness),
+            What::Rectangular(p) => {
+                visit("Quantity", Kind::Scalar, & $($m)? p.one.count);
+                visit("Distance", Kind::Length, & $($m)? p.one.distance);
+                if let Some(two) = & $($m)? p.two {
+                    visit("Quantity2", Kind::Scalar, & $($m)? two.count);
+                    visit("Distance2", Kind::Length, & $($m)? two.distance);
+                }
+            }
+            What::Circular(p) => {
+                visit("Quantity", Kind::Scalar, & $($m)? p.count);
+                visit("TotalAngle", Kind::Angle, & $($m)? p.angle);
+            }
+            What::Joint(j) => {
+                visit("Offset", Kind::Length, & $($m)? j.offset);
+                visit("Angle", Kind::Angle, & $($m)? j.angle);
+            }
+            What::Combine(_) | What::Mirror(_) | What::Occurrence(_) => {}
+        }
+    }};
+}
+
+impl What {
+    /// Shows each dimension to `visit`, with its role and kind, to be read or changed.
+    pub fn visit(&mut self, visit: &mut dyn FnMut(&'static str, Kind, &mut Quantity)) {
+        walk_quantities!(self, visit, iter_mut, mut);
+    }
+
+    pub fn each<'a>(&'a self, visit: &mut dyn FnMut(&'a Quantity)) {
+        let mut plain = |_: &'static str, _: Kind, q: &'a Quantity| visit(q);
+        walk_quantities!(self, &mut plain, iter);
+    }
+}

@@ -1,0 +1,1404 @@
+//! Works a document out: from parameters to values, sketches to profiles, features to bodies.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use mahito_kernel::blend::Pick;
+use mahito_kernel::build::Curve;
+use mahito_kernel::{
+    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Loop, Op, Profile, Registry, Solid, V2, V3, blend,
+    combine, prism, revolve, shell, tangent_chain, v2, v3,
+};
+
+use crate::doc::*;
+use crate::sketch::{Entity, Found, Shape, Sketch, pick};
+use crate::units::{Kind, evaluate};
+
+/// Why a document, or a change to one, does not work out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelError {
+    pub code: &'static str,
+    pub message: String,
+    /// The feature that failed.
+    pub feature: Option<String>,
+}
+
+impl ModelError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> ModelError {
+        ModelError { code, message: message.into(), feature: None }
+    }
+
+    /// This kernel cannot do it; Fusion may.
+    pub fn needs_fusion(what: &str) -> ModelError {
+        ModelError::new("NEEDS_FUSION", format!("{what} is not something Mahito's own kernel can do."))
+    }
+
+    fn model(message: impl Into<String>) -> ModelError {
+        ModelError::new("MODEL_ERROR", message)
+    }
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.feature {
+            Some(feature) => write!(f, "{feature}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl From<KernelError> for ModelError {
+    fn from(error: KernelError) -> ModelError {
+        match error {
+            KernelError::Unsupported(what) => ModelError::needs_fusion(&what),
+            KernelError::Impossible(why) => ModelError::model(why),
+            KernelError::Broken(why) => ModelError::new(
+                "NEEDS_FUSION",
+                format!("Mahito's own kernel could not work out a clean result here. {why}"),
+            ),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, ModelError>;
+
+/// A solid body, in its component's coordinates.
+#[derive(Debug)]
+pub struct Body {
+    /// The feature that made it, and which of that feature's bodies it is: `f2:0`.
+    pub id: String,
+    pub component: String,
+    pub solid: Arc<Solid>,
+    brep: OnceLock<Arc<Brep>>,
+}
+
+impl Body {
+    fn new(id: String, component: &str, solid: Solid) -> Body {
+        Body { id, component: component.to_owned(), solid: Arc::new(solid), brep: OnceLock::new() }
+    }
+
+    fn with(&self, solid: Solid) -> Body {
+        Body::new(self.id.clone(), &self.component, solid)
+    }
+
+    pub fn brep(&self) -> &Arc<Brep> {
+        self.brep.get_or_init(|| Arc::new(Brep::of(&self.solid)))
+    }
+}
+
+/// What a feature came to.
+#[derive(Clone, Debug, Default)]
+pub struct Output {
+    /// A sketch's plane, a construction plane, or where an occurrence was put.
+    pub frame: Option<Frame>,
+    /// The bodies it made or changed.
+    pub bodies: Vec<String>,
+    /// The solids it added or took away, for patterns to repeat.
+    tools: Vec<Tool>,
+}
+
+/// The state of the model after a feature.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Step {
+    bodies: Vec<Arc<Body>>,
+    /// Where each occurrence is, in its parent.
+    places: BTreeMap<String, Frame>,
+    output: Output,
+}
+
+/// A solid as the recipe it is built from, so that a copy elsewhere is built anew and not bent.
+#[derive(Clone, Debug)]
+struct Tool {
+    shape: Recipe,
+    operation: Operation,
+    bodies: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+enum Recipe {
+    Prism { plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends },
+    Turned { axis: Frame, profile: Profile, start: f64, sweep: f64, ends: Ends },
+}
+
+impl Recipe {
+    fn build(&self, registry: &mut Registry) -> Result<Solid> {
+        Ok(match self {
+            Recipe::Prism { plane, profile, from, to, taper, ends } => {
+                prism(registry, plane, profile, *from, *to, *taper, ends)?
+            }
+            Recipe::Turned { axis, profile, start, sweep, ends } => {
+                revolve(registry, axis, profile, *start, *sweep, ends)?
+            }
+        })
+    }
+
+    /// The same solid moved, or reflected, with `suffix` on its face labels.
+    fn moved(&self, by: &Frame, suffix: &str) -> Recipe {
+        let mirrored = by.is_mirrored();
+        let mark = |l: &mahito_kernel::Label| -> mahito_kernel::Label { format!("{l}{suffix}").into() };
+        let ends = |e: &Ends| Ends { start: mark(&e.start), end: mark(&e.end), ranks: e.ranks };
+        let relabel = |p: Profile| Profile {
+            loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
+        };
+        match self {
+            Recipe::Prism { plane, profile, from, to, taper, ends: e } => {
+                let moved = by.then(plane);
+                // A reflected frame is left-handed: turn its y round, and the drawing with it.
+                let (plane, profile) = if mirrored {
+                    (Frame { y: -moved.y, ..moved }, profile.mapped(|p| v2(p.x, -p.y), true))
+                } else {
+                    (moved, profile.clone())
+                };
+                Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends: ends(e) }
+            }
+            Recipe::Turned { axis, profile, start, sweep, ends: e } => {
+                let moved = by.then(axis);
+                let (axis, sign) = if mirrored { (Frame { y: -moved.y, ..moved }, -1.0) } else { (moved, 1.0) };
+                Recipe::Turned {
+                    axis,
+                    profile: relabel(profile.clone()),
+                    start: sign * start,
+                    sweep: sign * sweep,
+                    ends: ends(e),
+                }
+            }
+        }
+    }
+}
+
+/// A document and what it evaluates to.
+#[derive(Clone, Debug)]
+pub struct Model {
+    pub doc: Document,
+    steps: Vec<Step>,
+    registry: Registry,
+    values: BTreeMap<String, (f64, Kind)>,
+    /// How many features are looked at; none for all of them.
+    marker: Option<usize>,
+}
+
+impl Model {
+    pub fn new(doc: Document) -> Result<Model> {
+        let mut model =
+            Model { doc, steps: Vec::new(), registry: Registry::default(), values: BTreeMap::new(), marker: None };
+        model.update(0)?;
+        Ok(model)
+    }
+
+    /// The same model with every circle divided into this many facets, for a finer or coarser mesh.
+    pub fn dividing(&self, turn: usize) -> Result<Model> {
+        let mut model = Model { registry: Registry::dividing(turn), steps: Vec::new(), ..self.clone() };
+        model.update(0)?;
+        Ok(model)
+    }
+
+    /// Changes the document and works out what follows, from the first feature the change can
+    /// touch. If that fails the model stays as it was.
+    pub fn change<T>(&mut self, from: usize, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+        let before = self.clone();
+        let result = change(&mut self.doc).and_then(|value| self.update(from).map(|()| value));
+        if result.is_err() {
+            *self = before;
+        }
+        result
+    }
+
+    /// Adds a feature at the end of the timeline. Returns its id.
+    pub fn add(&mut self, component: &str, mut what: What) -> Result<String> {
+        if self.marker.is_some() {
+            return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
+        }
+        let at = self.doc.timeline.len();
+        self.change(at, |doc| {
+            let id = format!("f{}", doc.count("feature"));
+            doc.name_quantities(&mut what);
+            let word = what.word();
+            // Joints of every kind are numbered together.
+            let name = match what {
+                What::Joint(_) => format!("{word} {}", doc.count("Joint")),
+                What::Occurrence(_) => String::new(),
+                _ => format!("{word}{}", doc.count(word)),
+            };
+            doc.timeline.push(Feature {
+                id: id.clone(),
+                name,
+                component: component.to_owned(),
+                suppressed: false,
+                what,
+            });
+            Ok(id)
+        })
+    }
+
+    /// Takes a feature out. What is built on it has to do without, or this fails.
+    pub fn remove(&mut self, id: &str) -> Result<()> {
+        let Some(at) = self.doc.position(id) else { return Ok(()) };
+        self.change(at, |doc| {
+            let gone = doc.timeline.remove(at);
+            let prefix = format!("{}:", gone.id);
+            doc.bodies.retain(|body, _| !body.starts_with(&prefix));
+            if let What::Occurrence(o) = &gone.what {
+                let used = doc.timeline.iter().any(|f| matches!(&f.what, What::Occurrence(p) if p.places == o.places));
+                if !used {
+                    if doc.timeline.iter().any(|f| f.component == o.places) {
+                        return Err(ModelError::needs_fusion("Deleting a component that has features of its own"));
+                    }
+                    doc.components.retain(|c| c.id != o.places);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Looks at the model as it was after the first so many features.
+    pub fn roll_to(&mut self, count: usize) {
+        self.marker = (count < self.doc.timeline.len()).then_some(count);
+    }
+
+    pub fn marker(&self) -> usize {
+        self.marker.unwrap_or(self.doc.timeline.len())
+    }
+
+    fn now(&self) -> Option<&Step> {
+        self.steps[..self.marker().min(self.steps.len())].last()
+    }
+
+    pub fn value(&self, name: &str) -> Option<(f64, Kind)> {
+        self.values.get(name).copied()
+    }
+
+    /// The first feature a parameter's change can reach.
+    pub fn first_use(&self, name: &str) -> usize {
+        let mut affected = vec![name.to_owned()];
+        let quantities = self.doc.quantities();
+        loop {
+            let known = affected.len();
+            let uses = |text: &str| crate::units::names(text).iter().any(|n| affected.contains(n));
+            let more: Vec<String> = self
+                .doc
+                .parameters
+                .iter()
+                .map(|p| (&p.name, &p.expression))
+                .chain(quantities.iter().map(|(_, _, _, q)| (&q.name, &q.expression)))
+                .filter(|(n, e)| !affected.contains(n) && uses(e))
+                .map(|(n, _)| n.clone())
+                .collect();
+            affected.extend(more);
+            if affected.len() == known {
+                break;
+            }
+        }
+        let first = quantities.iter().find(|(_, _, _, q)| affected.contains(&q.name)).map(|(f, _, _, _)| f.id.clone());
+        first.and_then(|id| self.doc.position(&id)).unwrap_or(self.doc.timeline.len())
+    }
+
+    pub fn bodies(&self) -> &[Arc<Body>] {
+        self.now().map_or(&[], |s| &s.bodies)
+    }
+
+    /// The bodies there are after the first so many features.
+    pub(crate) fn bodies_after(&self, count: usize) -> &[Arc<Body>] {
+        self.steps[..count.min(self.steps.len())].last().map_or(&[], |s| &s.bodies)
+    }
+
+    pub fn body(&self, id: &str) -> Option<&Arc<Body>> {
+        self.bodies().iter().find(|b| b.id == id)
+    }
+
+    pub fn output(&self, feature: &str) -> Option<&Output> {
+        self.steps.get(self.doc.position(feature)?).map(|s| &s.output)
+    }
+
+    /// Where an occurrence is in its parent component.
+    pub fn place(&self, occurrence: &str) -> Frame {
+        self.now().and_then(|s| s.places.get(occurrence)).copied().unwrap_or(Frame::WORLD)
+    }
+
+    /// Every body in the whole assembly, with where it is and the occurrences that lead to it.
+    pub fn placed(&self) -> Vec<(Arc<Body>, Frame, Vec<String>)> {
+        fn visit(
+            m: &Model,
+            component: &str,
+            at: Frame,
+            path: &[String],
+            out: &mut Vec<(Arc<Body>, Frame, Vec<String>)>,
+        ) {
+            for body in m.bodies().iter().filter(|b| b.component == component) {
+                out.push((body.clone(), at, path.to_vec()));
+            }
+            for f in m.doc.timeline.iter().filter(|f| f.component == component && !f.suppressed) {
+                if let What::Occurrence(o) = &f.what {
+                    let path: Vec<String> = path.iter().chain([&f.id]).cloned().collect();
+                    visit(m, &o.places, at.then(&m.place(&f.id)), &path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(self, ROOT, Frame::WORLD, &[], &mut out);
+        out
+    }
+
+    pub fn profiles(&self, sketch: &str) -> Vec<Found> {
+        self.doc.sketch(sketch).map_or_else(Vec::new, |s| s.profiles(|curve| format!("{sketch}.{curve}")))
+    }
+
+    /// Works out an expression with the document's parameters.
+    pub fn evaluate(&self, text: &str, kind: Kind) -> Result<f64> {
+        evaluate(text, kind, self.doc.units, &mut |name| {
+            self.value(name).ok_or_else(|| format!("There is no parameter '{name}'."))
+        })
+        .map_err(|e| ModelError::new("BAD_EXPRESSION", e))
+    }
+
+    /// Works everything out again from one feature on.
+    pub fn update(&mut self, from: usize) -> Result<()> {
+        self.values = values(&self.doc)?;
+        self.steps.truncate(from);
+        for _ in 0..6 {
+            self.registry.stale = false;
+            for i in self.steps.len()..self.doc.timeline.len() {
+                let step = self.step(i).map_err(|e| ModelError {
+                    feature: e.feature.or_else(|| Some(self.doc.feature_name(&self.doc.timeline[i]))),
+                    ..e
+                })?;
+                self.steps.push(step);
+            }
+            if !self.registry.stale {
+                return Ok(());
+            }
+            // A round surface was used before all its divisions were known. They are now.
+            self.steps.clear();
+        }
+        Err(ModelError::model("The model does not settle."))
+    }
+
+    fn quantity_value(&self, q: &Quantity) -> f64 {
+        self.values.get(&q.name).map_or(0.0, |(v, _)| *v)
+    }
+
+    /// What a feature added now would start from.
+    pub(crate) fn work(&mut self, component: &str) -> Work<'_> {
+        let step = self.steps.last().cloned().unwrap_or_default();
+        Work { model: self, step, component: component.to_owned(), feature: String::new() }
+    }
+
+    fn step(&mut self, i: usize) -> Result<Step> {
+        let mut step = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
+        step.output = Output::default();
+        if self.doc.timeline[i].suppressed {
+            return Ok(step);
+        }
+        let mut feature = self.doc.timeline[i].clone();
+        let mut work = Work { step, feature: feature.id.clone(), ..self.work(&feature.component) };
+        work.run(&mut feature.what)?;
+        let step = work.step;
+        // References found again are written back with where they are now.
+        self.doc.timeline[i] = feature;
+        Ok(step)
+    }
+}
+
+/// Every parameter's value.
+fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
+    let mut source: BTreeMap<&str, (&str, Kind)> = BTreeMap::new();
+    for p in &doc.parameters {
+        source.insert(&p.name, (&p.expression, p.kind.into()));
+    }
+    for (_, _, kind, q) in doc.quantities() {
+        source.insert(&q.name, (&q.expression, kind));
+    }
+    fn find(
+        name: &str,
+        doc: &Document,
+        source: &BTreeMap<&str, (&str, Kind)>,
+        done: &mut BTreeMap<String, (f64, Kind)>,
+        open: &mut Vec<String>,
+    ) -> std::result::Result<(f64, Kind), String> {
+        if let Some(v) = done.get(name) {
+            return Ok(*v);
+        }
+        let Some(&(text, kind)) = source.get(name) else {
+            return Err(format!("There is no parameter '{name}'."));
+        };
+        if open.iter().any(|n| n == name) {
+            return Err(format!("The parameter '{name}' depends on itself."));
+        }
+        open.push(name.to_owned());
+        let value = evaluate(text, kind, doc.units, &mut |other| find(other, doc, source, done, open))?;
+        open.pop();
+        done.insert(name.to_owned(), (value, kind));
+        Ok((value, kind))
+    }
+    let mut done = BTreeMap::new();
+    for name in source.keys() {
+        find(name, doc, &source, &mut done, &mut Vec::new())
+            .map_err(|e| ModelError::new("BAD_EXPRESSION", format!("Parameter '{name}': {e}")))?;
+    }
+    Ok(done)
+}
+
+/// Finds the face a reference means among bodies.
+pub fn find_face<'a>(
+    bodies: impl Iterator<Item = &'a Arc<Body>> + Clone,
+    r: &FaceRef,
+) -> Option<(&'a Arc<Body>, usize)> {
+    let at = V3::from(r.at);
+    let near = |b: &Arc<Body>, f: usize| {
+        let face = &b.brep().faces[f];
+        if b.brep().face_at(at, 1e-5) == Some(f) {
+            0.0
+        } else {
+            face.inside.dist(at).min(face.centroid.dist(at)) + 1e-6
+        }
+    };
+    let named = bodies
+        .clone()
+        .flat_map(|b| (0..b.brep().faces.len()).map(move |f| (b, f)))
+        .filter(|(b, f)| **b.brep().label(*f) == *r.face)
+        .min_by(|p, q| near(p.0, p.1).total_cmp(&near(q.0, q.1)));
+    named.or_else(|| bodies.into_iter().find_map(|b| Some((b, b.brep().face_at(at, 1e-5)?))))
+}
+
+pub fn find_edge<'a>(
+    bodies: impl Iterator<Item = &'a Arc<Body>> + Clone,
+    r: &EdgeRef,
+) -> Option<(&'a Arc<Body>, usize)> {
+    let at = V3::from(r.at);
+    let edges = bodies.flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)));
+    let named = edges
+        .clone()
+        .filter(|(b, e)| {
+            let names = edge_names(b.brep(), *e);
+            names == r.between || (names[0] == r.between[1] && names[1] == r.between[0])
+        })
+        .min_by(|p, q| {
+            let d = |(b, e): &(&Arc<Body>, usize)| b.brep().edges[*e].middle().dist(at);
+            d(p).total_cmp(&d(q))
+        });
+    named.or_else(|| {
+        let near = |(b, e): (&'a Arc<Body>, usize)| {
+            let edge = &b.brep().edges[e];
+            let round = matches!(edge.curve, EdgeCurve::Line | EdgeCurve::Circle { .. });
+            let d = edge.distance(at);
+            (d < if round { 1e-4 } else { 1e-2 * edge.length }).then_some((d, b, e))
+        };
+        edges.filter_map(near).min_by(|p, q| p.0.total_cmp(&q.0)).map(|(_, b, e)| (b, e))
+    })
+}
+
+fn edge_names(brep: &Brep, e: usize) -> [String; 2] {
+    brep.edges[e].faces.map(|f| brep.label(f as usize).to_string())
+}
+
+pub fn face_ref(brep: &Brep, f: usize) -> FaceRef {
+    FaceRef { face: brep.label(f).to_string(), at: brep.faces[f].inside.array() }
+}
+
+pub fn edge_ref(brep: &Brep, e: usize) -> EdgeRef {
+    EdgeRef { between: edge_names(brep, e), at: brep.edges[e].middle().array() }
+}
+
+/// The frame of a sketch on a plane with this normal, laid out as Fusion lays out its own.
+pub fn sketch_frame(on: V3, n: V3) -> Frame {
+    let o = n * n.dot(on);
+    // Upright planes read with z up; level ones with x to the right.
+    let x = if n.cross(V3::Z).len() > 1e-9 { V3::Z.cross(n) } else { V3::Y.cross(n) };
+    Frame::new(o, n, x)
+}
+
+pub fn origin_plane(name: &str) -> Option<Frame> {
+    Some(match name {
+        "XY" => Frame::WORLD,
+        "XZ" => Frame { o: V3::ZERO, x: V3::X, y: -V3::Z, z: V3::Y },
+        "YZ" => Frame { o: V3::ZERO, x: -V3::Z, y: V3::Y, z: V3::X },
+        _ => return None,
+    })
+}
+
+/// The frame a joint takes from a flat face or round edge: its normal, then the world axis Fusion
+/// picks as the second.
+pub fn joint_frame(o: V3, n: V3) -> Frame {
+    let second = if n.x.abs() > 0.999_999 { V3::Z } else { V3::X };
+    Frame::new(o, n, second)
+}
+
+/// One feature being worked out.
+pub(crate) struct Work<'a> {
+    model: &'a mut Model,
+    step: Step,
+    component: String,
+    feature: String,
+}
+
+impl Work<'_> {
+    fn value(&self, q: &Quantity) -> f64 {
+        self.model.quantity_value(q)
+    }
+
+    fn own(&self) -> impl Iterator<Item = &Arc<Body>> + Clone {
+        self.step.bodies.iter().filter(|b| b.component == self.component)
+    }
+
+    fn face(&self, r: &mut FaceRef) -> Result<(Arc<Body>, usize)> {
+        let (body, f) = find_face(self.own(), r)
+            .ok_or_else(|| ModelError::new("LOST_REFERENCE", format!("The face '{}' is no longer there.", r.face)))?;
+        let found = (body.clone(), f);
+        *r = face_ref(found.0.brep(), f);
+        Ok(found)
+    }
+
+    fn edge(&self, r: &mut EdgeRef) -> Result<(Arc<Body>, usize)> {
+        let (body, e) = find_edge(self.own(), r).ok_or_else(|| {
+            ModelError::new(
+                "LOST_REFERENCE",
+                format!("The edge between '{}' and '{}' is no longer there.", r.between[0], r.between[1]),
+            )
+        })?;
+        let found = (body.clone(), e);
+        *r = edge_ref(found.0.brep(), e);
+        Ok(found)
+    }
+
+    fn feature_frame(&self, id: &str) -> Result<Frame> {
+        self.model.output(id).and_then(|o| o.frame).ok_or_else(|| {
+            ModelError::new("LOST_REFERENCE", format!("The feature '{id}' is not there, or comes later."))
+        })
+    }
+
+    /// A plane as a sketch would lie in it.
+    pub(crate) fn plane(&self, r: &mut PlaneRef) -> Result<Frame> {
+        match r {
+            PlaneRef::Origin(name) => {
+                origin_plane(name).ok_or_else(|| ModelError::model(format!("There is no origin plane '{name}'.")))
+            }
+            PlaneRef::Feature(id) => self.feature_frame(id),
+            PlaneRef::Face(face) => {
+                let (body, f) = self.face(face)?;
+                let brep = body.brep();
+                if !brep.surface(f).is_plane() {
+                    return Err(ModelError::model("That face is not flat."));
+                }
+                let at = brep.faces[f].inside;
+                Ok(sketch_frame(at, brep.normal(f, at)))
+            }
+        }
+    }
+
+    fn axis(&self, r: &mut AxisRef) -> Result<(V3, V3)> {
+        match r {
+            AxisRef::Origin(name) => match name.as_str() {
+                "X" => Ok((V3::ZERO, V3::X)),
+                "Y" => Ok((V3::ZERO, V3::Y)),
+                "Z" => Ok((V3::ZERO, V3::Z)),
+                _ => Err(ModelError::model(format!("There is no origin axis '{name}'."))),
+            },
+            AxisRef::Line([sketch, line]) => {
+                let frame = self.feature_frame(sketch)?;
+                let s =
+                    self.model.doc.sketch(sketch).ok_or_else(|| ModelError::model("That axis is not in a sketch."))?;
+                match s.curve(line).map(|c| s.geometry(c)) {
+                    Some(Curve::Line { a, b }) => Ok((frame.at(a), (frame.at(b) - frame.at(a)).unit())),
+                    _ => Err(ModelError::new("LOST_REFERENCE", format!("The line '{line}' is not in its sketch."))),
+                }
+            }
+            AxisRef::Edge(edge) => {
+                let (body, e) = self.edge(edge)?;
+                let edge = &body.brep().edges[e];
+                match &edge.curve {
+                    EdgeCurve::Line => {
+                        Ok((edge.points[0], (edge.points[edge.points.len() - 1] - edge.points[0]).unit()))
+                    }
+                    EdgeCurve::Circle { frame, .. } => Ok((frame.o, frame.z)),
+                    _ => Err(ModelError::model("That edge has no axis.")),
+                }
+            }
+            AxisRef::Face(face) => {
+                let (body, f) = self.face(face)?;
+                body.brep().surface(f).axis().ok_or_else(|| ModelError::model("That face has no axis."))
+            }
+        }
+    }
+
+    fn run(&mut self, what: &mut What) -> Result<()> {
+        match what {
+            What::Sketch(s) => self.sketch(s),
+            What::Plane(p) => {
+                let base = self.plane(&mut p.from)?;
+                self.step.output.frame = Some(Frame { o: base.o + base.z * self.value(&p.offset), ..base });
+                Ok(())
+            }
+            What::Extrude(e) => self.extrude(e),
+            What::Revolve(r) => self.revolve(r),
+            What::Hole(h) => self.hole(h),
+            What::Fillet(f) => self.blends(&mut f.sets, true),
+            What::Chamfer(c) => self.blends(&mut c.sets, false),
+            What::Shell(s) => self.shell(s),
+            What::Combine(c) => self.combine(c),
+            What::Mirror(m) => {
+                let plane = self.plane(&mut m.plane)?;
+                self.repeat(&m.what, &[Frame::mirror(plane.o, plane.z)])
+            }
+            What::Rectangular(p) => {
+                let mut rows = Vec::new();
+                for row in [Some(&mut p.one), p.two.as_mut()].into_iter().flatten() {
+                    let (_, d) = self.axis(&mut row.axis)?;
+                    let n = whole(self.value(&row.count))?;
+                    let distance = self.value(&row.distance);
+                    rows.push((d, n, if p.whole && n > 1 { distance / f64::from(n - 1) } else { distance }));
+                }
+                let (d2, n2, s2) = rows.get(1).copied().unwrap_or((V3::ZERO, 1, 0.0));
+                let (d1, n1, s1) = rows[0];
+                let moves: Vec<Frame> = (0..n2)
+                    .flat_map(|j| (0..n1).map(move |i| (i, j)))
+                    .skip(1)
+                    .map(|(i, j)| Frame::translation(d1 * (s1 * f64::from(i)) + d2 * (s2 * f64::from(j))))
+                    .collect();
+                self.repeat(&p.what, &moves)
+            }
+            What::Circular(p) => {
+                let (o, d) = self.axis(&mut p.axis)?;
+                let n = whole(self.value(&p.count))?;
+                let total = self.value(&p.angle);
+                let round = total.abs() > std::f64::consts::TAU - 1e-9;
+                let step = if round { total / f64::from(n) } else { total / f64::from((n - 1).max(1)) };
+                let from = if p.symmetric && !round { -total * 0.5 } else { 0.0 };
+                let moves: Vec<Frame> = (0..n)
+                    .map(|i| from + step * f64::from(i))
+                    .filter(|a| a.abs() > 1e-12)
+                    .map(|a| Frame::rotation(o, d, a))
+                    .collect();
+                self.repeat(&p.what, &moves)
+            }
+            What::Occurrence(o) => {
+                if self.model.doc.component(&o.places).is_none() {
+                    return Err(ModelError::model(format!("There is no component '{}'.", o.places)));
+                }
+                let at = Frame::from_matrix(&o.transform);
+                self.step.places.insert(self.feature.clone(), at);
+                self.step.output.frame = Some(at);
+                Ok(())
+            }
+            What::Joint(j) => self.joint(j),
+        }
+    }
+
+    fn sketch(&mut self, s: &mut Sketch) -> Result<()> {
+        let frame = self.plane(&mut s.plane)?;
+        // Projected curves follow their edges.
+        for i in 0..s.curves.len() {
+            let Some(mut edge) = s.curves[i].projected.clone() else { continue };
+            let (body, e) = self.edge(&mut edge)?;
+            let drawn = project(&frame, &body.brep().edges[e]);
+            s.curves[i].projected = Some(edge);
+            let Some(drawn) = drawn else { continue };
+            let ids: Vec<String> = s.curves[i].shape.points().into_iter().cloned().collect();
+            let mut put = |id: &String, at: V2| {
+                if let Some(p) = s.points.iter_mut().find(|p| p.id == *id) {
+                    p.at = [at.x, at.y];
+                }
+            };
+            match (drawn, ids.as_slice()) {
+                (Curve::Line { a, b }, [start, end]) => {
+                    // Whichever way round it was before.
+                    put(start, a);
+                    put(end, b);
+                }
+                (Curve::Arc { c, r, .. }, [centre]) => {
+                    put(centre, c);
+                    if let Shape::Circle { radius, .. } = &mut s.curves[i].shape {
+                        *radius = r;
+                    }
+                }
+                (curve @ Curve::Arc { c, .. }, [centre, start, end]) => {
+                    put(centre, c);
+                    put(start, curve.at(0.0));
+                    put(end, curve.at(1.0));
+                }
+                _ => {}
+            }
+        }
+        let values: Vec<f64> = s.dimensions.iter().map(|d| self.value(&d.value)).collect();
+        s.solve(&values).map_err(ModelError::model)?;
+        self.step.output.frame = Some(frame);
+        Ok(())
+    }
+
+    /// The profiles a feature names, in their plane.
+    fn profiles(&self, refs: &mut [ProfileRef]) -> Result<(Frame, Vec<Profile>)> {
+        let first = refs.first().ok_or_else(|| ModelError::model("There is no profile to work on."))?.sketch.clone();
+        let frame = self.feature_frame(&first)?;
+        let mut out = Vec::new();
+        let mut found: Vec<(String, Vec<Found>)> = Vec::new();
+        for r in refs {
+            if r.sketch != first && !self.feature_frame(&r.sketch)?.near(&frame, 1e-7) {
+                return Err(ModelError::needs_fusion("One feature from profiles in different planes"));
+            }
+            if !found.iter().any(|(id, _)| *id == r.sketch) {
+                found.push((r.sketch.clone(), self.model.profiles(&r.sketch)));
+            }
+            let Some((_, list)) = found.iter().find(|(id, _)| *id == r.sketch) else { continue };
+            let hit = pick(list, &r.curves, v2(r.at[0], r.at[1])).ok_or_else(|| {
+                ModelError::new(
+                    "LOST_REFERENCE",
+                    format!("The profile bounded by {} is no longer closed.", r.curves.join(", ")),
+                )
+            })?;
+            r.at = [hit.inside.x, hit.inside.y];
+            out.push(hit.profile.clone());
+        }
+        Ok((frame, out))
+    }
+
+    fn label(&self, end: &str) -> mahito_kernel::Label {
+        format!("{}:{end}", self.feature).into()
+    }
+
+    /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
+    /// from what it makes: see `Face::rank`.
+    fn ends(&self, ranks: [i32; 2]) -> Ends {
+        Ends { start: self.label("start"), end: self.label("end"), ranks }
+    }
+
+    /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`.
+    fn owned(&self, profile: Profile) -> Profile {
+        let own = |l: Loop| l.into_iter().map(|(c, label)| (c, self.label(&format!("side:{label}")))).collect();
+        Profile { loops: profile.loops.into_iter().map(own).collect() }
+    }
+
+    fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
+        let (plane, profiles) = self.profiles(&mut e.profiles)?;
+        let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
+        let mut tools = Vec::new();
+        for profile in profiles {
+            let profile = self.owned(profile);
+            let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks });
+            let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
+                tools.push(Tool {
+                    shape: Recipe::Prism { plane, profile, from, to, taper, ends },
+                    operation: e.operation,
+                    bodies: e.bodies.clone(),
+                });
+            };
+            // Backwards is forwards on the plane's other side.
+            let behind = Frame { y: -plane.y, z: -plane.z, ..plane };
+            let flipped = |p: &Profile| p.mapped(|q| v2(q.x, -q.y), true);
+            match &e.extent {
+                Extent::Distance { distance, taper } => {
+                    let (d, t) = (self.value(distance), self.value(taper));
+                    if d >= 0.0 {
+                        add(plane, profile, 0.0, d, t, ends([-1, 1]));
+                    } else {
+                        add(behind, flipped(&profile), 0.0, -d, t, ends([1, 1]));
+                    }
+                }
+                Extent::Symmetric { distance, taper, full } => {
+                    let d = self.value(distance) * if *full { 0.5 } else { 1.0 };
+                    let t = self.value(taper);
+                    if t.abs() < 1e-12 {
+                        add(plane, profile, -d, d, 0.0, ends([1, 1]));
+                    } else {
+                        return Err(ModelError::needs_fusion("A symmetric extrusion with a taper"));
+                    }
+                }
+                Extent::Sides { one, two } => {
+                    let (a, b) = (self.value(&one.distance), self.value(&two.distance));
+                    if self.value(&one.taper).abs() + self.value(&two.taper).abs() > 1e-12 {
+                        return Err(ModelError::needs_fusion("A two-sided extrusion with a taper"));
+                    }
+                    add(plane, profile, -b, a, 0.0, ends([1, 1]));
+                }
+                Extent::All { direction } => {
+                    let bounds = Bounds::of(self.own().flat_map(|b| {
+                        let b = b.solid.bounds();
+                        [b.min, b.max]
+                    }));
+                    if bounds.size() == 0.0 {
+                        return Err(ModelError::model("There is no body to go through."));
+                    }
+                    let reach = bounds.size() + (bounds.centre() - plane.o).len() + 1.0;
+                    match direction {
+                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, ends([-1, 1])),
+                        Direction::Negative => add(behind, flipped(&profile), 0.0, reach, 0.0, ends([1, 1])),
+                        Direction::Both => add(plane, profile, -reach, reach, 0.0, ends([1, 1])),
+                    }
+                }
+            }
+        }
+        self.apply(tools)
+    }
+
+    fn revolve(&mut self, r: &mut Revolve) -> Result<()> {
+        let (plane, profiles) = self.profiles(&mut r.profiles)?;
+        let (o, d) = self.axis(&mut r.axis)?;
+        if d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6 {
+            return Err(ModelError::model("The axis is not in the profile's plane."));
+        }
+        let angle = self.value(&r.angle);
+        let full = angle.abs() > std::f64::consts::TAU - 1e-9;
+        let (start, sweep) = if r.symmetric && !full { (-angle, 2.0 * angle) } else { (0.0, angle) };
+        let mut tools = Vec::new();
+        for profile in profiles {
+            // The side of the axis the profile is on becomes its outward direction.
+            let out = d.cross(plane.z);
+            let side = profile
+                .curves()
+                .map(|(c, _)| (plane.at(c.at(0.5)) - o).dot(out))
+                .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a })
+                .signum();
+            let x = out * side;
+            // Fusion always turns the profile towards its sketch's normal first.
+            let d = if d.cross(x).dot(plane.z) < 0.0 { -d } else { d };
+            let axis = Frame::new(o, d, x);
+            let mirrored = x.cross(d).dot(plane.z) < 0.0;
+            let map = |p: V2| {
+                let q = plane.at(p) - o;
+                v2(q.dot(x), q.dot(d))
+            };
+            tools.push(Tool {
+                shape: Recipe::Turned {
+                    axis,
+                    profile: self.owned(profile.mapped(map, mirrored)),
+                    start,
+                    sweep,
+                    ends: self.ends([if angle < 0.0 && !r.symmetric { -1 } else { 1 }, 1]),
+                },
+                operation: r.operation,
+                bodies: r.bodies.clone(),
+            });
+        }
+        self.apply(tools)
+    }
+
+    fn hole(&mut self, h: &mut Hole) -> Result<()> {
+        let frame = self.feature_frame(&h.sketch)?;
+        let radius = self.value(&h.diameter) * 0.5;
+        let tip = self.value(&h.tip);
+        if radius <= 0.0 {
+            return Err(ModelError::model("A hole needs a diameter above zero."));
+        }
+        let through = h.depth.is_none();
+        let depth = match &h.depth {
+            Some(q) => self.value(q),
+            None => {
+                let bounds = Bounds::of(self.own().flat_map(|b| {
+                    let b = b.solid.bounds();
+                    [b.min, b.max]
+                }));
+                bounds.size() + (bounds.centre() - frame.o).len() + 1.0
+            }
+        };
+        if depth <= 0.0 {
+            return Err(ModelError::model("A hole needs a depth above zero."));
+        }
+        // The half outline, going down: from the rim, past any head, to the tip.
+        let mut outline = Vec::new();
+        match &h.head {
+            Some(Head::Counterbore { diameter, depth: down }) => {
+                let (r, down) = (self.value(diameter) * 0.5, self.value(down));
+                if r <= radius || down >= depth {
+                    return Err(ModelError::model("A counterbore must be wider and shallower than its hole."));
+                }
+                outline.extend([(v2(r, 0.0), "bore"), (v2(r, down), "step"), (v2(radius, down), "wall")]);
+            }
+            Some(Head::Countersink { diameter, angle }) => {
+                let (r, angle) = (self.value(diameter) * 0.5, self.value(angle));
+                let down = (r - radius) / (angle * 0.5).tan();
+                if r <= radius || down >= depth {
+                    return Err(ModelError::model("A countersink must be wider than its hole, and end before it."));
+                }
+                outline.extend([(v2(r, 0.0), "sink"), (v2(radius, down), "wall")]);
+            }
+            None => outline.push((v2(radius, 0.0), "wall")),
+        }
+        outline.push((v2(radius, depth), "tip"));
+        let flat = through || (tip - std::f64::consts::PI).abs() < 1e-9;
+        outline.push((v2(0.0, if flat { depth } else { depth + radius / (tip * 0.5).tan() }), "axis"));
+        outline.push((v2(0.0, 0.0), "mouth"));
+        let mut tools = Vec::new();
+        for id in &h.points {
+            let sketch =
+                self.model.doc.sketch(&h.sketch).ok_or_else(|| ModelError::model("The hole's sketch is gone."))?;
+            if sketch.point(id).is_none() {
+                return Err(ModelError::new("LOST_REFERENCE", format!("The point '{id}' is not in its sketch.")));
+            }
+            let axis = Frame::new(frame.at(sketch.at(id)), -frame.z, frame.x);
+            let n = outline.len();
+            let curves: Loop = (0..n)
+                .map(|i| {
+                    let line = Curve::Line { a: outline[i].0, b: outline[(i + 1) % n].0 };
+                    (line, self.label(&format!("{}:{id}", outline[i].1)))
+                })
+                .collect();
+            tools.push(Tool {
+                shape: Recipe::Turned {
+                    axis,
+                    profile: Profile::new(vec![curves]),
+                    start: 0.0,
+                    sweep: std::f64::consts::TAU,
+                    ends: self.ends([1, 1]),
+                },
+                operation: Operation::Cut,
+                bodies: Vec::new(),
+            });
+        }
+        self.apply(tools)
+    }
+
+    /// Puts the tools to work on the component's bodies.
+    fn apply(&mut self, tools: Vec<Tool>) -> Result<()> {
+        let mut at = 0;
+        while at < tools.len() {
+            // Tools with the same job go together: one boolean instead of one each.
+            let end = (at..tools.len())
+                .find(|&i| tools[i].operation != tools[at].operation || tools[i].bodies != tools[at].bodies)
+                .unwrap_or(tools.len());
+            let mut solid = Solid::default();
+            for tool in &tools[at..end] {
+                let part = tool.shape.build(&mut self.model.registry)?;
+                solid = combine(&solid, &part, Op::Union)?;
+            }
+            self.operate(solid, tools[at].operation, &tools[at].bodies)?;
+            at = end;
+        }
+        self.step.output.tools.extend(tools);
+        Ok(())
+    }
+
+    fn operate(&mut self, tool: Solid, operation: Operation, only: &[String]) -> Result<()> {
+        let mine = |b: &Body, c: &str| b.component == c && (only.is_empty() || only.contains(&b.id));
+        match operation {
+            Operation::New => {
+                for lump in tool.lumps() {
+                    self.new_body(lump);
+                }
+            }
+            Operation::Join => {
+                let mut rest = tool;
+                let mut into: Option<usize> = None;
+                let mut i = 0;
+                while i < self.step.bodies.len() {
+                    let body = self.step.bodies[i].clone();
+                    if mine(&body, &self.component) && body.solid.bounds().touches(&rest.bounds(), 1e-6) {
+                        let whole = combine(&body.solid, &rest, Op::Union)?;
+                        let before = 1 + rest.lumps().len();
+                        if whole.lumps().len() < before {
+                            rest = whole;
+                            // The first body it met takes in the others.
+                            if into.is_some() {
+                                self.step.bodies.remove(i);
+                                continue;
+                            }
+                            into = Some(i);
+                        }
+                    }
+                    i += 1;
+                }
+                match into {
+                    None => self.operate(rest, Operation::New, &[])?,
+                    Some(i) => {
+                        let id = self.step.bodies[i].id.clone();
+                        let lumps = rest.lumps();
+                        self.replace(&id, lumps);
+                    }
+                }
+            }
+            Operation::Cut | Operation::Intersect => {
+                let op = if operation == Operation::Cut { Op::Difference } else { Op::Intersection };
+                let mut hit = false;
+                for body in self.step.bodies.clone() {
+                    if !mine(&body, &self.component) {
+                        continue;
+                    }
+                    let left = combine(&body.solid, &tool, op)?;
+                    let (before, after) = (body.solid.facet_volume(), left.facet_volume());
+                    if (before - after).abs() <= 1e-12 * before {
+                        continue;
+                    }
+                    hit = true;
+                    self.replace(&body.id, left.lumps());
+                }
+                if !hit && operation == Operation::Cut {
+                    return Err(ModelError::model("The cut meets no body."));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn new_body(&mut self, solid: Solid) {
+        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id);
+        let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
+        if !self.model.doc.bodies.contains_key(&id) {
+            let n = self.model.doc.count(&format!("body:{}", self.component));
+            self.model.doc.bodies.insert(id.clone(), format!("Body{n}"));
+        }
+        self.step.output.bodies.push(id.clone());
+        self.step.bodies.push(Arc::new(Body::new(id, &self.component, solid)));
+    }
+
+    /// Gives a body its new shape. In several lumps, the largest stays that body.
+    fn replace(&mut self, id: &str, mut lumps: Vec<Solid>) {
+        let Some(i) = self.step.bodies.iter().position(|b| b.id == id) else { return };
+        if lumps.is_empty() {
+            self.step.bodies.remove(i);
+            return;
+        }
+        lumps.sort_by(|a, b| b.facet_volume().total_cmp(&a.facet_volume()));
+        let mut lumps = lumps.into_iter();
+        if let Some(first) = lumps.next() {
+            self.step.bodies[i] = Arc::new(self.step.bodies[i].with(first));
+            if !self.step.output.bodies.iter().any(|b| b == id) {
+                self.step.output.bodies.push(id.to_owned());
+            }
+        }
+        for lump in lumps {
+            self.new_body(lump);
+        }
+    }
+
+    fn blends(&mut self, sets: &mut [EdgeSet], round: bool) -> Result<()> {
+        // Edges on one body are blended together, so that corners come out right.
+        let mut jobs: Vec<(Arc<Body>, Vec<Pick>)> = Vec::new();
+        let word = if round { "fillet" } else { "chamfer" };
+        let mut n = 0;
+        for set in sets {
+            let size = self.value(&set.size);
+            if size <= 0.0 {
+                return Err(ModelError::model(format!("A {word} needs a size above zero.")));
+            }
+            let how = match (&set.second, round) {
+                (_, true) => Blend::Fillet(size),
+                (Some(second), false) => Blend::ChamferTwo(size, self.value(second)),
+                (None, false) => Blend::Chamfer(size),
+            };
+            let mut found: Vec<(Arc<Body>, Vec<u32>)> = Vec::new();
+            for r in &mut set.edges {
+                let (body, e) = self.edge(r)?;
+                match found.iter_mut().find(|(b, _)| b.id == body.id) {
+                    Some((_, list)) => list.push(e as u32),
+                    None => found.push((body, vec![e as u32])),
+                }
+            }
+            if found.is_empty() {
+                return Err(ModelError::model(format!("The {word} has no edges.")));
+            }
+            for (body, edges) in found {
+                let edges = if set.chain { tangent_chain(body.brep(), &edges) } else { edges };
+                let picks = edges.into_iter().map(|e| {
+                    n += 1;
+                    (e, how, self.label(&format!("{word}:{}", n - 1)))
+                });
+                match jobs.iter_mut().find(|(b, _)| b.id == body.id) {
+                    Some((_, list)) => list.extend(picks),
+                    None => jobs.push((body.clone(), picks.collect())),
+                }
+            }
+        }
+        for (body, picks) in jobs {
+            let solid = blend(&mut self.model.registry, body.brep(), &picks)?;
+            self.replace(&body.id, solid.lumps());
+        }
+        Ok(())
+    }
+
+    fn shell(&mut self, s: &mut Shell) -> Result<()> {
+        let thickness = self.value(&s.thickness);
+        let mut jobs: Vec<(Arc<Body>, Vec<usize>)> = Vec::new();
+        for r in &mut s.faces {
+            let (body, f) = self.face(r)?;
+            match jobs.iter_mut().find(|(b, _)| b.id == body.id) {
+                Some((_, list)) => list.push(f),
+                None => jobs.push((body, vec![f])),
+            }
+        }
+        for id in &s.bodies {
+            if !jobs.iter().any(|(b, _)| b.id == *id) {
+                jobs.push((self.body(id)?, Vec::new()));
+            }
+        }
+        if jobs.is_empty() {
+            return Err(ModelError::model("There is nothing to hollow out."));
+        }
+        for (body, open) in jobs {
+            let solid = shell(body.brep(), &open, thickness)?;
+            self.replace(&body.id, solid.lumps());
+        }
+        Ok(())
+    }
+
+    fn body(&self, id: &str) -> Result<Arc<Body>> {
+        self.step
+            .bodies
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+            .ok_or_else(|| ModelError::new("LOST_REFERENCE", format!("The body '{id}' is not there.")))
+    }
+
+    fn combine(&mut self, c: &Combine) -> Result<()> {
+        let target = self.body(&c.target)?;
+        let op = match c.operation {
+            Operation::Join => Op::Union,
+            Operation::Cut => Op::Difference,
+            Operation::Intersect => Op::Intersection,
+            Operation::New => return Err(ModelError::model("Combining needs join, cut or intersect.")),
+        };
+        let mut solid = (*target.solid).clone();
+        for id in &c.tools {
+            solid = combine(&solid, &self.body(id)?.solid, op)?;
+        }
+        if solid.is_empty() {
+            return Err(ModelError::model("Combining those bodies leaves nothing."));
+        }
+        if !c.keep {
+            self.step.bodies.retain(|b| !c.tools.contains(&b.id));
+        }
+        self.replace(&c.target, solid.lumps());
+        Ok(())
+    }
+
+    fn repeat(&mut self, what: &Repeated, moves: &[Frame]) -> Result<()> {
+        match what {
+            Repeated::Bodies(ids) => {
+                for by in moves {
+                    for id in ids {
+                        let copy = self.body(id)?.solid.moved(by);
+                        let k = self.step.bodies.len();
+                        let mut copy = copy;
+                        for face in &mut copy.faces {
+                            face.label = format!("{}#{}.{k}", face.label, self.feature).into();
+                        }
+                        self.new_body(copy);
+                    }
+                }
+                Ok(())
+            }
+            Repeated::Features(ids) => {
+                let mut tools = Vec::new();
+                for id in ids {
+                    let output = self.model.output(id).ok_or_else(|| {
+                        ModelError::new("LOST_REFERENCE", format!("The feature '{id}' is not there."))
+                    })?;
+                    if output.tools.is_empty() {
+                        return Err(ModelError::needs_fusion(
+                            "Repeating a feature that is not an extrusion, revolution or hole",
+                        ));
+                    }
+                    for (k, by) in moves.iter().enumerate() {
+                        tools.extend(output.tools.iter().map(|t| Tool {
+                            shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
+                            ..t.clone()
+                        }));
+                    }
+                }
+                self.apply(tools)
+            }
+        }
+    }
+
+    /// The occurrences rigidly tied to one by earlier joints, itself included.
+    fn tied(&self, occurrence: &str) -> Vec<String> {
+        let mut out = vec![occurrence.to_owned()];
+        let mut i = 0;
+        let end = self.model.doc.position(&self.feature).unwrap_or(0);
+        while i < out.len() {
+            for f in &self.model.doc.timeline[..end] {
+                let What::Joint(j) = &f.what else { continue };
+                if f.suppressed {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (&j.one.occurrence, &j.two.occurrence) else { continue };
+                for (p, q) in [(a, b), (b, a)] {
+                    if *p == out[i] && !out.contains(q) {
+                        out.push(q.clone());
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn held(&self, group: &[String]) -> bool {
+        let end = self.model.doc.position(&self.feature).unwrap_or(0);
+        self.model.doc.timeline[..end].iter().any(|f| match &f.what {
+            What::Occurrence(o) => (o.grounded || o.pinned) && group.contains(&f.id),
+            What::Joint(j) => {
+                let ends = [&j.one.occurrence, &j.two.occurrence];
+                ends.iter().any(|e| e.is_none()) && ends.iter().any(|e| e.as_ref().is_some_and(|id| group.contains(id)))
+            }
+            _ => false,
+        })
+    }
+
+    /// A joint's frame on one side: in its component, and where that component is.
+    fn joint_end(&self, end: &mut JointEnd) -> Result<(Frame, Frame)> {
+        let (component, place) = match &end.occurrence {
+            None => (self.component.clone(), Frame::WORLD),
+            Some(id) => match self.model.doc.feature(id).map(|f| &f.what) {
+                Some(What::Occurrence(o)) => {
+                    (o.places.clone(), self.step.places.get(id).copied().unwrap_or(Frame::WORLD))
+                }
+                _ => return Err(ModelError::new("LOST_REFERENCE", format!("The occurrence '{id}' is not there."))),
+            },
+        };
+        let bodies = self.step.bodies.iter().filter(|b| b.component == component);
+        let lost =
+            |what: &str| ModelError::new("LOST_REFERENCE", format!("The {what} a joint is on is no longer there."));
+        let (o, n) = match &mut end.on {
+            Spot::Face(r) => {
+                let (body, f) = find_face(bodies, r).ok_or_else(|| lost("face"))?;
+                *r = face_ref(body.brep(), f);
+                face_spot(body.brep(), f)
+                    .ok_or_else(|| ModelError::needs_fusion("A joint on a face that is not flat"))?
+            }
+            Spot::Edge(r) => {
+                let (body, e) = find_edge(bodies, r).ok_or_else(|| lost("edge"))?;
+                *r = edge_ref(body.brep(), e);
+                edge_spot(body.brep(), e)
+                    .ok_or_else(|| ModelError::needs_fusion("A joint on an edge that is not round"))?
+            }
+        };
+        Ok((joint_frame(o, n), place))
+    }
+
+    fn joint(&mut self, j: &mut Joint) -> Result<()> {
+        let (one, place_one) = self.joint_end(&mut j.one)?;
+        let (two, place_two) = self.joint_end(&mut j.two)?;
+        let Some(first) = j.one.occurrence.clone() else {
+            return Err(ModelError::needs_fusion("A joint that would move the root component"));
+        };
+        // Where the first frame has to be, seen from the second part.
+        let along = |axis: Along| match axis {
+            Along::X => two.x,
+            Along::Y => two.y,
+            Along::Z => two.z,
+        };
+        let mut goal = if j.flip { Frame { y: -two.y, z: -two.z, ..two } } else { two };
+        goal = Frame::rotation(two.o, two.z, self.value(&j.angle)).then(&goal);
+        match j.motion {
+            Motion::Rigid => {}
+            Motion::Revolute { axis, value } => goal = Frame::rotation(two.o, along(axis), value).then(&goal),
+            Motion::Slider { axis, value } => goal.o += along(axis) * value,
+        }
+        goal.o += two.z * self.value(&j.offset);
+        let wanted = place_two.then(&goal).then(&one.inverse());
+
+        let group = self.tied(&first);
+        let mut moves = wanted.then(&place_one.inverse());
+        let mut moving = group.clone();
+        if let Some(second) = &j.two.occurrence {
+            if group.contains(second) {
+                if moves.near(&Frame::WORLD, 1e-6) {
+                    self.step.output.frame = Some(place_two.then(&two));
+                    return Ok(());
+                }
+                return Err(ModelError::needs_fusion("A joint that closes a loop of parts"));
+            }
+            if self.held(&group) {
+                let others = self.tied(second);
+                if self.held(&others) {
+                    return Err(ModelError::model("Both parts of the joint are held in place already."));
+                }
+                (moves, moving) = (moves.inverse(), others);
+            }
+        } else if self.held(&group) {
+            return Err(ModelError::model("The part the joint would move is held in place already."));
+        }
+        for id in moving {
+            if let Some(place) = self.step.places.get_mut(&id) {
+                *place = moves.then(place);
+            }
+        }
+        self.step.output.frame = Some(place_two.then(&two));
+        Ok(())
+    }
+}
+
+/// Where a joint on a flat face sits, and the way it points.
+pub fn face_spot(brep: &Brep, f: usize) -> Option<(V3, V3)> {
+    brep.surface(f).is_plane().then(|| (middle(brep, f), brep.normal(f, brep.faces[f].inside)))
+}
+
+/// The same for a round edge: its centre, and the axis the edge turns about.
+pub fn edge_spot(brep: &Brep, e: usize) -> Option<(V3, V3)> {
+    match &brep.edges[e].curve {
+        EdgeCurve::Circle { frame, .. } => Some((frame.o, frame.z)),
+        _ => None,
+    }
+}
+
+/// The point Fusion calls the centre of a flat face: a round face's own centre, and otherwise
+/// the middle of what its outer boundary spans.
+fn middle(brep: &Brep, f: usize) -> V3 {
+    let face = &brep.faces[f];
+    if let Some(outer) = face.loops.first() {
+        if let [(e, _)] = outer[..]
+            && let EdgeCurve::Circle { frame, .. } = &brep.edges[e as usize].curve
+        {
+            return frame.o;
+        }
+        let n = brep.normal(f, face.inside);
+        let axes = Frame::from_normal(face.inside, n);
+        let spots = outer.iter().flat_map(|(e, _)| &brep.edges[*e as usize].points).map(|p| axes.local(*p));
+        return axes.point(Bounds::of(spots).centre());
+    }
+    face.centroid
+}
+
+fn whole(n: f64) -> Result<u32> {
+    let n = n.round();
+    if (1.0..=10_000.0).contains(&n) {
+        Ok(n as u32)
+    } else {
+        Err(ModelError::model(format!("A pattern of {n} is not possible.")))
+    }
+}
+
+/// An edge's shadow on a sketch plane, if it is one a sketch can hold.
+pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Curve> {
+    match &edge.curve {
+        EdgeCurve::Line => {
+            let (a, b) = (plane.flat(edge.points[0]), plane.flat(edge.points[edge.points.len() - 1]));
+            (a.dist(b) > 1e-6).then_some(Curve::Line { a, b })
+        }
+        EdgeCurve::Circle { frame, r, start, sweep } if frame.z.cross(plane.z).len() < 1e-7 => {
+            let c = plane.flat(frame.o);
+            if edge.closed() {
+                return Some(Curve::circle(c, *r));
+            }
+            let point = |a: f64| plane.flat(frame.point(v3(r * a.cos(), r * a.sin(), 0.0)));
+            // Sketch arcs always turn left.
+            let from = if frame.z.dot(plane.z) > 0.0 { *start } else { start + sweep };
+            Some(Curve::Arc { c, r: *r, start: (point(from) - c).angle(), sweep: *sweep })
+        }
+        _ => None,
+    }
+}
+
+/// Draws the edges of a flat face into a sketch on it, as Fusion does for a new sketch.
+pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
+    let mut joints: Vec<(V2, String)> = Vec::new();
+    for (e, _) in brep.faces[f].loops.iter().flatten() {
+        let edge = &brep.edges[*e as usize];
+        let Some(curve) = project(plane, edge) else { continue };
+        let mut at = |sketch: &mut Sketch, p: V2| match joints.iter().find(|(q, _)| q.dist(p) < 1e-6) {
+            Some((_, id)) => id.clone(),
+            None => {
+                let id = sketch.add_point(p);
+                joints.push((p, id.clone()));
+                id
+            }
+        };
+        let shape = match curve {
+            Curve::Line { a, b } => Shape::Line { start: at(sketch, a), end: at(sketch, b) },
+            Curve::Arc { c, r, .. } if curve.is_circle() => Shape::Circle { centre: sketch.add_point(c), radius: r },
+            Curve::Arc { c, .. } => {
+                let (start, end) = (at(sketch, curve.at(0.0)), at(sketch, curve.at(1.0)));
+                Shape::Arc { centre: sketch.add_point(c), start, end }
+            }
+        };
+        let id = sketch.fresh("c");
+        sketch.curves.push(Entity { id, shape, construction: false, projected: Some(edge_ref(brep, *e as usize)) });
+    }
+}

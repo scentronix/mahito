@@ -1,0 +1,337 @@
+//! A document as another program can rebuild it, and back.
+//!
+//! Mahito's documents refer to bodies, profiles, faces and edges by where they came from, names
+//! only its own evaluator can follow. An *outline* is the same document with each of those told
+//! by where it is and how large, which any program with the same shape can find. `ma push` hands
+//! one to Fusion, and `ma pull` gets one back.
+
+use std::sync::Arc;
+
+use serde_json::{Map, Value as Json, json};
+
+use crate::doc::{Component, Document, EdgeRef, FORMAT, FaceRef, Feature, Parameter, PlaneRef, ProfileRef, ROOT, What};
+use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
+use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
+use crate::units::{Kind, Units};
+use mahito_kernel::{Frame, V3, v2};
+
+type Result<T> = std::result::Result<T, ModelError>;
+
+fn bad(what: impl std::fmt::Display) -> ModelError {
+    ModelError::new("BAD_OUTLINE", format!("The outline does not read: {what}."))
+}
+
+/// Shows every value inside `json` to `change`, which may answer with another to put there.
+fn walk(json: &mut Json, change: &mut dyn FnMut(&Json) -> Result<Option<Json>>) -> Result<()> {
+    if let Some(other) = change(json)? {
+        *json = other;
+        return Ok(());
+    }
+    match json {
+        Json::Array(list) => list.iter_mut().try_for_each(|item| walk(item, change)),
+        Json::Object(map) => map
+            .iter_mut()
+            .filter(|(key, _)| !["name", "expression", "comment"].contains(&key.as_str()))
+            .try_for_each(|(_, item)| walk(item, change)),
+        _ => Ok(()),
+    }
+}
+
+fn place(body: &Body) -> Json {
+    json!({ "component": body.component, "centre": body.brep().centre.array(), "volume": body.brep().volume })
+}
+
+fn vector(json: &Json) -> Result<V3> {
+    serde_json::from_value::<[f64; 3]>(json.clone()).map(V3::from).map_err(|_| bad("a point is three numbers"))
+}
+
+impl Model {
+    /// The document, with everything it refers to told by where it is.
+    pub fn outline(&self) -> Json {
+        let mut out = serde_json::to_value(&self.doc).unwrap_or_default();
+        // They follow from the names.
+        out.as_object_mut().and_then(|map| map.remove("counters"));
+        for p in out.get_mut("parameters").and_then(Json::as_array_mut).into_iter().flatten() {
+            p["value"] = json!(self.value(p["name"].as_str().unwrap_or_default()).map(|(v, _)| v));
+        }
+        for (i, feature) in self.doc.timeline.iter().enumerate() {
+            let mut it = serde_json::to_value(feature).unwrap_or_default();
+            let before = self.bodies_after(i);
+            let _ = walk(&mut it, &mut |json| {
+                if let Some(body) = json.as_str().and_then(|id| before.iter().find(|b| b.id == id)) {
+                    return Ok(Some(place(body)));
+                }
+                let Some(map) = json.as_object() else { return Ok(None) };
+                if map.contains_key("expression")
+                    && let Some(name) = map.get("name").and_then(Json::as_str)
+                {
+                    let mut quantity = map.clone();
+                    quantity.insert("value".into(), json!(self.value(name).map(|(v, _)| v)));
+                    return Ok(Some(Json::Object(quantity)));
+                }
+                if map.contains_key("curves")
+                    && let Ok(profile) = serde_json::from_value::<ProfileRef>(json.clone())
+                {
+                    return Ok(self.found(&profile).map(|(frame, found)| {
+                        let centre = frame.at(found.centroid()).array();
+                        json!({ "sketch": profile.sketch, "centre": centre, "area": found.profile.area() })
+                    }));
+                }
+                // A point can be on the faces of two bodies that touch, so the body is told as well.
+                let on = |body: Option<&Arc<Body>>| {
+                    let mut with = map.clone();
+                    with.insert("body".into(), place(body?));
+                    Some(Json::Object(with))
+                };
+                if let Ok(face) = serde_json::from_value::<FaceRef>(json.clone()) {
+                    return Ok(on(find_face(before.iter(), &face).map(|(b, _)| b)));
+                }
+                if let Ok(edge) = serde_json::from_value::<EdgeRef>(json.clone()) {
+                    return Ok(on(find_edge(before.iter(), &edge).map(|(b, _)| b)));
+                }
+                Ok(None)
+            });
+            it["name"] = json!(self.doc.feature_name(feature));
+            if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
+                it["frame"] = json!({ "o": frame.o.array(), "x": frame.x.array(), "y": frame.y.array() });
+            }
+            out["timeline"][i] = it;
+        }
+        out["bodies"] = self
+            .bodies()
+            .iter()
+            .map(|b| {
+                let mut body = place(b);
+                body["name"] = json!(self.doc.bodies.get(&b.id));
+                body
+            })
+            .collect();
+        out
+    }
+
+    fn found(&self, profile: &ProfileRef) -> Option<(Frame, Found)> {
+        let list = self.profiles(&profile.sketch);
+        let hit = crate::sketch::pick(&list, &profile.curves, v2(profile.at[0], profile.at[1]))?;
+        Some((self.output(&profile.sketch)?.frame?, hit.clone()))
+    }
+
+    /// Builds the document an outline describes. Also says what had to be left out of it.
+    pub fn from_outline(outline: &Json) -> Result<(Model, Vec<String>)> {
+        let read = |key: &str| outline.get(key).cloned().unwrap_or(json!([]));
+        let units: Units = serde_json::from_value(read("units")).map_err(bad)?;
+        let parameters: Vec<Parameter> = serde_json::from_value(read("parameters")).map_err(bad)?;
+        let components: Vec<Component> = serde_json::from_value(read("components")).map_err(bad)?;
+        if components.first().is_none_or(|c| c.id != ROOT) {
+            return Err(bad("the first component is not the root"));
+        }
+        let mut doc = Document { components, ..Document::new(outline["name"].as_str().unwrap_or("design"), units) };
+        // A parameter may use a dimension of a feature that is still to come, so until everything
+        // is there each stands for its value.
+        for (p, given) in parameters.iter().zip(read("parameters").as_array().into_iter().flatten()) {
+            let value = given["value"].as_f64().ok_or_else(|| bad(format!("{} has no value", p.name)))?;
+            let unit = match p.kind.into() {
+                Kind::Length => " cm",
+                Kind::Angle => " rad",
+                Kind::Scalar => "",
+            };
+            doc.parameters.push(Parameter { expression: format!("{value}{unit}"), ..p.clone() });
+        }
+        let mut model = Model::new(doc)?;
+        let mut notes = Vec::new();
+        for given in read("timeline").as_array().into_iter().flatten() {
+            let name = given["name"].as_str().unwrap_or_default().to_owned();
+            let named = |e: ModelError| ModelError { feature: e.feature.or_else(|| Some(name.clone())), ..e };
+            let feature = model.settle(given.clone(), &mut notes).map_err(named)?;
+            let at = model.doc.timeline.len();
+            model.change(at, |doc| {
+                doc.timeline.push(feature);
+                Ok(())
+            })?;
+        }
+        model.change(0, |doc| {
+            doc.parameters = parameters;
+            Ok(())
+        })?;
+        for body in read("bodies").as_array().into_iter().flatten() {
+            let component = body["component"].as_str().unwrap_or(ROOT);
+            if let (Ok(found), Some(name)) = (model.body_at(component, body), body["name"].as_str()) {
+                let id = found.id.clone();
+                model.doc.bodies.insert(id, name.to_owned());
+            }
+        }
+        model.doc.number();
+        Ok((model, notes))
+    }
+
+    /// Reads a feature of an outline, with what it refers to found in the model so far.
+    fn settle(&self, mut given: Json, notes: &mut Vec<String>) -> Result<Feature> {
+        let component = given["component"].as_str().unwrap_or(ROOT).to_owned();
+        walk(&mut given, &mut |json| {
+            let Some(map) = json.as_object() else { return Ok(None) };
+            if map.contains_key("centre") && map.contains_key("volume") {
+                return self.body_at(&component, json).map(|body| Some(json!(body.id)));
+            }
+            if let (Some(body), Some(at)) = (map.get("body"), map.get("at")) {
+                let body = self.body_at(&component, body)?;
+                let at = at.clone();
+                let (told, lost) = if map.contains_key("face") {
+                    let r: FaceRef = serde_json::from_value(json!({ "face": "", "at": at })).map_err(bad)?;
+                    (find_face([body].into_iter(), &r).map(|(b, f)| json!(face_ref(b.brep(), f))), "face")
+                } else {
+                    let r: EdgeRef = serde_json::from_value(json!({ "between": ["", ""], "at": at })).map_err(bad)?;
+                    (find_edge([body].into_iter(), &r).map(|(b, e)| json!(edge_ref(b.brep(), e))), "edge")
+                };
+                let lost = || ModelError::new("LOST_REFERENCE", format!("There is no {lost} at {at} cm."));
+                return told.ok_or_else(lost).map(Some);
+            }
+            if map.contains_key("centre") && map.contains_key("area") {
+                return self.profile_at(map).map(Some);
+            }
+            Ok(None)
+        })?;
+        let frame = given.as_object_mut().and_then(|map| map.remove("frame"));
+        let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
+        if let What::Occurrence(_) = feature.what {
+            feature.name.clear(); // It goes by its component's.
+        }
+        if let (What::Sketch(sketch), Some(frame)) = (&mut feature.what, frame) {
+            let theirs = Frame::new(
+                vector(&frame["o"])?,
+                vector(&frame["x"])?.cross(vector(&frame["y"])?),
+                vector(&frame["x"])?,
+            );
+            let ours = self.plane_of(&component, &mut sketch.plane)?;
+            turn(sketch, &theirs, &ours, &feature.name, notes)?;
+        }
+        Ok(feature)
+    }
+
+    /// The body with this middle and volume.
+    fn body_at(&self, component: &str, json: &Json) -> Result<&Arc<Body>> {
+        let component = json["component"].as_str().unwrap_or(component);
+        let (centre, volume) = (vector(&json["centre"])?, json["volume"].as_f64().unwrap_or(0.0));
+        let near = |b: &Arc<Body>| b.brep().centre.dist(centre) + (b.brep().volume - volume).abs().cbrt() * 1e-3;
+        self.bodies()
+            .iter()
+            .filter(|b| b.component == component && (b.brep().volume - volume).abs() < 1e-2 * volume.abs())
+            .map(|b| (near(b), b))
+            .filter(|(d, b)| *d < 1e-2 * b.brep().bounds.size())
+            .min_by(|p, q| p.0.total_cmp(&q.0))
+            .map(|(_, b)| b)
+            .ok_or_else(|| {
+                let at = centre.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
+                ModelError::new(
+                    "LOST_REFERENCE",
+                    format!("There is no body of {:.3} mm³ around ({at}) mm.", volume * 1e3),
+                )
+            })
+    }
+
+    fn profile_at(&self, map: &Map<String, Json>) -> Result<Json> {
+        let sketch = map.get("sketch").and_then(Json::as_str).unwrap_or_default();
+        let (centre, area) = (vector(&map["centre"])?, map["area"].as_f64().unwrap_or(0.0));
+        let lost = |what: &str| ModelError::new("LOST_REFERENCE", format!("{what} is not in the sketch '{sketch}'."));
+        let frame = self.output(sketch).and_then(|o| o.frame).ok_or_else(|| lost("The profile's plane"))?;
+        let near = |f: &Found| frame.at(f.centroid()).dist(centre) + (f.profile.area() - area).abs().sqrt() * 1e-3;
+        self.profiles(sketch)
+            .iter()
+            .filter(|f| (f.profile.area() - area).abs() < 1e-3 * area && near(f) < 1e-2 * area.sqrt())
+            .min_by(|p, q| near(p).total_cmp(&near(q)))
+            .map(|f| json!({ "sketch": sketch, "curves": f.curves, "at": [f.inside.x, f.inside.y] }))
+            .ok_or_else(|| lost(&format!("A profile of {:.3} mm²", area * 100.0)))
+    }
+}
+
+/// Reads a sketch drawn in one frame in another of the same plane. Programs lay a sketch's axes
+/// out differently, so level may become upright.
+fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut Vec<String>) -> Result<()> {
+    if to.local(from.o).z.abs() > 1e-5 || from.z.dot(to.z).abs() < 1.0 - 1e-9 {
+        return Err(ModelError::new("LOST_REFERENCE", "The sketch is not on the plane it says it is on."));
+    }
+    let map = |p: [f64; 2]| {
+        let q = to.flat(from.at(v2(p[0], p[1])));
+        [q.x + 0.0, q.y + 0.0] // not -0
+    };
+    for point in sketch.points.iter_mut().filter(|p| p.id != "p0") {
+        point.at = map(point.at);
+    }
+    for d in &mut sketch.dimensions {
+        d.text = map(d.text);
+    }
+    if from.z.dot(to.z) < 0.0 {
+        for curve in &mut sketch.curves {
+            if let Shape::Arc { start, end, .. } = &mut curve.shape {
+                std::mem::swap(start, end);
+            }
+        }
+    }
+    let (level, upright) = (to.x.dot(from.x).abs() > 1.0 - 1e-9, to.y.dot(from.x).abs() > 1.0 - 1e-9);
+    let swap = |rule: Rule| match rule {
+        Rule::Horizontal => Rule::Vertical,
+        Rule::Vertical => Rule::Horizontal,
+        Rule::LevelPoints => Rule::PlumbPoints,
+        Rule::PlumbPoints => Rule::LevelPoints,
+        other => other,
+    };
+    if upright {
+        sketch.constraints.iter_mut().for_each(|c| c.rule = swap(c.rule));
+        for d in &mut sketch.dimensions {
+            d.measure = match d.measure {
+                Measure::DistanceX => Measure::DistanceY,
+                Measure::DistanceY => Measure::DistanceX,
+                other => other,
+            };
+        }
+    } else if !level {
+        let kept = sketch.constraints.len() + sketch.dimensions.len();
+        sketch.constraints.retain(|c: &Constraint| swap(c.rule) == c.rule);
+        sketch.dimensions.retain(|d| !matches!(d.measure, Measure::DistanceX | Measure::DistanceY));
+        let gone = kept - sketch.constraints.len() - sketch.dimensions.len();
+        if gone > 0 {
+            notes.push(format!(
+                "{name}: {gone} horizontal or vertical constraints and dimensions were left out. The sketch is on a \
+                 tilted plane, where Mahito and Fusion lay the sketch's axes out differently."
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Document {
+    /// Sets the counters names are numbered by to what the names in use have reached.
+    fn number(&mut self) {
+        let mut seen: Vec<(String, u32)> = Vec::new();
+        let tail = |name: &str| -> Option<(String, u32)> {
+            let word = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            Some((word.trim_end().to_owned(), name[word.len()..].parse().ok()?))
+        };
+        for f in &self.timeline {
+            seen.extend(tail(&f.id).map(|(_, n)| ("feature".into(), n)));
+            if let Some((word, n)) = tail(&f.name).filter(|(word, _)| word == f.what.word()) {
+                seen.push((if matches!(f.what, What::Joint(_)) { "Joint".into() } else { word }, n));
+            }
+        }
+        seen.extend(self.components.iter().filter_map(|c| tail(&c.name)).filter(|(word, _)| word == "Component"));
+        seen.extend(self.names_in_use().iter().filter_map(|n| tail(n)).filter(|(word, _)| word == "d"));
+        for (id, name) in &self.bodies {
+            let owner = id.split(':').next().and_then(|f| self.feature(f));
+            if let (Some(f), Some((word, n))) = (owner, tail(name))
+                && word == "Body"
+            {
+                seen.push((format!("body:{}", f.component), n));
+            }
+        }
+        for (word, n) in seen {
+            let counter = self.counters.entry(word).or_default();
+            *counter = n.max(*counter);
+        }
+        self.mahito = FORMAT;
+    }
+}
+
+impl Model {
+    /// The plane a reference means at the end of the timeline, as a sketch would lie in it.
+    fn plane_of(&self, component: &str, plane: &mut PlaneRef) -> Result<Frame> {
+        self.clone().work(component).plane(plane)
+    }
+}
