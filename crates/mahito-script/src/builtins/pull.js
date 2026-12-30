@@ -4,7 +4,7 @@
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
 () => {
-  const C = adsk.core, F = adsk.fusion, notes = [], beyond = [];
+  const F = adsk.fusion, notes = [], beyond = [];
   const read = (target, name) => { try { return target[name] ?? undefined; } catch { return undefined; } };
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());

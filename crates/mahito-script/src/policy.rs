@@ -110,10 +110,6 @@ impl Caps {
     pub fn has(self, cap: Cap) -> bool {
         self.0 & (1 << cap as u16) != 0
     }
-
-    pub fn names(self) -> Vec<&'static str> {
-        Cap::ALL.into_iter().filter(|cap| self.has(*cap)).map(Cap::name).collect()
-    }
 }
 
 /// How a member is used.
