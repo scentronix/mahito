@@ -16,7 +16,7 @@ import unittest
 import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILT = os.path.join(ROOT, "target", os.environ.get("MAHITO_PROFILE", "debug"))
+BUILT = os.environ.get("MAHITO_BUILT") or os.path.join(ROOT, "target", "debug")
 MA = os.path.join(BUILT, "ma")
 
 HOME = os.path.realpath(tempfile.mkdtemp(prefix="mahito-home-"))

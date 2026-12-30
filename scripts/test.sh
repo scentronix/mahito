@@ -11,8 +11,12 @@ cargo build --workspace --all-targets
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 names=(); jobs=()
+# The add-in's suite gets copies of its own. Cargo puts what it built in place again for every test
+# run, and for a moment there is nothing there.
+mkdir "$logs/built"
+cp target/debug/ma target/debug/libmahito_fusion.* "$logs/built"
 start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
-start add-in python3 -m unittest discover -s tests
+MAHITO_BUILT=$logs/built start add-in python3 -m unittest discover -s tests
 for crate in crates/*/; do
   crate=$(basename "$crate")
   start "$crate" cargo test -q -p "$crate"
