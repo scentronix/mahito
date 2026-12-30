@@ -25,6 +25,8 @@ return { body, volume: body.volume }
 | `mm(v)`, `inches(v)`, `deg(v)` | Into centimetres and radians. |
 | `ma.params` | What the run was given with `--param`. |
 | `ma.inspect({ what: ["bodies"] })`, `ma.measure()` | The reports of the commands with those names. |
+| `ma.interference()` | The bodies that overlap, two by two, as the command answers it. |
+| `ma.clearance(one, two)` | The smallest distance between two bodies, occurrences or their names (`"lid:1/Body1"`, `"lid:1"`). |
 | `ma.describe(x)` | The members of an object, or what the API says about a name. |
 | `console.log(...)` | Goes into `logs`. |
 | `ui`, `cam`, `adsk.cam` | Only in Fusion; `null` or missing without it. |
@@ -110,7 +112,7 @@ face's edges along, so it has a profile outside your circle as well as the one i
   has the name, it becomes `plate (1)`, as in Fusion.
 - **One change per run.** One that fails costs nothing; a large one that is half right is hard to mend.
 - **In an assembly**, pick faces through the occurrence (`occurrence.bRepBodies`): that is where they
-  are in the assembly, which joints need.
+  are in the assembly, which joints need. `ma.interference()` tells whether parts are in each other's way.
 
 ## When it fails
 

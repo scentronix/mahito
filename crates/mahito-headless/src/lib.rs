@@ -11,6 +11,7 @@ mod design;
 mod export;
 mod features;
 mod geometry;
+mod measure;
 mod pack;
 mod render;
 mod sketch;
@@ -20,7 +21,7 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mahito_kernel::{Bounds, Brep, Frame, Solid, Surface, V2, V3};
+use mahito_kernel::{Bounds, Brep, Frame, Nearest, Solid, Surface, V2, V3};
 use mahito_model::sketch::Found;
 use mahito_model::{Model, ModelError};
 use mahito_script::{Class, Failure, Host, Kind, Method, Object, Prop, Value};
@@ -102,6 +103,14 @@ pub(crate) enum Obj {
     Exporter,
     Timeline,
     Camera(Camera),
+    Measurer,
+    Measured(Nearest),
+    /// The bodies and occurrences to look for overlaps between.
+    Suspects(Vec<Obj>),
+    /// Two of those, and what they have in common, unless that is too thin to tell.
+    Overlap(Box<[Obj; 2]>, Option<Arc<Brep>>),
+    /// A body that is in no component, only held.
+    Loose(Arc<Brep>),
 
     Point(V3),
     Vector(V3),
@@ -450,6 +459,10 @@ impl State {
             Obj::Exporter => "fusion.ExportManager",
             Obj::Timeline => "fusion.Timeline",
             Obj::Camera(_) => "core.Camera",
+            Obj::Measurer => "core.MeasureManager",
+            Obj::Measured(_) => "core.MeasureResults",
+            Obj::Suspects(_) => "fusion.InterferenceInput",
+            Obj::Overlap(..) => "fusion.InterferenceResult",
             Obj::Point(_) => "core.Point3D",
             Obj::Vector(_) => "core.Vector3D",
             Obj::Point2(_) => "core.Point2D",
@@ -492,7 +505,7 @@ impl State {
             },
             Obj::Component(_) => "fusion.Component",
             Obj::Occurrence(_) => "fusion.Occurrence",
-            Obj::Body(..) => "fusion.BRepBody",
+            Obj::Body(..) | Obj::Loose(_) => "fusion.BRepBody",
             Obj::Face(..) => "fusion.BRepFace",
             Obj::Loop(..) => "fusion.BRepLoop",
             Obj::Edge(..) => "fusion.BRepEdge",
@@ -675,6 +688,7 @@ impl State {
             | Obj::Surface { .. }
             | Obj::Mass { .. }
             | Obj::Region { .. } => Ok(self.get_geometry(&obj, prop)),
+            Obj::Measured(_) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => self.get_measured(&obj, prop),
             Obj::Material => Ok((prop == "name").then(|| brep::MATERIAL.into())),
             Obj::Body(..) | Obj::Face(..) | Obj::Loop(..) | Obj::Edge(..) | Obj::Vertex(..) | Obj::Evaluator(..) => {
                 self.get_brep(&obj, prop)
@@ -704,7 +718,7 @@ impl State {
             | Obj::EdgeSet(..)
             | Obj::Extent(_)
             | Obj::HolePoints(_) => self.get_feature(handle, &obj, prop),
-            Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::List(_) => Ok(None),
+            Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::Measurer | Obj::List(_) => Ok(None),
         }
     }
 
@@ -728,6 +742,14 @@ impl State {
             Obj::Feature(id) if self.feature_class(id) == "fusion.Joint" => self.set_assembly(&obj, prop, args),
             Obj::Sketch(_) | Obj::SketchPoint(..) | Obj::SketchCurve(..) | Obj::Dimension(..) => {
                 self.set_sketch(&obj, prop, args)
+            }
+            Obj::Loose(_) => Err(needs_fusion("Changing a body that is in no component")),
+            Obj::Suspects(_) if prop == "areCoincidentFacesIncluded" => {
+                if args.flag(0, false) {
+                    Err(needs_fusion("Listing bodies that only touch"))
+                } else {
+                    Ok(true)
+                }
             }
             Obj::Feature(_) | Obj::Input(_) | Obj::Plane(_) | Obj::OriginPlane(..) => {
                 self.set_feature(handle, &obj, prop, args)
@@ -765,6 +787,10 @@ impl State {
             }
         }
         match &obj {
+            Obj::Measurer | Obj::Loose(_) => self.call_measure(&obj, name, args),
+            Obj::Design if name.ends_with("nterference") || name.ends_with("InterferenceInput") => {
+                self.call_measure(&obj, name, args)
+            }
             Obj::App
             | Obj::Units
             | Obj::Viewport

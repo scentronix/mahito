@@ -164,6 +164,7 @@ impl State {
                 "activeDocument" => Obj::Document,
                 "activeProduct" => Obj::Design,
                 "activeViewport" => Obj::Viewport,
+                "measureManager" => Obj::Measurer,
                 "documents" => Obj::List(List::Documents),
                 "version" => return Ok(Some(concat!("Mahito ", env!("CARGO_PKG_VERSION")).into())),
                 "pointTolerance" => return Ok(Some(1e-6.into())),

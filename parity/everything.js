@@ -84,5 +84,6 @@ const box = root.boundingBox, stl = design.exportManager.createSTLExportOptions(
 features.shellFeatures.createInput(all(rod.bodies.item(0)), true); features.combineFeatures.createInput(lean.bodies.item(0), all(rod.bodies.item(0)))
 F.ThroughAllExtentDefinition.create(); C.Point2D.create(1, 2); C.Plane.create(P(0, 0, 0), C.Vector3D.create(0, 0, 1))
 app.activeViewport.camera; app.documents.item(0).products.item(0); s.profiles.item(0).areaProperties()
+ma.interference(); ma.clearance(rod.bodies.item(0), parts[0])
 ma.inspect({ what: "summary,bodies,sketches,parameters,joints,timeline,components" })
 return ma.measure()

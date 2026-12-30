@@ -218,6 +218,14 @@ struct Sums([f64; 8]);
 
 impl Brep {
     pub fn of(solid: &Solid) -> Brep {
+        let (mut brep, face_of) = Brep::traced(solid);
+        brep.measure(&face_of);
+        brep.bounds = brep.exact_bounds();
+        brep
+    }
+
+    /// The boundary without what it measures, which takes most of the time. With the face of every facet.
+    pub(crate) fn traced(solid: &Solid) -> (Brep, Vec<u32>) {
         let mut solid = solid.clone();
         solid.points = settled_points(&solid);
         let (face_of, count) = connected_faces(&solid);
@@ -239,10 +247,8 @@ impl Brep {
         let (edges, vertices) = trace_edges(&solid, &face_of, &faces);
         let mut brep =
             Brep { faces, edges, vertices, volume: 0.0, area: 0.0, centre: V3::ZERO, bounds: Bounds::EMPTY, solid };
-        brep.measure(&face_of);
         brep.trace_loops();
-        brep.bounds = brep.exact_bounds();
-        brep
+        (brep, face_of)
     }
 
     pub fn surface(&self, face: usize) -> &Surface {
