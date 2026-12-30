@@ -88,9 +88,13 @@ impl Context {
 /// The parameters of the picture that goes with a command, if one is wanted.
 pub fn picture(context: &Context, params: &Params, name: &str) -> Params {
     let mut out: Params = params.iter().filter(|(k, _)| *k != "preview").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let view = params.get("view").and_then(Json::as_str).unwrap_or("iso");
+    let given = |name: &str| params.get(name).and_then(Json::as_str);
+    // A component and a body can have one name.
+    let body = given("body").map(|body| format!("body-{body}"));
+    let of = [Some(name), given("component"), body.as_deref(), Some(given("view").unwrap_or("iso"))];
+    let name = of.into_iter().flatten().collect::<Vec<_>>().join("-");
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '-' }).collect();
-    out.entry("out").or_insert_with(|| json!(format!(".mahito/previews/{safe}-{view}.png")));
+    out.entry("out").or_insert_with(|| json!(format!(".mahito/previews/{safe}.png")));
     if context.inline {
         out.insert("inline".into(), json!(true));
     }

@@ -109,6 +109,58 @@ fn a_document_is_made_changed_and_taken_back() {
 }
 
 #[test]
+fn one_thing_is_shown_alone() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    // Two parts, one of them used twice, and each with a body of the same name.
+    let script = "const at = (x) => { const m = adsk.core.Matrix3D.create(); m.translation = adsk.core.Vector3D.create(x, 0, 0); return m }
+        const make = (name, x, size) => { const o = root.occurrences.addNewComponent(at(x)), c = o.component; c.name = name
+          const s = c.sketches.add(c.xYConstructionPlane)
+          s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(size, 2, 0))
+          c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3); return o }
+        make('base', 0, 4)
+        const lid = make('lid', 9, 1); root.occurrences.addExistingComponent(lid.component, at(20))";
+    here.ma(&["run", "-e", script]);
+    let picture = |more: &[&str]| {
+        let out = here.ma(&[&["preview", "--width", "200", "--height", "150"], more].concat());
+        std::fs::read(out["path"].as_str().unwrap()).unwrap()
+    };
+    let (all, base, lid) = (picture(&[]), picture(&["--component", "base"]), picture(&["--component", "lid"]));
+    assert!(all != base && base != lid && all != lid);
+    assert!(picture(&["--component", "lid", "--body", "Body1"]) == lid);
+    assert!(picture(&["--component", "part"]) == all);
+    assert!(here.0.join(".mahito/previews/part-lid-body-Body1-iso.png").is_file());
+    for (wrong, hint) in [
+        (&["--component", "nose"][..], "There are: part, base, lid."),
+        (&["--component", "lid", "--body", "nose"], "There are: Body1."),
+        (&["--body", "Body1"], "Name one of these as the component: base, lid."),
+    ] {
+        let error = here.fails(&[&["preview"], wrong].concat());
+        assert_eq!((&error["code"], &error["hint"]), (&json!("BAD_PARAMS"), &json!(hint)), "{wrong:?}");
+    }
+
+    // All bodies of one name in a component are shown, not only the first.
+    let more = "const c = root.occurrences.item(1).component, s = c.sketches.add(c.xYConstructionPlane)
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(3, 0, 0), point(5, 2, 0))
+        const b = c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3).bodies.item(0); b.name = 'Body1'";
+    here.ma(&["run", "-e", more]);
+    let both = picture(&["--component", "lid", "--body", "Body1"]);
+    assert!(both != lid && both == picture(&["--component", "lid"]));
+
+    // Components of one name cannot be told apart by it.
+    here.ma(&["run", "-e", "root.occurrences.item(0).component.name = 'lid'"]);
+    let error = here.fails(&["preview", "--component", "lid"]);
+    assert_eq!(error["message"], "There are 2 components named 'lid': lid:1, lid:1.");
+    assert!(error["hint"].as_str().unwrap().contains("give one another name first"), "{error}");
+    let error = here.fails(&["preview", "--body", "Body1"]);
+    assert_eq!(error["message"], "There is a body named 'Body1' in each of: lid, lid.");
+    assert!(error["hint"].as_str().unwrap().starts_with("Nothing else tells"), "{error}");
+
+    here.ma(&["new", "none"]);
+    assert_eq!(here.fails(&["preview", "-d", "none", "--body", "nose"])["hint"], "There are none.");
+}
+
+#[test]
 fn files_are_written_inside_the_project() {
     let here = Folder::new();
     here.ma(&["new", "part"]);

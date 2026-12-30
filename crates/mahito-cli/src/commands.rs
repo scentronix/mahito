@@ -246,11 +246,13 @@ pub const COMMANDS: &[Command] = &[
         params: &[
             param("view", Kind::Text, "The side to look from.").one_of(VIEWS).default("iso")
                 .and_ours("all", "front, top, right and iso in one picture, laid out like a drawing, the three flat ones at one scale. Under 360 x 240 pixels they have no names and no bar."),
+            param("component", Kind::Text, "Show only this component, with what is in it. If it is placed several times, the first one."),
+            param("body", Kind::Text, "Show only the body of this name, or all of that name in one component. Name the component too if several have one."),
             param("width", Kind::Whole, "In pixels.").default("1280"),
             param("height", Kind::Whole, "In pixels.").default("960"),
             param("out", Kind::Text, "The file to write, inside the project folder."),
         ],
-        examples: &["preview", "preview --view all", "preview --view top --out shots/top.png"],
+        examples: &["preview", "preview --view all", "preview --view top --out shots/top.png", "preview --component lid"],
     },
     Command {
         name: "export",

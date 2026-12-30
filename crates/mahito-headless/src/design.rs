@@ -458,7 +458,11 @@ impl State {
                 if view.width.max(view.height) > 8192 {
                     return Err(args.wrong(1, "at most 8192 pixels"));
                 }
-                let scene = Scene { parts: self.parts(&Obj::Component(ROOT.into()))?, sketches: self.loose_sketches() };
+                let mut scene = Scene { parts: Vec::new(), sketches: Vec::new() };
+                for what in self.alone.clone().unwrap_or_else(|| vec![Obj::Component(ROOT.into())]) {
+                    scene.parts.extend(self.parts(&what)?);
+                    scene.sketches.extend(self.loose_sketches(&what));
+                }
                 write(args.text(0)?, &render::png(&scene, &view, render::STRIP))?;
                 true.into()
             }
@@ -634,7 +638,12 @@ impl State {
     }
 
     /// The curves of sketches nothing has been made of yet, for a picture to show.
-    fn loose_sketches(&mut self) -> Vec<Vec<V3>> {
+    fn loose_sketches(&mut self, what: &Obj) -> Vec<Vec<V3>> {
+        let (component, path) = match what {
+            Obj::Component(id) => (id.clone(), no_path()),
+            Obj::Occurrence(path) => (self.component_at(path), path.clone()),
+            _ => return Vec::new(),
+        };
         let doc = &self.model.doc;
         let used = |id: &str| {
             doc.timeline.iter().any(|f| match &f.what {
@@ -644,9 +653,9 @@ impl State {
                 _ => false,
             })
         };
-        let mut places = vec![(ROOT.to_owned(), no_path())];
         let mut below = Vec::new();
-        self.descendants(ROOT, &no_path(), &mut below);
+        self.descendants(&component, &path, &mut below);
+        let mut places = vec![(component, path)];
         places.extend(below.into_iter().map(|p| (self.component_at(&p), p)));
         let mut out = Vec::new();
         for f in doc.timeline.iter().take(self.model.marker()) {
@@ -673,6 +682,13 @@ impl State {
             // What the next picture is of. The answer is whether the host sees to that.
             "show" => {
                 self.every_side = args.first() == Some(&Value::Bool(true));
+                self.alone = match args.get(1) {
+                    Some(Value::List(list)) => {
+                        let objects = list.iter().filter_map(|v| if let Value::Object(o) = v { Some(o) } else { None });
+                        Some(objects.map(|o| self.at(o.handle).cloned()).collect::<Got<_>>()?)
+                    }
+                    _ => None,
+                };
                 Ok(true.into())
             }
             "document" => Ok(self.model.doc.to_json().into()),

@@ -18,6 +18,8 @@ type Args<'a, 'py> = &'a Bound<'py, PyTuple>;
 
 /// The features of a document: the name of each, and whether Fusion warns about it.
 pub type Features = Vec<(String, bool)>;
+/// What was switched on or off on the screen, such as `lid:1 isLightBulbOn`.
+pub type Switches = BTreeMap<String, bool>;
 
 /// What a command that fails puts back, and an undo too.
 type Design = (Features, Option<Cam>);
@@ -37,6 +39,7 @@ pub struct Document {
     /// There is none until the Manufacture workspace was opened.
     pub cam: Option<Cam>,
     pub units: i64,
+    pub switches: Switches,
     past: Vec<Design>,
     future: Vec<Design>,
 }
@@ -107,6 +110,8 @@ pub struct World {
     pub seen: Vec<Features>,
     /// What an archive keeps of the document it was made of, by its file.
     archives: HashMap<String, Attributes>,
+    /// And the bodies that could be seen then.
+    pub shown: Vec<Vec<&'static str>>,
     queue: VecDeque<String>,
     events: HashMap<String, Py<PyAny>>,
     pub definitions: HashMap<String, Py<PyAny>>,
@@ -553,6 +558,8 @@ fn core(core: &Bound<'_, PyModule>) {
             with(|world| {
                 let features = world.active.map(|at| world.documents[at].features.clone());
                 world.seen.push(features.unwrap_or_default());
+                let shown = world.active.map(|at| shown(&world.documents[at].switches));
+                world.shown.push(shown.unwrap_or_default());
             });
             std::fs::write(args.get_item(1)?.extract::<String>()?, b"\x89PNG fake")?;
             give(args.py(), true)
@@ -671,6 +678,7 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
         args.setattr("executeFailedMessage", "")?;
         PyResult::Ok(args)
     };
+    let switches = with(|world| world.documents[document].switches.clone());
     let command = with_event(py, "core.Command")?;
     fire(definition.getattr(py, "commandCreated")?.bind(py), &args(Some(&command))?)?;
     let args = args(None)?;
@@ -679,6 +687,7 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
         let why: String = args.getattr("executeFailedMessage")?.extract()?;
         with(|world| {
             (world.documents[document].features, world.documents[document].cam) = before;
+            world.documents[document].switches = switches;
             world.notes.push(why.clone());
         });
         return Err(no(&why));
@@ -690,6 +699,24 @@ fn start(py: Python<'_>, name: &str) -> PyResult<()> {
         });
     }
     Ok(())
+}
+
+/// The design has a body called block, and one component, lid, with three bodies.
+const BODIES: [&[&str]; 2] = [&["block"], &["plate", "knob", "knob"]];
+
+/// The bodies that show on the screen. While an occurrence is isolated, only what is in it does.
+fn shown(switches: &Switches) -> Vec<&'static str> {
+    let on = |what: &str| switches.get(what).copied().unwrap_or(true);
+    let lit = |component: &str, i: usize| {
+        let names = BODIES[i].iter().copied().filter(|name| on(&format!("{name} isLightBulbOn")));
+        if on(&format!("{component} isBodiesFolderLightBulbOn")) { names.collect() } else { Vec::new() }
+    };
+    let isolated = switches.get("lid:1 isIsolated") == Some(&true);
+    let mut out = if isolated { Vec::new() } else { lit("(Unsaved)", 0) };
+    if on("lid:1 isLightBulbOn") {
+        out.extend(lit("lid", 1));
+    }
+    out
 }
 
 fn fusion(fusion: &Bound<'_, PyModule>) {
@@ -756,8 +783,53 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
             _ => Err(pyo3::exceptions::PyIndexError::new_err("index")),
         })
         .done();
-    Class::new(fusion, "Component", "core.Base")
-        .get("name", "str", |args| give(args.py(), "(Unsaved)"))
+    fn switch<'py>(class: Class<'py>, name: &'static str) -> Class<'py> {
+        let key = move |args: Args<'_, '_>| {
+            let me = args.get_item(0)?.getattr("name")?.extract::<String>()?;
+            PyResult::Ok((at(args).0, format!("{me} {name}")))
+        };
+        let get = move |args: Args<'_, '_>| {
+            let (document, key) = key(args)?;
+            give(
+                args.py(),
+                with(|world| world.documents[document].switches.get(&key).copied()).unwrap_or(name != "isIsolated"),
+            )
+        };
+        let set = move |args: Args<'_, '_>| {
+            let ((document, key), on) = (key(args)?, args.get_item(1)?.extract()?);
+            with(|world| world.documents[document].switches.insert(key, on));
+            Ok(args.py().None())
+        };
+        class.property(name, "bool", get, Some(set))
+    }
+    let body = Class::new(fusion, "BRepBody", "core.Base")
+        .get("name", "str", |args| give(args.py(), BODIES[at(args).1 / 10][at(args).1 % 10]));
+    switch(body, "isLightBulbOn").done();
+    Class::new(fusion, "BRepBodies", "core.Base")
+        .holds(
+            |(_, component)| BODIES[component].len(),
+            |py, (document, component), i| object(py, "fusion.BRepBody", (document, component * 10 + i)),
+        )
+        .done();
+    let occurrence = Class::new(fusion, "Occurrence", "core.Base")
+        .get("name", "str", |args| give(args.py(), "lid:1"))
+        .get("fullPathName", "str", |args| give(args.py(), "lid:1"))
+        .get("component", "'Component'", |args| object(args.py(), "fusion.Component", (at(args).0, 1)))
+        .get("assemblyContext", "'Occurrence'", |args| Ok(args.py().None()))
+        .get("bRepBodies", "'BRepBodies'", |args| object(args.py(), "fusion.BRepBodies", (at(args).0, 1)))
+        .get("childOccurrences", "'OccurrenceList'", |args| {
+            object(args.py(), "fusion.OccurrenceList", (at(args).0, 1))
+        });
+    switch(switch(occurrence, "isLightBulbOn"), "isIsolated").done();
+    Class::new(fusion, "OccurrenceList", "core.Base")
+        .holds(|(_, component)| 1 - component, |py, (document, _), _| object(py, "fusion.Occurrence", (document, 0)))
+        .done();
+    let component = Class::new(fusion, "Component", "core.Base")
+        .get("name", "str", |args| give(args.py(), ["(Unsaved)", "lid"][at(args).1]))
+        .get("bRepBodies", "'BRepBodies'", |args| object(args.py(), "fusion.BRepBodies", at(args)))
+        .get("occurrences", "'OccurrenceList'", |args| object(args.py(), "fusion.OccurrenceList", at(args)))
+        .get("allOccurrences", "'OccurrenceList'", |args| object(args.py(), "fusion.OccurrenceList", at(args)));
+    switch(switch(component, "isBodiesFolderLightBulbOn"), "isSketchFolderLightBulbOn")
         .get("sketches", "'Sketches'", |args| object(args.py(), "fusion.Sketches", at(args)))
         .get("allJoints", "'JointVector'", |args| object(args.py(), "fusion.JointVector", (0, 0)))
         .done();

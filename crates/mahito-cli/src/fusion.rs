@@ -85,7 +85,9 @@ fn run(context: &Context, mut params: Params) -> Result<Json, Failure> {
 
 fn preview(context: &Context, params: &Params, name: &str) -> Result<Json, Failure> {
     workspace(&context.project, "previews")?;
-    fusion::builtin(context, "preview", Json::Object(picture(context, params, name)))
+    let alone = params.contains_key("component") || params.contains_key("body");
+    let script = if alone { "preview.alone" } else { "preview" };
+    fusion::builtin(context, script, Json::Object(picture(context, params, name)))
 }
 
 // --- snapshots -----------------------------------------------------------------------------------
