@@ -5,8 +5,8 @@
 //
 // Needs Node.js 22.2 or newer, Chrome, `ma` on the path and the network, for the font. MA and CHROME
 // name other programs.
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -25,12 +25,16 @@ try {
   const { mesh, timeline } = model();
   const font = await fetch(FONT);
   if (!font.ok) throw new Error(`${FONT}: ${font.status}`);
-  const page = path.join(folder, "card.html");
+  const page = path.join(folder, "card.html"), picture = path.join(folder, "card.png");
   writeFileSync(page, card(draw(mesh), timeline, Buffer.from(await font.arrayBuffer())));
-  execFileSync(process.env.CHROME ?? "google-chrome-stable", [
+  const chrome = spawnSync(process.env.CHROME ?? "google-chrome-stable", [
     "--headless=new", "--disable-gpu", "--hide-scrollbars", `--user-data-dir=${path.join(folder, "chrome")}`,
-    "--window-size=1280,640", `--screenshot=${path.join(repository, "assets/social-preview.png")}`, `file://${page}`,
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+    "--window-size=1280,640", `--screenshot=${picture}`, `file://${page}`,
+  ], { encoding: "utf8" });
+  if (chrome.error) throw chrome.error;
+  // Chrome exits with 0 also when it took no picture.
+  if (!existsSync(picture)) throw new Error(`Chrome took no picture: ${chrome.stderr}`);
+  copyFileSync(picture, path.join(repository, "assets/social-preview.png"));
 } finally {
   rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
 }
