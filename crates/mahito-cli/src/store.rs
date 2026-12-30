@@ -24,8 +24,10 @@ pub fn cannot(what: &str, path: &Path) -> impl Fn(std::io::Error) -> Failure {
     move |e| Failure::new("FILE_ERROR", format!("{message}: {e}."))
 }
 
-/// Writes a file whole: whoever reads it finds the old text or the new one, never a part.
+/// Writes a file whole: whoever reads it finds the old text or the new one, never a part. Where
+/// the path is a link, what it leads to is written.
 pub fn write(path: &Path, text: &[u8]) -> Result<(), Failure> {
+    let path = &path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let scratch = path.with_extension(format!("{}.new", std::process::id()));
     std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, path)).map_err(cannot("written", path))
 }
@@ -242,6 +244,20 @@ mod tests {
         assert_eq!(store.history().unwrap().as_array().unwrap().len(), STEPS);
         let kept = std::fs::read_dir(&store.folder).unwrap().count();
         assert_eq!(kept, STEPS + 2, "one file for each step, the index and the lock");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_one() {
+        let folder = std::env::temp_dir().join(format!("mahito-link-to-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("shared")).unwrap();
+        let (link, real) = (folder.join("part.mahito"), folder.join("shared/part.mahito"));
+        std::fs::write(&real, Document::new("was", Units::Millimetres).to_json()).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        Store::open(&link).unwrap().save(&Document::new("is", Units::Millimetres), "more").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(std::fs::read_to_string(real).unwrap().contains("\"is\""));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
