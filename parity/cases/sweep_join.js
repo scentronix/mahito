@@ -1,0 +1,11 @@
+// A handle on a block: a bar that leaves the block and comes back to it.
+box(-2, -1, 0, 4, "10 mm")
+const up = root.constructionPlanes.createInput(); up.setByOffset(XY, value("5 mm"))
+const h = sketch(root.constructionPlanes.add(up)), at = (x, y) => h.modelToSketchSpace(point(x, y, 0.5))
+const a = line(h, at(-0.5, 0), at(1, 0)), b = turning(h, at(1, 1), a.endSketchPoint, Math.PI / 2), c = line(h, b.endSketchPoint, at(2, 2)), d = turning(h, at(1, 2), c.endSketchPoint, Math.PI / 2)
+line(h, d.endSketchPoint, at(-0.5, 3))
+const plane = root.constructionPlanes.createInput(); plane.setByOffset(YZ, value("-5 mm"))
+const p = sketch(root.constructionPlanes.add(plane)), middle = p.modelToSketchSpace(point(-0.5, 0, 0.5))
+circle(p, middle.x, middle.y, 0.3)
+sweep(prof(p), a, JOIN)
+return measure()
