@@ -29,28 +29,6 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     }
 
     let mut pool = Pool::default();
-    let load = |pool: &mut Pool, s: &Solid| -> Vec<Work> {
-        let ids: Vec<u32> = s.points.iter().map(|&p| pool.add(p)).collect();
-        s.facets
-            .iter()
-            .filter_map(|f| {
-                let loops: Vec<Vec<u32>> = f
-                    .loops
-                    .iter()
-                    .map(|l| {
-                        let mut out: Vec<u32> = l.iter().map(|&v| ids[v as usize]).collect();
-                        out.dedup();
-                        while out.len() > 1 && out.first() == out.last() {
-                            out.pop();
-                        }
-                        out
-                    })
-                    .filter(|l| l.len() > 2)
-                    .collect();
-                (!loops.is_empty()).then(|| Work::new(f, loops, &pool.points))
-            })
-            .collect()
-    };
     let mut fa = load(&mut pool, a);
     let mut fb = load(&mut pool, b);
 
@@ -59,8 +37,8 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     }
 
     let mut cuts: FxMap<(u32, u32), ()> = FxMap::default();
-    let pieces_a = split(&fa, &mut pool, &mut cuts);
-    let pieces_b = split(&fb, &mut pool, &mut cuts);
+    let pieces_a = split(&fa, &mut pool, &mut cuts, false);
+    let pieces_b = split(&fb, &mut pool, &mut cuts, false);
     let kinds_a = classify(&pieces_a, &fa, &fb, &cuts, b, &pool);
     let kinds_b = classify(&pieces_b, &fb, &fa, &cuts, a, &pool);
 
@@ -102,6 +80,89 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let out = out.dissolve();
     out.check()?;
     Ok(out)
+}
+
+/// Takes the tangles out of a shell whose faces were moved past one another: what is left is the
+/// boundary of what it goes round once or more, in the right direction.
+pub fn untangle(solid: Solid) -> Result<Solid> {
+    let mut pool = Pool::default();
+    let mut works = load(&mut pool, &solid);
+    for (i, j) in pairs(&works, &works).into_iter().filter(|(i, j)| i < j) {
+        let (head, tail) = works.split_at_mut(j as usize);
+        let (a, b) = (&mut head[i as usize], &mut tail[0]);
+        let seen = (a.segments.len(), b.segments.len());
+        meet(a, b, i, j, &mut pool);
+        // Two facets that share an edge meet there as they should.
+        let own = |w: &Work| edges_of(&w.loops).map(|(p, q)| edge_key(p, q)).collect::<Vec<_>>();
+        if a.segments.len() > seen.0 {
+            let (own_a, own_b) = (own(a), own(b));
+            let apart = |&(p, q): &(u32, u32)| !own_a.contains(&edge_key(p, q)) || !own_b.contains(&edge_key(p, q));
+            let keep = |list: &mut Vec<(u32, u32)>, from: usize| {
+                let new = list.split_off(from);
+                list.extend(new.into_iter().filter(apart));
+            };
+            keep(&mut a.segments, seen.0);
+            keep(&mut b.segments, seen.1);
+        }
+    }
+    let mut cuts: FxMap<(u32, u32), ()> = FxMap::default();
+    let pieces = split(&works, &mut pool, &mut cuts, true);
+    if cuts.is_empty() {
+        return Ok(solid);
+    }
+    let mut sets = patches(&pieces, &cuts);
+    let mut speaker: FxMap<u32, (f64, u32)> = FxMap::default();
+    for (i, piece) in pieces.iter().enumerate() {
+        let area = piece.area(&works, &pool);
+        let entry = speaker.entry(sets.find(i as u32)).or_insert((area, i as u32));
+        if area > entry.0 {
+            *entry = (area, i as u32);
+        }
+    }
+    let kept: FxMap<u32, bool> = speaker
+        .into_iter()
+        .map(|(root, (_, i))| {
+            let piece = &pieces[i as usize];
+            let n = works[piece.work as usize].flat.n * (WELD * 20.0);
+            let edge = piece.middle(&works, &pool).is_some_and(|p| solid.contains(p - n) && !solid.contains(p + n));
+            (root, edge)
+        })
+        .collect();
+    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: solid.faces };
+    let mut taken: FxMap<Vec<u32>, ()> = FxMap::default();
+    for (i, piece) in pieces.iter().enumerate() {
+        // Where two faces came to lie on one another, one of them is enough.
+        let mut around: Vec<u32> = piece.region.loops().flatten().copied().collect();
+        around.sort_unstable();
+        if kept[&sets.find(i as u32)] && taken.insert(around, ()).is_none() {
+            out.facets.push(piece.facet(&works, 0, false));
+        }
+    }
+    mend(&mut out);
+    out.check()?;
+    let out = out.dissolve();
+    out.check()?;
+    Ok(out)
+}
+
+/// The facets of a solid with their corners in the pool.
+fn load(pool: &mut Pool, solid: &Solid) -> Vec<Work> {
+    let ids: Vec<u32> = solid.points.iter().map(|&p| pool.add(p)).collect();
+    let ring = |l: &Vec<u32>| {
+        let mut out: Vec<u32> = l.iter().map(|&v| ids[v as usize]).collect();
+        out.dedup();
+        while out.len() > 1 && out.first() == out.last() {
+            out.pop();
+        }
+        out
+    };
+    let facets = solid.facets.iter();
+    facets
+        .filter_map(|f| {
+            let loops: Vec<Vec<u32>> = f.loops.iter().map(ring).filter(|l| l.len() > 2).collect();
+            (!loops.is_empty()).then(|| Work::new(f, loops, &pool.points))
+        })
+        .collect()
 }
 
 /// A facet being cut.
@@ -263,13 +324,29 @@ impl Piece {
         }
         Facet { flat, loops, face: work.face + faces }
     }
+
+    fn shape(&self, works: &[Work], pool: &Pool) -> Vec<Vec<V2>> {
+        let axes = works[self.work as usize].axes;
+        self.region.loops().map(|l| l.iter().map(|&v| flatten(axes, pool.points[v as usize])).collect()).collect()
+    }
+
+    fn area(&self, works: &[Work], pool: &Pool) -> f64 {
+        self.shape(works, pool).iter().map(|l| arrange::signed_area(l.iter().copied())).sum()
+    }
+
+    /// A point well inside it.
+    fn middle(&self, works: &[Work], pool: &Pool) -> Option<V3> {
+        let work = &works[self.work as usize];
+        arrange::interior_point(&self.shape(works, pool)).map(|p| work.flat.point(work.axes, p))
+    }
 }
 
-/// Cuts each facet along its segments, and notes every edge the cuts made.
-fn split(works: &[Work], pool: &mut Pool, cuts: &mut FxMap<(u32, u32), ()>) -> Vec<Piece> {
+/// Cuts each facet along its segments, and notes every edge the cuts made. A `tangled` facet may
+/// have edges that cross one another, too.
+fn split(works: &[Work], pool: &mut Pool, cuts: &mut FxMap<(u32, u32), ()>, tangled: bool) -> Vec<Piece> {
     let mut out = Vec::with_capacity(works.len());
     for (w, work) in works.iter().enumerate() {
-        if work.segments.is_empty() {
+        if work.segments.is_empty() && !(tangled && (work.loops.len() > 1 || work.loops[0].len() > 3)) {
             let mut loops = work.loops.iter().cloned();
             let outer = loops.next().unwrap_or_default();
             out.push(Piece { work: w as u32, region: Region { outer, holes: loops.collect() } });
@@ -282,7 +359,7 @@ fn split(works: &[Work], pool: &mut Pool, cuts: &mut FxMap<(u32, u32), ()>) -> V
         for &(a, b) in &work.segments {
             net.add(a, b, true, pool);
         }
-        net.cross(pool);
+        net.cross(pool, tangled);
         let (segments, cut) = net.finish();
         for (&(a, b), &cut) in segments.iter().zip(&cut) {
             if cut {
@@ -345,8 +422,9 @@ impl Net {
         }
     }
 
-    /// Finds where segments cross or touch, and splits them there.
-    fn cross(&mut self, pool: &mut Pool) {
+    /// Finds where segments cross or touch, and splits them there. The facet's own edges fit
+    /// already, unless it is `tangled`.
+    fn cross(&mut self, pool: &mut Pool, tangled: bool) {
         let span = |s: &(u32, u32, bool), local: &[V2]| {
             let (a, b) = (local[s.0 as usize], local[s.1 as usize]);
             (v2(a.x.min(b.x), a.y.min(b.y)), v2(a.x.max(b.x), a.y.max(b.y)))
@@ -363,8 +441,8 @@ impl Net {
                     continue;
                 }
                 let ((a, b, cut_i), (c, d, cut_j)) = (self.segments[i], self.segments[j]);
-                if !cut_i && !cut_j {
-                    continue; // the facet's own edges already fit
+                if !cut_i && !cut_j && !tangled {
+                    continue;
                 }
                 let at = |v: u32| self.local[v as usize];
                 let mut touched = false;
@@ -431,15 +509,8 @@ enum Kind {
     Opposite,
 }
 
-fn classify(
-    pieces: &[Piece],
-    works: &[Work],
-    others: &[Work],
-    cuts: &FxMap<(u32, u32), ()>,
-    other: &Solid,
-    pool: &Pool,
-) -> Vec<Kind> {
-    // Pieces that meet across an edge no cut runs along are on the same side.
+/// Pieces that meet across an edge no cut runs along: they are on the same side of everything.
+fn patches(pieces: &[Piece], cuts: &FxMap<(u32, u32), ()>) -> Sets {
     let mut sets = Sets::new(pieces.len());
     let mut first: FxMap<(u32, u32), u32> = FxMap::default();
     for (i, piece) in pieces.iter().enumerate() {
@@ -458,14 +529,18 @@ fn classify(
             }
         }
     }
-    let shape = |piece: &Piece| -> Vec<Vec<V2>> {
-        let axes = works[piece.work as usize].axes;
-        piece.region.loops().map(|l| l.iter().map(|&v| flatten(axes, pool.points[v as usize])).collect()).collect()
-    };
-    let middle = |piece: &Piece| -> Option<V3> {
-        let work = &works[piece.work as usize];
-        arrange::interior_point(&shape(piece)).map(|p| work.flat.point(work.axes, p))
-    };
+    sets
+}
+
+fn classify(
+    pieces: &[Piece],
+    works: &[Work],
+    others: &[Work],
+    cuts: &FxMap<(u32, u32), ()>,
+    other: &Solid,
+    pool: &Pool,
+) -> Vec<Kind> {
+    let mut sets = patches(pieces, cuts);
     let mut out = vec![Kind::Outside; pieces.len()];
     // The largest piece of each patch speaks for it.
     let mut speaker: FxMap<u32, (f64, u32)> = FxMap::default();
@@ -473,7 +548,7 @@ fn classify(
     for (i, piece) in pieces.iter().enumerate() {
         let work = &works[piece.work as usize];
         if !work.level.is_empty()
-            && let Some(p) = middle(piece)
+            && let Some(p) = piece.middle(works, pool)
         {
             let on = work.level.iter().find(|(j, _)| {
                 let o = &others[*j as usize];
@@ -485,7 +560,7 @@ fn classify(
                 continue;
             }
         }
-        let area: f64 = shape(piece).iter().map(|l| arrange::signed_area(l.iter().copied())).sum();
+        let area = piece.area(works, pool);
         let entry = speaker.entry(sets.find(i as u32)).or_insert((area, i as u32));
         if area > entry.0 {
             *entry = (area, i as u32);
@@ -494,7 +569,7 @@ fn classify(
     let verdicts: FxMap<u32, Kind> = speaker
         .into_iter()
         .map(|(root, (_, i))| {
-            let within = middle(&pieces[i as usize]).is_some_and(|p| other.contains(p));
+            let within = pieces[i as usize].middle(works, pool).is_some_and(|p| other.contains(p));
             (root, if within { Kind::Inside } else { Kind::Outside })
         })
         .collect();

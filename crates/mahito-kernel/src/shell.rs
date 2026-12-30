@@ -1,6 +1,6 @@
 //! Hollowing a solid out, by moving its faces and taking the smaller solid away.
 
-use crate::boolean::{Op, combine};
+use crate::boolean::{Op, combine, untangle};
 use crate::brep::Brep;
 use crate::math::V3;
 use crate::solid::{KernelError, Pool, Result, Solid};
@@ -59,7 +59,11 @@ pub fn offset(brep: &Brep, by: impl Fn(usize) -> f64) -> Result<Solid> {
         };
         let n = normal(&ids[0]);
         if n.len() < 1e-14 || n.dot(facet.flat.n) <= 0.0 {
-            return Err(folded());
+            return Err(if moved[face_of[i]].is_plane() {
+                folded()
+            } else {
+                KernelError::Unsupported("Hollowing out a solid whose rounded face would get narrower".into())
+            });
         }
         let flat = crate::surface::Flat::through(pool.points[ids[0][0] as usize], n);
         if ids.iter().flatten().all(|&v| flat.dist(pool.points[v as usize]).abs() < 1e-8) {
@@ -72,6 +76,7 @@ pub fn offset(brep: &Brep, by: impl Fn(usize) -> f64) -> Result<Solid> {
     }
     out.points = pool.points;
     out.check()?;
+    let out = untangle(out)?;
     if out.facet_volume() <= 0.0 {
         return Err(folded());
     }
@@ -83,7 +88,6 @@ pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
     if thickness <= 0.0 {
         return Err(KernelError::Impossible("A wall needs a thickness above zero.".into()));
     }
-    // An open face moves out instead of in, so the hollow breaks through it.
-    let inner = offset(brep, |f| if open.contains(&f) { thickness } else { -thickness })?;
+    let inner = offset(brep, |f| if open.contains(&f) { 0.0 } else { -thickness })?;
     combine(&brep.solid, &inner, Op::Difference)
 }
