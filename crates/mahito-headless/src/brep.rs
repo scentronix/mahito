@@ -159,7 +159,7 @@ impl State {
                 let vertices = (0..brep.vertices.len()).map(|i| Obj::Vertex(site.clone(), i)).collect();
                 return Ok(Some(self.fixed("fusion.BRepVertices", vertices)));
             }
-            "boundingBox" => Obj::Bounds(brep.bounds),
+            "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
             "physicalProperties" => Obj::Mass { volume: brep.volume, area: brep.area, centre: brep.centre },
             "material" => Obj::Material,
             "parentComponent" => Obj::Component(self.home(id)),

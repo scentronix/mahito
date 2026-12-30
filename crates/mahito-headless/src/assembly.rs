@@ -117,7 +117,7 @@ impl State {
 
     fn whole(&mut self, component: &str, path: &Path, prop: &str) -> Got<Option<Value>> {
         let parts: Vec<Arc<Brep>> = self.solids(component, path)?.into_iter().map(|p| p.2).collect();
-        let made = if prop == "boundingBox" {
+        let made = if prop != "physicalProperties" {
             Obj::Bounds(Bounds::of(parts.iter().flat_map(|b| [b.bounds.min, b.bounds.max])))
         } else {
             let (volume, area, centre) = sum(&parts);
@@ -219,7 +219,7 @@ impl State {
             "yConstructionAxis" => Obj::OriginAxis(own, "Y"),
             "zConstructionAxis" => Obj::OriginAxis(own, "Z"),
             "originConstructionPoint" => Obj::OriginPoint(own),
-            "boundingBox" | "physicalProperties" => return self.whole(id, &no_path(), prop),
+            "boundingBox" | "preciseBoundingBox" | "physicalProperties" => return self.whole(id, &no_path(), prop),
             _ => return Ok(None),
         };
         Ok(Some(self.put(made)))
@@ -242,7 +242,7 @@ impl State {
             "assemblyContext" => Obj::Occurrence(path[..path.len() - 1].into()),
             "bRepBodies" => return Ok(Some(self.bodies_list(path.clone()))),
             "childOccurrences" => Obj::List(List::Children(path.clone())),
-            "boundingBox" | "physicalProperties" => return self.whole(&component, path, prop),
+            "boundingBox" | "preciseBoundingBox" | "physicalProperties" => return self.whole(&component, path, prop),
             "transform" | "transform2" => Obj::Matrix(self.frame_at(path).matrix()),
             "initialTransform" => Obj::Matrix(self.occurrence(&id).map(|o| o.transform).ok_or_else(gone)?),
             "isGrounded" => return Ok(Some(pinned.into())),

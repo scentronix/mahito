@@ -95,7 +95,7 @@ fusion.Components < Base
 fusion.Component < Base
   name= id parentDesign bRepBodies sketches features constructionPlanes occurrences allOccurrences joints allJoints modelParameters
   xYConstructionPlane xZConstructionPlane yZConstructionPlane xConstructionAxis yConstructionAxis zConstructionAxis
-  originConstructionPoint boundingBox physicalProperties
+  originConstructionPoint boundingBox preciseBoundingBox physicalProperties
   findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly)
 fusion.Occurrences < Base
   count asList
@@ -103,15 +103,15 @@ fusion.Occurrences < Base
 fusion.OccurrenceList < Base
   count item(index) itemByName(name)
 fusion.Occurrence < Base
-  name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox physicalProperties
+  name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox preciseBoundingBox physicalProperties
   transform= transform2= initialTransform isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
   deleteMe()
 
 fusion.BRepBodies < Base
   count item(index) itemByName(name)
 fusion.BRepBody < Base
-  name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox physicalProperties material parentComponent
-  assemblyContext nativeObject
+  name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
+  material parentComponent assemblyContext nativeObject
   pointContainment(point) createForAssemblyContext(occurrence)
 core.Material < Base
   name
