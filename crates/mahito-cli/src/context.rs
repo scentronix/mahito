@@ -12,9 +12,37 @@ use crate::{Failure, document, fusion, store};
 
 type Params = Map<String, Json>;
 
-/// The document read last, by its text: a server that is asked one thing after another does not
-/// have to work out the same document every time.
-pub type Cache = Arc<Mutex<Option<(String, Model)>>>;
+/// The most designs remembered, and how many bytes they may take together.
+const DESIGNS: usize = 8;
+const TOGETHER: usize = 256 << 20;
+
+/// The designs used last, by their text and with the latest at the end: a server that is asked one
+/// thing after another does not have to work out the same ones every time.
+#[derive(Debug, Default)]
+pub struct Remembered(Vec<(String, Model)>);
+
+impl Remembered {
+    pub fn find(&mut self, text: &str) -> Option<Model> {
+        let at = self.0.iter().position(|(known, _)| known == text)?;
+        let found = self.0.remove(at);
+        self.0.push(found);
+        self.0.last().map(|(_, model)| model.clone())
+    }
+
+    /// The latest stays, however large it is.
+    pub fn add(&mut self, text: String, model: Model) {
+        self.0.retain(|(known, _)| *known != text);
+        self.0.push((text, model));
+        let mut room = TOGETHER;
+        let fits = |(_, model): &&(String, Model)| {
+            let left = room.checked_sub(model.size());
+            room = left.unwrap_or(0);
+            left.is_some()
+        };
+        let many = self.0.iter().rev().take(DESIGNS).take_while(fits).count().max(1);
+        self.0.drain(..self.0.len() - many);
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Context {
@@ -29,7 +57,7 @@ pub struct Context {
     pub label: Option<String>,
     /// Whether pictures come back in the answer, for a caller that cannot open files.
     pub inline: bool,
-    pub cache: Cache,
+    pub remembered: Arc<Mutex<Remembered>>,
 }
 
 impl Context {
@@ -156,4 +184,25 @@ pub fn unwrap(mut outcome: Json, document: &str) -> Result<Json, Failure> {
         other => out["result"] = other,
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mahito_model::Document;
+    use mahito_model::units::Units;
+
+    #[test]
+    fn the_designs_used_last_are_remembered() {
+        let model = Model::new(Document::new("part", Units::Millimetres)).unwrap();
+        let mut remembered = Remembered::default();
+        for i in 0..DESIGNS {
+            remembered.add(i.to_string(), model.clone());
+        }
+        assert!(remembered.find("0").is_some());
+        remembered.add("one more".into(), model);
+        assert!(remembered.find("1").is_none(), "the one that was not used the longest is gone");
+        assert!(remembered.find("0").is_some() && remembered.find("one more").is_some());
+        assert_eq!(remembered.0.len(), DESIGNS);
+    }
 }

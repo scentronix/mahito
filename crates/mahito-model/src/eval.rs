@@ -1,6 +1,6 @@
 //! Works a document out: from parameters to values, sketches to profiles, features to bodies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
@@ -419,6 +419,14 @@ impl Model {
         let bodies = self.referable(i, component, occurrence);
         let several = Edges::between(&r.between, bodies.clone()).0.len();
         find_edge(bodies, r).map(|(body, e)| (several, format!("{} {e}", body.id)))
+    }
+
+    /// About how many bytes its solids take, after every feature.
+    pub fn size(&self) -> usize {
+        let mut seen = HashSet::new();
+        let bodies = self.steps.iter().flat_map(|s| &s.bodies).filter(|b| seen.insert(Arc::as_ptr(b)));
+        // An exact boundary has a solid of its own.
+        bodies.map(|b| b.solid.size() * if b.brep.get().is_some() { 2 } else { 1 }).sum()
     }
 
     pub fn body(&self, id: &str) -> Option<&Arc<Body>> {
