@@ -452,7 +452,9 @@ impl State {
                     Ok(0) | Err(_) if args.get(i).is_none_or(|v| *v == Value::Num(0.0)) => Ok(or),
                     other => other,
                 };
-                let view = View { camera: self.camera, width: size(1, 1600)?, height: size(2, 1000)? };
+                let (width, height) = (size(1, 1600)?, size(2, 1000)?);
+                let view =
+                    View { camera: self.camera, all: self.every_side, width, height, units: self.model.doc.units };
                 if view.width.max(view.height) > 8192 {
                     return Err(args.wrong(1, "at most 8192 pixels"));
                 }
@@ -666,8 +668,13 @@ impl State {
     }
 
     /// What built-in scripts can ask for besides the API.
-    pub(crate) fn service(&mut self, name: &str, _: &[Value]) -> Got {
+    pub(crate) fn service(&mut self, name: &str, args: &[Value]) -> Got {
         match name {
+            // What the next picture is of. The answer is whether the host sees to that.
+            "show" => {
+                self.every_side = args.first() == Some(&Value::Bool(true));
+                Ok(true.into())
+            }
             "document" => Ok(self.model.doc.to_json().into()),
             // Nothing here happens in the background, so there is nothing to wait for.
             "pump" => Ok(Value::Null),

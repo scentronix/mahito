@@ -220,6 +220,28 @@ fn a_picture_of_a_probe_shows_what_it_made() {
 }
 
 #[test]
+fn four_views_are_refused_before_a_script_runs() {
+    let fusion = Fusion::new();
+    let error = fusion.fails(&["run", "--preview", "--view", "all", "-e", SKETCH]);
+    assert_eq!((&error["code"], names().len()), (&json!("BAD_PARAMS"), 0));
+    assert!(text(&error, "hint").contains("one after another"));
+    fusion.ma(&["run", "--view", "all", "-e", "1"]); // no picture is asked for
+    // Whoever calls the add-in without `ma` is told the same.
+    let request = mahito_link::Request {
+        cmd: "builtin".into(),
+        params: json!({ "name": "preview", "params": { "view": "all", "out": "a.png" } }),
+        ..mahito_link::Request::default()
+    };
+    let asked = std::thread::spawn(move || mahito_link::send(&mahito_link::Endpoint::find()?, &request));
+    while !asked.is_finished() {
+        Python::attach(fake::pump);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let answer = asked.join().unwrap().expect("an answer of the script");
+    assert_eq!((&answer["ok"], &answer["error"]["code"]), (&json!(false), &json!("BAD_PARAMS")));
+}
+
+#[test]
 fn what_fusion_warns_about_is_reported() {
     let fusion = Fusion::new();
     let out = fusion.ma(&["run", "-e", "root.sketches.add('warn')"]);

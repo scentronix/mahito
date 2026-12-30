@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use mahito_kernel::{Bounds, EdgeCurve, V3, v3};
+use mahito_model::units::Units;
 
 use crate::Camera;
+use crate::design::orientation;
 use crate::export::{Part, bounds};
 use crate::pack::{Deflate, adler32, crc32};
 
@@ -17,8 +19,12 @@ pub(crate) struct Scene {
 
 pub(crate) struct View {
     pub camera: Camera,
+    /// Front, top, right and iso in one picture, whichever way the camera looks.
+    pub all: bool,
     pub width: usize,
     pub height: usize,
+    /// What the scale is told in.
+    pub units: Units,
 }
 
 /// Samples along each side of a pixel.
@@ -38,6 +44,8 @@ const TINTS: [[f32; 3]; 8] = [
 ];
 const INK: [f32; 3] = [0.13, 0.15, 0.19];
 const SKETCH: [f32; 3] = [0.10, 0.42, 0.86];
+const PAPER: [f32; 3] = [0.95, 0.96, 0.97];
+const RULE: [f32; 3] = [0.70, 0.73, 0.77];
 
 /// What a picture is made of, in the order it is painted, in samples from the top left corner.
 enum Shape {
@@ -59,6 +67,11 @@ enum Shape {
         radius: f32,
         colour: [f32; 3],
     },
+    Box {
+        from: [f32; 2],
+        to: [f32; 2],
+        colour: [f32; 3],
+    },
 }
 
 impl Shape {
@@ -68,6 +81,7 @@ impl Shape {
             Shape::Face { corners: [a, b, c], .. } => (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1])),
             Shape::Line { from, to, width, .. } => (from[1].min(to[1]) - width, from[1].max(to[1]) + width),
             Shape::Dot { at, radius, .. } => (at[1] - radius, at[1] + radius),
+            Shape::Box { from, to, .. } => (from[1], to[1]),
         }
     }
 }
@@ -83,6 +97,18 @@ struct Canvas {
     depth: Vec<f32>,
 }
 
+/// Where a view goes in the picture, in samples.
+#[derive(Clone, Copy)]
+struct Pane {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    /// What is kept free of the model, above it and below.
+    head: f64,
+    foot: f64,
+}
+
 /// From model space to the canvas.
 struct Eye {
     centre: V3,
@@ -90,7 +116,8 @@ struct Eye {
     up: V3,
     back: V3,
     scale: f64,
-    half: [f64; 2],
+    /// Where the centre is on the canvas.
+    middle: [f64; 2],
     /// How far the eye is, for perspective.
     away: Option<f64>,
 }
@@ -105,67 +132,137 @@ impl Eye {
             None => (1.0, z),
         };
         [
-            (self.half[0] + x * k * self.scale) as f32,
-            (self.half[1] - y * k * self.scale) as f32,
+            (self.middle[0] + x * k * self.scale) as f32,
+            (self.middle[1] - y * k * self.scale) as f32,
             (z * self.scale) as f32,
         ]
     }
 }
 
-/// The camera, moved back and centred to show everything if it is to fit.
-fn framed(camera: &Camera, scene: &Scene, aspect: f64) -> Camera {
-    let lines = Bounds::of(scene.sketches.iter().flatten().copied());
-    let b = bounds(&scene.parts).join(&lines);
-    let size = b.size();
-    if !camera.fit || size == 0.0 {
-        return *camera;
+impl Eye {
+    /// The camera, moved back and centred to show everything if it is to fit.
+    fn new(camera: &Camera, all: &Bounds, pane: &Pane) -> Eye {
+        let back = (camera.eye - camera.target).unit();
+        let mut right = camera.up.cross(back);
+        if right.len() < 1e-9 {
+            right = back.any_perpendicular();
+        }
+        let right = right.unit();
+        let mut eye = Eye {
+            centre: camera.target,
+            right,
+            up: back.cross(right),
+            back,
+            scale: pane.height / camera.extents.max(1e-9),
+            middle: [pane.left + pane.width * 0.5, pane.top + pane.height * 0.5],
+            away: camera.perspective.then(|| camera.eye.dist(camera.target).max(1e-6)),
+        };
+        let size = all.size();
+        if !camera.fit || size == 0.0 {
+            return eye;
+        }
+        eye.centre = all.centre();
+        eye.away = eye.away.map(|_| size * 2.0);
+        let (mut wide, mut high) = (size * 0.01, size * 0.01);
+        for i in 0..8 {
+            let pick = |bit: u32, a: f64, b: f64| if i & (1 << bit) == 0 { a } else { b };
+            let (a, b) = (all.min, all.max);
+            let p = v3(pick(0, a.x, b.x), pick(1, a.y, b.y), pick(2, a.z, b.z)) - eye.centre;
+            wide = wide.max(p.dot(eye.right).abs());
+            high = high.max(p.dot(eye.up).abs());
+        }
+        let free = pane.height - pane.head - pane.foot;
+        eye.scale = (pane.width / wide).min(free / high) / 2.2;
+        eye.middle[1] = pane.top + pane.head + free * 0.5;
+        eye
     }
-    let back = (camera.eye - camera.target).unit();
-    let right = camera.up.cross(back).unit();
-    let up = back.cross(right);
-    let c = b.centre();
-    let (mut wide, mut high) = (0.0_f64, 0.0_f64);
-    for i in 0..8 {
-        let pick = |bit: u32, a: f64, b: f64| if i & (1 << bit) == 0 { a } else { b };
-        let p = v3(pick(0, b.min.x, b.max.x), pick(1, b.min.y, b.max.y), pick(2, b.min.z, b.max.z)) - c;
-        wide = wide.max(p.dot(right).abs());
-        high = high.max(p.dot(up).abs());
+
+    /// How long a length along x, y or z is drawn, if that is the same for each of them that shows.
+    /// In perspective it depends on where it is, and seen at some angle on which way it runs.
+    fn measure(&self) -> Option<f64> {
+        let drawn = [V3::X, V3::Y, V3::Z].map(|d| d.dot(self.right).hypot(d.dot(self.up)));
+        let longest = drawn.into_iter().fold(0.0, f64::max);
+        let even = drawn.iter().all(|k| *k < 1e-6 || (longest - k).abs() < 1e-6);
+        (even && self.away.is_none()).then_some(longest)
     }
-    Camera { eye: c + back * size * 2.0, target: c, extents: high.max(wide / aspect).max(size * 0.01) * 2.2, ..*camera }
 }
 
 pub(crate) fn png(scene: &Scene, view: &View, strip: usize) -> Vec<u8> {
-    let (width, height) = (view.width.max(16), view.height.max(16));
-    let camera = framed(&view.camera, scene, width as f64 / height as f64);
-    let (wide, high) = (width * FINE, height * FINE);
-    let back = (camera.eye - camera.target).unit();
-    let mut right = camera.up.cross(back);
-    if right.len() < 1e-9 {
-        right = back.any_perpendicular();
-    }
-    let right = right.unit();
-    let eye = Eye {
-        centre: camera.target,
-        right,
-        up: back.cross(right),
-        back,
-        scale: high as f64 / camera.extents.max(1e-9),
-        half: [wide as f64 * 0.5, high as f64 * 0.5],
-        away: camera.perspective.then(|| camera.eye.dist(camera.target).max(1e-6)),
+    let view = View { width: view.width.max(16), height: view.height.max(16), ..*view };
+    painted(&composed(scene, &view), view.width, view.height, strip)
+}
+
+/// Everything there is to paint: the model from one side or from four, and what is written beside it.
+fn composed(scene: &Scene, view: &View) -> Vec<Shape> {
+    let (width, height) = (view.width, view.height);
+    let sketched = Bounds::of(scene.sketches.iter().flatten().copied());
+    let all = bounds(&scene.parts).join(&sketched);
+    // The side of a letter's dots, and the room a line of letters takes.
+    let dot = ((width.min(height) as f64 / 480.0).round().max(1.0) * FINE as f64) as f32;
+    let line = f64::from(dot) * 15.0;
+    let columns = if view.all { 2 } else { 1 };
+    let size = [width / columns * FINE, height / columns * FINE].map(|n| n as f64);
+    // A small picture is better used for the model.
+    let lettered = size[0] >= line * 12.0 && size[1] >= line * 8.0;
+    let pane = |column: usize, row: usize| Pane {
+        left: size[0] * column as f64,
+        top: size[1] * row as f64,
+        width: size[0],
+        height: size[1],
+        head: if lettered && view.all { line } else { 0.0 },
+        foot: if lettered { line } else { 0.0 },
     };
     let mut shapes = Vec::new();
-    for (i, part) in scene.parts.iter().enumerate() {
-        faces(&mut shapes, &eye, part, TINTS[i % TINTS.len()]);
+    if view.all {
+        // As on a drawing: the top view above the front view, and the right one beside it.
+        let sides = [("front", 3, 0, 1), ("top", 10, 0, 0), ("right", 9, 1, 1), ("iso", 7, 1, 0)];
+        let mut views = sides.map(|(name, side, column, row)| {
+            let (way, up) = orientation(side).unwrap_or((-V3::Z, V3::Y));
+            let camera = Camera { eye: view.camera.target - way, up, fit: true, perspective: false, ..view.camera };
+            let mut pane = pane(column, row);
+            pane.foot = pane.foot.max(f64::from(reach(&pane)) * 2.7); // there is less room beside the axes here
+            (name, Eye::new(&camera, &all, &pane), pane)
+        });
+        // One scale for the three flat ones puts what is in one of them right across from itself in the next.
+        let scale = views[..3].iter().map(|(_, eye, _)| eye.scale).fold(f64::INFINITY, f64::min);
+        views[..3].iter_mut().for_each(|(_, eye, _)| eye.scale = scale);
+        for (name, eye, pane) in &views {
+            draw(&mut shapes, scene, eye, pane);
+            if lettered {
+                scale_bar(&mut shapes, eye, pane, view.units, dot);
+                letters(&mut shapes, name, [pane.left as f32 + dot * 6.0, pane.top as f32 + dot * 5.0], dot);
+            }
+        }
+        let ([x, y], rule) = (size.map(|n| n as f32), FINE as f32);
+        shapes.push(Shape::Box { from: [x, 0.0], to: [x + rule, y * 2.0], colour: RULE });
+        shapes.push(Shape::Box { from: [0.0, y], to: [x * 2.0, y + rule], colour: RULE });
+    } else {
+        let mut pane = pane(0, 0);
+        if view.camera.perspective || !view.camera.fit {
+            pane.foot = 0.0;
+        }
+        let eye = Eye::new(&view.camera, &all, &pane);
+        draw(&mut shapes, scene, &eye, &pane);
+        if lettered {
+            scale_bar(&mut shapes, &eye, &pane, view.units, dot);
+        }
     }
-    let line = (high as f32 / 900.0).clamp(1.0, 4.0);
+    shapes
+}
+
+/// The model as one eye sees it, and the axes.
+fn draw(shapes: &mut Vec<Shape>, scene: &Scene, eye: &Eye, pane: &Pane) {
+    for (i, part) in scene.parts.iter().enumerate() {
+        faces(shapes, eye, part, TINTS[i % TINTS.len()]);
+    }
+    let line = (pane.height as f32 / 900.0).clamp(1.0, 4.0);
     for part in &scene.parts {
-        edges(&mut shapes, &eye, part, line);
+        edges(shapes, eye, part, line);
     }
     for sketch in &scene.sketches {
-        lines(&mut shapes, &eye, sketch, line * 1.2, SKETCH);
+        lines(shapes, eye, sketch, line * 1.2, SKETCH);
     }
-    axes(&mut shapes, &eye, high as f32);
-    painted(&shapes, width, height, strip)
+    axes(shapes, eye, pane);
 }
 
 /// The shapes as a picture, painted a strip of rows at a time.
@@ -265,10 +362,15 @@ fn lines(shapes: &mut Vec<Shape>, eye: &Eye, points: &[V3], width: f32, colour: 
     shapes.extend(seen.windows(2).map(|w| Shape::Line { from: w[0], to: w[1], width, colour }));
 }
 
+/// How far the axes in the corner reach.
+fn reach(pane: &Pane) -> f32 {
+    pane.height.min(pane.width) as f32 * 0.055
+}
+
 /// The directions of x (red), y (green) and z (blue), in the corner.
-fn axes(shapes: &mut Vec<Shape>, eye: &Eye, height: f32) {
-    let reach = height * 0.055;
-    let at = [reach * 1.6, height - reach * 1.6];
+fn axes(shapes: &mut Vec<Shape>, eye: &Eye, pane: &Pane) {
+    let reach = reach(pane);
+    let at = [pane.left as f32 + reach * 1.6, (pane.top + pane.height) as f32 - reach * 1.6];
     let mut arms = [(V3::X, [0.83, 0.18, 0.16]), (V3::Y, [0.16, 0.58, 0.22]), (V3::Z, [0.15, 0.34, 0.85])];
     arms.sort_by(|a, b| a.0.dot(eye.back).total_cmp(&b.0.dot(eye.back)));
     for (d, colour) in arms {
@@ -277,9 +379,84 @@ fn axes(shapes: &mut Vec<Shape>, eye: &Eye, height: f32) {
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let at = [at[0] + to[0] * t, at[1] + to[1] * t];
-            shapes.push(Shape::Dot { at, radius: height / 480.0, colour });
+            shapes.push(Shape::Dot { at, radius: reach / 26.4, colour });
         }
-        shapes.push(Shape::Dot { at: [at[0] + to[0], at[1] + to[1]], radius: height / 220.0, colour });
+        shapes.push(Shape::Dot { at: [at[0] + to[0], at[1] + to[1]], radius: reach / 12.1, colour });
+    }
+}
+
+/// A round length and what it is, in the bottom right corner.
+fn scale_bar(shapes: &mut Vec<Shape>, eye: &Eye, pane: &Pane, units: Units, dot: f32) {
+    let Some(measure) = eye.measure() else { return };
+    // In a slanted view this is shorter than the same length lying flat before the eye.
+    let along = if measure < 1.0 - 1e-6 { " along x, y, z" } else { "" };
+    let one = units.scale() * measure * eye.scale;
+    let room = pane.width as f32 - reach(pane) * 3.0 - dot * 16.0;
+    let lengths = (-6..=9).rev().flat_map(|power| [5.0, 2.0, 1.0].map(|n| (n * 10f64.powi(power), power)));
+    let found = lengths.into_iter().find_map(|(length, power)| {
+        let text = format!("{length:.*} {}{along}", (-power).max(0) as usize, units.symbol());
+        let (long, wide) = ((length * one) as f32, text.len() as f32 * dot * 6.0);
+        (long <= pane.width as f32 * 0.25 && long + wide <= room).then_some((text, long, wide))
+    });
+    let Some((text, long, wide)) = found.filter(|(_, long, _)| *long >= dot * 8.0) else { return };
+    // To whole pixels, or it would blur.
+    let whole = |x: f32| (x / FINE as f32).round() * FINE as f32;
+    let (right, base) = ((pane.left + pane.width) as f32 - dot * 6.0, (pane.top + pane.height) as f32 - dot * 4.0);
+    let (left, top) = (whole(right - long), base - dot * 7.0);
+    let mut fill = |from, to, colour| shapes.push(Shape::Box { from, to, colour });
+    if pane.foot == 0.0 {
+        let edge = dot * 3.0; // the model may be behind it
+        fill([left - wide - dot * 4.0 - edge, top - edge], [right + edge, base + edge], PAPER);
+    }
+    fill([left, base - dot * 4.0], [right, base - dot * 3.0], INK);
+    fill([left, top + dot], [left + dot, base - dot], INK);
+    fill([right - dot, top + dot], [right, base - dot], INK);
+    letters(shapes, &text, [left - wide - dot * 4.0, top], dot);
+}
+
+/// The letters a picture needs, five dots wide and seven high.
+const LETTERS: [(char, [u8; 7]); 29] = [
+    ('0', [14, 17, 17, 17, 17, 17, 14]),
+    ('1', [4, 12, 4, 4, 4, 4, 14]),
+    ('2', [14, 17, 1, 2, 4, 8, 31]),
+    ('3', [31, 2, 4, 2, 1, 17, 14]),
+    ('4', [2, 6, 10, 18, 31, 2, 2]),
+    ('5', [31, 16, 30, 1, 1, 17, 14]),
+    ('6', [6, 8, 16, 30, 17, 17, 14]),
+    ('7', [31, 1, 2, 4, 8, 8, 8]),
+    ('8', [14, 17, 17, 14, 17, 17, 14]),
+    ('9', [14, 17, 17, 15, 1, 2, 12]),
+    ('.', [0, 0, 0, 0, 0, 12, 12]),
+    (',', [0, 0, 0, 0, 12, 4, 8]),
+    ('a', [0, 0, 14, 1, 15, 17, 15]),
+    ('c', [0, 0, 14, 16, 16, 17, 14]),
+    ('f', [6, 9, 8, 28, 8, 8, 8]),
+    ('g', [0, 0, 15, 17, 15, 1, 14]),
+    ('h', [16, 16, 22, 25, 17, 17, 17]),
+    ('i', [4, 0, 12, 4, 4, 4, 14]),
+    ('l', [12, 4, 4, 4, 4, 4, 14]),
+    ('m', [0, 0, 26, 21, 21, 17, 17]),
+    ('n', [0, 0, 22, 25, 17, 17, 17]),
+    ('o', [0, 0, 14, 17, 17, 17, 14]),
+    ('p', [0, 0, 30, 17, 30, 16, 16]),
+    ('r', [0, 0, 22, 25, 16, 16, 16]),
+    ('s', [0, 0, 14, 16, 14, 1, 30]),
+    ('t', [8, 8, 28, 8, 8, 9, 6]),
+    ('x', [0, 0, 17, 10, 4, 10, 17]),
+    ('y', [0, 0, 17, 17, 15, 1, 14]),
+    ('z', [0, 0, 31, 2, 4, 8, 31]),
+];
+
+/// Text from its top left corner, with dots of the size given.
+fn letters(shapes: &mut Vec<Shape>, text: &str, at: [f32; 2], dot: f32) {
+    for (i, letter) in text.chars().enumerate() {
+        let Some((_, rows)) = LETTERS.iter().find(|(known, _)| *known == letter) else { continue };
+        for (y, row) in rows.iter().enumerate() {
+            for x in (0..5).filter(|x| row & (16 >> x) != 0) {
+                let from = [at[0] + dot * (i * 6 + x) as f32, at[1] + dot * y as f32];
+                shapes.push(Shape::Box { from, to: from.map(|v| v + dot), colour: INK });
+            }
+        }
     }
 }
 
@@ -303,6 +480,13 @@ impl Canvas {
             Shape::Face { corners, normals, area, tint } => self.triangle(corners, normals, area, tint),
             Shape::Line { from, to, width, colour } => self.line(from, to, width, colour),
             Shape::Dot { at, radius, colour } => self.dot(at[0], at[1], radius, colour),
+            Shape::Box { from, to, colour } => {
+                for y in (from[1] as usize).max(self.rows.start)..(to[1] as usize).min(self.rows.end) {
+                    let start = (y - self.rows.start) * self.width;
+                    let (left, right) = ((from[0] as usize).min(self.width), (to[0] as usize).min(self.width));
+                    self.colour[start + left..start + right.max(left)].fill(colour);
+                }
+            }
         }
     }
 
@@ -462,6 +646,8 @@ impl Png {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Obj;
+    use crate::tests::{open, run};
 
     /// A line only goes through the steps that come near the rows there are, and must not miss one:
     /// just outside the picture there are some that still colour its first or last row.
@@ -490,6 +676,84 @@ mod tests {
                 }
                 assert!(fast.colour == every.colour, "from {y}, rising {rise}, {width} wide");
             }
+        }
+    }
+
+    /// A block of 40 x 20 x 10 mm from one side, as shapes.
+    fn block(side: usize, all: bool, perspective: bool) -> Vec<Shape> {
+        let host = open();
+        let script = "const s = root.sketches.add(root.xYConstructionPlane)
+            s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(4, 2, 0))
+            root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)";
+        run(&host, script);
+        let mut state = host.state();
+        let parts = state.parts(&Obj::Component("root".into())).expect("the block");
+        let (way, up) = orientation(side).expect("a side");
+        let camera = Camera { eye: -way, up, perspective, ..state.camera };
+        composed(
+            &Scene { parts, sketches: Vec::new() },
+            &View { camera, all, width: 640, height: 480, units: Units::Millimetres },
+        )
+    }
+
+    fn boxes(shapes: &[Shape]) -> Vec<[f32; 4]> {
+        let each = shapes.iter().filter_map(|shape| match shape {
+            Shape::Box { from, to, .. } => Some([from[0], from[1], to[0], to[1]]),
+            _ => None,
+        });
+        each.collect()
+    }
+
+    /// The lines of the model, by how long they are drawn, and how far down and right they come.
+    fn drawn(shapes: &[Shape]) -> Vec<(f32, [f32; 2])> {
+        let each = shapes.iter().filter_map(|shape| match shape {
+            Shape::Line { from, to, .. } => {
+                Some(((to[0] - from[0]).hypot(to[1] - from[1]), [from[0].max(to[0]), from[1].max(to[1])]))
+            }
+            _ => None,
+        });
+        each.collect()
+    }
+
+    #[test]
+    fn a_bar_is_as_long_as_it_says() {
+        for side in [3, 10, 7] {
+            let shapes = block(side, false, false);
+            let bar = boxes(&shapes).into_iter().max_by(|a, b| (a[2] - a[0]).total_cmp(&(b[2] - b[0]))).unwrap();
+            let longest = drawn(&shapes).iter().map(|(long, _)| *long).fold(0.0, f32::max);
+            let told = (bar[2] - bar[0]) / longest * 40.0;
+            assert!((told - 10.0).abs() < 0.1, "from side {side} it is {told} mm");
+            let lowest = drawn(&shapes).iter().map(|(_, [_, y])| *y).fold(0.0, f32::max);
+            assert!(boxes(&shapes).iter().all(|b| b[1] > lowest), "it is clear of the model");
+        }
+        assert!(boxes(&block(7, false, true)).is_empty(), "no length holds everywhere in perspective");
+    }
+
+    #[test]
+    fn flat_views_line_up() {
+        let shapes = block(7, true, false);
+        // Of each view, the lowest and rightmost its lines come. The picture is 1280 x 960 samples.
+        let [mut front, mut top, mut right] = [[0.0f32; 2]; 3];
+        for (_, [x, y]) in drawn(&shapes) {
+            let view = match (x < 640.0, y < 480.0) {
+                (true, false) => &mut front,
+                (true, true) => &mut top,
+                (false, false) => &mut right,
+                (false, true) => continue,
+            };
+            *view = [view[0].max(x), view[1].max(y)];
+        }
+        assert!((front[0] - top[0]).abs() < 0.01 && (front[1] - right[1]).abs() < 0.01, "{front:?} {top:?} {right:?}");
+        let half = |edge: f32, middle: f32| edge - middle;
+        assert!((half(front[0], 320.0) / half(right[0], 960.0) - 2.0).abs() < 0.01, "40 mm against 20 mm");
+    }
+
+    #[test]
+    fn every_letter_is_there() {
+        let units = [Units::Millimetres, Units::Centimetres, Units::Metres, Units::Inches, Units::Feet];
+        let words = ["0123456789.", "front", "top", "right", "iso", "along x, y, z"];
+        for letter in words.into_iter().chain(units.map(Units::symbol)).flat_map(str::chars).filter(|c| *c != ' ') {
+            assert!(LETTERS.iter().any(|(known, _)| *known == letter), "{letter}");
         }
     }
 }

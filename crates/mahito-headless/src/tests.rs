@@ -8,12 +8,12 @@ use serde_json::{Value as Json, json};
 
 use super::*;
 
-fn open() -> Arc<Headless> {
+pub(crate) fn open() -> Arc<Headless> {
     let model = Model::new(Document::new("test", Units::Millimetres)).expect("an empty document");
     Arc::new(Headless::new(model, false))
 }
 
-fn run(host: &Arc<Headless>, script: &str) -> Json {
+pub(crate) fn run(host: &Arc<Headless>, script: &str) -> Json {
     let host: Arc<dyn Host> = host.clone();
     let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
     let report = execute(&host, Job::Script(script), &options);
@@ -345,8 +345,9 @@ fn strips_make_one_picture() {
     let sketches = vec![vec![parts[0].brep.bounds.min, parts[0].brep.bounds.max]];
     let scene = render::Scene { parts, sketches };
     for perspective in [false, true] {
-        let view = render::View { camera: Camera { perspective, ..state.camera }, width: 200, height: 150 };
-        let whole = render::png(&scene, &view, 300);
+        let camera = Camera { perspective, ..state.camera };
+        let view = render::View { camera, all: !perspective, width: 400, height: 300, units: Units::Millimetres };
+        let whole = render::png(&scene, &view, 600);
         for strip in [2, 14, 256] {
             assert!(render::png(&scene, &view, strip) == whole, "in strips of {strip}");
         }

@@ -37,6 +37,8 @@ pub struct Param {
     /// Given without its name on the command line.
     pub positional: bool,
     pub choices: &'static [&'static str],
+    /// One more choice that only a document has, and what it is.
+    pub ours: Option<(&'static str, &'static str)>,
     /// What it is when left out, for the help.
     pub default: &'static str,
     /// Where it means anything.
@@ -44,7 +46,7 @@ pub struct Param {
 }
 
 const fn param(name: &'static str, kind: Kind, help: &'static str) -> Param {
-    Param { name, kind, help, required: false, positional: false, choices: &[], default: "", places: BOTH }
+    Param { name, kind, help, required: false, positional: false, choices: &[], ours: None, default: "", places: BOTH }
 }
 
 impl Param {
@@ -64,6 +66,11 @@ impl Param {
         self
     }
 
+    const fn and_ours(mut self, choice: &'static str, help: &'static str) -> Param {
+        self.ours = Some((choice, help));
+        self
+    }
+
     const fn default(mut self, value: &'static str) -> Param {
         self.default = value;
         self
@@ -79,18 +86,28 @@ impl Param {
         self.name.replace('_', "-")
     }
 
-    pub fn about(&self) -> String {
-        if self.default.is_empty() {
-            self.help.to_owned()
-        } else {
-            format!("{} [default: {}]", self.help, self.default)
+    pub fn about(&self, places: &[Place]) -> String {
+        let mut out = self.help.to_owned();
+        if let Some((choice, help)) = self.ours.filter(|_| places.contains(&Document)) {
+            let but = if places.contains(&Fusion) { " Not in Fusion." } else { "" };
+            out += &format!(" `{choice}`: {help}{but}");
         }
+        if !self.default.is_empty() {
+            out += &format!(" [default: {}]", self.default);
+        }
+        out
     }
 
-    fn schema(&self) -> Json {
+    pub fn choices_at(&self, places: &[Place]) -> Vec<&'static str> {
+        let ours = self.ours.map(|(choice, _)| choice).filter(|_| places.contains(&Document));
+        self.choices.iter().copied().chain(ours).collect()
+    }
+
+    fn schema(&self, places: &[Place]) -> Json {
         let choices = |mut schema: Json| {
-            if !self.choices.is_empty() {
-                schema["enum"] = json!(self.choices);
+            let choices = self.choices_at(places);
+            if !choices.is_empty() {
+                schema["enum"] = json!(choices);
             }
             schema
         };
@@ -101,12 +118,12 @@ impl Param {
             Kind::Words => json!({ "type": "array", "items": choices(json!({ "type": "string" })) }),
             Kind::Any => json!({}),
         };
-        out["description"] = json!(self.about());
+        out["description"] = json!(self.about(places));
         out
     }
 
     /// A value someone gave for this, if it is one this can be.
-    fn check(&self, value: &Json) -> Result<Json, String> {
+    fn check(&self, place: Place, value: &Json) -> Result<Json, String> {
         let value = match (self.kind, value) {
             (Kind::Words, Json::String(text)) => json!(text.split(',').map(str::trim).collect::<Vec<_>>()),
             _ => value.clone(),
@@ -122,8 +139,13 @@ impl Param {
             return Err(format!("{} must be {wanted}.", self.name));
         }
         let words = value.as_array().map_or(std::slice::from_ref(&value), Vec::as_slice);
-        match words.iter().find(|w| !self.choices.is_empty() && !self.choices.iter().any(|c| *w == c)) {
-            Some(wrong) => Err(format!("{} cannot be {wrong}. It is one of: {}.", self.name, self.choices.join(", "))),
+        // What only a document has is told by the command itself, which knows whether it matters.
+        let known = self.choices_at(&[Document]);
+        match words.iter().find(|w| !known.is_empty() && !known.iter().any(|c| *w == c)) {
+            Some(wrong) => {
+                let choices = self.choices_at(&[place]).join(", ");
+                Err(format!("{} cannot be {wrong}. It is one of: {choices}.", self.name))
+            }
             None => Ok(value),
         }
     }
@@ -180,7 +202,7 @@ pub const COMMANDS: &[Command] = &[
             param("atomic", Kind::Flag, "Run as one step that rolls back. Off only for what a Fusion command cannot hold, such as opening documents.")
                 .default("true").only(&[Fusion]),
             param("preview", Kind::Flag, "Take a picture afterwards, as the preview command does."),
-            param("view", Kind::Text, "The side that picture is taken from.").one_of(VIEWS).default("iso"),
+            param("view", Kind::Text, "The side that picture is taken from.").one_of(VIEWS).and_ours("all", "four of them, as for the preview command.").default("iso"),
             param("timeout_ms", Kind::Whole, "How long the script may run.").default("120000"),
         ],
         examples: &[
@@ -218,14 +240,17 @@ pub const COMMANDS: &[Command] = &[
         places: BOTH,
         summary: "Take a picture of the design, as a PNG.",
         details: "It goes to .mahito/previews in the project folder unless `out` says otherwise, where the next one \
-                  of the same view replaces it. The axes in the corner are X red, Y green, Z blue.",
+                  of the same view replaces it. The axes in the corner are X red, Y green, Z blue. The bar \
+                  at the bottom right is a length to measure by: Fusion's pictures have none, nor have those of less \
+                  than 180 x 120 pixels.",
         params: &[
-            param("view", Kind::Text, "The side to look from.").one_of(VIEWS).default("iso"),
+            param("view", Kind::Text, "The side to look from.").one_of(VIEWS).default("iso")
+                .and_ours("all", "front, top, right and iso in one picture, laid out like a drawing, the three flat ones at one scale. Under 360 x 240 pixels they have no names and no bar."),
             param("width", Kind::Whole, "In pixels.").default("1280"),
             param("height", Kind::Whole, "In pixels.").default("960"),
             param("out", Kind::Text, "The file to write, inside the project folder."),
         ],
-        examples: &["preview", "preview --view top --out shots/top.png"],
+        examples: &["preview", "preview --view all", "preview --view top --out shots/top.png"],
     },
     Command {
         name: "export",
@@ -437,10 +462,19 @@ impl Command {
         self.params.iter().filter(move |p| p.places.contains(&place))
     }
 
+    /// The examples, without those of a choice that is not there.
+    pub fn examples_at(&self, place: Place) -> impl Iterator<Item = &'static str> {
+        let not_there = move |example: &str| {
+            let mut ours = self.params.iter().filter_map(|p| Some(format!("--{} {}", p.flag(), p.ours?.0)));
+            place == Fusion && ours.any(|ours| example.contains(&ours))
+        };
+        self.examples.iter().copied().filter(move |example| !not_there(example))
+    }
+
     /// The parameters as a JSON schema.
     pub fn schema(&self, places: &[Place]) -> Json {
         let params: Vec<&Param> = self.params.iter().filter(|p| p.places.iter().any(|a| places.contains(a))).collect();
-        let properties: Map<String, Json> = params.iter().map(|p| (p.name.to_owned(), p.schema())).collect();
+        let properties: Map<String, Json> = params.iter().map(|p| (p.name.to_owned(), p.schema(places))).collect();
         let required: Vec<&str> = params.iter().filter(|p| p.required).map(|p| p.name).collect();
         json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
     }
@@ -456,7 +490,7 @@ impl Command {
                 let takes = if names.is_empty() { "nothing".to_owned() } else { names.join(", ") };
                 return Err(wrong(format!("there is no parameter '{name}'.")).hint(format!("It takes: {takes}.")));
             };
-            out.insert(name.clone(), param.check(value).map_err(wrong)?);
+            out.insert(name.clone(), param.check(place, value).map_err(wrong)?);
         }
         match known.iter().find(|p| p.required && !out.contains_key(p.name)) {
             Some(missing) => Err(wrong(format!("it needs {}.", missing.name)).hint(missing.help)),
@@ -515,6 +549,14 @@ mod tests {
         assert!(run.check(Fusion, &Map::new()).unwrap_err().message.contains("needs code"));
         assert!(run.check(Fusion, &given(json!({ "code": "", "atomic": false }))).is_ok());
         assert!(run.check(Document, &given(json!({ "code": "", "atomic": false }))).is_err());
+        // Four views in one picture are only had from a document, and only told of there.
+        for name in ["run", "preview"] {
+            let command = find(Fusion, name).unwrap();
+            let view = command.params.iter().find(|p| p.name == "view").unwrap();
+            assert!(view.choices_at(&[Document]).contains(&"all") && !view.choices_at(&[Fusion]).contains(&"all"));
+            assert!(view.about(&[Document]).contains("`all`") && !view.about(&[Fusion]).contains("all"));
+            assert!(command.examples_at(Fusion).all(|e| !e.contains("--view all")));
+        }
         assert_eq!(find(Document, "cam.post").unwrap_err().code, "UNKNOWN_COMMAND");
     }
 }

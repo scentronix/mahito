@@ -179,6 +179,8 @@ pub(crate) struct State {
     pub model: Model,
     objects: Vec<Obj>,
     pub camera: Camera,
+    /// Whether Mahito's own preview asked for every side at once.
+    pub every_side: bool,
     pub saved: bool,
     pub modified: bool,
     /// Counts the model's changes, for what is kept to know when it is out of date.
@@ -208,6 +210,7 @@ impl Headless {
                 fit: true,
                 perspective: false,
             },
+            every_side: false,
             saved,
             modified: false,
             revision: 0,
