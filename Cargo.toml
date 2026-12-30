@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.99.1"
+
+[workspace.dependencies]
+mahito-spec = { path = "crates/mahito-spec" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
