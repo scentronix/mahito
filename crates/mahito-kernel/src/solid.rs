@@ -1,0 +1,561 @@
+//! Solids: closed shells of flat facets, each belonging to a face that knows its exact surface.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
+
+use crate::arrange::{self, Region};
+use crate::math::{Frame, V2, V3, WELD};
+use crate::surface::{Flat, Surface, flatten};
+
+/// A fast hasher for the small integer keys used here.
+#[derive(Default)]
+pub struct Fx(u64);
+
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+
+/// Where a face came from: `f3:side:c2`, the side that curve `c2` swept in feature `f3`. It stays
+/// with the face through every later operation, which is how a feature finds its faces and edges
+/// again after a dimension changes.
+pub type Label = Arc<str>;
+
+#[derive(Clone, Debug)]
+pub struct Face {
+    pub surface: Surface,
+    /// Whether the solid is on the side the surface's normal points to: true inside a hole.
+    pub flip: bool,
+    pub label: Label,
+    /// An edge runs counter-clockwise round the face with the higher rank of the two it is
+    /// between. Nothing but the direction of edges depends on it, and joints depend on that.
+    pub rank: i32,
+    /// Where a side face was swept to: along a line, or about an axis by the right hand. The
+    /// edges between two sides run the same way.
+    pub run: V3,
+}
+
+impl Face {
+    pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
+        Face { surface, flip, label, rank: 0, run: V3::ZERO }
+    }
+
+    /// The direction out of the solid at `p`.
+    pub fn normal(&self, p: V3) -> V3 {
+        let n = self.surface.normal(p);
+        if self.flip { -n } else { n }
+    }
+}
+
+/// One flat piece of a face. Loops run counter-clockwise seen from outside, holes clockwise.
+#[derive(Clone, Debug)]
+pub struct Facet {
+    pub flat: Flat,
+    pub loops: Vec<Vec<u32>>,
+    pub face: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Solid {
+    pub points: Vec<V3>,
+    pub facets: Vec<Facet>,
+    pub faces: Vec<Face>,
+}
+
+/// What a modelling operation could not do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KernelError {
+    /// This kernel has no way to do it, though Fusion might.
+    Unsupported(String),
+    /// It cannot be done with these dimensions.
+    Impossible(String),
+    /// The result did not close up. Never handed on as a solid.
+    Broken(String),
+}
+
+impl std::fmt::Display for KernelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KernelError::Unsupported(m) | KernelError::Impossible(m) | KernelError::Broken(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for KernelError {}
+
+pub type Result<T> = std::result::Result<T, KernelError>;
+
+/// Points, each kept once however often it is computed.
+#[derive(Default)]
+pub struct Pool {
+    pub points: Vec<V3>,
+    cells: FxMap<(i64, i64, i64), Vec<u32>>,
+}
+
+const CELL: f64 = WELD * 8.0;
+
+impl Pool {
+    pub fn add(&mut self, p: V3) -> u32 {
+        let cell = |v: f64| (v / CELL).floor() as i64;
+        let span = |v: f64| cell(v - WELD)..=cell(v + WELD);
+        for i in span(p.x) {
+            for j in span(p.y) {
+                for k in span(p.z) {
+                    if let Some(ids) = self.cells.get(&(i, j, k)) {
+                        for &id in ids {
+                            if self.points[id as usize].dist(p) <= WELD {
+                                return id;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let id = self.points.len() as u32;
+        self.points.push(p);
+        self.cells.entry((cell(p.x), cell(p.y), cell(p.z))).or_default().push(id);
+        id
+    }
+}
+
+pub fn edges_of(loops: &[Vec<u32>]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    loops.iter().flat_map(|points| (0..points.len()).map(move |i| (points[i], points[(i + 1) % points.len()])))
+}
+
+pub fn edge_key(a: u32, b: u32) -> (u32, u32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub min: V3,
+    pub max: V3,
+}
+
+impl Bounds {
+    pub const EMPTY: Bounds = Bounds {
+        min: V3 { x: f64::INFINITY, y: f64::INFINITY, z: f64::INFINITY },
+        max: V3 { x: f64::NEG_INFINITY, y: f64::NEG_INFINITY, z: f64::NEG_INFINITY },
+    };
+
+    pub fn of(points: impl Iterator<Item = V3>) -> Bounds {
+        points.fold(Bounds::EMPTY, |b, p| Bounds { min: b.min.min(p), max: b.max.max(p) })
+    }
+
+    pub fn join(&self, o: &Bounds) -> Bounds {
+        Bounds { min: self.min.min(o.min), max: self.max.max(o.max) }
+    }
+
+    pub fn touches(&self, o: &Bounds, slack: f64) -> bool {
+        self.min.x <= o.max.x + slack
+            && o.min.x <= self.max.x + slack
+            && self.min.y <= o.max.y + slack
+            && o.min.y <= self.max.y + slack
+            && self.min.z <= o.max.z + slack
+            && o.min.z <= self.max.z + slack
+    }
+
+    pub fn size(&self) -> f64 {
+        if self.min.x > self.max.x { 0.0 } else { self.min.dist(self.max) }
+    }
+
+    pub fn centre(&self) -> V3 {
+        (self.min + self.max) * 0.5
+    }
+}
+
+impl Solid {
+    pub fn is_empty(&self) -> bool {
+        self.facets.is_empty()
+    }
+
+    pub fn bounds(&self) -> Bounds {
+        Bounds::of(self.facets.iter().flat_map(|f| &f.loops[0]).map(|&v| self.points[v as usize]))
+    }
+
+    pub fn facet_bounds(&self, facet: &Facet) -> Bounds {
+        Bounds::of(facet.loops[0].iter().map(|&v| self.points[v as usize]))
+    }
+
+    /// The facets as triangles, each with the facet it is of. They share points the way the
+    /// facets do, so the mesh is closed when the solid is.
+    pub fn triangles(&self) -> Vec<([u32; 3], u32)> {
+        let mut out = Vec::with_capacity(self.facets.len() * 2);
+        for (i, facet) in self.facets.iter().enumerate() {
+            if let [ring] = &facet.loops[..]
+                && let [a, b, c] = ring[..]
+            {
+                out.push(([a, b, c], i as u32));
+                continue;
+            }
+            let axes = facet.flat.axes();
+            let numbers: Vec<u32> = facet.loops.iter().flatten().copied().collect();
+            let points: Vec<V2> = numbers.iter().map(|p| flatten(axes, self.points[*p as usize])).collect();
+            let mut start = 0;
+            let mut loops: Vec<Vec<u32>> = Vec::new();
+            for ring in &facet.loops {
+                loops.push((start..start + ring.len() as u32).collect());
+                start += ring.len() as u32;
+            }
+            let area = |l: &Vec<u32>| crate::arrange::signed_area(l.iter().map(|&v| points[v as usize]));
+            let Some(outer) = (0..loops.len()).max_by(|&a, &b| area(&loops[a]).total_cmp(&area(&loops[b]))) else {
+                continue;
+            };
+            let outer = loops.remove(outer);
+            let region = crate::arrange::Region { outer, holes: loops };
+            let triangles = crate::arrange::triangulate(&points, &region);
+            out.extend(triangles.into_iter().map(|t| (t.map(|v| numbers[v as usize]), i as u32)));
+        }
+        out
+    }
+
+    /// The volume of the facets, not of the exact shape.
+    pub fn facet_volume(&self) -> f64 {
+        let mut six = 0.0;
+        for facet in &self.facets {
+            for points in &facet.loops {
+                let a = self.points[points[0] as usize];
+                for w in points[1..].windows(2) {
+                    six += a.dot(self.points[w[0] as usize].cross(self.points[w[1] as usize]));
+                }
+            }
+        }
+        six / 6.0
+    }
+
+    /// Moved by a frame read as a transform; a reflection turns the facets to stay outside out.
+    pub fn moved(&self, by: &Frame) -> Solid {
+        let mirrored = by.is_mirrored();
+        Solid {
+            points: self.points.iter().map(|&p| by.point(p)).collect(),
+            facets: self
+                .facets
+                .iter()
+                .map(|f| {
+                    let n = by.dir(f.flat.n);
+                    let on = by.point(f.flat.n * f.flat.d);
+                    let mut loops = f.loops.clone();
+                    if mirrored {
+                        loops.iter_mut().for_each(|l| l.reverse());
+                    }
+                    Facet { flat: Flat { n, d: n.dot(on) }, loops, face: f.face }
+                })
+                .collect(),
+            faces: self
+                .faces
+                .iter()
+                .map(|f| {
+                    let rank = if mirrored { -f.rank } else { f.rank };
+                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), ..f.clone() }
+                })
+                .collect(),
+        }
+    }
+
+    /// How many turns the shell makes round `p`: 1 inside, 0 outside.
+    pub fn winding(&self, p: V3) -> f64 {
+        let mut total = 0.0;
+        for facet in &self.facets {
+            // Seen edge on, a facet covers nothing; its triangles would each say "half of
+            // everything" with a sign that is down to rounding.
+            if facet.flat.dist(p).abs() < 1e-9 {
+                continue;
+            }
+            for points in &facet.loops {
+                let a = self.points[points[0] as usize] - p;
+                let la = a.len();
+                let mut b = self.points[points[1] as usize] - p;
+                let mut lb = b.len();
+                for &v in &points[2..] {
+                    let c = self.points[v as usize] - p;
+                    let lc = c.len();
+                    let top = a.dot(b.cross(c));
+                    let bottom = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+                    total += top.atan2(bottom);
+                    (b, lb) = (c, lc);
+                }
+            }
+        }
+        total / std::f64::consts::TAU
+    }
+
+    pub fn contains(&self, p: V3) -> bool {
+        self.winding(p) > 0.5
+    }
+
+    /// Puts two solids that do not touch into one.
+    pub fn beside(mut self, other: &Solid) -> Solid {
+        let (points, faces) = (self.points.len() as u32, self.faces.len() as u32);
+        self.points.extend_from_slice(&other.points);
+        self.faces.extend_from_slice(&other.faces);
+        self.facets.extend(other.facets.iter().map(|f| Facet {
+            flat: f.flat,
+            loops: f.loops.iter().map(|l| l.iter().map(|v| v + points).collect()).collect(),
+            face: f.face + faces,
+        }));
+        self
+    }
+
+    /// Checks that every edge has exactly one facet on each side.
+    pub fn check(&self) -> Result<()> {
+        let mut sides: FxMap<(u32, u32), (i32, u32)> = FxMap::default();
+        for facet in &self.facets {
+            for (a, b) in edges_of(&facet.loops) {
+                let entry = sides.entry(edge_key(a, b)).or_default();
+                entry.0 += if a < b { 1 } else { -1 };
+                entry.1 += 1;
+            }
+        }
+        let open = sides.values().filter(|(sum, _)| *sum != 0).count();
+        if open > 0 {
+            return Err(KernelError::Broken(format!("The solid does not close: {open} open edges.")));
+        }
+        if sides.values().any(|(_, count)| *count != 2) {
+            return Err(KernelError::Impossible(
+                "The solid would touch itself along an edge, which leaves no thickness there.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The separate lumps, each with the cavities inside it.
+    pub fn lumps(&self) -> Vec<Solid> {
+        let mut sets = Sets::new(self.facets.len());
+        let mut first: FxMap<(u32, u32), u32> = FxMap::default();
+        for (i, facet) in self.facets.iter().enumerate() {
+            for (a, b) in edges_of(&facet.loops) {
+                match first.get(&edge_key(a, b)) {
+                    Some(&other) => sets.join(i as u32, other),
+                    None => {
+                        first.insert(edge_key(a, b), i as u32);
+                    }
+                }
+            }
+        }
+        let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
+        for i in 0..self.facets.len() {
+            let root = sets.find(i as u32);
+            match groups.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, members)) => members.push(i),
+                None => groups.push((root, vec![i])),
+            }
+        }
+        if groups.len() < 2 {
+            return if self.is_empty() { Vec::new() } else { vec![self.clone()] };
+        }
+        let shells: Vec<Solid> = groups
+            .into_iter()
+            .map(|(_, members)| {
+                let facets = members.into_iter().map(|i| self.facets[i].clone()).collect();
+                Solid { points: self.points.clone(), facets, faces: self.faces.clone() }.compact()
+            })
+            .collect();
+        let (mut outer, cavities): (Vec<Solid>, Vec<Solid>) = shells.into_iter().partition(|s| s.facet_volume() > 0.0);
+        for cavity in cavities {
+            let p = cavity.points[cavity.facets[0].loops[0][0] as usize];
+            let owner = outer
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.contains(p))
+                .min_by(|a, b| a.1.facet_volume().total_cmp(&b.1.facet_volume()))
+                .map(|(i, _)| i);
+            if let Some(i) = owner {
+                let joined = std::mem::take(&mut outer[i]).beside(&cavity);
+                outer[i] = joined;
+            }
+        }
+        outer
+    }
+
+    /// Drops the points and faces no facet uses.
+    pub fn compact(self) -> Solid {
+        let mut point_ids = vec![u32::MAX; self.points.len()];
+        let mut face_ids = vec![u32::MAX; self.faces.len()];
+        let mut out = Solid::default();
+        for mut facet in self.facets {
+            for v in facet.loops.iter_mut().flatten() {
+                let id = &mut point_ids[*v as usize];
+                if *id == u32::MAX {
+                    *id = out.points.len() as u32;
+                    out.points.push(self.points[*v as usize]);
+                }
+                *v = *id;
+            }
+            let id = &mut face_ids[facet.face as usize];
+            if *id == u32::MAX {
+                *id = out.faces.len() as u32;
+                out.faces.push(self.faces[facet.face as usize].clone());
+            }
+            facet.face = *id;
+            out.facets.push(facet);
+        }
+        out
+    }
+
+    /// Joins neighbouring facets that lie in one plane of one face, then drops the points left in
+    /// the middle of straight edges.
+    pub fn dissolve(mut self) -> Solid {
+        let mut sets = Sets::new(self.facets.len());
+        let mut side: FxMap<(u32, u32), u32> = FxMap::default();
+        for (i, facet) in self.facets.iter().enumerate() {
+            for (a, b) in edges_of(&facet.loops) {
+                side.insert((a, b), i as u32);
+            }
+        }
+        let mut any = false;
+        for (i, facet) in self.facets.iter().enumerate() {
+            for (a, b) in edges_of(&facet.loops) {
+                let Some(&j) = side.get(&(b, a)) else { continue };
+                let other = &self.facets[j as usize];
+                if j as usize > i
+                    && other.face == facet.face
+                    && other.flat.n.dist(facet.flat.n) < 1e-8
+                    && (other.flat.d - facet.flat.d).abs() < 1e-7
+                {
+                    sets.join(i as u32, j);
+                    any = true;
+                }
+            }
+        }
+        if any {
+            let mut groups: FxMap<u32, Vec<u32>> = FxMap::default();
+            for i in 0..self.facets.len() as u32 {
+                groups.entry(sets.find(i)).or_default().push(i);
+            }
+            let mut roots: Vec<u32> = groups.keys().copied().collect();
+            roots.sort_unstable();
+            let mut facets = Vec::with_capacity(roots.len());
+            for root in roots {
+                let members = &groups[&root];
+                let facet = &self.facets[root as usize];
+                if members.len() == 1 {
+                    facets.push(facet.clone());
+                    continue;
+                }
+                let inner: std::collections::HashSet<(u32, u32), BuildHasherDefault<Fx>> =
+                    members.iter().flat_map(|&m| edges_of(&self.facets[m as usize].loops)).collect();
+                let border: Vec<(u32, u32)> =
+                    inner.iter().copied().filter(|&(a, b)| !inner.contains(&(b, a))).collect();
+                for region in bounded(&self.points, &facet.flat, &border) {
+                    let mut loops = vec![region.outer];
+                    loops.extend(region.holes);
+                    facets.push(Facet { flat: facet.flat, loops, face: facet.face });
+                }
+            }
+            self.facets = facets;
+        }
+        self.straighten();
+        self.compact()
+    }
+
+    fn straighten(&mut self) {
+        // The neighbours of each point over all edges: a point with exactly two, in line with
+        // them, bounds nothing.
+        let mut ends: Vec<[u32; 3]> = vec![[u32::MAX; 3]; self.points.len()];
+        for facet in &self.facets {
+            for (a, b) in edges_of(&facet.loops) {
+                for (p, q) in [(a, b), (b, a)] {
+                    let list = &mut ends[p as usize];
+                    if !list.contains(&q)
+                        && let Some(slot) = list.iter_mut().find(|slot| **slot == u32::MAX)
+                    {
+                        *slot = q;
+                    }
+                }
+            }
+        }
+        let drop: Vec<bool> = ends
+            .iter()
+            .enumerate()
+            .map(|(p, list)| {
+                list[1] != u32::MAX && list[2] == u32::MAX && {
+                    let (p, a, b) = (self.points[p], self.points[list[0] as usize], self.points[list[1] as usize]);
+                    let d = (b - a).unit();
+                    let off = p - a;
+                    (off - d * d.dot(off)).len() < 1e-9 && (p - a).dot(p - b) < 0.0
+                }
+            })
+            .collect();
+        if drop.iter().any(|d| *d) {
+            for points in self.facets.iter_mut().flat_map(|f| &mut f.loops) {
+                points.retain(|&v| !drop[v as usize]);
+            }
+            for facet in &mut self.facets {
+                facet.loops.retain(|l| l.len() > 2);
+            }
+            self.facets.retain(|f| !f.loops.is_empty());
+        }
+    }
+}
+
+/// The regions that directed boundary edges enclose on their left.
+pub fn bounded(points: &[V3], flat: &Flat, border: &[(u32, u32)]) -> Vec<Region> {
+    let axes = flat.axes();
+    let mut ids: FxMap<u32, u32> = FxMap::default();
+    let mut global: Vec<u32> = Vec::new();
+    let mut local: Vec<V2> = Vec::new();
+    let mut id = |v: u32| {
+        *ids.entry(v).or_insert_with(|| {
+            global.push(v);
+            local.push(flatten(axes, points[v as usize]));
+            global.len() as u32 - 1
+        })
+    };
+    let directed: std::collections::HashSet<(u32, u32), BuildHasherDefault<Fx>> =
+        border.iter().map(|&(a, b)| (id(a), id(b))).collect();
+    let mut segments: Vec<(u32, u32)> = directed.iter().map(|&(a, b)| edge_key(a, b)).collect();
+    segments.sort_unstable();
+    segments.dedup();
+    let mut found = arrange::regions(&local, &segments);
+    found.retain(|r| {
+        let n = r.outer.len();
+        (0..n).any(|i| directed.contains(&(r.outer[i], r.outer[(i + 1) % n])))
+    });
+    for region in &mut found {
+        for v in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
+            *v = global[*v as usize];
+        }
+    }
+    found
+}
+
+/// Union-find.
+pub struct Sets(Vec<u32>);
+
+impl Sets {
+    pub fn new(n: usize) -> Sets {
+        Sets((0..n as u32).collect())
+    }
+
+    pub fn find(&mut self, mut i: u32) -> u32 {
+        while self.0[i as usize] != i {
+            self.0[i as usize] = self.0[self.0[i as usize] as usize];
+            i = self.0[i as usize];
+        }
+        i
+    }
+
+    pub fn join(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.find(a), self.find(b));
+        let (low, high) = edge_key(a, b);
+        self.0[high as usize] = low;
+    }
+}

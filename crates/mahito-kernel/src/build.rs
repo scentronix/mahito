@@ -1,0 +1,786 @@
+//! Builds solids from profiles: extrusions and revolutions.
+
+use std::f64::consts::TAU;
+
+use crate::arrange;
+use crate::math::{Frame, V2, V3, WELD, v2, v3};
+use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid};
+use crate::surface::{Flat, Surface};
+
+/// Facets round a full turn. A multiple of 8, so quarter and eighth turns fall on facet edges.
+const TURN: usize = 72;
+
+/// One curve of a profile, in the profile's plane. An arc turns from `start` by `sweep`, to the
+/// left when positive; a full turn is a circle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Curve {
+    Line { a: V2, b: V2 },
+    Arc { c: V2, r: f64, start: f64, sweep: f64 },
+}
+
+impl Curve {
+    pub fn circle(c: V2, r: f64) -> Curve {
+        Curve::Arc { c, r, start: 0.0, sweep: TAU }
+    }
+
+    pub fn is_circle(&self) -> bool {
+        matches!(self, Curve::Arc { sweep, .. } if sweep.abs() > TAU - 1e-9)
+    }
+
+    pub fn at(&self, t: f64) -> V2 {
+        match *self {
+            Curve::Line { a, b } => a + (b - a) * t,
+            Curve::Arc { c, r, start, sweep } => {
+                let (s, k) = (start + sweep * t).sin_cos();
+                c + v2(k, s) * r
+            }
+        }
+    }
+
+    pub fn reversed(&self) -> Curve {
+        match *self {
+            Curve::Line { a, b } => Curve::Line { a: b, b: a },
+            Curve::Arc { c, r, start, sweep } => Curve::Arc { c, r, start: start + sweep, sweep: -sweep },
+        }
+    }
+
+    pub fn len(&self) -> f64 {
+        match *self {
+            Curve::Line { a, b } => a.dist(b),
+            Curve::Arc { r, sweep, .. } => r * sweep.abs(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() < WELD
+    }
+
+    /// The area between the curve and the origin, by Green's theorem.
+    fn swept_area(&self) -> f64 {
+        match *self {
+            Curve::Line { a, b } => a.cross(b) * 0.5,
+            Curve::Arc { c, r, sweep, .. } => 0.5 * (r * r * sweep + c.cross(self.at(1.0) - self.at(0.0))),
+        }
+    }
+
+    fn mapped(&self, map: impl Fn(V2) -> V2, mirrored: bool) -> Curve {
+        match *self {
+            Curve::Line { a, b } => Curve::Line { a: map(a), b: map(b) },
+            Curve::Arc { c, r, sweep, .. } => {
+                let centre = map(c);
+                Curve::Arc {
+                    c: centre,
+                    r,
+                    start: (map(self.at(0.0)) - centre).angle(),
+                    sweep: if mirrored { -sweep } else { sweep },
+                }
+            }
+        }
+    }
+}
+
+/// A closed chain of curves, each with the label its side face gets.
+pub type Loop = Vec<(Curve, Label)>;
+
+/// A profile: an outer loop counter-clockwise and its holes clockwise.
+#[derive(Clone, Debug, Default)]
+pub struct Profile {
+    pub loops: Vec<Loop>,
+}
+
+pub fn loop_area(curves: &Loop) -> f64 {
+    curves.iter().map(|(c, _)| c.swept_area()).sum()
+}
+
+fn reversed(curves: &Loop) -> Loop {
+    curves.iter().rev().map(|(c, l)| (c.reversed(), l.clone())).collect()
+}
+
+impl Profile {
+    /// From one loop per boundary, in any direction: the largest is the outside.
+    pub fn new(mut loops: Vec<Loop>) -> Profile {
+        loops.sort_by(|a, b| loop_area(b).abs().total_cmp(&loop_area(a).abs()));
+        for (i, curves) in loops.iter_mut().enumerate() {
+            if (loop_area(curves) > 0.0) != (i == 0) {
+                *curves = reversed(curves);
+            }
+        }
+        Profile { loops }
+    }
+
+    pub fn area(&self) -> f64 {
+        self.loops.iter().map(loop_area).sum()
+    }
+
+    pub fn curves(&self) -> impl Iterator<Item = &(Curve, Label)> {
+        self.loops.iter().flatten()
+    }
+
+    /// The profile seen in other coordinates of its plane.
+    pub fn mapped(&self, map: impl Fn(V2) -> V2 + Copy, mirrored: bool) -> Profile {
+        let loops = self
+            .loops
+            .iter()
+            .map(|l| {
+                let out: Loop = l.iter().map(|(c, label)| (c.mapped(map, mirrored), label.clone())).collect();
+                if mirrored { reversed(&out) } else { out }
+            })
+            .collect();
+        Profile { loops }
+    }
+}
+
+/// Where round surfaces are cut into facets.
+///
+/// Two solids that share a cylinder must approximate it with the same facets, or a boolean finds
+/// slivers between them. So every circle about one line is divided at the same angles: a fixed
+/// even division plus every angle some arc begins or ends at. An angle learned after the line was
+/// already used makes the registry `stale`; the model is then built again with what it has learned.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    lines: Vec<Line>,
+    pub stale: bool,
+    /// Divisions of a full turn, if not the usual number.
+    turn: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct Line {
+    /// The point of the line nearest the origin, and its direction with the sign settled.
+    o: V3,
+    d: V3,
+    /// Tells apart the tube circles of a torus, which share no line in space.
+    tag: [f64; 3],
+    breaks: Vec<f64>,
+}
+
+fn settled_direction(d: V3) -> V3 {
+    let d = d.unit();
+    let lead = [d.x, d.y, d.z].into_iter().find(|c| c.abs() > 1e-7).unwrap_or(1.0);
+    if lead < 0.0 { -d } else { d }
+}
+
+fn wrap(a: f64) -> f64 {
+    let a = a.rem_euclid(TAU);
+    if a > TAU - 1e-10 { 0.0 } else { a }
+}
+
+impl Registry {
+    /// One that divides every full turn into this many.
+    pub fn dividing(turn: usize) -> Registry {
+        Registry { turn: Some(turn.max(12)), ..Registry::default() }
+    }
+
+    fn turn(&self) -> usize {
+        self.turn.unwrap_or(TURN)
+    }
+
+    /// The frame angles about a line are measured in: the same for everyone who names the line.
+    pub fn frame(o: V3, d: V3) -> Frame {
+        let d = settled_direction(d);
+        Frame::from_normal(o - d * d.dot(o), d)
+    }
+
+    fn line(&mut self, o: V3, d: V3, tag: [f64; 3], ends: &[f64]) -> &[f64] {
+        let (frame, near) = (Self::frame(o, d), 1e-6);
+        let found = self.lines.iter().position(|l| {
+            l.o.dist(frame.o) < near
+                && l.d.dist(frame.z) < 1e-7
+                && l.tag.iter().zip(tag).all(|(a, b)| (a - b).abs() < near)
+        });
+        let (i, known) = match found {
+            Some(i) => (i, true),
+            None => {
+                self.lines.push(Line { o: frame.o, d: frame.z, tag, breaks: Vec::new() });
+                (self.lines.len() - 1, false)
+            }
+        };
+        let step = TAU / self.turn() as f64;
+        for &end in ends {
+            let end = wrap(end);
+            let line = &mut self.lines[i];
+            let even = (end / step).round() * step;
+            if (end - even).abs() < 1e-9 || line.breaks.iter().any(|b| (b - end).abs() < 1e-9) {
+                continue;
+            }
+            line.breaks.push(end);
+            self.stale |= known;
+        }
+        &self.lines[i].breaks
+    }
+
+    /// The angles that divide the turn from `start` by `sweep` about a line, both ends included,
+    /// in the coordinates of [`Registry::frame`].
+    fn divide(&mut self, o: V3, d: V3, tag: [f64; 3], start: f64, sweep: f64) -> Vec<f64> {
+        let full = sweep.abs() > TAU - 1e-9;
+        let ends = [start, start + sweep];
+        let turn = self.turn();
+        let step = TAU / turn as f64;
+        let breaks = self.line(o, d, tag, if full { &[] } else { &ends });
+        // An even division right next to a break would leave a sliver: the break replaces it.
+        let mut stops: Vec<f64> = (0..turn)
+            .map(|i| i as f64 * step)
+            .filter(|a| {
+                breaks.iter().all(|b| {
+                    let gap = (a - b).rem_euclid(TAU);
+                    gap.min(TAU - gap) > step * 0.05
+                })
+            })
+            .chain(breaks.iter().copied())
+            .collect();
+        stops.sort_by(f64::total_cmp);
+        if full {
+            let mut out: Vec<f64> = if sweep > 0.0 { stops } else { stops.into_iter().rev().collect() };
+            out.push(out[0] + TAU * sweep.signum());
+            return out;
+        }
+        let mut out = vec![start];
+        let mut inner: Vec<f64> = stops
+            .into_iter()
+            .map(|a| (a - start).rem_euclid(TAU))
+            .map(|a| if sweep > 0.0 { a } else { a - TAU })
+            .filter(|a| {
+                let into = a / sweep;
+                into > 0.0 && into < 1.0 && a.abs() > 1e-9 && (a - sweep).abs() > 1e-9
+            })
+            .collect();
+        inner.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        out.extend(inner.into_iter().map(|a| start + a));
+        out.push(start + sweep);
+        out
+    }
+
+    /// A curve of a profile lying in `plane`, as the parameters its points are at.
+    fn stops(&mut self, plane: &Frame, curve: &Curve) -> Vec<f64> {
+        match *curve {
+            Curve::Line { .. } => vec![0.0, 1.0],
+            Curve::Arc { c, start, sweep, .. } => {
+                let centre = plane.at(c);
+                let frame = Self::frame(centre, plane.z);
+                // The angle of a direction of the plane, in the line's own frame.
+                let sign = plane.x.cross(plane.y).dot(frame.z).signum();
+                let zero = frame.local_dir(plane.x);
+                let shift = zero.y.atan2(zero.x);
+                let stops = self.divide(centre, plane.z, [0.0; 3], shift + sign * start, sign * sweep);
+                stops.iter().map(|a| (sign * (a - shift) - start) / sweep).collect()
+            }
+        }
+    }
+
+    /// The same for a curve of a revolved profile, whose plane turns: circles are told apart by
+    /// where they are along the axis.
+    fn tube_stops(&mut self, axis: &Frame, curve: &Curve) -> Vec<f64> {
+        match *curve {
+            Curve::Line { .. } => vec![0.0, 1.0],
+            Curve::Arc { c, r, start, sweep } => {
+                let line = Self::frame(axis.o, axis.z);
+                let sign = line.z.dot(axis.z).signum();
+                let height = line.z.dot(axis.o - line.o) + sign * c.y;
+                // Angles from the outward direction towards the settled axis direction.
+                let stops = self.divide(axis.o, axis.z, [1.0 + c.x, height, r], sign * start, sign * sweep);
+                stops.iter().map(|a| (sign * a - start) / sweep).collect()
+            }
+        }
+    }
+}
+
+/// A profile's loops as points, and for each point the curve that leaves it.
+fn outline(loops: &[Loop], mut stops: impl FnMut(&Curve) -> Vec<f64>) -> Vec<Vec<(V2, usize)>> {
+    let mut index = 0;
+    loops
+        .iter()
+        .map(|curves| {
+            let mut out = Vec::new();
+            for (curve, _) in curves {
+                let ts = stops(curve);
+                for &t in &ts[..ts.len() - 1] {
+                    out.push((curve.at(t), index));
+                }
+                index += 1;
+            }
+            out
+        })
+        .collect()
+}
+
+fn check_profile(profile: &Profile) -> Result<()> {
+    if profile.loops.is_empty() || profile.area() < WELD * WELD {
+        return Err(KernelError::Impossible("The profile encloses no area.".into()));
+    }
+    for curves in &profile.loops {
+        for (i, (curve, _)) in curves.iter().enumerate() {
+            let next = &curves[(i + 1) % curves.len()].0;
+            if curve.at(1.0).dist(next.at(0.0)) > 1e-5 {
+                return Err(KernelError::Impossible("The profile is not closed.".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Labels for the two ends of an extrusion or a partial revolution.
+#[derive(Clone, Debug)]
+pub struct Ends {
+    pub start: Label,
+    pub end: Label,
+    /// Their ranks, where the sides have 0.
+    pub ranks: [i32; 2],
+}
+
+/// Ranks the faces of a sweep and tells its sides where they were swept to. The two ends, if it
+/// has any, come last.
+fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face> {
+    faces[..sides].iter_mut().for_each(|f| f.run = run);
+    for (face, rank) in faces[sides..].iter_mut().zip(ends.ranks) {
+        face.rank = rank;
+    }
+    faces
+}
+
+/// The solid a profile in `plane` sweeps between two heights over it. `taper` leans the sides
+/// outward by that angle (inward when negative), measured from the lower height.
+pub fn prism(
+    registry: &mut Registry,
+    plane: &Frame,
+    profile: &Profile,
+    from: f64,
+    to: f64,
+    taper: f64,
+    ends: &Ends,
+) -> Result<Solid> {
+    check_profile(profile)?;
+    if (to - from).abs() < WELD {
+        return Err(KernelError::Impossible("The extrusion has no height.".into()));
+    }
+    let (from, to) = (from.min(to), from.max(to));
+    let base = Flat::through(plane.point(v3(0.0, 0.0, from)), plane.z);
+    let top = Flat::through(plane.point(v3(0.0, 0.0, to)), plane.z);
+    if taper.abs() > 1e-12 {
+        return tapered(registry, plane, profile, (from, to), taper, ends);
+    }
+    swept(registry, plane, profile, &base, &top, ends)
+}
+
+/// The solid a profile sweeps along its plane's normal between two planes, which may be oblique.
+pub fn swept(
+    registry: &mut Registry,
+    plane: &Frame,
+    profile: &Profile,
+    base: &Flat,
+    top: &Flat,
+    ends: &Ends,
+) -> Result<Solid> {
+    let outline = outline(&profile.loops, |c| registry.stops(plane, c));
+    let reach = |flat: &Flat, p: V2| {
+        let q = plane.at(p);
+        q + plane.z * (-flat.dist(q) / flat.n.dot(plane.z))
+    };
+    let mut faces: Vec<Face> = profile.curves().map(|(curve, label)| side(plane, curve, label)).collect();
+    let caps = faces.len() as u32;
+    for (flat, label, out) in [(base, &ends.start, -1.0), (top, &ends.end, 1.0)] {
+        let n = flat.n * (out * flat.n.dot(plane.z).signum());
+        faces.push(Face::new(Surface::Plane { o: flat.n * flat.d, n }, false, label.clone()));
+    }
+    let mut pool = Pool::default();
+    let mut facets = Vec::new();
+    let (mut low_loops, mut high_loops) = (Vec::new(), Vec::new());
+    for points in &outline {
+        let low: Vec<u32> = points.iter().map(|(p, _)| pool.add(reach(base, *p))).collect();
+        let high: Vec<u32> = points.iter().map(|(p, _)| pool.add(reach(top, *p))).collect();
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len();
+            let along = plane.dir(v3(points[j].0.x - points[i].0.x, points[j].0.y - points[i].0.y, 0.0));
+            let flat = Flat::through(plane.at(points[i].0), along.cross(plane.z));
+            facets.push(Facet { flat, loops: vec![vec![low[i], low[j], high[j], high[i]]], face: points[i].1 as u32 });
+        }
+        low_loops.push(low.into_iter().rev().collect());
+        high_loops.push(high);
+    }
+    let cap = |flat: &Flat, out: f64| if flat.n.dot(plane.z) * out > 0.0 { *flat } else { flat.flipped() };
+    facets.push(Facet { flat: cap(base, -1.0), loops: low_loops, face: caps });
+    facets.push(Facet { flat: cap(top, 1.0), loops: high_loops, face: caps + 1 });
+    let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
+    solid.check()?;
+    Ok(solid)
+}
+
+/// The face a curve sweeps along the plane's normal. Loops keep the material on their left, so an
+/// arc turning left is an outside surface and one turning right a hole.
+fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
+    let (surface, flip) = match *curve {
+        Curve::Line { a, b } => {
+            let d = (b - a).unit();
+            (Surface::Plane { o: plane.at(a), n: plane.dir(v3(d.y, -d.x, 0.0)) }, false)
+        }
+        Curve::Arc { c, r, sweep, .. } => (Surface::Cylinder { o: plane.at(c), axis: plane.z, r }, sweep < 0.0),
+    };
+    Face::new(surface, flip, label.clone())
+}
+
+fn tapered(
+    registry: &mut Registry,
+    plane: &Frame,
+    profile: &Profile,
+    (from, to): (f64, f64),
+    taper: f64,
+    ends: &Ends,
+) -> Result<Solid> {
+    let height = to - from;
+    let grow = height * taper.tan();
+    let mut far = Vec::new();
+    for curves in &profile.loops {
+        far.push(offset_loop(curves, grow)?);
+    }
+    let near_outline = outline(&profile.loops, |c| registry.stops(plane, c));
+    // The far end's points: the same fractions of the matching far curve.
+    let mut shifted = Vec::new();
+    for (curves, moved) in profile.loops.iter().zip(&far) {
+        let mut points = Vec::new();
+        for ((curve, _), (other, _)) in curves.iter().zip(moved) {
+            let ts = registry.stops(plane, curve);
+            points.extend(ts[..ts.len() - 1].iter().map(|&t| other.at(t)));
+        }
+        shifted.push(points);
+    }
+    let faces: Vec<Face> = profile
+        .curves()
+        .map(|(curve, label)| {
+            let (surface, flip) = match *curve {
+                Curve::Line { a, b } => {
+                    let d = (b - a).unit();
+                    let n = plane.dir(v3(d.y, -d.x, -taper.tan())).unit();
+                    (Surface::Plane { o: plane.at(a) + plane.z * from, n }, false)
+                }
+                Curve::Arc { c, r, sweep, .. } => {
+                    // The radius grows with height by the taper, or shrinks for a hole's wall.
+                    let slope = taper.tan() * sweep.signum();
+                    let apex = plane.at(c) + plane.z * (from - r / slope);
+                    let axis = if slope > 0.0 { plane.z } else { -plane.z };
+                    (Surface::Cone { o: apex, axis, half: slope.abs().atan() }, sweep < 0.0)
+                }
+            };
+            Face::new(surface, flip, label.clone())
+        })
+        .chain([
+            Face::new(
+                Surface::Plane { o: plane.at(v2(0.0, 0.0)) + plane.z * from, n: -plane.z },
+                false,
+                ends.start.clone(),
+            ),
+            Face::new(Surface::Plane { o: plane.at(v2(0.0, 0.0)) + plane.z * to, n: plane.z }, false, ends.end.clone()),
+        ])
+        .collect();
+    let caps = faces.len() as u32 - 2;
+    let mut pool = Pool::default();
+    let mut facets = Vec::new();
+    let (mut low_loops, mut high_loops) = (Vec::new(), Vec::new());
+    for (points, other) in near_outline.iter().zip(&shifted) {
+        let low: Vec<u32> = points.iter().map(|(p, _)| pool.add(plane.at(*p) + plane.z * from)).collect();
+        let high: Vec<u32> = other.iter().map(|p| pool.add(plane.at(*p) + plane.z * to)).collect();
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len();
+            push_facet(&mut facets, &pool, vec![low[i], low[j], high[j], high[i]], points[i].1 as u32);
+        }
+        low_loops.push(low.into_iter().rev().collect());
+        high_loops.push(high);
+    }
+    facets.push(Facet { flat: Flat::through(plane.point(v3(0.0, 0.0, from)), -plane.z), loops: low_loops, face: caps });
+    facets.push(Facet {
+        flat: Flat::through(plane.point(v3(0.0, 0.0, to)), plane.z),
+        loops: high_loops,
+        face: caps + 1,
+    });
+    let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
+    solid.check()?;
+    Ok(solid)
+}
+
+/// A loop moved `d` away from its material, corners kept sharp.
+fn offset_loop(curves: &Loop, d: f64) -> Result<Loop> {
+    let fold = || KernelError::Impossible("The taper is too steep: the profile closes up before the end.".to_owned());
+    let mut moved = Vec::new();
+    for (curve, label) in curves {
+        moved.push((
+            match *curve {
+                Curve::Line { a, b } => {
+                    let out = -(b - a).unit().left() * d;
+                    Curve::Line { a: a + out, b: b + out }
+                }
+                Curve::Arc { c, r, start, sweep } => {
+                    let r = r + d * sweep.signum();
+                    if r < WELD {
+                        return Err(fold());
+                    }
+                    Curve::Arc { c, r, start, sweep }
+                }
+            },
+            label.clone(),
+        ));
+    }
+    let n = moved.len();
+    if n == 1 {
+        return Ok(moved);
+    }
+    let corners: Vec<V2> = (0..n)
+        .map(|i| {
+            let (before, after) = (&moved[(i + n - 1) % n].0, &moved[i].0);
+            match (before, after) {
+                (Curve::Line { a, b }, Curve::Line { a: c, b: e }) => {
+                    let (p, q) = (*b - *a, *e - *c);
+                    let det = p.cross(q);
+                    if det.abs() < 1e-9 * p.len() * q.len() {
+                        return Ok(*c);
+                    }
+                    Ok(*a + p * ((*c - *a).cross(q) / det))
+                }
+                // An arc keeps its angles only where it runs smoothly into its neighbour.
+                _ if before.at(1.0).dist(after.at(0.0)) < 1e-6 => Ok(after.at(0.0)),
+                _ => Err(KernelError::Unsupported(
+                    "Tapering a profile where an arc meets another curve at a corner".into(),
+                )),
+            }
+        })
+        .collect::<Result<_>>()?;
+    for i in 0..n {
+        if let Curve::Line { a, b } = &mut moved[i].0 {
+            let before = *b - *a;
+            (*a, *b) = (corners[i], corners[(i + 1) % n]);
+            if (*b - *a).dot(before) <= 0.0 {
+                return Err(fold());
+            }
+        }
+    }
+    Ok(moved)
+}
+
+/// Adds a facet, as triangles when its corners are not in one plane.
+pub fn push_facet(facets: &mut Vec<Facet>, pool: &Pool, mut points: Vec<u32>, face: u32) {
+    points.dedup();
+    while points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    if points.len() < 3 {
+        return;
+    }
+    let at = |i: usize| pool.points[points[i] as usize];
+    let mut n = V3::ZERO;
+    for i in 1..points.len() - 1 {
+        n += (at(i) - at(0)).cross(at(i + 1) - at(0));
+    }
+    let flat = Flat::through(at(0), n);
+    if (0..points.len()).all(|i| flat.dist(at(i)).abs() < 1e-9) {
+        facets.push(Facet { flat, loops: vec![points], face });
+        return;
+    }
+    for i in 1..points.len() - 1 {
+        let n = (at(i) - at(0)).cross(at(i + 1) - at(0));
+        facets.push(Facet {
+            flat: Flat::through(at(0), n),
+            loops: vec![vec![points[0], points[i], points[i + 1]]],
+            face,
+        });
+    }
+}
+
+/// The solid a profile sweeps round an axis. The profile is in the axis's half plane: `x` is the
+/// distance from the axis and `y` the height along `axis.z`. The turn begins at `axis.x`.
+pub fn revolve(
+    registry: &mut Registry,
+    axis: &Frame,
+    profile: &Profile,
+    start: f64,
+    sweep: f64,
+    ends: &Ends,
+) -> Result<Solid> {
+    check_profile(profile)?;
+    if sweep.abs() < 1e-9 {
+        return Err(KernelError::Impossible("The revolution has no angle.".into()));
+    }
+    let low = profile
+        .curves()
+        .map(|(c, _)| match *c {
+            Curve::Line { a, b } => a.x.min(b.x),
+            Curve::Arc { c: centre, r, .. } => {
+                let steps = (0..=64).map(|i| c.at(f64::from(i) / 64.0).x).fold(f64::MAX, f64::min);
+                if centre.x - r >= -WELD { centre.x - r } else { steps }
+            }
+        })
+        .fold(f64::MAX, f64::min);
+    if low < -1e-5 {
+        return Err(KernelError::Impossible("The profile crosses the axis it turns about.".into()));
+    }
+    let turning = axis.z * sweep.signum();
+    let (start, sweep, first, last) = if sweep < 0.0 {
+        (start + sweep, -sweep, &ends.end, &ends.start)
+    } else {
+        (start, sweep, &ends.start, &ends.end)
+    };
+    let full = sweep > TAU - 1e-9;
+    let outline = outline(&profile.loops, |c| registry.tube_stops(axis, c));
+
+    let frame = Registry::frame(axis.o, axis.z);
+    let sign = frame.z.dot(axis.z).signum();
+    let zero = frame.local_dir(axis.x);
+    let shift = zero.y.atan2(zero.x);
+    let angles: Vec<f64> = registry
+        .divide(axis.o, axis.z, [0.0; 3], shift + sign * start, sign * if full { TAU } else { sweep })
+        .iter()
+        .map(|a| sign * (a - shift))
+        .collect();
+
+    let mut faces: Vec<Face> = Vec::new();
+    for (curve, label) in profile.curves() {
+        faces.push(turned(axis, curve, label));
+    }
+    let mut pool = Pool::default();
+    let place = |p: V2, angle: f64| {
+        let r = if p.x.abs() < WELD { 0.0 } else { p.x };
+        let (s, c) = angle.sin_cos();
+        axis.point(v3(r * c, r * s, p.y))
+    };
+    let steps = angles.len() - 1;
+    let mut facets = Vec::new();
+    // Rings of points, one per angle; the last ring is the first again on a full turn.
+    let rings: Vec<Vec<Vec<u32>>> = (0..=steps)
+        .map(|k| {
+            let angle = if full && k == steps { angles[0] } else { angles[k] };
+            outline.iter().map(|points| points.iter().map(|(p, _)| pool.add(place(*p, angle))).collect()).collect()
+        })
+        .collect();
+    for k in 0..steps {
+        for (l, points) in outline.iter().enumerate() {
+            for i in 0..points.len() {
+                let j = (i + 1) % points.len();
+                let (here, there) = (&rings[k][l], &rings[k + 1][l]);
+                push_facet(&mut facets, &pool, vec![here[i], there[i], there[j], here[j]], points[i].1 as u32);
+            }
+        }
+    }
+    if !full {
+        for (ring, angle, label, out) in
+            [(&rings[0], angles[0], first, -1.0), (&rings[steps], angles[steps], last, 1.0)]
+        {
+            let (s, c) = angle.sin_cos();
+            let n = axis.dir(v3(-s, c, 0.0)) * out;
+            let loops =
+                ring.iter().map(|l| if out < 0.0 { l.clone() } else { l.iter().rev().copied().collect() }).collect();
+            let face = faces.len() as u32;
+            faces.push(Face::new(Surface::Plane { o: axis.o, n }, false, label.clone()));
+            facets.push(Facet { flat: Flat::through(axis.o, n), loops, face });
+        }
+    }
+    let sides = profile.curves().count();
+    // The caps in the order of the ends, whichever way it turned.
+    let ends = Ends {
+        ranks: if turning.dot(axis.z) < 0.0 { [ends.ranks[1], ends.ranks[0]] } else { ends.ranks },
+        ..ends.clone()
+    };
+    let faces = ranked(faces, sides, &ends, turning);
+    let solid = Solid { points: pool.points, facets, faces }.dissolve();
+    solid.check()?;
+    Ok(solid)
+}
+
+/// The face a curve of a half-plane profile sweeps round the axis.
+fn turned(axis: &Frame, curve: &Curve, label: &Label) -> Face {
+    let on_axis = |z: f64| axis.o + axis.z * z;
+    let (surface, flip) = match *curve {
+        Curve::Line { a, b } => {
+            let d = (b - a).unit();
+            let out = v2(d.y, -d.x); // away from the material
+            if d.x.abs() < 1e-9 {
+                (Surface::Cylinder { o: axis.o, axis: axis.z, r: a.x }, out.x < 0.0)
+            } else if d.y.abs() < 1e-9 {
+                (Surface::Plane { o: on_axis(a.y), n: axis.z * out.y.signum() }, false)
+            } else {
+                let apex = a.y - a.x * d.y / d.x;
+                let opens = if d.x * d.y > 0.0 { axis.z } else { -axis.z };
+                let half = (d.x / d.y).abs().atan();
+                (Surface::Cone { o: on_axis(apex), axis: opens, half }, out.x < 0.0)
+            }
+        }
+        Curve::Arc { c, r, sweep, .. } => {
+            let surface = if c.x.abs() < WELD {
+                Surface::Sphere { o: on_axis(c.y), r }
+            } else {
+                Surface::Torus { o: on_axis(c.y), axis: axis.z, major: c.x, minor: r }
+            };
+            (surface, sweep < 0.0)
+        }
+    };
+    Face::new(surface, flip, label.clone())
+}
+
+/// A patch of a sphere between arcs that meet end to end, facing out of the sphere. `border` runs
+/// counter-clockwise seen from outside.
+pub fn sphere_patch(facets: &mut Vec<Facet>, pool: &mut Pool, o: V3, r: f64, border: &[u32], face: u32, turned: bool) {
+    let dirs: Vec<V3> = border.iter().map(|&v| (pool.points[v as usize] - o) * (1.0 / r)).collect();
+    let middle = dirs.iter().fold(V3::ZERO, |s, d| s + *d).unit();
+    const RINGS: usize = 6;
+    let mut rings: Vec<Vec<u32>> = vec![vec![pool.add(o + middle * r)]];
+    for k in 1..RINGS {
+        let t = k as f64 / RINGS as f64;
+        rings.push(
+            dirs.iter()
+                .map(|d| {
+                    let angle = middle.dot(*d).clamp(-1.0, 1.0).acos();
+                    let p = if angle < 1e-12 {
+                        middle
+                    } else {
+                        (middle * ((1.0 - t) * angle).sin() + *d * (t * angle).sin()) * (1.0 / angle.sin())
+                    };
+                    pool.add(o + p * r)
+                })
+                .collect(),
+        );
+    }
+    rings.push(border.to_vec());
+    let n = border.len();
+    let mut push = |mut t: Vec<u32>| {
+        if turned {
+            t.reverse();
+        }
+        push_facet(facets, pool, t, face);
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        push(vec![rings[0][0], rings[1][i], rings[1][j]]);
+        for k in 1..RINGS {
+            push(vec![rings[k][i], rings[k + 1][i], rings[k + 1][j]]);
+            push(vec![rings[k][i], rings[k + 1][j], rings[k][j]]);
+        }
+    }
+}
+
+/// The points of an arc in `plane`, divided as every circle about its line is.
+pub fn arc_points(registry: &mut Registry, plane: &Frame, curve: &Curve) -> Vec<V3> {
+    registry.stops(plane, curve).iter().map(|&t| plane.at(curve.at(t))).collect()
+}
+
+/// Whether loops of curves enclose a point.
+pub fn profile_contains(profile: &Profile, p: V2) -> bool {
+    let shapes: Vec<Vec<V2>> = profile
+        .loops
+        .iter()
+        .map(|l| {
+            l.iter()
+                .flat_map(|(c, _)| {
+                    let n = if matches!(c, Curve::Line { .. }) { 1 } else { 96 };
+                    (0..n).map(move |i| c.at(f64::from(i) / f64::from(n)))
+                })
+                .collect()
+        })
+        .collect();
+    arrange::inside(p, shapes.iter().map(Vec::as_slice))
+}
+
+/// The direction a curve sets off in and arrives in.
+pub fn tangents(curve: &Curve) -> (V2, V2) {
+    match *curve {
+        Curve::Line { a, b } => ((b - a).unit(), (b - a).unit()),
+        Curve::Arc { start, sweep, .. } => {
+            let turn = |a: f64| v2(a.cos(), a.sin()).left() * sweep.signum();
+            (turn(start), turn(start + sweep))
+        }
+    }
+}

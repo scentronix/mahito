@@ -1,0 +1,28 @@
+//! Mahito's solid modeller.
+//!
+//! A solid is a closed shell of flat facets in which every facet belongs to a face, and every
+//! face knows the exact surface it lies on (a plane, cylinder, cone, sphere or torus). Booleans
+//! work on the facets, where the topology is simple enough to get right; everything that is
+//! measured, reported or exported is computed from the surfaces.
+
+pub mod arrange;
+pub mod blend;
+pub mod boolean;
+pub mod brep;
+pub mod build;
+pub mod math;
+pub mod shell;
+pub mod solid;
+pub mod surface;
+
+pub use blend::{Blend, blend, tangent_chain};
+pub use boolean::{Op, combine};
+pub use brep::{Brep, BrepFace, Edge, EdgeCurve};
+pub use build::{Curve, Ends, Loop, Profile, Registry, prism, revolve};
+pub use math::{Frame, V2, V3, v2, v3};
+pub use shell::shell;
+pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
+pub use surface::Surface;
+
+#[cfg(test)]
+mod tests;

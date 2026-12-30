@@ -1,0 +1,354 @@
+//! The surfaces faces lie on, exactly. Facets only approximate a curved face; everything that is
+//! reported or exported (positions, areas, volumes, edge curves) comes from here.
+
+use crate::math::{Frame, V2, V3, least_step, v2, v3};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Surface {
+    Plane {
+        o: V3,
+        n: V3,
+    },
+    Cylinder {
+        o: V3,
+        axis: V3,
+        r: f64,
+    },
+    /// `o` is the apex, `axis` points the way the cone opens and `half` is the angle between the
+    /// axis and the side.
+    Cone {
+        o: V3,
+        axis: V3,
+        half: f64,
+    },
+    Sphere {
+        o: V3,
+        r: f64,
+    },
+    Torus {
+        o: V3,
+        axis: V3,
+        major: f64,
+        minor: f64,
+    },
+}
+
+use Surface::*;
+
+/// The parts of `p - o` along `axis` and away from it.
+fn split(p: V3, o: V3, axis: V3) -> (f64, V3) {
+    let d = p - o;
+    let h = d.dot(axis);
+    (h, d - axis * h)
+}
+
+fn parallel(a: V3, b: V3) -> bool {
+    a.cross(b).len() < 1e-7
+}
+
+impl Surface {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Plane { .. } => "Plane",
+            Cylinder { .. } => "Cylinder",
+            Cone { .. } => "Cone",
+            Sphere { .. } => "Sphere",
+            Torus { .. } => "Torus",
+        }
+    }
+
+    pub fn is_plane(&self) -> bool {
+        matches!(self, Plane { .. })
+    }
+
+    /// The line a surface of revolution turns about.
+    pub fn axis(&self) -> Option<(V3, V3)> {
+        match *self {
+            Cylinder { o, axis, .. } | Cone { o, axis, .. } | Torus { o, axis, .. } => Some((o, axis)),
+            _ => None,
+        }
+    }
+
+    /// Signed distance: positive on the side `normal` points to.
+    pub fn dist(&self, p: V3) -> f64 {
+        match *self {
+            Plane { o, n } => (p - o).dot(n),
+            Cylinder { o, axis, r } => split(p, o, axis).1.len() - r,
+            Cone { o, axis, half } => {
+                let (h, out) = split(p, o, axis);
+                out.len() * half.cos() - h * half.sin()
+            }
+            Sphere { o, r } => p.dist(o) - r,
+            Torus { o, axis, major, minor } => {
+                let (h, out) = split(p, o, axis);
+                (out.len() - major).hypot(h) - minor
+            }
+        }
+    }
+
+    /// The unit normal at (the point of the surface nearest) `p`: away from the axis or centre.
+    pub fn normal(&self, p: V3) -> V3 {
+        match *self {
+            Plane { n, .. } => n,
+            Cylinder { o, axis, .. } => split(p, o, axis).1.unit(),
+            Cone { o, axis, half } => split(p, o, axis).1.unit() * half.cos() - axis * half.sin(),
+            Sphere { o, .. } => (p - o).unit(),
+            Torus { o, axis, major, .. } => {
+                let (h, out) = split(p, o, axis);
+                (out - out.unit() * major + axis * h).unit()
+            }
+        }
+    }
+
+    /// The nearest point of the surface.
+    pub fn project(&self, p: V3) -> V3 {
+        p - self.normal(p) * self.dist(p)
+    }
+
+    /// Whether two surfaces are the same set of points, and if so whether their normals agree.
+    pub fn same(&self, other: &Surface) -> Option<bool> {
+        const T: f64 = 2e-6;
+        match (*self, *other) {
+            (Plane { o, n }, Plane { o: o2, n: n2 }) => {
+                (parallel(n, n2) && (o2 - o).dot(n).abs() < T && (o2 - o).dot(n2).abs() < T).then(|| n.dot(n2) > 0.0)
+            }
+            (Cylinder { o, axis, r }, Cylinder { o: o2, axis: a2, r: r2 }) => {
+                (parallel(axis, a2) && (r - r2).abs() < T && split(o2, o, axis).1.len() < T).then_some(true)
+            }
+            (Cone { o, axis, half }, Cone { o: o2, axis: a2, half: h2 }) => {
+                (o.dist(o2) < T && (half - h2).abs() < 1e-7 && axis.dist(a2) < 1e-7).then_some(true)
+            }
+            (Sphere { o, r }, Sphere { o: o2, r: r2 }) => (o.dist(o2) < T && (r - r2).abs() < T).then_some(true),
+            (Torus { o, axis, major, minor }, Torus { o: o2, axis: a2, major: m2, minor: n2 }) => {
+                (o.dist(o2) < T && parallel(axis, a2) && (major - m2).abs() < T && (minor - n2).abs() < T)
+                    .then_some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// The surface moved by a frame read as a transform (a reflection is fine).
+    pub fn moved(&self, by: &Frame) -> Surface {
+        match *self {
+            Plane { o, n } => Plane { o: by.point(o), n: by.dir(n) },
+            Cylinder { o, axis, r } => Cylinder { o: by.point(o), axis: by.dir(axis), r },
+            Cone { o, axis, half } => Cone { o: by.point(o), axis: by.dir(axis), half },
+            Sphere { o, r } => Sphere { o: by.point(o), r },
+            Torus { o, axis, major, minor } => Torus { o: by.point(o), axis: by.dir(axis), major, minor },
+        }
+    }
+
+    /// The surface `d` away along its normal, unless it shrinks to nothing.
+    pub fn offset(&self, d: f64) -> Option<Surface> {
+        match *self {
+            Plane { o, n } => Some(Plane { o: o + n * d, n }),
+            Cylinder { o, axis, r } => (r + d > 1e-5).then_some(Cylinder { o, axis, r: r + d }),
+            Cone { o, axis, half } => Some(Cone { o: o - axis * (d / half.sin()), axis, half }),
+            Sphere { o, r } => (r + d > 1e-5).then_some(Sphere { o, r: r + d }),
+            Torus { o, axis, major, minor } => (minor + d > 1e-5).then_some(Torus { o, axis, major, minor: minor + d }),
+        }
+    }
+
+    /// Coordinates for the part of the surface around `near`.
+    pub fn chart(&self, near: V3) -> Chart {
+        let frame = match *self {
+            Plane { n, .. } => Frame::from_normal(self.project(near), n),
+            Cylinder { o, axis, .. } | Cone { o, axis, .. } | Torus { o, axis, .. } => {
+                let out = split(near, o, axis).1;
+                let x = if out.len() < 1e-12 { axis.any_perpendicular() } else { out };
+                Frame::new(o, axis, x)
+            }
+            // The equator runs through `near`, so the poles are nowhere near it.
+            Sphere { o, .. } => {
+                let x = (near - o).unit();
+                Frame::new(o, x.any_perpendicular(), x)
+            }
+        };
+        let v0 = match *self {
+            Torus { major, .. } => {
+                let p = frame.local(near);
+                p.z.atan2(p.x.hypot(p.y) - major)
+            }
+            _ => 0.0,
+        };
+        Chart { surface: *self, frame, v0 }
+    }
+}
+
+/// Coordinates on a patch of a surface: `u` round the axis (or along x), `v` along it. Their
+/// cross direction, `u` then `v`, is the surface's normal.
+pub struct Chart {
+    surface: Surface,
+    frame: Frame,
+    /// Where a torus's tube angle is measured from, so that a small patch never wraps.
+    v0: f64,
+}
+
+impl Chart {
+    /// The coordinates of a point on the surface. `u` is `None` where it has no meaning: on the
+    /// axis.
+    pub fn uv(&self, p: V3) -> (Option<f64>, f64) {
+        let q = self.frame.local(p);
+        let out = q.x.hypot(q.y);
+        let u = (out > 1e-9).then(|| q.y.atan2(q.x));
+        match self.surface {
+            Plane { .. } => (Some(q.x), q.y),
+            Cylinder { .. } | Cone { .. } => (u, q.z),
+            Sphere { .. } => (u, q.z.atan2(out)),
+            Torus { major, .. } => {
+                let v = q.z.atan2(out - major) - self.v0;
+                (u, v - (v / std::f64::consts::TAU).round() * std::f64::consts::TAU)
+            }
+        }
+    }
+
+    /// The point at `(u, v)` and the area one unit of `du dv` covers there.
+    pub fn at(&self, u: f64, v: f64) -> (V3, f64) {
+        let (s, c) = match self.surface {
+            Plane { .. } => (0.0, 0.0),
+            _ => u.sin_cos(),
+        };
+        let ring = |r: f64, z: f64| self.frame.point(v3(r * c, r * s, z));
+        match self.surface {
+            Plane { .. } => (self.frame.at(V2 { x: u, y: v }), 1.0),
+            Cylinder { r, .. } => (ring(r, v), r),
+            Cone { half, .. } => (ring(v * half.tan(), v), v * half.tan() / half.cos()),
+            Sphere { r, .. } => {
+                let (sv, cv) = v.sin_cos();
+                (ring(r * cv, r * sv), r * r * cv)
+            }
+            Torus { major, minor, .. } => {
+                let (sv, cv) = (v + self.v0).sin_cos();
+                let r = major + minor * cv;
+                (ring(r, minor * sv), minor * r)
+            }
+        }
+    }
+}
+
+/// Moves `p` onto all the surfaces at once: the exact place of a vertex or a point of an edge
+/// that the facets put nearby.
+pub fn settle(p: V3, surfaces: &[Surface]) -> V3 {
+    let mut q = p;
+    let mut rows = Vec::with_capacity(surfaces.len());
+    let mut rhs = Vec::with_capacity(surfaces.len());
+    for _ in 0..30 {
+        rows.clear();
+        rhs.clear();
+        let mut worst: f64 = 0.0;
+        for surface in surfaces {
+            let d = surface.dist(q);
+            worst = worst.max(d.abs());
+            rows.push(surface.normal(q));
+            rhs.push(-d);
+        }
+        if worst < 1e-13 {
+            break;
+        }
+        let step = least_step(&rows, &rhs);
+        if step.len() < 1e-15 {
+            break;
+        }
+        q += step;
+    }
+    // Newton's method can wander off where surfaces barely meet. The facets were never wrong by
+    // much, so a far-off answer is worse than none.
+    if q.dist(p).is_finite() { q } else { p }
+}
+
+/// A plane as a facet carries it: unit normal and offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flat {
+    pub n: V3,
+    pub d: f64,
+}
+
+impl Flat {
+    pub fn through(o: V3, n: V3) -> Flat {
+        let n = n.unit();
+        Flat { n, d: n.dot(o) }
+    }
+
+    pub fn dist(&self, p: V3) -> f64 {
+        self.n.dot(p) - self.d
+    }
+
+    pub fn flipped(&self) -> Flat {
+        Flat { n: -self.n, d: -self.d }
+    }
+
+    /// Two axes of the plane: `x × y` is its normal.
+    pub fn axes(&self) -> (V3, V3) {
+        let x = self.n.any_perpendicular();
+        (x, self.n.cross(x))
+    }
+
+    pub fn point(&self, axes: (V3, V3), p: V2) -> V3 {
+        axes.0 * p.x + axes.1 * p.y + self.n * self.d
+    }
+}
+
+pub fn flatten(axes: (V3, V3), p: V3) -> V2 {
+    v2(axes.0.dot(p), axes.1.dot(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> Vec<Surface> {
+        let axis = v3(0.2, -0.4, 1.0).unit();
+        let o = v3(1.0, 2.0, -1.0);
+        vec![
+            Plane { o, n: axis },
+            Cylinder { o, axis, r: 1.5 },
+            Cone { o, axis, half: 0.5 },
+            Sphere { o, r: 2.0 },
+            Torus { o, axis, major: 3.0, minor: 0.7 },
+        ]
+    }
+
+    #[test]
+    fn a_projected_point_is_on_the_surface() {
+        for s in all() {
+            let q = s.project(v3(2.6, 3.1, 1.7));
+            assert!(s.dist(q).abs() < 1e-12, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn charts_round_trip_and_keep_their_orientation() {
+        for s in all() {
+            let p = s.project(v3(2.6, 3.1, 1.7));
+            let chart = s.chart(p);
+            let (u, v) = chart.uv(p);
+            let u = u.unwrap();
+            assert!(chart.at(u, v).0.dist(p) < 1e-12, "{s:?}");
+            let e = 1e-5;
+            let du = (chart.at(u + e, v).0 - chart.at(u - e, v).0) * (0.5 / e);
+            let dv = (chart.at(u, v + e).0 - chart.at(u, v - e).0) * (0.5 / e);
+            let cross = du.cross(dv);
+            assert!((cross.len() - chart.at(u, v).1).abs() < 1e-7, "{s:?}");
+            assert!(cross.unit().dist(s.normal(p)) < 1e-7, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn offsets_are_as_far_as_they_say() {
+        for s in all() {
+            let q = s.offset(0.2).unwrap().project(v3(2.6, 3.1, 1.7));
+            assert!((s.dist(q) - 0.2).abs() < 1e-10, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_vertex_settles_on_three_surfaces() {
+        let s = [
+            Cylinder { o: V3::ZERO, axis: V3::Z, r: 1.0 },
+            Plane { o: v3(0.0, 0.0, 2.0), n: V3::Z },
+            Plane { o: v3(0.3, 0.0, 0.0), n: V3::X },
+        ];
+        let q = settle(v3(0.31, 0.94, 1.99), &s);
+        assert!(q.dist(v3(0.3, (1.0f64 - 0.09).sqrt(), 2.0)) < 1e-12);
+    }
+}

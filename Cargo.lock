@@ -417,6 +417,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mahito-kernel"
+version = "0.1.0"
+
+[[package]]
 name = "mahito-spec"
 version = "0.1.0"
 dependencies = [

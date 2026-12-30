@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli"]
+members = ["crates/mahito-spec", "crates/mahito-engine", "crates/mahito-cli", "crates/mahito-kernel"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 rust-version = "1.99.1"
 
 [workspace.dependencies]
+mahito-kernel = { path = "crates/mahito-kernel" }
 mahito-spec = { path = "crates/mahito-spec" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
@@ -16,3 +17,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 lto = "thin"
 codegen-units = 4
 strip = "debuginfo"
+
+# The kernel is all arithmetic: unoptimised, its tests take minutes.
+[profile.dev.package.mahito-kernel]
+opt-level = 2

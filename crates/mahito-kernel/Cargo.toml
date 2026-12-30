@@ -1,0 +1,9 @@
+[package]
+name = "mahito-kernel"
+description = "Mahito's solid modeller: exact surfaces over faceted topology, with no dependencies"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
