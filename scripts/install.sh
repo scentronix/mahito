@@ -15,13 +15,10 @@ prefix=${MAHITO_PREFIX:-$HOME/.local}
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# While the repository is private only someone logged in with `gh` can download from it.
 fetch() {
   if [ -n "$version" ]; then from=download/$version; else from=latest/download; fi
-  curl -fsSL "https://github.com/$repo/releases/$from/$1" -o "$tmp/$1" 2>/dev/null && return
-  command -v gh >/dev/null || die "$1 cannot be downloaded. Is there a connection to github.com? If $repo is private, install gh (https://cli.github.com), run 'gh auth login' and try again."
-  gh release download ${version:+"$version"} --repo "$repo" --pattern "$1" --dir "$tmp" --clobber ||
-    die "$1 cannot be downloaded from $repo."
+  curl -fsSL "https://github.com/$repo/releases/$from/$1" -o "$tmp/$1" ||
+    die "$1 cannot be downloaded. Is there a connection to github.com${version:+, and a release $version}?"
 }
 
 # All of it is read before any of it runs: a download that breaks off does nothing.

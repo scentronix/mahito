@@ -34,13 +34,7 @@ function Install-Mahito {
                 try {
                     Invoke-WebRequest "https://github.com/$repo/releases/$from/$name" -OutFile (Join-Path $tmp $name) -UseBasicParsing
                 } catch {
-                    # While the repository is private only someone logged in with `gh` can download from it.
-                    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-                        throw "$name cannot be downloaded. Is there a connection to github.com? If $repo is private, install gh (winget install GitHub.cli), run 'gh auth login' and try again."
-                    }
-                    $which = @(if ($version) { $version })
-                    gh release download @which --repo $repo --pattern $name --dir $tmp --clobber
-                    if ($LASTEXITCODE -ne 0) { throw "$name cannot be downloaded from $repo." }
+                    throw "$name cannot be downloaded: $_ Is there a connection to github.com$(if ($version) { ", and a release $version" })?"
                 }
             }
             $line = Get-Content (Join-Path $tmp 'SHA256SUMS') | Where-Object { $_.EndsWith(" $archive") }
