@@ -101,6 +101,9 @@ I want to design parts with Mahito: https://github.com/scentronix/mahito
 - Before the first part, read `ma guide`, `ma guide scripting` and
   `ma guide recipes`. `ma describe ExtrudeFeatures` looks up a class of
   the API. The MCP server has the same texts in its tool `guide`.
+- Save the output of `ma guide skill` as a skill named mahito, where you
+  keep your skills, for example `~/.claude/skills/mahito/SKILL.md`. Then
+  you know in later sessions when to use `ma`.
 ```
 
 ## What it does
