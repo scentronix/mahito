@@ -137,6 +137,7 @@ impl Server {
         Ok(Server { shared, address })
     }
 
+    #[cfg(test)]
     pub fn port(&self) -> u16 {
         self.address.port()
     }
