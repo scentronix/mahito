@@ -1,9 +1,12 @@
 //! Moving the faces of a solid: to hollow it out, by taking the smaller one away, and to make a cylinder
 //! wider or narrower.
 
+use std::sync::Arc;
+
 use crate::boolean::{Op, combine, crossed, untangle};
-use crate::brep::{Brep, Edge};
-use crate::math::V3;
+use crate::brep::{Brep, Edge, holds_true};
+use crate::clearance::{Extent, Shape, nearest};
+use crate::math::{V3, WELD};
 use crate::solid::{Facet, FxMap, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface, settle};
 
@@ -67,6 +70,11 @@ fn moved_to(
             }
         }
     }
+    // On a seam a point is on both ends of its surface.
+    let chain = chains(brep);
+    for edge in brep.edges.iter().filter(|e| e.faces[0] == e.faces[1]) {
+        chain(edge).into_iter().flatten().for_each(|v| at[v].push(edge.faces[0] as usize));
+    }
     let mut points: Vec<V3> = start
         .into_iter()
         .zip(&at)
@@ -108,11 +116,11 @@ fn moved_to(
         }
         let flat = Flat::through(pool.points[ids[0][0] as usize], n);
         if ids.iter().flatten().all(|&v| flat.dist(pool.points[v as usize]).abs() < 1e-8) {
-            out.facets.push(Facet { flat, loops: ids, face: face_of[i] as u32 });
+            out.facets.push(Facet { flat, loops: ids, face: face_of[i] as u32, at: facet.at });
         } else if ids.len() == 1 && !slides {
             crate::build::push_facet(&mut out.facets, &pool, ids[0].clone(), face_of[i] as u32);
         } else {
-            bent.push(Facet { flat, loops: ids, face: face_of[i] as u32 });
+            bent.push(Facet { flat, loops: ids, face: face_of[i] as u32, at: facet.at });
         }
     }
     // Facets that are no longer flat go on as triangles.
@@ -120,7 +128,7 @@ fn moved_to(
     for (corners, i) in bent.triangles() {
         let [a, b, c] = corners.map(|v| bent.points[v as usize]);
         let flat = Flat::through(a, (b - a).cross(c - a));
-        out.facets.push(Facet { flat, loops: vec![corners.to_vec()], face: bent.facets[i as usize].face });
+        out.facets.push(Facet { flat, loops: vec![corners.to_vec()], ..bent.facets[i as usize] });
     }
     out.points = bent.points;
     out.check()?;
@@ -299,6 +307,25 @@ pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Labe
             return Err(folded());
         }
     }
+    let free: Vec<usize> = (0..after.faces.len()).filter(|&g| after.surface(g).free().is_some()).collect();
+    if !free.is_empty() {
+        // Facets do not tell where it reaches a free-form face, or where it runs along one.
+        let after = Arc::new(after);
+        let shape = |f: usize| Shape::new(after.clone(), Extent::Face(f));
+        let wide = (0..after.faces.len()).filter(|&f| cylinders.iter().any(|&c| *after.surface(f) == moved[c]));
+        for f in wide {
+            let own = shape(f);
+            let next = |g: usize| {
+                after.edges.iter().any(|e| e.faces == [f as u32, g as u32] || e.faces == [g as u32, f as u32])
+            };
+            if free.iter().any(|&g| !next(g) && nearest(&own, &shape(g), WELD).is_some_and(|n| n.distance < WELD)) {
+                return Err(folded());
+            }
+        }
+        if !holds_true(&solid) {
+            return Err(folded());
+        }
+    }
     Ok(solid)
 }
 
@@ -347,6 +374,9 @@ fn comes_out(brep: &Brep, side: &Surface, along: &[Surface], [low, high]: [f64; 
 pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
     if thickness <= 0.0 {
         return Err(KernelError::Impossible("A wall needs a thickness above zero.".into()));
+    }
+    if (0..brep.faces.len()).any(|f| brep.surface(f).free().is_some()) {
+        return Err(KernelError::Unsupported("Hollowing out a solid with a free-form face".into()));
     }
     // Where the corners do not need the points along the edges to make room, those stay.
     let mut failed = None;

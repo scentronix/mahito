@@ -156,11 +156,17 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
             let agree = face.surface.normal(patch.surface.at(u, v).p).dot(patch.surface.normal_at(u, v)) > 0.0;
             face.flip = turned[i] == agree;
         }
+        let first = solid.facets.len();
         for mut points in facets {
             if turned[i] {
                 points.reverse();
             }
             crate::build::push_facet(&mut solid.facets, &pool, points, i as u32);
+        }
+        if face.surface.free().is_some() {
+            for facet in &mut solid.facets[first..] {
+                facet.at = crate::brep::centre(&patch.surface, facet, &pool.points);
+            }
         }
         solid.faces.push(face);
     }
@@ -183,7 +189,7 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
         let face = solid.faces.len() as u32;
         for region in bounded(&pool.points, &flat, &border) {
             let loops = std::iter::once(region.outer).chain(region.holes).collect();
-            solid.facets.push(Facet { flat, loops, face });
+            solid.facets.push(Facet::new(flat, loops, face));
         }
         let surface = Surface::Plane { o: flat.n * flat.d, n: flat.n };
         solid.faces.push(Face { rank: cap.rank, up: cap.up, ..Face::new(surface, false, cap.label.clone()) });

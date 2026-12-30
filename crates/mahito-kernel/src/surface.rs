@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::math::{Frame, V2, V3, least_step, v2, v3};
+use crate::math::{Frame, V2, V3, WELD, least_step, v2, v3};
 use crate::nurbs::{self, Nurbs, SIDES};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +40,9 @@ pub enum Surface {
 
 use Surface::*;
 
+/// Surfaces nearer to each other than this are the same.
+const T: f64 = 2e-6;
+
 /// The parts of `p - o` along `axis` and away from it.
 fn split(p: V3, o: V3, axis: V3) -> (f64, V3) {
     let d = p - o;
@@ -49,6 +52,32 @@ fn split(p: V3, o: V3, axis: V3) -> (f64, V3) {
 
 fn parallel(a: V3, b: V3) -> bool {
     a.cross(b).len() < 1e-7
+}
+
+// What a free-form surface does in the functions that run for every point of every edge. Kept out of
+// them, so that they stay small and quick for the other surfaces.
+
+#[inline(never)]
+fn free_dist(s: &Nurbs, p: V3) -> f64 {
+    s.off(p, &s.foot(p, None)).0
+}
+
+#[inline(never)]
+fn free_normal(s: &Nurbs, p: V3) -> V3 {
+    let foot = s.foot(p, None);
+    s.normal_at(foot.u, foot.v)
+}
+
+#[inline(never)]
+fn free_uv(s: &Nurbs, p: V3) -> (Option<f64>, f64) {
+    let foot = s.foot(p, None);
+    (Some(foot.u), foot.v)
+}
+
+#[inline(never)]
+fn free_at(s: &Nurbs, u: f64, v: f64) -> (V3, f64) {
+    let s = s.at(u, v);
+    (s.p, s.du.cross(s.dv).len())
 }
 
 impl Surface {
@@ -86,7 +115,7 @@ impl Surface {
     /// Signed distance: positive on the side `normal` points to.
     pub fn dist(&self, p: V3) -> f64 {
         match *self {
-            Free(ref s) => s.off(p, &s.foot(p, None)).0,
+            Free(ref s) => free_dist(s, p),
             Plane { o, n } => (p - o).dot(n),
             Cylinder { o, axis, r } => split(p, o, axis).1.len() - r,
             Cone { o, axis, half } => {
@@ -114,10 +143,7 @@ impl Surface {
     /// The unit normal at (the point of the surface nearest) `p`: away from the axis or centre.
     pub fn normal(&self, p: V3) -> V3 {
         match *self {
-            Free(ref s) => {
-                let foot = s.foot(p, None);
-                s.normal_at(foot.u, foot.v)
-            }
+            Free(ref s) => free_normal(s, p),
             Plane { n, .. } => n,
             Cylinder { o, axis, .. } => split(p, o, axis).1.unit(),
             Cone { o, axis, half } => split(p, o, axis).1.unit() * half.cos() - axis * half.sin(),
@@ -140,7 +166,6 @@ impl Surface {
     /// Whether two surfaces are the same set of points, and if so whether their normals agree. Of
     /// free-form ones only what lies over each other is asked.
     pub fn same(&self, other: &Surface) -> Option<bool> {
-        const T: f64 = 2e-6;
         match (self, other) {
             (Free(a), Free(b)) => {
                 if Arc::ptr_eq(a, b) {
@@ -164,6 +189,17 @@ impl Surface {
                     .then_some(true)
             }
             _ => None,
+        }
+    }
+
+    /// Whether a face can go over from one surface to one that is the `same`. Free-form ones end
+    /// somewhere, and where they close each has its own seam.
+    pub fn stands_for(&self, other: &Surface) -> bool {
+        match (self, other) {
+            (Free(a), Free(b)) => {
+                a == b || a.closed() == [false; 2] && b.closed() == [false; 2] && a.covers(b, T) && b.covers(a, T)
+            }
+            _ => true,
         }
     }
 
@@ -340,8 +376,7 @@ impl Chart<'_> {
     /// axis.
     pub fn uv(&self, p: V3) -> (Option<f64>, f64) {
         if let Free(s) = self.surface {
-            let foot = s.foot(p, None);
-            return (Some(foot.u), foot.v);
+            return free_uv(s, p);
         }
         let q = self.frame.local(p);
         let out = q.x.hypot(q.y);
@@ -360,8 +395,7 @@ impl Chart<'_> {
     /// The point at `(u, v)` and the area one unit of `du dv` covers there.
     pub fn at(&self, u: f64, v: f64) -> (V3, f64) {
         if let Free(s) = self.surface {
-            let s = s.at(u, v);
-            return (s.p, s.du.cross(s.dv).len());
+            return free_at(s, u, v);
         }
         let (s, c) = match self.surface {
             Plane { .. } => (0.0, 0.0),
@@ -418,8 +452,8 @@ pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
     if q.dist(p).is_finite() { q } else { p }
 }
 
-/// The same where a free-form surface is among them. Two surfaces that meet at the border of one can
-/// do so without crossing, so there the border itself is what the point is moved to. The same surface
+/// The same where a free-form surface is among them. One that goes on smoothly in another does not cross
+/// it at their border, so there the border itself is what the point is moved to. The same surface
 /// twice stands for the seam where it closes.
 fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
     // How far from a border a point can be that belongs on it, as a part of the surface's size.
@@ -435,6 +469,13 @@ fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
         let foot = s.foot(p, None);
         near.push((foot.u, foot.v));
         let reach = REACH * s.size();
+        // Where both ways round close, a point on the one seam can be near the other.
+        let mut seams: Vec<(f64, nurbs::Side, f64)> = Vec::new();
+        // And two halves of a dome have both their borders in common, which meet at its tip.
+        let mut common: Vec<(f64, nurbs::Side, f64, usize)> = Vec::new();
+        let known = |borders: &[(&Nurbs, nurbs::Side, f64)], side: nurbs::Side| {
+            borders.iter().any(|(b, k, _)| std::ptr::eq(*b, s) && *k == side)
+        };
         for side in SIDES.into_iter().filter(|side| !s.is_pole(*side)) {
             let (across, along) = if side.0 == 0 { (foot.du, foot.v) } else { (foot.dv, foot.u) };
             let (low, high) = s.range(side.0);
@@ -454,12 +495,25 @@ fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
                 if seam && (side.1 || !s.closed()[side.0]) || !seam && s.closed()[side.0] {
                     continue;
                 }
-                if seam || s.runs_along(side, t, other) {
+                if seam {
                     (done[i], done[j]) = (true, true);
-                    if !borders.iter().any(|(b, k, _)| std::ptr::eq(*b, s) && *k == side) {
-                        borders.push((s, side, t));
-                    }
+                    seams.push((on.p.dist(p), side, t));
+                } else if s.goes_on_in(side, t, other) {
+                    (done[i], done[j]) = (true, true);
+                    common.push((on.p.dist(p), side, t, j));
                 }
+            }
+        }
+        for &(far, side, t, j) in &common {
+            let nearer = |c: &(f64, nurbs::Side, f64, usize)| c.3 == j && c.1.0 == side.0 && c.0.max(WELD) < far;
+            if !common.iter().any(nearer) && !known(&borders, side) {
+                borders.push((s, side, t));
+            }
+        }
+        let least = seams.iter().map(|seam| seam.0).fold(f64::INFINITY, f64::min);
+        for (_, side, t) in seams.into_iter().filter(|seam| seam.0 <= least.max(WELD)) {
+            if !known(&borders, side) {
+                borders.push((s, side, t));
             }
         }
     }

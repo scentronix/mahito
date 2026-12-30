@@ -13,6 +13,7 @@ pub mod build;
 pub mod clearance;
 pub mod curves;
 pub mod fitted;
+mod graze;
 pub mod keep;
 pub mod math;
 pub mod nurbs;

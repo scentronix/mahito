@@ -900,7 +900,7 @@ impl Model {
         let known = self.known.get(i).cloned().unwrap_or_default();
         let mut work =
             Work { step: before.clone(), feature: feature.id.clone(), known, ..self.work(&feature.component) };
-        let mut step = match work.run(&mut feature.what) {
+        let mut step = match work.run(&mut feature.what).and_then(|()| work.measured()) {
             Ok(()) => {
                 let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
@@ -1493,6 +1493,13 @@ impl Work<'_> {
                 body.brep().surface(f).axis().ok_or_else(|| ModelError::model("That face has no axis."))
             }
         }
+    }
+
+    /// An error if a body with a free-form face cannot be measured. The others always can.
+    fn measured(&self) -> Result<()> {
+        let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.free().is_some());
+        let made = self.step.bodies.iter().filter(|b| self.step.output.bodies.contains(&b.id));
+        made.filter(free).try_for_each(|b| Ok(b.brep().check_measures()?))
     }
 
     fn run(&mut self, what: &mut What) -> Result<()> {
