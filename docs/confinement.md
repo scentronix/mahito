@@ -19,7 +19,8 @@ server and no shell; `ma mcp` fixes the capabilities when it starts and no tool 
 them. On Fusion's side, `~/.mahito/config.json` sets what no client can get past: `allow_ceiling`
 lists the capabilities that can be given at all (`[]` for none), and `project_ceiling` names the folder
 that every project folder has to be in. Without the second a client picks its own project folder, and
-with it where files go.
+with it where files go. It takes both to keep files in one place: a script that is given `fs` writes
+wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling`.
 
 ## How it is enforced
 
