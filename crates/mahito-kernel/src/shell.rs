@@ -1,4 +1,5 @@
-//! Hollowing a solid out, by moving its faces and taking the smaller solid away.
+//! Moving the faces of a solid: to hollow it out, by taking the smaller one away, and to make a cylinder
+//! wider or narrower.
 
 use crate::boolean::{Op, combine, crossed, untangle};
 use crate::brep::{Brep, Edge};
@@ -24,7 +25,8 @@ fn offset(brep: &Brep, by: impl Fn(usize) -> f64, slides: bool) -> Result<Vec<Mo
         let d = if record.flip { -by(f) } else { by(f) };
         moved.push(record.surface.offset(d).ok_or_else(gone)?);
     }
-    let mut out = moved_to(brep, &moved, slides, hidden, "Hollowing out", too_thin)?;
+    let start = brep.solid.points.clone();
+    let mut out = moved_to(brep, &moved, start, slides, hidden, "Hollowing out", too_thin)?;
     out.retain(|inner| inner.solid.facet_volume() > 0.0);
     if out.is_empty() { Err(too_thin()) } else { Ok(out) }
 }
@@ -38,12 +40,13 @@ fn too_thin() -> KernelError {
     KernelError::Unsupported("Hollowing out a solid that is thinner somewhere than its walls would be".into())
 }
 
-/// The solid with its faces on other surfaces, a little away from their own. Its points go straight there,
-/// and if it `slides` those along an edge follow the ends of that. In more ways than one where facets cross,
-/// the best first.
+/// The solid with its faces on other surfaces, a little away from their own. Its points go straight there
+/// from where they `start`, and if it `slides` those along an edge follow the ends of that. In more ways
+/// than one where facets cross, the best first.
 fn moved_to(
     brep: &Brep,
     moved: &[Surface],
+    start: Vec<V3>,
     slides: bool,
     relabel: impl Fn(&Label) -> Label,
     doing: &str,
@@ -64,11 +67,10 @@ fn moved_to(
             }
         }
     }
-    let mut points: Vec<V3> = solid
-        .points
-        .iter()
+    let mut points: Vec<V3> = start
+        .into_iter()
         .zip(&at)
-        .map(|(&p, faces)| settle(p, &faces.iter().map(|&f| moved[f]).collect::<Vec<_>>()))
+        .map(|(p, faces)| settle(p, &faces.iter().map(|&f| moved[f]).collect::<Vec<_>>()))
         .collect();
     let near = !slides || slide(brep, moved, &mut points);
     let on = |(p, faces): (&V3, &Vec<usize>)| faces.iter().all(|&f| moved[f].dist(*p).abs() < 1e-7);
@@ -214,6 +216,131 @@ fn slide(brep: &Brep, moved: &[Surface], points: &mut [V3]) -> bool {
         }
     }
     true
+}
+
+/// The solid with some of its cylinders at another radius. The faces next to them stay where they are, but
+/// for a round that goes over into the cylinder and a cone that is `made` for its end, a chamfer: those keep
+/// their size and move along.
+pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Label) -> bool) -> Result<Solid> {
+    let mut moved: Vec<Surface> = (0..brep.faces.len()).map(|f| *brep.surface(f)).collect();
+    let mut start = brep.solid.points.clone();
+    // The faces next to one, each with a point of the edge between them.
+    let beside = |f: usize| {
+        let edges = brep.faces[f].loops.iter().flatten().map(|(e, _)| &brep.edges[*e as usize]);
+        edges.flat_map(|e| e.faces.map(|g| (g as usize, e.points[0]))).filter(move |(g, _)| *g != f)
+    };
+    let touch = |f: usize, g: usize, p: V3| brep.normal(f, p).cross(brep.normal(g, p)).len() < 1e-5;
+    for &f in cylinders {
+        let Surface::Cylinder { o, axis, r } = *brep.surface(f) else {
+            return Err(KernelError::Impossible("That face is not a cylinder.".into()));
+        };
+        let by = radius - r;
+        if by.abs() < 1e-9 {
+            continue;
+        }
+        moved[f] = Surface::Cylinder { o, axis, r: radius };
+        let across = |g: usize| matches!(*brep.surface(g), Surface::Plane { n, .. } if n.cross(axis).len() < 1e-7);
+        let coaxial = |at: V3, way: V3| way.cross(axis).len() < 1e-7 && (at - o).cross(axis).len() < 1e-6;
+        for (g, p) in beside(f).filter(|(g, _)| !across(*g) && !cylinders.contains(g)) {
+            let (touches, made) = (touch(f, g, p), made(brep.label(g)));
+            // A chamfer of something else that reaches the cylinder lies next to it, not past its end.
+            let past = |g: usize| (brep.faces[g].centroid - p).dot(axis) * (brep.faces[f].centroid - p).dot(axis) < 0.0;
+            moved[g] = match *brep.surface(g) {
+                Surface::Cone { o: at, axis: way, half } if made && coaxial(at, way) => {
+                    let along = if past(g) { by / half.tan() } else { 0.0 };
+                    Surface::Cone { o: at - way * along, axis: way, half }
+                }
+                Surface::Torus { o: at, axis: way, major, minor } if coaxial(at, way) => {
+                    // A round between the cylinder and something slanting would get another size.
+                    if touches && beside(g).any(|(h, q)| h != f && !across(h) && touch(g, h, q)) {
+                        return Err(KernelError::Unsupported(
+                            "Making a cylinder wider or narrower next to this round".into(),
+                        ));
+                    }
+                    Surface::Torus { o: at, axis: way, major: if touches { major + by } else { major }, minor }
+                }
+                _ if touches || made => {
+                    let next = "Making a cylinder wider or narrower next to this fillet, chamfer or bend";
+                    return Err(KernelError::Unsupported(next.into()));
+                }
+                stays => stays,
+            };
+        }
+        // What is round about the axis goes in or out as a whole, so its facets keep their shape. A corner
+        // with a face that stays is looked for from where it was.
+        let stays = |g: usize| moved[g] == *brep.surface(g);
+        let with: Vec<usize> = beside(f).map(|(g, _)| g).filter(|&g| !stays(g)).chain([f]).collect();
+        let rest = (0..brep.faces.len()).filter(|&g| stays(g) && !across(g));
+        for (g, by) in with.into_iter().map(|g| (g, by)).chain(rest.map(|g| (g, 0.0))) {
+            let facets = brep.faces[g].facets.iter().map(|i| &brep.solid.facets[*i as usize]);
+            for &v in facets.flat_map(|facet| facet.loops.iter().flatten()) {
+                let p = brep.solid.points[v as usize];
+                let arm = p - o;
+                start[v as usize] = p + (arm - axis * arm.dot(axis)).unit() * by;
+            }
+        }
+    }
+    let folded = || KernelError::Unsupported("Making a cylinder so much wider or narrower that a face goes".into());
+    let ways = moved_to(brep, &moved, start, true, Label::clone, "Making a cylinder wider or narrower on", folded)?;
+    let fits = |way: &Moved| !way.tangled || sound(&Brep::of(&way.solid));
+    let solid = ways.into_iter().find(fits).map(|way| way.solid).ok_or_else(folded)?;
+    // Of the two, the one with more material has what could come out of it.
+    let after = Brep::of(&solid);
+    for &f in cylinders {
+        let Surface::Cylinder { r, .. } = *brep.surface(f) else { continue };
+        let less = (radius < r) != brep.solid.faces[brep.faces[f].source as usize].flip;
+        let going = (0..moved.len()).filter(|&g| moved[g] != *brep.surface(g));
+        let (whole, side, along): (_, _, Vec<Surface>) = if less {
+            (brep, *brep.surface(f), going.map(|g| *brep.surface(g)).collect())
+        } else {
+            (&after, moved[f], going.map(|g| moved[g]).collect())
+        };
+        if comes_out(whole, side, &along, [r.min(radius), r.max(radius)]) {
+            return Err(folded());
+        }
+    }
+    Ok(solid)
+}
+
+/// Whether something of a solid is right below its round face `side`, between two distances from the axis,
+/// that a cut to the other one would let come out: a corner, or where an edge or a round face comes nearest.
+/// What moves `along` does not.
+fn comes_out(brep: &Brep, side: Surface, along: &[Surface], [low, high]: [f64; 2]) -> bool {
+    let Surface::Cylinder { o, axis, .. } = side else { return false };
+    let off = |p: V3| (p - o).cross(axis).len();
+    let own: Vec<usize> = (0..brep.faces.len()).filter(|&f| *brep.surface(f) == side).collect();
+    // Next to its edges also what is below the face beside it, which that edge can reach.
+    let next =
+        |e: &Edge, p: V3| e.faces.iter().any(|f| own.contains(&(*f as usize))) && e.distance(p) < 10.0 * (high - low);
+    let below = |p: V3| own.iter().any(|&f| brep.off_face(f, p).is_some()) || brep.edges.iter().any(|e| next(e, p));
+    let stays = |p: V3| along.iter().all(|surface| surface.dist(p).abs() > 1e-7);
+    let within = |p: V3, slack: f64| off(p) > low - slack && off(p) < high + slack && stays(p) && below(p);
+    let edges = brep.edges.iter().filter(|e| e.faces.iter().all(|f| !own.contains(&(*f as usize))));
+    let near = |e: &Edge| {
+        let last = e.points.len() - 1;
+        let turns = (1..last + usize::from(e.closed())).any(|i| {
+            let [a, b, c] = [i - 1, i, if i == last { 1 } else { i + 1 }].map(|k| off(e.points[k]));
+            (b - a) * (c - b) <= 0.0 && within(e.points[i], (b - a).abs().max((c - b).abs()))
+        });
+        let (from, way) = (e.points[0], e.points[last] - e.points[0]);
+        let flat = way - axis * way.dot(axis);
+        let part = (o - from).dot(flat) / flat.dot(flat);
+        let foot = e.kind() == "Line3D" && part > 0.0 && part < 1.0 && within(from + way * part, 0.0);
+        turns || foot || !e.closed() && [0, last].iter().any(|&i| within(e.points[i], 0.0))
+    };
+    let bulges = |g: usize| {
+        let Surface::Cylinder { o: at, axis: way, r } = *brep.surface(g) else { return false };
+        let across = way.cross(axis);
+        if across.len() < 1e-7 {
+            return false; // the same all along, so its edges tell
+        }
+        let n = across.unit();
+        // Where the two axes are nearest to one another.
+        let along = (o - at).cross(axis).dot(across) / across.dot(across);
+        let middle = at + way * along;
+        [r, -r].iter().any(|r| within(middle + n * *r, 0.0) && brep.off_face(g, middle + n * *r).is_some())
+    };
+    edges.into_iter().any(near) || (0..brep.faces.len()).any(bulges)
 }
 
 /// Hollows a solid to walls `thickness` thick, open where the `open` faces were.
