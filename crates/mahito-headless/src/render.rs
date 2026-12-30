@@ -384,14 +384,18 @@ fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32, colour: [f
     }
     // Where a round face turns away from the eye.
     let solid = &brep.solid;
+    let to_eye = |p: V3| match eye.away {
+        Some(away) => eye.centre + eye.back * away - p,
+        None => eye.back,
+    };
     let mut first: HashMap<(u32, u32), (u32, bool)> = HashMap::new();
-    for facet in solid.facets.iter().filter(|f| !solid.faces[f.face as usize].surface.is_plane()) {
+    let round = |face: u32| {
+        let surface = &solid.faces[face as usize].surface;
+        !surface.is_plane() && surface.free().is_none()
+    };
+    for facet in solid.facets.iter().filter(|f| round(f.face)) {
         let Some(p) = facet.loops.first().and_then(|l| l.first()) else { continue };
-        let to_eye = match eye.away {
-            Some(away) => eye.centre + eye.back * away - solid.points[*p as usize],
-            None => eye.back,
-        };
-        let faces = facet.flat.n.dot(to_eye) > 0.0;
+        let faces = facet.flat.n.dot(to_eye(solid.points[*p as usize])) > 0.0;
         for ring in &facet.loops {
             for k in 0..ring.len() {
                 let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
@@ -404,6 +408,28 @@ fn edges(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, width: f32, colour: [f
                 }
             }
         }
+    }
+    // The facets of a twisted face can turn to and fro in a whole row, so there the line runs across
+    // them, where the surface itself turns.
+    let mut turned: HashMap<(u32, u32), f64> = HashMap::new();
+    for (t, facet) in solid.triangles() {
+        let source = solid.facets[facet as usize].face;
+        let face = &solid.faces[source as usize];
+        if face.surface.free().is_none() {
+            continue;
+        }
+        let corners = t.map(|p| {
+            let at = solid.points[p as usize];
+            (at, *turned.entry((source, p)).or_insert_with(|| face.normal(at).dot(to_eye(at))))
+        });
+        let mut ends = Vec::new();
+        for k in 0..3 {
+            let ((a, s), (b, e)) = (corners[k], corners[(k + 1) % 3]);
+            if (s > 0.0) != (e > 0.0) {
+                ends.push(a.lerp(b, s / (s - e)));
+            }
+        }
+        lines(shapes, eye, &ends, width * 0.7, INK);
     }
 }
 
@@ -727,7 +753,28 @@ impl Png {
 mod tests {
     use super::*;
     use crate::Obj;
-    use crate::tests::{open, run};
+    use crate::tests::{open, run, twisted};
+
+    /// From the front two sides of this body just turn away along its bottom, where their facets face
+    /// to and fro.
+    #[test]
+    fn a_twisted_side_has_no_lines_across_it() {
+        let part = Part { name: String::new(), brep: twisted(false).brep };
+        let eye = Eye {
+            centre: V3::ZERO,
+            right: V3::X,
+            up: V3::Z,
+            back: -V3::Y,
+            scale: 100.0,
+            middle: [0.0, 0.0],
+            away: None,
+        };
+        let mut shapes = Vec::new();
+        edges(&mut shapes, &eye, &part, 1.0, INK);
+        let across =
+            |shape: &&Shape| matches!(shape, Shape::Line { from, to, .. } if (from[1] < -10.0) != (to[1] < -10.0));
+        assert_eq!(shapes.iter().filter(across).count(), 4, "only the edges between the sides");
+    }
 
     /// A line only goes through the steps that come near the rows there are, and must not miss one:
     /// just outside the picture there are some that still colour its first or last row.
