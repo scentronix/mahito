@@ -1,7 +1,7 @@
 //! Commands on Mahito's own documents, for which no other program has to run.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 
 use mahito_headless::Headless;
 use mahito_model::units::Units;
@@ -9,7 +9,7 @@ use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, edit, execute};
 use serde_json::{Map, Value as Json, json};
 
-use crate::context::{Context, picture, settle, unwrap};
+use crate::context::{Context, Remembered, picture, settle, unwrap};
 use crate::diff::{self, Body, Change, Shapes, Side};
 use crate::store::{self, Moment, Since, Store};
 use crate::{Failure, compare, fusion};
@@ -25,24 +25,21 @@ fn name_of(path: &Path) -> String {
 }
 
 impl Context {
-    /// Works a document out, unless that was done for the last command.
+    /// Works a document out, unless it is remembered.
     fn model(&self, path: &Path, text: &str) -> Result<Model, Failure> {
-        let mut cache = self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((known, model)) = cache.as_ref()
-            && known == text
-        {
-            return Ok(model.clone());
+        if let Some(model) = self.remembered().find(text) {
+            return Ok(model);
         }
         let model = Model::new(store::parse(path, text)?).map_err(|e| {
             model_error(e)
                 .hint("The document does not work out any more. If it was edited by hand, `ma undo` goes back.")
         })?;
-        *cache = Some((text.to_owned(), model.clone()));
+        self.remembered().add(text.to_owned(), model.clone());
         Ok(model)
     }
 
-    fn remember(&self, text: String, model: &Model) {
-        *self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((text, model.clone()));
+    fn remembered(&self) -> MutexGuard<'_, Remembered> {
+        self.remembered.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn open(&self) -> Result<(PathBuf, Model), Failure> {
@@ -155,7 +152,7 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
         let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
         let label = context.label.clone().unwrap_or_else(|| first.chars().take(60).collect());
         out["step"] = json!(store.save(&model.doc, &label)?);
-        context.remember(model.doc.to_json(), &model);
+        context.remembered().add(model.doc.to_json(), model.clone());
     }
     if flag("preview") {
         let view = params.iter().filter(|(k, _)| *k == "view").map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -219,13 +216,8 @@ fn diff(context: &Context, params: &Params) -> Result<Json, Failure> {
     let path = context.document()?;
     let step = |name: &str| params.get(name).and_then(Json::as_u64);
     let ([before, after], pulled) = Store::open(&path)?.moments(step("from"), step("to"))?;
-    // The later one first: a server that made it has it worked out, and will be asked about it again.
-    let text = after.text.clone();
-    let (after, host) = worked_out(context, &path, after);
     let (before, _) = worked_out(context, &path, before);
-    if let Ok(shapes) = &after.shapes {
-        context.remember(text, &shapes.model);
-    }
+    let (after, host) = worked_out(context, &path, after);
     // Whoever says from where, or where to, wants one.
     let pictured =
         params.get("preview") == Some(&json!(true)) || ["view", "out"].iter().any(|k| params.contains_key(*k));

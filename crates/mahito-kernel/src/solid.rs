@@ -197,6 +197,14 @@ impl Solid {
         self.facets.is_empty()
     }
 
+    /// About how many bytes of memory it takes. Most facets have one loop of four points.
+    pub fn size(&self) -> usize {
+        let loops = size_of::<Vec<u32>>() + 4 * size_of::<u32>();
+        self.points.len() * size_of::<V3>()
+            + self.facets.len() * (size_of::<Facet>() + loops)
+            + self.faces.len() * size_of::<Face>()
+    }
+
     pub fn bounds(&self) -> Bounds {
         Bounds::of(self.facets.iter().flat_map(|f| &f.loops[0]).map(|&v| self.points[v as usize]))
     }
