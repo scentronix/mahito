@@ -9,7 +9,7 @@ Agents write [Psychoscript](https://crates.io/crates/psychoscript). Mahito makes
 
 Parametric CAD on a solid modeller of its own, with nothing else running: a confined language, exact rollback, and a design that is a file you can diff.
 
-Runs on macOS Apple silicon. Works with Autodesk Fusion 2707, and without it.
+Runs on macOS (Apple silicon) and Windows. Works with Autodesk Fusion 2707, and without it.
 
 <p align="center">
   <img alt="A bearing block made feature by feature: base, housing, bore, bearing seat, rounds, screw holes, chamfers" src="assets/readme/build.gif" width="640">
@@ -41,15 +41,44 @@ $ ma push
 
 ## Install
 
-There are no prebuilt releases yet. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer:
+**macOS** (Apple silicon), in a terminal:
+
+```sh
+curl -fsSL https://github.com/scentronix/mahito/releases/latest/download/install.sh | sh
+```
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://github.com/scentronix/mahito/releases/latest/download/install.ps1 | iex
+```
+
+This installs `ma`, puts it on your path, and adds Mahito to Fusion's add-ins if Fusion is there. No administrator is needed. Run it again to upgrade; on Windows, quit Fusion first. The files are also under [Releases](https://github.com/scentronix/mahito/releases), and the first lines of [install.sh](scripts/install.sh) and [install.ps1](scripts/install.ps1) say what can be chosen.
+
+While this repository is private, log in with the [GitHub CLI](https://cli.github.com) (`gh auth login`) and use these instead, on macOS and on Windows:
+
+```sh
+gh release download -R scentronix/mahito -p install.sh -O - | sh
+```
+
+```powershell
+gh release download -R scentronix/mahito -p install.ps1 -O - | Out-String | iex
+```
+
+Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. If you install Fusion later, run `ma install`. What the add-in keeps is in `~/.mahito`.
+
+To remove Mahito, run `ma uninstall`, which takes the add-in out of Fusion, and delete `~/.local/bin/ma` and `~/.local/lib/mahito`, or on Windows `%LOCALAPPDATA%\Programs\Mahito`. The line for your path is in `~/.zprofile` or your bash profile, and on Windows in your account's environment variables.
+
+### From source
+
+On Linux, on a Mac with an Intel processor, or to work on Mahito. With [Nix](https://nixos.org/download), or Rust 1.99.1 or newer:
 
 ```sh
 git clone git@github.com:scentronix/mahito.git && cd mahito
-nix develop -c scripts/build.sh     # or: scripts/build.sh
-target/release/ma install           # only for Fusion: adds Mahito to its add-ins
+nix develop -c scripts/build.sh
 ```
 
-Put `target/release/ma` on your path. Fusion starts the add-in with itself; one that is running needs a restart, also after an upgrade. `ma fusion status` says whether it can be reached. `ma uninstall` removes it. What the add-in keeps is in `~/.mahito`.
+Without Nix that is `scripts/build.sh`, on Windows in Git Bash. Put `target/release/ma` on your path, and for Fusion run `ma install`.
 
 ## Set up your agent
 
@@ -58,11 +87,10 @@ Paste this to your agent:
 ```text
 Set up Mahito, parametric CAD for agents
 (https://github.com/scentronix/mahito):
-1. Install it: clone the repository, run `nix develop -c scripts/build.sh`
-   in it (or `scripts/build.sh` with Rust 1.99.1 or newer), and put
-   target/release/ma on the PATH.
-2. If Autodesk Fusion is on this machine, run `ma install` and ask the
-   user to restart Fusion. Mahito also works without it.
+1. Install it with the command for this system in the README, under
+   Install. On Linux, build it from source as it says there.
+2. If Autodesk Fusion is on this machine, ask the user to restart it.
+   Mahito also works without it.
 3. Connect it: use the ma CLI in the folder of the project, or add the
    MCP server "mahito" with the command:
    ma mcp --project /path/to/project
@@ -117,7 +145,7 @@ Where two faces only just touch, as with a hole exactly as wide as a plate is th
 
 Where a sketch leaves something open, such as the length of a line, a changed parameter can move it to another place in Mahito than in Fusion. Give what matters a dimension.
 
-Not there yet: Windows (written for, never run there), and pictures of toolpaths.
+Not there yet: pictures of toolpaths. The add-in has not been tried in a Fusion on Windows.
 
 ## Use
 
@@ -173,6 +201,8 @@ parity/fusion.py record   # with Fusion open: records what Fusion makes of them
 ```
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
+
+A release is a tag: set the version in `Cargo.toml` and in `addin/Mahito/Mahito.manifest`, then push the tag `v` and that version. GitHub tests, builds and publishes it for macOS and Windows.
 
 ## Licence
 

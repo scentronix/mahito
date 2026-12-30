@@ -63,4 +63,4 @@ that no rule covers. A new version of Fusion can bring new ones.
 - **The connection is not encrypted.** The add-in listens on its own machine unless told otherwise,
   and wants a token from a file only its owner can read. To reach Fusion on another machine, tunnel
   the port instead of exposing it.
-- **Windows is untested.**
+- **The add-in is untested on Windows**, in a real Fusion there.
