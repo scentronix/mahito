@@ -196,8 +196,8 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 ```sh
 nix develop               # or your own Rust and Python
 scripts/test.sh           # format, lints and every test that needs no Fusion, in half a minute
-parity/fusion.py cycle    # with Fusion open: pushes and pulls every parity case and compares
-parity/fusion.py record   # with Fusion open: records what Fusion makes of them
+cargo run --example parity cycle    # with Fusion open: pushes and pulls every parity case and compares
+cargo run --example parity record   # with Fusion open: records what Fusion makes of them
 ```
 
 The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.

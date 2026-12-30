@@ -88,8 +88,9 @@ document cannot hold changes nothing and lists it.
 ## What is right is what Fusion does
 
 `parity/cases` holds scripts for every feature and its odd corners, and `parity/golden` what Fusion
-measured for each. The tests hold the modeller to those. `parity/fusion.py` records them again, and
-takes every case through a push and a pull, with a Fusion that is running. Some of what that settled:
+measured for each. The tests hold the modeller to those. With a Fusion that is running,
+`cargo run --example parity record` records them again, and `cycle` in place of `record` takes every
+case through a push and a pull. Some of what that settled:
 
 - A partial revolution starts towards the sketch's normal, whichever way its axis was drawn.
 - `setAllExtent` with the symmetric direction cuts one way only, without a word, and so does
