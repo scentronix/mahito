@@ -457,7 +457,7 @@ impl State {
                     return Err(args.wrong(1, "at most 8192 pixels"));
                 }
                 let scene = Scene { parts: self.parts(&Obj::Component(ROOT.into()))?, sketches: self.loose_sketches() };
-                write(args.text(0)?, &render::png(&scene, &view))?;
+                write(args.text(0)?, &render::png(&scene, &view, render::STRIP))?;
                 true.into()
             }
             (Obj::Timeline, "item") => {

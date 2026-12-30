@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use mahito_model::doc::ROOT;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Job, Options, execute};
@@ -332,4 +333,22 @@ fn a_joint_holds_until_it_is_suppressed() {
         &format!("root.joints.item(0).isSuppressed = true\n{to}o.transform2 = m; return o.transform2.translation.x"),
     );
     assert_eq!(free, 9);
+}
+
+/// Pictures are drawn a strip at a time, and nothing of that shows where the strips meet.
+#[test]
+fn strips_make_one_picture() {
+    let host = open();
+    run(&host, include_str!("../../../examples/bearing-block.js"));
+    let mut state = host.state();
+    let parts = state.parts(&Obj::Component(ROOT.into())).expect("the block");
+    let sketches = vec![vec![parts[0].brep.bounds.min, parts[0].brep.bounds.max]];
+    let scene = render::Scene { parts, sketches };
+    for perspective in [false, true] {
+        let view = render::View { camera: Camera { perspective, ..state.camera }, width: 200, height: 150 };
+        let whole = render::png(&scene, &view, 300);
+        for strip in [2, 14, 256] {
+            assert!(render::png(&scene, &view, strip) == whole, "in strips of {strip}");
+        }
+    }
 }
