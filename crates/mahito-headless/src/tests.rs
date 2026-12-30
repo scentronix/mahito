@@ -184,6 +184,19 @@ fn what_cannot_be_right_is_refused() {
     }
 }
 
+/// What a script holds on to is looked up again after the design has changed.
+#[test]
+fn a_held_corner_moves_with_its_body() {
+    let there = built(
+        &open(),
+        r#"
+        const e = box(0, 0, 2, 2, "10 mm"), top = body().vertices.toArray().filter((v) => v.geometry.z > 0.5)[0]
+        e.extentOne.distance.expression = "30 mm"
+        return top.geometry.z"#,
+    );
+    assert!((there.as_f64().unwrap() - 3.0).abs() < 1e-12);
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

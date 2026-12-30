@@ -585,7 +585,7 @@ impl State {
             (Profile(p, a), Profile(q, b)) => p == q && a.curves == b.curves && a.inside.dist(b.inside) < 1e-6,
             (Face(p, a), Face(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_face(site, i)),
             (Edge(p, a), Edge(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_edge(site, i)),
-            (Vertex(p, a), Vertex(q, b)) => p.path == q.path && p.brep.vertices[*a].dist(q.brep.vertices[*b]) < 1e-6,
+            (Vertex(p, a), Vertex(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_vertex(site, i)),
             _ => false,
         }
     }
@@ -813,6 +813,7 @@ impl State {
             Obj::Body(_, id) => self.model.body(id).is_some(),
             Obj::Face(site, i) => self.current_face(site, *i).is_ok(),
             Obj::Edge(site, i) => self.current_edge(site, *i).is_ok(),
+            Obj::Vertex(site, v) => self.current_vertex(site, *v).is_ok(),
             Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => doc.feature(id).is_some(),
             Obj::SketchCurve(s, id) => doc.sketch(s).is_some_and(|s| s.curve(id).is_some()),
             Obj::SketchPoint(s, id) => doc.sketch(s).is_some_and(|s| s.point(id).is_some()),

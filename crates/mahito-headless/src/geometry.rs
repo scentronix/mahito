@@ -93,7 +93,7 @@ impl State {
     pub fn point(&self, args: &Args, i: usize) -> Got<V3> {
         match self.obj(args, i, "a Point3D")? {
             Obj::Point(p) | Obj::Vector(p) => Ok(p),
-            Obj::Vertex(site, v) => Ok(site.brep.vertices[v]),
+            Obj::Vertex(site, v) => self.current_vertex(&site, v).map(|(site, v)| site.brep.vertices[v]),
             _ => Err(args.wrong(i, "a Point3D")),
         }
     }

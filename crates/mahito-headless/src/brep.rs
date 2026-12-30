@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain, v3};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
 use mahito_model::eval::{edge_ref, face_ref, find_edge, find_face};
@@ -114,6 +115,31 @@ impl State {
         Ok((Site { path: site.path.clone(), body: body.id.as_str().into(), brep }, e))
     }
 
+    /// A vertex a script has held on to: where the edges that met in it meet now.
+    pub fn current_vertex(&self, site: &Site, v: usize) -> Got<(Site, usize)> {
+        let was = site.brep.vertices[v];
+        let mut met: Vec<(Site, u32, usize)> = Vec::new();
+        for e in edges_at(&site.brep, v as u32) {
+            let Ok((now, i)) = self.current_edge(site, e as usize) else { continue };
+            if Arc::ptr_eq(&now.brep, &site.brep) {
+                return Ok((site.clone(), v));
+            }
+            let mut ends = now.brep.edges[i].vertices.to_vec();
+            ends.dedup();
+            for end in ends {
+                match met.iter_mut().find(|(s, w, _)| *w == end && Arc::ptr_eq(&s.brep, &now.brep)) {
+                    Some((_, _, n)) => *n += 1,
+                    None => met.push((now.clone(), end, 1)),
+                }
+            }
+        }
+        let far = |(s, w, _): &(Site, u32, usize)| s.brep.vertices[*w as usize].dist(was);
+        met.into_iter()
+            .min_by(|p, q| q.2.cmp(&p.2).then(far(p).total_cmp(&far(q))))
+            .map(|(site, w, _)| (site, w as usize))
+            .ok_or_else(|| Failure::new("LOST_REFERENCE", "The vertex is no longer in the design."))
+    }
+
     pub(crate) fn get_brep(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
         match obj {
             Obj::Body(path, id) => self.get_body(path, id, prop),
@@ -125,7 +151,10 @@ impl State {
                 let (site, i) = self.current_edge(site, *i)?;
                 Ok(self.get_edge(&site, i, prop))
             }
-            Obj::Vertex(site, v) => Ok(self.get_vertex(site, *v, prop)),
+            Obj::Vertex(site, v) => {
+                let (site, v) = self.current_vertex(site, *v)?;
+                Ok(self.get_vertex(&site, v, prop))
+            }
             Obj::Loop(site, f, l) => {
                 let edges = site.brep.faces[*f].loops[*l].iter().map(|(e, _)| Obj::Edge(site.clone(), *e as usize));
                 let edges: Vec<Obj> = edges.collect();
@@ -136,7 +165,10 @@ impl State {
                     _ => return Ok(None),
                 }))
             }
-            Obj::Evaluator(site, i) => Ok((prop == "area").then(|| site.brep.faces[*i].area.into())),
+            Obj::Evaluator(site, i) if prop == "area" => {
+                let (site, i) = self.current_face(site, *i)?;
+                Ok(Some(site.brep.faces[i].area.into()))
+            }
             _ => Ok(None),
         }
     }
