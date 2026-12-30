@@ -398,7 +398,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "mahito-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "mahito-headless",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "mahito-fusion"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mahito-link",
  "mahito-script",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "mahito-headless"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mahito-kernel",
  "mahito-model",
@@ -432,11 +432,11 @@ dependencies = [
 
 [[package]]
 name = "mahito-kernel"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "mahito-link"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mahito-script",
  "serde_json",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "mahito-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mahito-kernel",
  "serde",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "mahito-script"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "psychoscript",
  "serde_json",
