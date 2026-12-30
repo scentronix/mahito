@@ -214,10 +214,17 @@ pub enum AxisRef {
     Face(FaceRef),
 }
 
+/// A profile, by the curves round it. A feature with several has one for each part of them that the
+/// curves round all of it make: a curve that only runs between two of them is not in any.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileRef {
     pub sketch: String,
+    /// Sorted.
     pub curves: Vec<String>,
+    /// The same in the order they are in round it, with a minus where one has it on its right. Missing:
+    /// this is a profile as it was picked, and nobody has looked yet which others it touches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<Vec<String>>,
     pub at: [f64; 2],
 }
 

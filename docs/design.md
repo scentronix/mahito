@@ -115,6 +115,12 @@ case through a push and a pull. Some of what that settled:
   positive one. A line that such a dimension turns round takes nothing with it: what is measured from
   the line stays on the side it was. (At exactly zero Fusion forgets which side a dimension was drawn on.
   Mahito forgets that of an aligned distance only.)
+- A feature is made from exactly the profiles that were picked, and follows each for itself. One is found
+  again by any piece of its boundary that is still there: a curve between the same two others, with the
+  profile on the same side. Curves that are drawn later count for nothing, nor do those that only run
+  between two of the profiles. One that has no such piece left is lost, and the feature goes on without
+  it. If all of them are, each is what its own curves still bound on the sides it was on: all of a circle
+  whose other half was left out by a line, once that line is gone.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
