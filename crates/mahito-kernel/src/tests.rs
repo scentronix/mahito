@@ -167,6 +167,28 @@ fn coincident_cylinders_with_different_breaks_agree_once_learned() {
 }
 
 #[test]
+fn what_is_drawn_to_a_cut_round_edge_leaves_no_sliver() {
+    // A ring is cut flat, and a lug is put on one of the two walls: exactly as wide as that is,
+    // which is not where the facets of the round faces end. It covers one face and adds three.
+    let mut r = Registry::default();
+    let ring = combine(&rod(&mut r, 0.0, 0.0, 2.0, 0.0, 1.0), &rod(&mut r, 0.0, 0.0, 1.0, 0.0, 1.0), Op::Difference);
+    let half = combine(&ring.unwrap(), &cuboid(v3(0.2, -3.0, 0.0), v3(3.0, 3.0, 1.0)), Op::Difference).unwrap();
+    let (near, far) = (0.96f64.sqrt(), 3.96f64.sqrt());
+    let lug = cuboid(v3(0.2, near, 0.0), v3(0.7, far, 1.0));
+    let one = combine(&half, &lug, Op::Union).unwrap();
+    let (before, b) = (Brep::of(&half), Brep::of(&one));
+    assert_eq!(counts(&before), (6, 12, 8));
+    assert_eq!(counts(&b), (8, 18, 12));
+    close(b.volume, before.volume + 0.5 * (far - near));
+
+    // It can be worked on right there.
+    let pin = rod(&mut r, 0.2, 0.5 * (near + far), 0.6, 0.0, 1.0);
+    let cut = Brep::of(&combine(&one, &pin, Op::Difference).unwrap());
+    let common = Brep::of(&combine(&one, &pin, Op::Intersection).unwrap());
+    close(cut.volume + common.volume, b.volume);
+}
+
+#[test]
 fn a_taper_shrinks_the_far_end() {
     let profile = Profile::new(vec![rect(0.0, 0.0, 3.0, 2.0)]);
     let s = prism(&mut Registry::default(), &Frame::WORLD, &profile, 0.0, 1.0, (-10f64).to_radians(), &ends()).unwrap();

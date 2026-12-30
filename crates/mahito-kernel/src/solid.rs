@@ -466,6 +466,24 @@ impl Solid {
         self.compact()
     }
 
+    /// Cuts every facet whose points have left its plane into triangles, which have planes of their
+    /// own.
+    pub fn unbent(mut self) -> Solid {
+        let off = |f: &Facet| f.loops.iter().flatten().any(|&v| f.flat.dist(self.points[v as usize]).abs() > 1e-7);
+        let bent: Vec<bool> = self.facets.iter().map(off).collect();
+        let mut pieces = Vec::new();
+        for (t, i) in self.triangles().into_iter().filter(|(_, i)| bent[*i as usize]) {
+            let ([a, b, c], old) = (t.map(|v| self.points[v as usize]), &self.facets[i as usize]);
+            let n = (b - a).cross(c - a);
+            let flat = if n.len() > 1e-12 { Flat::through(a, n) } else { old.flat };
+            pieces.push(Facet { flat, loops: vec![t.to_vec()], face: old.face });
+        }
+        let mut whole = bent.iter().map(|bent| !bent);
+        self.facets.retain(|_| whole.next().unwrap_or(true));
+        self.facets.append(&mut pieces);
+        self
+    }
+
     fn straighten(&mut self) {
         // The neighbours of each point over all edges: a point with exactly two, in line with
         // them, bounds nothing.

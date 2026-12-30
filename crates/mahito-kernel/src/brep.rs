@@ -219,7 +219,7 @@ struct Sums([f64; 8]);
 impl Brep {
     pub fn of(solid: &Solid) -> Brep {
         let mut solid = solid.clone();
-        settle_points(&mut solid);
+        solid.points = settled_points(&solid);
         let (face_of, count) = connected_faces(&solid);
         let mut faces: Vec<BrepFace> = (0..count)
             .map(|_| BrepFace {
@@ -527,8 +527,8 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     }
 }
 
-/// Moves every point onto all the surfaces that meet there.
-fn settle_points(solid: &mut Solid) {
+/// Every point, moved onto all the surfaces that meet there.
+pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
     let mut at: Vec<Vec<u32>> = vec![Vec::new(); solid.points.len()];
     for facet in &solid.facets {
         for &v in facet.loops.iter().flatten() {
@@ -539,7 +539,8 @@ fn settle_points(solid: &mut Solid) {
         }
     }
     let mut surfaces = Vec::new();
-    for (p, faces) in solid.points.iter_mut().zip(&at) {
+    let mut out = solid.points.clone();
+    for (p, faces) in out.iter_mut().zip(&at) {
         surfaces.clear();
         surfaces.extend(faces.iter().map(|&f| solid.faces[f as usize].surface));
         if surfaces.iter().any(|s| s.dist(*p).abs() > 1e-12) {
@@ -550,6 +551,7 @@ fn settle_points(solid: &mut Solid) {
             }
         }
     }
+    out
 }
 
 /// Numbers the connected parts of each face.

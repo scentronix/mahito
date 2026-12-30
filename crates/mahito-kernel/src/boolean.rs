@@ -6,6 +6,7 @@
 //! the result; and a result that does not close is an error, never a solid.
 
 use crate::arrange::{self, Region, inside, near_boundary};
+use crate::brep::settled_points;
 use crate::math::{V2, V3, WELD, v2};
 use crate::solid::{Bounds, Face, Facet, FxMap, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, flatten};
@@ -79,7 +80,53 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     merge_faces(&mut out, a.faces.len() as u32);
     let out = out.dissolve();
     out.check()?;
-    Ok(out)
+    Ok(collapse(&out).unwrap_or(out))
+}
+
+/// Takes away what has no width. Where a curved face was cut, its facets end a chord's height from
+/// where the edge really is. Something that was drawn to that edge leaves a sliver then. Its points
+/// have the same exact place, so they are made one.
+fn collapse(solid: &Solid) -> Option<Solid> {
+    let exact = settled_points(solid);
+    let mut used = vec![false; exact.len()];
+    solid.facets.iter().flat_map(|f| f.loops.iter().flatten()).for_each(|&v| used[v as usize] = true);
+    let mut pool = Pool::default();
+    let mut firsts: Vec<u32> = Vec::new();
+    let mut one: Vec<u32> = (0..exact.len() as u32).collect();
+    let mut points = solid.points.clone();
+    for (i, p) in exact.iter().enumerate().filter(|(i, _)| used[*i]) {
+        let id = pool.add(*p) as usize;
+        match firsts.get(id) {
+            None => firsts.push(i as u32),
+            Some(&first) => {
+                one[i] = first;
+                points[first as usize] = *p;
+            }
+        }
+    }
+    if one.iter().enumerate().all(|(i, &to)| i == to as usize) {
+        return None;
+    }
+    let mut out = Solid { points, facets: Vec::with_capacity(solid.facets.len()), faces: solid.faces.clone() };
+    for facet in &solid.facets {
+        let mut loops = facet.loops.iter().map(|l| ring(l.iter().map(|&v| one[v as usize]))).filter(|l| l.len() > 2);
+        if let Some(outer) = loops.next() {
+            let loops = std::iter::once(outer).chain(loops).collect();
+            out.facets.push(Facet { loops, ..facet.clone() });
+        }
+    }
+    let out = out.dissolve().unbent();
+    (out.check().is_ok() && !out.facets.is_empty()).then_some(out)
+}
+
+/// A loop without the points it has twice in a row.
+fn ring(points: impl Iterator<Item = u32>) -> Vec<u32> {
+    let mut out: Vec<u32> = points.collect();
+    out.dedup();
+    while out.len() > 1 && out.first() == out.last() {
+        out.pop();
+    }
+    out
 }
 
 /// Takes the tangles out of a shell whose faces were moved past one another: what is left is the
@@ -148,18 +195,11 @@ pub fn untangle(solid: Solid) -> Result<Solid> {
 /// The facets of a solid with their corners in the pool.
 fn load(pool: &mut Pool, solid: &Solid) -> Vec<Work> {
     let ids: Vec<u32> = solid.points.iter().map(|&p| pool.add(p)).collect();
-    let ring = |l: &Vec<u32>| {
-        let mut out: Vec<u32> = l.iter().map(|&v| ids[v as usize]).collect();
-        out.dedup();
-        while out.len() > 1 && out.first() == out.last() {
-            out.pop();
-        }
-        out
-    };
     let facets = solid.facets.iter();
     facets
         .filter_map(|f| {
-            let loops: Vec<Vec<u32>> = f.loops.iter().map(ring).filter(|l| l.len() > 2).collect();
+            let loops: Vec<Vec<u32>> =
+                f.loops.iter().map(|l| ring(l.iter().map(|&v| ids[v as usize]))).filter(|l| l.len() > 2).collect();
             (!loops.is_empty()).then(|| Work::new(f, loops, &pool.points))
         })
         .collect()
