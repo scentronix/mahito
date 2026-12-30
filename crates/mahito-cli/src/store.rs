@@ -90,7 +90,9 @@ impl Store {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let folder = workspace(parent, &format!("history/{}", stem(path)))?;
         let lock = folder.join("lock");
-        let file = OpenOptions::new().create(true).append(true).open(&lock).map_err(cannot("opened", &lock))?;
+        // Windows locks no file that is open only to be added to.
+        let file =
+            OpenOptions::new().create(true).read(true).append(true).open(&lock).map_err(cannot("opened", &lock))?;
         let started = Instant::now();
         while let Err(e) = file.try_lock() {
             match e {
