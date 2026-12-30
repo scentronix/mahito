@@ -270,6 +270,7 @@ impl Model {
             let gone = doc.timeline.remove(at);
             let prefix = format!("{}:", gone.id);
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
+            doc.splits.retain(|split, _| !split.starts_with(&format!("{id} ")));
             if let What::Occurrence(o) = &gone.what {
                 let used = doc.timeline.iter().any(|f| matches!(&f.what, What::Occurrence(p) if p.places == o.places));
                 if !used {
@@ -409,7 +410,7 @@ impl Model {
     /// What a feature added now would start from.
     pub(crate) fn work(&mut self, component: &str) -> Work<'_> {
         let step = self.steps.last().cloned().unwrap_or_default();
-        Work { model: self, step, component: component.to_owned(), feature: String::new() }
+        Work { model: self, step, component: component.to_owned(), feature: String::new(), splits: Vec::new() }
     }
 
     fn step(&mut self, i: usize) -> Step {
@@ -590,6 +591,22 @@ impl<'a> Edges<'a> {
     }
 }
 
+/// The faces a solid has, by where they came from.
+fn names_in(solid: &Solid) -> Vec<String> {
+    let mut used: Vec<u32> = solid.facets.iter().map(|f| f.face).collect();
+    used.sort_unstable();
+    used.dedup();
+    let mut out: Vec<String> = used.iter().map(|f| solid.faces[*f as usize].label.to_string()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn place_of(solid: &Solid) -> V3 {
+    let bounds = solid.bounds();
+    (bounds.min + bounds.max) * 0.5
+}
+
 /// Finds the face a reference means among bodies.
 pub fn find_face<'a>(
     bodies: impl Iterator<Item = &'a Arc<Body>> + Clone,
@@ -735,6 +752,8 @@ pub(crate) struct Work<'a> {
     step: Step,
     component: String,
     feature: String,
+    /// The bodies it has cut so far, as the document keeps their pieces.
+    splits: Vec<String>,
 }
 
 impl Work<'_> {
@@ -1243,9 +1262,18 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn new_body(&mut self, solid: Solid) {
-        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id);
+    fn new_body(&mut self, solid: Solid) -> String {
+        // The pieces this feature left before are bodies too, also while they are gone.
+        let (mine, doc) = (format!("{} ", self.feature), &self.model.doc);
+        let splits = || doc.splits.iter().filter(|(split, _)| split.starts_with(&mine));
+        let kept = |id: &str| splits().any(|(_, pieces)| pieces.iter().any(|piece| piece.body == id));
+        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
         let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
+        self.add_body(id.clone(), solid);
+        id
+    }
+
+    fn add_body(&mut self, id: String, solid: Solid) {
         if !self.model.doc.bodies.contains_key(&id) {
             let n = self.model.doc.count(&format!("body:{}", self.component));
             self.model.doc.bodies.insert(id.clone(), format!("Body{n}"));
@@ -1254,7 +1282,8 @@ impl Work<'_> {
         self.step.bodies.push(Arc::new(Body::new(id, &self.component, solid)));
     }
 
-    /// Gives a body its new shape. In several lumps, the largest stays that body.
+    /// Gives a body its new shape. In several lumps, the largest stays that body, and from then on
+    /// every piece stays the body it was, however large it becomes.
     fn replace(&mut self, id: &str, mut lumps: Vec<Solid>) {
         let Some(i) = self.step.bodies.iter().position(|b| b.id == id) else { return };
         if lumps.is_empty() {
@@ -1262,16 +1291,65 @@ impl Work<'_> {
             return;
         }
         lumps.sort_by(|a, b| b.facet_volume().total_cmp(&a.facet_volume()));
-        let mut lumps = lumps.into_iter();
-        if let Some(first) = lumps.next() {
-            self.step.bodies[i] = Arc::new(self.step.bodies[i].with(first));
-            if !self.step.output.bodies.iter().any(|b| b == id) {
-                self.step.output.bodies.push(id.to_owned());
+        // A feature can cut the same body more than once: a pattern does it for every copy.
+        let start = format!("{} {id} ", self.feature);
+        let key = format!("{start}{}", self.splits.iter().filter(|k| k.starts_with(&start)).count());
+        self.splits.push(key.clone());
+        let mut pieces = self.model.doc.splits.get(&key).cloned().unwrap_or_default();
+        let bodies = if lumps.len() > 1 || !pieces.is_empty() {
+            self.settle(id, &lumps, &mut pieces)
+        } else {
+            vec![Some(id.to_owned())]
+        };
+        let places: Vec<V3> = lumps.iter().map(place_of).collect();
+        let faces: Vec<Vec<String>> = lumps.iter().map(names_in).collect();
+        for (k, (lump, body)) in lumps.into_iter().zip(bodies).enumerate() {
+            let body = match body {
+                Some(body) if body == id => {
+                    self.step.bodies[i] = Arc::new(self.step.bodies[i].with(lump));
+                    if !self.step.output.bodies.iter().any(|b| b == id) {
+                        self.step.output.bodies.push(id.to_owned());
+                    }
+                    body
+                }
+                Some(body) => {
+                    self.add_body(body.clone(), lump);
+                    body
+                }
+                None => self.new_body(lump),
+            };
+            if places.len() > 1 && !pieces.iter().any(|p| p.body == body) {
+                pieces.push(Piece { body, faces: faces[k].clone(), among: among(&places, places[k]) });
+                self.model.doc.splits.insert(key.clone(), pieces.clone());
             }
         }
-        for lump in lumps {
-            self.new_body(lump);
+    }
+
+    /// Which body each lump is, by what the pieces were like when they were first made. The body that
+    /// was cut is always one of them.
+    fn settle(&self, id: &str, lumps: &[Solid], pieces: &mut [Piece]) -> Vec<Option<String>> {
+        let places: Vec<V3> = lumps.iter().map(place_of).collect();
+        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id);
+        let mut fits: Vec<(Miss, usize, usize)> = Vec::new();
+        for (k, lump) in lumps.iter().enumerate() {
+            let faces = names_in(lump);
+            for (p, piece) in pieces.iter().enumerate().filter(|(_, piece)| piece.body == id || !taken(&piece.body)) {
+                let far = astray(&places, places[k], Some(piece.among)).unwrap_or(0.0);
+                fits.push(((unlike(&faces, &piece.faces), far), k, p));
+            }
         }
+        fits.sort_by(|a, b| by_miss(&a.0, &b.0));
+        let mut out: Vec<Option<String>> = vec![None; lumps.len()];
+        for (_, k, p) in fits {
+            let body = &pieces[p].body;
+            if out[k].is_none() && !out.iter().flatten().any(|b| b == body) {
+                out[k] = Some(body.clone());
+            }
+        }
+        if !out.iter().flatten().any(|b| b == id) {
+            out[0] = Some(id.to_owned());
+        }
+        out
     }
 
     fn blends(&mut self, sets: &mut [EdgeSet], round: bool) -> Result<()> {

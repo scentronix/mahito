@@ -24,6 +24,10 @@ pub struct Document {
     /// What bodies are called, by the feature that made them: `f2:0`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub bodies: std::collections::BTreeMap<String, String>,
+    /// Which piece is which body where a feature cut one apart, so that they do not trade places when
+    /// another becomes the largest: by the feature, the body and the how manieth time.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub splits: std::collections::BTreeMap<String, Vec<Piece>>,
     /// Counters for the names Fusion-style numbering hands out.
     #[serde(default)]
     pub counters: std::collections::BTreeMap<String, u32>,
@@ -161,6 +165,15 @@ pub struct Among {
     pub of: usize,
     /// From the middle of them all to this one.
     pub off: [f64; 3],
+}
+
+/// One of the bodies that a feature left of one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub body: String,
+    /// The faces it had when it was first made, and where it was then.
+    pub faces: Vec<String>,
+    pub among: Among,
 }
 
 /// An edge, by the faces it lies between, and likewise.
@@ -464,6 +477,7 @@ impl Document {
             components: vec![Component { id: ROOT.into(), name: name.to_owned() }],
             timeline: Vec::new(),
             bodies: Default::default(),
+            splits: Default::default(),
             counters: Default::default(),
         }
     }

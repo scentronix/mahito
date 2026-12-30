@@ -218,6 +218,36 @@ fn a_held_corner_moves_with_its_body() {
     assert_eq!(gone, false);
 }
 
+/// A slot cuts a bar in two. What is held of a piece stays with that piece, whichever is larger, and
+/// is gone while the piece is.
+#[test]
+fn what_is_held_of_a_piece_stays_with_it() {
+    let seen = built(
+        &open(),
+        r#"
+        const xx = design.userParameters.add("xx", value("20 mm"), "mm", ""), s = sketch()
+        box(0, 0, 10, 3, "10 mm"); rect(s, 2, 0, 3.5, 3)
+        const across = F.DimensionOrientations.HorizontalDimensionOrientation, sides = s.sketchCurves.sketchLines.toArray(), [first] = sides
+        for (const l of sides) Math.abs(l.startSketchPoint.geometry.y - l.endSketchPoint.geometry.y) < 1e-9 ? s.geometricConstraints.addHorizontal(l) : s.geometricConstraints.addVertical(l)
+        s.sketchDimensions.addDistanceDimension(s.originPoint, first.startSketchPoint, across, point(1, 1, 0)).parameter.expression = "xx"
+        s.sketchDimensions.addDistanceDimension(first.startSketchPoint, first.endSketchPoint, across, point(1, 1, 0))
+        extrude(prof(s), "10 mm", CUT)
+        const left = (b) => b.boundingBox.minPoint.x
+        const held = root.bRepBodies.toArray().sort((a, b) => left(a) - left(b)).map((b) => [
+          b, flat(b, "z", true), b.edges.toArray().filter(along("x")).filter((e) => e.pointOnEdge.z > 0.9)[0],
+        ])
+        const at = (thing, place) => thing.isValid ? Math.round(place(thing) * 1000) / 1000 : "gone"
+        const show = () => held.map(([b, f, e]) => [at(b, left), at(f, (f) => f.centroid.x), at(e, (e) => e.pointOnEdge.x)])
+        return ["20 mm", "80 mm", "90 mm", "20 mm"].map((now) => { xx.expression = now; return show() })"#,
+    );
+    let both = json!([[0, 1, 1], [3.5, 6.75, 6.75]]);
+    assert_eq!(seen[0], both);
+    assert_eq!(seen[1], json!([[0, 4, 4], [9.5, 9.75, 9.75]]));
+    // In Fusion too, the body that was there before the cut is the one that is left.
+    assert_eq!(seen[2], json!([["gone", 4.5, 4.5], [0, "gone", "gone"]]));
+    assert_eq!(seen[3], both);
+}
+
 /// A plane that is left out, and what lies on it, has no place: the origin would be a wrong answer.
 #[test]
 fn what_is_left_out_is_nowhere() {
