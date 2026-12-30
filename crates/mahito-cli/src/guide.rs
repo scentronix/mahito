@@ -97,14 +97,11 @@ fn commands() -> String {
             out.push('\n');
         }
         for param in command.params {
-            let choices = if param.choices.is_empty() {
-                String::new()
-            } else {
-                format!(" One of: {}.", param.choices.join(", "))
-            };
+            let choices = param.choices_at(param.places);
+            let choices = if choices.is_empty() { String::new() } else { format!(" One of: {}.", choices.join(", ")) };
             let needed = if param.required { " (required)" } else { "" };
             let place = if param.places == [Place::Fusion] { " Only in Fusion." } else { "" };
-            out += &format!("- `{}`{needed}: {}{choices}{place}\n", param.name, param.about());
+            out += &format!("- `{}`{needed}: {}{choices}{place}\n", param.name, param.about(command.places));
         }
     }
     out

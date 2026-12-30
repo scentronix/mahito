@@ -17,6 +17,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
+use clap::builder::PossibleValue;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use mahito_script::policy::{Cap, canonical};
 use serde_json::{Map, Value as Json, json};
@@ -115,7 +116,7 @@ fn cli() -> Command {
 
 fn subcommand(command: &'static commands::Command, name: &'static str, place: Place) -> Command {
     let before = if place == Place::Fusion { "ma fusion " } else { "ma " };
-    let examples: String = command.examples.iter().map(|e| format!("\n  {before}{e}")).collect();
+    let examples: String = command.examples_at(place).map(|e| format!("\n  {before}{e}")).collect();
     let details = command.details.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = Command::new(name)
         .about(command.summary.trim_end_matches('.'))
@@ -141,13 +142,13 @@ fn subcommand(command: &'static commands::Command, name: &'static str, place: Pl
             );
     }
     for param in command.params_at(place).filter(|p| p.name != "code") {
-        out = out.arg(argument(param));
+        out = out.arg(argument(param, place));
     }
     out
 }
 
-fn argument(param: &'static Param) -> Arg {
-    let arg = Arg::new(param.name).help(param.about()).required(param.required);
+fn argument(param: &'static Param, place: Place) -> Arg {
+    let arg = Arg::new(param.name).help(param.about(&[place])).required(param.required);
     let arg = match param.kind {
         Kind::Flag if param.default == "true" => {
             return Arg::new(param.name)
@@ -161,7 +162,11 @@ fn argument(param: &'static Param) -> Arg {
         Kind::Words => arg.value_name("WORDS").value_delimiter(',').num_args(1..),
         Kind::Text => arg.value_name(param.name.to_uppercase()),
     };
-    let arg = if param.choices.is_empty() { arg } else { arg.value_parser(param.choices.to_vec()) };
+    let shown = param.choices_at(&[place]);
+    // One that is not to be had here is still read, for the answer that says so.
+    let all = param.choices_at(&[Place::Document]);
+    let all: Vec<_> = all.into_iter().map(|c| PossibleValue::new(c).hide(!shown.contains(&c))).collect();
+    let arg = if all.is_empty() { arg } else { arg.value_parser(all) };
     if param.positional { arg } else { arg.long(param.flag()) }
 }
 

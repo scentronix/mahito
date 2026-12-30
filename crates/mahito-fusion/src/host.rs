@@ -271,6 +271,8 @@ impl Host for Fusion {
 
     fn service(&self, name: &str, _: &[Value]) -> Got {
         match name {
+            // A picture is of what is on the screen, and the script sees to that.
+            "show" => Ok(false.into()),
             // Lets Fusion's own work go on, which waits for its event loop to turn.
             "pump" => Python::attach(|py| {
                 let turned = py.import("adsk").and_then(|adsk| adsk.call_method0("doEvents"));

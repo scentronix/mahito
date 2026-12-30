@@ -37,6 +37,12 @@ pub fn builtin(context: &Context, name: &str, params: Json) -> Result<Json, Fail
 }
 
 pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Failure> {
+    // Told before anything runs: a script that ran is not to end in a picture that cannot be had.
+    let pictured = name == "preview" || params.get("preview") == Some(&json!(true));
+    if pictured && params.get("view") == Some(&json!("all")) {
+        return Err(Failure::new("BAD_PARAMS", "Fusion takes a picture of one view at a time.")
+            .hint("Take front, top, right and iso one after another. `ma preview --view all` has them in one."));
+    }
     match name {
         "run" => run(context, params),
         "preview" => preview(context, &params, context.session.as_deref().unwrap_or("fusion")),

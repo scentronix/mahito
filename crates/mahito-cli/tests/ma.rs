@@ -126,6 +126,9 @@ fn files_are_written_inside_the_project() {
     let picture = here.ma(&["run", "-e", "return 1", "--preview"])["preview"]["path"].take();
     assert!(Path::new(picture.as_str().unwrap()).is_file());
 
+    assert_eq!(here.ma(&["run", "-e", "return 1", "--preview", "--view", "all"])["preview"]["view"], "all");
+    assert!(here.0.join(".mahito/previews/part-all.png").is_file());
+
     for (out, code) in [("../part.step", "OUTSIDE_PROJECT"), ("part.f3d", "NEEDS_FUSION"), ("part.xyz", "BAD_PARAMS")] {
         assert_eq!(here.fails(&["export", out])["code"], code, "{out}");
     }
