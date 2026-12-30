@@ -45,6 +45,8 @@ macro_rules! cam {
 const ALL: &[Builtin] = &[
     builtin("inspect", Mode::Read, "ma.inspect", &[]),
     builtin("measure", Mode::Read, "(params) => ({ bodies: ma.measure(params), issues: ma.issues() })", &[]),
+    builtin("interference", Mode::Read, "() => ({ ...ma.interference(), issues: ma.issues() })", &[]),
+    builtin("clearance", Mode::Read, "({ between }) => ({ ...ma.clearance(...between), issues: ma.issues() })", &[]),
     builtin("digest", Mode::Read, "ma.digest", &[]),
     builtin("changes", Mode::Read, "ma.changes", &[]),
     builtin("describe", Mode::Read, "({ target, limit }) => ma.describe(target, limit)", &[]),

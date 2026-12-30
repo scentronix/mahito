@@ -245,6 +245,60 @@ fn what_a_picture_hides_comes_back() {
 }
 
 #[test]
+fn what_overlaps_is_told_with_its_place() {
+    let fusion = Fusion::new();
+    let set = |more_lids: usize, overlaps: &[([&'static str; 2], Option<f64>)]| {
+        fake::with(|world| {
+            (world.documents[0].more_lids, world.documents[0].overlaps) = (more_lids, overlaps.to_vec());
+        });
+    };
+    let pair = |one: &str, two: &str, volume: i64| json!({ "one": one, "two": two, "volume": volume });
+
+    // Placed once.
+    set(0, &[(["block", "lid:1/plate"], Some(4.0))]);
+    let found = fusion.ma(&["interference"]);
+    assert_eq!((&found["compared"], &found["not_checked"]), (&json!(4), &json!([])));
+    assert_eq!(found["overlaps"], json!([pair("block", "lid:1/plate", 4)]));
+
+    // Placed three times: in the block, in one another, and one by itself. Two bodies have one name.
+    let many = [
+        (["block", "lid:2/plate"], Some(4.0)),
+        (["lid:1/plate", "lid:3/plate"], Some(3.0)),
+        (["lid:2/knob", "lid:3/plate"], Some(2.0)),
+    ];
+    set(2, &many);
+    let expected = [
+        pair("block", "lid:2/plate", 4),
+        pair("lid:1/plate", "lid:3/plate", 3),
+        pair("lid:2/knob", "lid:3/plate", 2),
+        pair("lid:2/knob", "lid:3/plate", 2),
+    ];
+    assert_eq!(fusion.ma(&["interference"])["overlaps"], json!(expected));
+    let clearance = |two: &str| {
+        let out = fusion.ma(&["clearance", "block", two]);
+        (out["distance"].clone(), out["overlap"].clone(), out["volume"].clone(), out["reason"].is_string())
+    };
+    assert_eq!(clearance("lid:1"), (json!(1), json!(false), Json::Null, false), "what lid:2 does is not its doing");
+    assert_eq!(clearance("lid:2"), (json!(0), json!(true), json!(4), false));
+
+    // Bodies that are hidden count.
+    let hidden = [("plate isLightBulbOn".to_owned(), false)];
+    fake::with(|world| world.documents[0].switches = hidden.into());
+    assert_eq!(clearance("lid:2"), (json!(0), json!(true), json!(4), false));
+    assert_eq!(fusion.ma(&["interference"])["overlaps"], json!(expected));
+
+    // One pair that Fusion cannot work out costs no other, and does not make an overlap uncertain.
+    set(0, &[(["block", "lid:1/plate"], Some(4.0)), (["block", "lid:1/knob"], None)]);
+    assert_eq!(clearance("lid"), (json!(0), json!(true), Json::Null, true));
+    assert_eq!(clearance("lid:1/plate"), (json!(0), json!(true), json!(4), false));
+    let found = fusion.ma(&["interference"]);
+    assert_eq!(found["overlaps"], json!([pair("block", "lid:1/plate", 4)]));
+    assert_eq!(found["not_checked"][0]["bodies"], json!(["block", "lid:1/knob"]));
+    set(0, &[(["block", "lid:1/knob"], None)]);
+    assert_eq!(clearance("lid"), (json!(1), Json::Null, Json::Null, true));
+}
+
+#[test]
 fn four_views_are_refused_before_a_script_runs() {
     let fusion = Fusion::new();
     let error = fusion.fails(&["run", "--preview", "--view", "all", "-e", SKETCH]);

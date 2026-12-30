@@ -41,9 +41,9 @@ a *host* for members by name and gets values and objects back:
   down there, so it is complete for every version. About 550 methods have several signatures and are
   declared `(*args)` in Python: their parameter names come from the documentation string.
 
-The commands `inspect`, `measure`, `preview`, `export`, `push` and `pull` are scripts too
-(`mahito-script/src/builtins`), so there is one of each, and what they report means the same on both
-sides. They get a few services that scripts do not, such as checked file paths.
+The commands `inspect`, `measure`, `interference`, `clearance`, `preview`, `export`, `push` and `pull`
+are scripts too (`mahito-script/src/builtins`), so there is one of each, and what they report means the
+same on both sides. They get a few services that scripts do not, such as checked file paths.
 
 Scripts run in [Psychoscript](https://crates.io/crates/psychoscript), an interpreter with no file,
 network or process access. A run works on a copy: a document changes when a script has finished, or

@@ -122,7 +122,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 - **Sketches** of lines, arcs and circles, with constraints and dimensions, and parameters with expressions and units.
 - **Features**: extrude, revolve, hole, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
-- **Assemblies**: components, and joints that are rigid, revolute or slide.
+- **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
 - **Pictures**, and exports to STEP (exact), STL and 3MF.
 
