@@ -5,9 +5,9 @@
   </picture>
 </p>
 
-Agents write [Psychoscript](https://crates.io/crates/psychoscript). Mahito makes the part. Fusion opens it with its whole timeline.
+Mahito is parametric CAD that an agent can work in. The agent describes a part in a script, written in [Psychoscript](https://crates.io/crates/psychoscript), and `ma push` rebuilds the result in Autodesk Fusion with every feature in the timeline.
 
-Parametric CAD on a solid modeller of its own, with nothing else running: a confined language, exact rollback, and a design that is a file you can diff.
+It has a solid modeller of its own and needs no other program. A script stays inside the project folder unless you allow more, one that fails changes nothing, and a design is a text file that you can diff.
 
 Runs on macOS (Apple silicon) and Windows. Works with Autodesk Fusion 2707, and without it.
 
@@ -78,28 +78,29 @@ nix develop -c scripts/build.sh
 
 Without Nix that is `scripts/build.sh`, on Windows in Git Bash. Put `target/release/ma` on your path, and for Fusion run `ma install`.
 
-## Set up your agent
+## Use it with an agent
 
-Paste this to your agent:
+This text tells an agent all it needs to begin:
 
 ```text
-Set up Mahito, parametric CAD for agents
-(https://github.com/scentronix/mahito):
-1. Install it with the command for this system in the README, under
-   Install. On Linux, build it from source as it says there.
-2. If Autodesk Fusion is on this machine, ask the user to restart it.
-   Mahito also works without it.
-3. Connect it: use the ma CLI in the folder of the project, or add the
-   MCP server "mahito" with the command:
-   ma mcp --project /path/to/project
-   If ma came from npm on Windows, that is cmd /c ma mcp ...
-   Files stay inside that folder. The user can allow more when starting
-   the server, with --allow. You cannot.
-4. Check it: `ma status`, then `ma new part` and
-   `ma run -e 'return root.bRepBodies.count'`
-5. Learn it from the tool: `ma guide`, `ma guide scripting`,
-   `ma guide recipes`, `ma describe ExtrudeFeatures`. Over MCP, use the
-   `guide` tool.
+I want to design parts with Mahito: https://github.com/scentronix/mahito
+
+- Get the program `ma`. The README of that repository has the install
+  command for macOS and for Windows. On Linux, and on a Mac with an Intel
+  processor, it has to be built from source, which the README explains too.
+- If this machine has Autodesk Fusion, ask me to restart it afterwards.
+  Mahito does not need Fusion.
+- Run `ma` in the folder of my project. If you would rather use MCP, add
+  a server named mahito that runs `ma mcp --project <that folder>`. On
+  Windows, when ma came from npm, that is
+  `cmd /c ma mcp --project <that folder>`.
+- Your scripts can write files in that folder only. Do not give `ma` the
+  option --allow unless I ask for it.
+- See if it works: `ma status`, `ma new part`, and then
+  `ma run -e 'return root.bRepBodies.count'`, whose result is 0.
+- Before the first part, read `ma guide`, `ma guide scripting` and
+  `ma guide recipes`. `ma describe ExtrudeFeatures` looks up a class of
+  the API. The MCP server has the same texts in its tool `guide`.
 ```
 
 ## What it does
