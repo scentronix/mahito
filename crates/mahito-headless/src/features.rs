@@ -454,9 +454,8 @@ impl State {
         let (component, frame) = match obj {
             Obj::OriginPlane(c, name) => (c.clone(), origin_plane(name).unwrap_or(Frame::WORLD)),
             Obj::OriginAxis(c, _) | Obj::OriginPoint(c) => (c.clone(), Frame::WORLD),
-            Obj::Plane(id) | Obj::PlaneOffset(id) => {
-                (self.component_of(id), self.model.output(id).and_then(|o| o.frame).unwrap_or(Frame::WORLD))
-            }
+            Obj::Plane(id) if prop == "geometry" => (self.component_of(id), self.frame_of(id)?),
+            Obj::Plane(id) | Obj::PlaneOffset(id) => (self.component_of(id), Frame::WORLD),
             _ => return Ok(None),
         };
         let made = match (obj, prop) {

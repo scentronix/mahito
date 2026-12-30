@@ -206,6 +206,30 @@ fn a_held_corner_moves_with_its_body() {
     assert_eq!(gone, false);
 }
 
+/// A plane that is left out, and what lies on it, has no place: the origin would be a wrong answer.
+#[test]
+fn what_is_left_out_is_nowhere() {
+    let host = open();
+    built(
+        &host,
+        r#"
+        box(0, 0, 4, 4, "10 mm").name = "Block"
+        const input = root.constructionPlanes.createInput()
+        input.setByOffset(flat(body(), "z", true), value("5 mm"))
+        root.sketches.add(root.constructionPlanes.add(input)).name = "On top""#,
+    );
+    let ask = r#"
+        const told = (ask) => { try { return ask() } catch (e) { return e.message } }
+        const s = root.sketches.itemByName("On top")
+        return [told(() => root.constructionPlanes.item(0).geometry.origin.z), told(() => s.origin.z), s.sketchCurves.count]"#;
+    assert_eq!(built(&host, ask), json!([1.5, 1.5, 0]));
+    let left = built(&host, &format!("root.features.itemByName('Block').isSuppressed = true\n{ask}"));
+    for answer in [&left[0], &left[1]] {
+        assert!(answer.as_str().is_some_and(|says| says.contains("is nowhere")), "{left}");
+    }
+    assert_eq!(left[2], 0);
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

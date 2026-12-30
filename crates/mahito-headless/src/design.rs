@@ -649,11 +649,12 @@ impl State {
         let mut out = Vec::new();
         for f in doc.timeline.iter().take(self.model.marker()) {
             let What::Sketch(sketch) = &f.what else { continue };
+            let Ok(frame) = self.frame_of(&f.id) else { continue };
             if used(&f.id) {
                 continue;
             }
             for (_, path) in places.iter().filter(|(c, _)| *c == f.component) {
-                let plane = self.frame_at(path).then(&self.sketch_frame(&f.id));
+                let plane = self.frame_at(path).then(&frame);
                 for c in sketch.curves.iter().filter(|c| c.projected.is_none()) {
                     let curve = sketch.geometry(c);
                     let n = if matches!(curve, mahito_kernel::Curve::Line { .. }) { 1 } else { 90 };

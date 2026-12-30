@@ -158,17 +158,16 @@ impl State {
                     | (Motion::Slider { axis, .. }, "slideDirection") => Some((axis as u8 as f64).into()),
                     (Motion::Revolute { axis, .. }, "rotationAxisVector")
                     | (Motion::Slider { axis, .. }, "slideDirectionVector") => {
-                        let frame = match of {
-                            MotionOf::Joint(id) => self.model.output(id).and_then(|o| o.frame),
+                        let f = match of {
+                            MotionOf::Joint(id) => self.frame_of(id)?,
                             MotionOf::Input(handle) => match self.at(*handle)? {
                                 Obj::Input(input) => {
                                     let input = input.clone();
-                                    Some(self.side_of(&input, "geometryOrOriginTwo")?.frame)
+                                    self.side_of(&input, "geometryOrOriginTwo")?.frame
                                 }
-                                _ => None,
+                                _ => return Ok(None),
                             },
                         };
-                        let f = frame.unwrap_or(Frame::WORLD);
                         let d = match axis {
                             Along::X => f.x,
                             Along::Y => f.y,

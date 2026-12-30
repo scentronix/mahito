@@ -397,6 +397,19 @@ impl State {
         }
     }
 
+    /// Where a sketch, a plane or a joint is. One that is left out is nowhere.
+    pub fn frame_of(&self, id: &str) -> Got<Frame> {
+        if let Some(frame) = self.model.output(id).and_then(|o| o.frame) {
+            return Ok(frame);
+        }
+        let name = self.model.doc.feature(id).map(|f| self.model.doc.feature_name(f)).unwrap_or_default();
+        let why = match self.model.issue(id) {
+            Some(issue) => format!("could not be worked out: {}", issue.message),
+            None => "is suppressed, or after the marker.".into(),
+        };
+        Err(Failure::new("MODEL_ERROR", format!("{name} is nowhere, because it {why}")))
+    }
+
     pub fn touched(&mut self) {
         self.revision += 1;
         self.modified = true;

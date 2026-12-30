@@ -37,10 +37,6 @@ impl State {
             .ok_or_else(|| Failure::new("LOST_REFERENCE", "The sketch is no longer in the design."))
     }
 
-    pub fn sketch_frame(&self, id: &str) -> Frame {
-        self.model.output(id).and_then(|o| o.frame).unwrap_or(Frame::WORLD)
-    }
-
     pub(crate) fn curve_class(&self, sketch: &str, curve: &str) -> &'static str {
         match self.model.doc.sketch(sketch).and_then(|s| s.curve(curve)).map(|c| &c.shape) {
             Some(Shape::Circle { .. }) => "fusion.SketchCircle",
@@ -182,7 +178,7 @@ impl State {
                 let fixed = sketch.point(id).is_some_and(|p| p.fixed);
                 let made = match prop {
                     "geometry" => Obj::Point(v3(at.x, at.y, 0.0)),
-                    "worldGeometry" => Obj::Point(self.sketch_frame(s).at(at)),
+                    "worldGeometry" => Obj::Point(self.frame_of(s)?.at(at)),
                     "isFixed" => return Ok(Some(fixed.into())),
                     "connectedEntities" => {
                         let on = sketch.curves.iter().filter(|c| c.shape.points().contains(&id));
@@ -203,7 +199,7 @@ impl State {
                     ("isConstruction", _) => return Ok(Some(entity.construction.into())),
                     ("length", _) => return Ok(Some(curve.len().into())),
                     ("geometry", _) => Obj::Curve(shown(&Frame::WORLD, &curve)),
-                    ("worldGeometry", _) => Obj::Curve(shown(&self.sketch_frame(s), &curve)),
+                    ("worldGeometry", _) => Obj::Curve(shown(&self.frame_of(s)?, &curve)),
                     ("startSketchPoint", Shape::Line { start, .. } | Shape::Arc { start, .. }) => point(start),
                     ("endSketchPoint", Shape::Line { end, .. } | Shape::Arc { end, .. }) => point(end),
                     ("centerSketchPoint", Shape::Circle { centre, .. } | Shape::Arc { centre, .. }) => point(centre),
@@ -345,14 +341,13 @@ impl State {
     }
 
     fn get_sketch_itself(&mut self, id: &str, prop: &str) -> Got<Option<Value>> {
-        let frame = self.sketch_frame(id);
         let own = id.to_owned();
         let made = match prop {
             "name" => return Ok(self.name_of(&Obj::Sketch(own)).map(Value::from)),
-            "origin" => Obj::Point(frame.o),
-            "xDirection" => Obj::Vector(frame.x),
-            "yDirection" => Obj::Vector(frame.y),
-            "transform" => Obj::Matrix(frame.matrix()),
+            "origin" => Obj::Point(self.frame_of(id)?.o),
+            "xDirection" => Obj::Vector(self.frame_of(id)?.x),
+            "yDirection" => Obj::Vector(self.frame_of(id)?.y),
+            "transform" => Obj::Matrix(self.frame_of(id)?.matrix()),
             "originPoint" => Obj::SketchPoint(own, "p0".into()),
             "parentComponent" => Obj::Component(self.component_of(id)),
             "referencePlane" => {
@@ -461,7 +456,7 @@ impl State {
                 Ok(Some(self.put(Obj::Sketch(id))))
             }
             (Obj::Sketch(id), "modelToSketchSpace" | "sketchToModelSpace") => {
-                let (frame, p) = (self.sketch_frame(id), self.point(args, 0)?);
+                let (frame, p) = (self.frame_of(id)?, self.point(args, 0)?);
                 let p = if name == "modelToSketchSpace" { frame.local(p) } else { frame.point(p) };
                 Ok(Some(self.put(Obj::Point(p))))
             }
@@ -813,7 +808,7 @@ impl State {
     /// Brings edges of the model into the sketch.
     fn project(&mut self, s: &str, args: &Args) -> Got<Value> {
         let component = self.component_of(s);
-        let frame = self.sketch_frame(s);
+        let frame = self.frame_of(s)?;
         let mut edges = Vec::new();
         for obj in self.objs(args, 0, "an edge or a face")? {
             match obj {
