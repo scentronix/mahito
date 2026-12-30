@@ -24,6 +24,8 @@ API, as steps that can be undone. Four things a script cannot do have commands o
   word within the text: `"'climb'"`. `input.parameters.toArray().map(p => p.name)` lists them.
 - **Strategies** have Fusion's internal names: `face`, `adaptive`, `contour2d`, `pocket2d`, `drill`,
   `parallel`. `setup.operations.compatibleStrategies` lists what a setup takes.
+- **Names** are Fusion's to settle. No two operations of a document share one, and no two setups: a
+  second `face` becomes `face (2)`, a second setup `top` becomes `top1`. Read the name back.
 - **Tools** come from libraries; Fusion's samples are under `systemlibraryroot://Samples/`. Reading
   one is free, changing one needs the `libraries` capability.
 
