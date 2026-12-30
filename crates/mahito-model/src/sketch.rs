@@ -738,6 +738,9 @@ impl Sketch {
                 (Measure::Diameter, [c]) => rows.push(Row::Size(round(c)?.1, value * 0.5)),
                 (Measure::Angle, [k, l]) => {
                     let ((a, b), (c, d)) = (line(k)?, line(l)?);
+                    // 200 degrees is the angle of 160 seen from outside: the line stays on its side.
+                    let turn = value % TAU;
+                    let value = if turn.abs() > PI { turn.signum() * TAU - turn } else { turn };
                     // From whichever end of the first line, and in whichever turning sense.
                     let (ahead, back) = ([a, b, c, d], [b, a, c, d]);
                     let ways = [(ahead, value), (ahead, -value), (back, value), (back, -value)];

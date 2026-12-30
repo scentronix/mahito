@@ -230,10 +230,18 @@ fn what_is_left_out_is_nowhere() {
     assert_eq!(left[2], 0);
 }
 
-/// A line of 2 cm turns to where its angle to a level one says, however far that is.
+/// Where Fusion turns a line of 2 cm when its angle to a level one changes.
 #[test]
-fn a_line_turns_far() {
-    for (from, to, wanted) in [(45, 135, 135), (30, 150, 150), (135, 45, 45)] {
+fn a_line_turns_far_and_stays_on_its_side() {
+    for (from, to, wanted) in [
+        (45, 135, 135),
+        (30, 150, 150),
+        (45, 200, 160),
+        (45, 270, 90),
+        (45, 400, 40),
+        (-45, 200, -160),
+        (45, -200, -160),
+    ] {
         for free in [false, true] {
             let turned = built(
                 &open(),

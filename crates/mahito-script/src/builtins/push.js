@@ -187,7 +187,7 @@
         if (measure === "diameter") return dimensions.addDiameterDimension(one, words);
         return dimensions.addAngularDimension(one, two, corner(one, two, q.value));
       };
-      placed.push({ q, measured, made: measured(), below: q.value < 0 && measure !== "angle" });
+      placed.push({ q, measured, made: measured(), below: q.value < 0 });
     }
     // The side a dimension is drawn on is Fusion's positive one. For a value below zero that has to be
     // the other side: go there first, and measure again. All of them, or they would change order.
@@ -206,8 +206,9 @@
   }
 
   // Where the text of an angle has to be for the angle to be the one meant: between those two of
-  // the four arms that are that far apart.
-  function corner(one, two, angle) {
+  // the four arms that are that far apart. 200 and -160 degrees are 160 apart, on some side.
+  function corner(one, two, value) {
+    const angle = Math.acos(Math.cos(value));
     const [a, b, c, d] = [one.startSketchPoint, one.endSketchPoint, two.startSketchPoint, two.endSketchPoint].map((p) => [p.geometry.x, p.geometry.y]);
     const u = unit(add(b, a, -1)), v = unit(add(d, c, -1)), across = u[0] * v[1] - u[1] * v[0], gap = add(c, a, -1);
     const meet = add(a, u, (gap[0] * v[1] - gap[1] * v[0]) / across);
