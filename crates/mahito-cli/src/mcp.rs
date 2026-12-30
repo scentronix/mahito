@@ -167,7 +167,13 @@ fn call(context: &Context, tool: &str, arguments: &Json) -> Result<Vec<Json>, Fa
         context.document().ok().filter(|_| alone)
     };
     if let Some(document) = named.or_else(only) {
-        context.document = Some(context.inside(&document.to_string_lossy())?);
+        let path = context.inside(&document.to_string_lossy())?;
+        // The ending is added to whatever has none, and that would be a file nobody has checked.
+        if store::with_ending(&path) != path {
+            let message = format!("{} is a link to {}, which is no document.", document.display(), path.display());
+            return Err(Failure::new("BAD_DOCUMENT", message).hint("A document's file ends in .mahito."));
+        }
+        context.document = Some(path);
     }
     context.session = text("session")?.or(context.session);
     let mut result = match tool {

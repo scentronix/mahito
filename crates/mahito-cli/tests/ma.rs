@@ -404,12 +404,17 @@ fn a_server_stays_inside_the_project() {
         &[json!("link.mahito"), json!("link"), Json::Null].map(|d| ("run", json!({ "code": BOX, "document": d }))),
     );
 
-    // By the name of the design, and by the one it was pushed from.
+    // By the name of the design, by the one it was pushed from, and by a link to a file whose own
+    // name with the ending is a link that leads out.
     std::os::unix::fs::symlink(&secret, link("Untitled.mahito")).unwrap();
     let pull = |more: Json| json!({ "command": "pull", "params": { "overwrite": true }, "document": more });
     refused("OUTSIDE_PROJECT", &[("call", json!({ "command": "pull" })), ("call", pull(Json::Null))]);
     fusion.design().stamp = json!({ "document": "link.mahito", "content": null });
     refused("OUTSIDE_PROJECT", &[("call", pull(Json::Null))]);
+    std::fs::write(link("plain.txt"), "").unwrap();
+    std::os::unix::fs::symlink(link("plain.txt"), link("inner.mahito")).unwrap();
+    std::os::unix::fs::symlink(&secret, link("plain.txt.mahito")).unwrap();
+    refused("BAD_DOCUMENT", &[("call", pull(json!("inner"))), ("run", json!({ "code": BOX, "document": "inner" }))]);
 }
 
 // --- to Fusion and back ----------------------------------------------------------------------------
