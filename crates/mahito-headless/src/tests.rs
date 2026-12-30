@@ -1054,6 +1054,51 @@ fn only_a_tapped_hole_needs_the_second_format() {
     assert_eq!(format(), 1);
 }
 
+/// The first Mahitos cut all a hole meets, so one with a list of bodies needs a format they refuse.
+#[test]
+fn a_hole_keeps_its_bodies() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        const low = box(0, 0, 4, 4, "10 mm").bodies.item(0); low.name = "low"
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
+        const on = sketch(root.constructionPlanes.add(level)); rect(on, 0, 0, 4, 4)
+        const high = extrude(prof(on), "10 mm").bodies.item(0); high.name = "high"
+        const s = sketch(flat(high, "z", true)), holes = root.features.holeFeatures
+        const input = holes.createSimpleInput(value("10 mm"))
+        input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(2, 2, 2))))
+        input.setAllExtent(F.ExtentDirections.PositiveExtentDirection); input.participantBodies = [high]
+        const hole = holes.add(input)
+        return [...[low, high].map((b) => Number(b.volume.toFixed(6))), hole.participantBodies.toArray().map((b) => b.name)]"#,
+    );
+    assert_eq!(said, json!([16, 15.214602, ["high"]]));
+
+    let format = |model: &Model| serde_json::from_str::<Json>(&model.doc.to_json()).unwrap()["mahito"].clone();
+    let back = |model: &Model| Model::from_outline(&model.outline()).unwrap().0;
+    let volumes = |model: &Model| model.bodies().iter().map(|b| b.brep().volume).collect::<Vec<_>>();
+    let skips = back(&host.model());
+    assert_eq!((format(&skips), volumes(&skips)), (json!(3), volumes(&host.model())));
+    assert_eq!(skips.doc.to_json(), host.model().doc.to_json());
+
+    // Suppressed it cuts nothing, and still has to say so for when it does again.
+    built(&host, "root.features.holeFeatures.item(0).isSuppressed = true");
+    assert_eq!(back(&host.model()).doc.to_json(), host.model().doc.to_json());
+    built(&host, "root.features.holeFeatures.item(0).isSuppressed = false");
+
+    // A list of all there are stays a list too.
+    built(&host, "root.features.holeFeatures.item(0).deleteMe()");
+    built(
+        &host,
+        r#"
+        const s = root.sketches.item(2), input = root.features.holeFeatures.createSimpleInput(value("10 mm"))
+        input.setPositionBySketchPoint(s.sketchPoints.item(1)); input.setAllExtent(F.ExtentDirections.PositiveExtentDirection)
+        input.participantBodies = root.bRepBodies.toArray(); root.features.holeFeatures.add(input)"#,
+    );
+    assert_eq!(volumes(&host.model()).len(), 2);
+    assert_eq!(back(&host.model()).doc.to_json(), host.model().doc.to_json());
+}
+
 /// How Fusion 2707.1.38 numbers them: the threads of holes count along.
 #[test]
 fn the_threads_of_holes_count_along() {

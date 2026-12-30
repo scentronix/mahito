@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use mahito_link::{Endpoint, Request, send};
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use serde_json::{Value as Json, json};
@@ -124,6 +125,24 @@ impl Fusion {
             std::thread::sleep(Duration::from_millis(2));
         }
         serde_json::from_slice(&ma.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    /// Runs one of Mahito's own scripts and gives all of what it answers, as `ma pull` gets it.
+    fn builtin(&self, name: &str) -> Json {
+        let request = Request {
+            cmd: "builtin".into(),
+            params: json!({ "name": name }),
+            project: Some(self.folder.to_string_lossy().into_owned()),
+            ..Request::default()
+        };
+        let asked = std::thread::spawn(move || send(&Endpoint::find().unwrap(), &request).unwrap());
+        while !asked.is_finished() {
+            Python::attach(fake::pump);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut answer = asked.join().unwrap();
+        assert_eq!(answer["ok"], true, "{name}: {answer:#}");
+        answer["result"].take()
     }
 
     fn ma(&self, args: &[&str]) -> Json {
@@ -985,4 +1004,21 @@ fn python_loads_the_module() {
     })
     .unwrap_or_else(|e: PyErr| panic!("{e}"));
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
+}
+
+// --- pull ------------------------------------------------------------------------------------------
+
+#[test]
+fn a_pull_reads_the_bodies_of_a_hole() {
+    let fusion = Fusion::new();
+    let design = Python::attach(|py| {
+        let code = c_str(include_str!("plates.py"));
+        let made = PyModule::from_code(py, &code, c"plates.py", c"plates").unwrap();
+        made.call_method0("design").unwrap().unbind()
+    });
+    fake::with(|world| world.design = Some(design));
+    let pulled = fusion.builtin("pull");
+    assert_eq!(pulled["beyond"], json!([]), "{pulled:#}");
+    let hole = &pulled["outline"]["timeline"][1];
+    assert_eq!(hole["bodies"], json!([{ "component": "root", "centre": [2, 2, 1.5], "volume": 16 }]), "{hole:#}");
 }

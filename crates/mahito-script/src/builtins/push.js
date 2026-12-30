@@ -302,6 +302,8 @@
       const points = f.points.map((id) => sketches.get(f.sketch).points.get(id));
       if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
       if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
+      const bodies = (f.bodies ?? []).map(bodyAt);
+      if (bodies.length > 0) input.participantBodies = bodies;
       if (f.thread) {
         input.setToTappedHole(threadOf(f.thread, true));
         if (f.thread.reach) input.setLengthAndOffset(amount(f.thread.reach.length), amount(f.thread.reach.offset));

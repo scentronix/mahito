@@ -171,7 +171,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 }
             }
         }
-        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread }) => {
+        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread, bodies: _ }) => {
             thread.iter_mut().for_each(self::thread);
         }
         What::Thread(Threaded { faces, thread, inside: _, end: _ }) => {

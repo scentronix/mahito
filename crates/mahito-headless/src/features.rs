@@ -802,6 +802,7 @@ impl State {
                     "thread" => Some(self.put(Obj::HoleThread(id.to_owned()))),
                     "tappedHoleInfo" => Some(self.put(Obj::ThreadInfo(Info::Of(id.to_owned())))),
                     "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
+                    "participantBodies" => Some(self.bodies_of(&h.bodies)),
                     _ => None,
                 }
             }
@@ -1387,6 +1388,7 @@ impl State {
                     tip: quantity(self, "tipAngle", Kind::Angle, Some("118 deg"))?,
                     depth,
                     head: input.head.clone(),
+                    bodies: bodies(self, "participantBodies")?,
                 })
             }
             "fusion.ThreadFeatureInput" => {

@@ -266,6 +266,8 @@
       const where = f.holePositionDefinition, how = f.extentDefinition;
       const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);
       const it = { type: "hole", sketch: idOf(points[0].parentSketch), diameter: quantity(f.holeDiameter), tip: quantity(f.tipAngle) };
+      const cut = list(f.participantBodies);
+      if (cut.length > 0) it.bodies = cut.map(body);
       it.points = points.map(drawn.get(it.sketch).point);
       if (kind(how) === "DistanceExtentDefinition") it.depth = quantity(how.distance);
       else if (!["AllExtentDefinition", "ThroughAllExtentDefinition"].includes(kind(how))) cannot(`a hole that ends at a ${words(kind(how))}`);

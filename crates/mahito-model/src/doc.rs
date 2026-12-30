@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
-/// The versions of the file format that are read. The first Mahitos leave out the thread of a tapped hole
-/// without a word, so a document that has one is of the second, which they refuse. All others are of the first.
-pub const FORMAT: u32 = 2;
+/// The versions of the file format that are read. Older Mahitos leave out without a word what they do not
+/// know of a hole, so a document is of the format that they refuse: the second with a tapped hole, the third
+/// with a hole that has a list of bodies. All others are of the first.
+pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -368,6 +369,9 @@ pub struct Hole {
     /// Missing: a plain hole. A tapped one is as wide as its thread leaves it, whatever its diameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<Thread>,
+    /// Bodies the hole is limited to; none means all it meets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -611,8 +615,12 @@ impl Document {
 
     /// The oldest format that says all there is in it.
     fn format(&self) -> u32 {
-        let tapped = |f: &Feature| matches!(&f.what, What::Hole(h) if h.thread.is_some());
-        if self.timeline.iter().any(tapped) { 2 } else { 1 }
+        let of = |f: &Feature| match &f.what {
+            What::Hole(h) if !h.bodies.is_empty() => 3,
+            What::Hole(h) if h.thread.is_some() => 2,
+            _ => 1,
+        };
+        self.timeline.iter().map(of).max().unwrap_or(1)
     }
 
     pub fn to_json(&self) -> String {
