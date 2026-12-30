@@ -189,6 +189,11 @@ impl Registry {
         self.turn.unwrap_or(TURN)
     }
 
+    /// How far a round face turns from one facet to the next.
+    pub(crate) fn step(&self) -> f64 {
+        TAU / self.turn() as f64
+    }
+
     /// The frame angles about a line are measured in: the same for everyone who names the line.
     pub fn frame(o: V3, d: V3) -> Frame {
         let d = settled_direction(d);

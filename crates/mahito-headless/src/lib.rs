@@ -532,6 +532,7 @@ impl State {
                 Surface::Cone { .. } => "core.Cone",
                 Surface::Sphere { .. } => "core.Sphere",
                 Surface::Torus { .. } => "core.Torus",
+                Surface::Free(_) => "core.NurbsSurface",
             },
             Obj::Evaluator(..) => "core.SurfaceEvaluator",
             Obj::Mass { .. } => "fusion.PhysicalProperties",

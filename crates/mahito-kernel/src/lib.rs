@@ -17,6 +17,7 @@ pub mod keep;
 pub mod math;
 pub mod nurbs;
 pub mod overlap;
+pub mod sew;
 pub mod shell;
 pub mod solid;
 pub mod surface;
@@ -31,12 +32,15 @@ pub use clearance::{Extent, Nearest, Shape, nearest};
 pub use fitted::{Fitted, Pull};
 pub use keep::Keep;
 pub use math::{Frame, V2, V3, v2, v3};
-pub use nurbs::NurbsCurve;
+pub use nurbs::{Nurbs, NurbsCurve};
 pub use overlap::{Overlap, overlap};
+pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
 pub use surface::Surface;
 pub use sweep::{Leg, Path, sweep};
 
+#[cfg(test)]
+mod free_tests;
 #[cfg(test)]
 mod tests;

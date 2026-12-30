@@ -491,6 +491,7 @@ pub(crate) fn surface_of(brep: &Brep, i: usize) -> Obj {
             Frame::from_normal(o + axis * h, axis)
         }
         Surface::Sphere { o, .. } => Frame { o, ..Frame::WORLD },
+        Surface::Free(_) => Frame::WORLD,
     };
     Obj::Surface { surface, frame, radius }
 }

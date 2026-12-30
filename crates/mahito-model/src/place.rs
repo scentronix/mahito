@@ -78,7 +78,8 @@ fn spread(brep: &Brep, f: usize, seen: &Frame) -> Bounds {
     let mut points = Vec::new();
     for (e, _) in brep.faces[f].loops.iter().flatten() {
         let edge = &brep.edges[*e as usize];
-        points.extend(edge.points.iter().map(|p| seen.local(*p)));
+        let furthest = brep.furthest(*e as usize, &[seen.x, seen.y]);
+        points.extend(edge.points.iter().chain(&furthest).map(|p| seen.local(*p)));
         let (own, [a, b], start, sweep) = match &edge.curve {
             EdgeCurve::Circle { frame, r, start, sweep } => (frame, [*r, *r], start, sweep),
             EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, [*major, *minor], start, sweep),
@@ -92,4 +93,59 @@ fn spread(brep: &Brep, f: usize, seen: &Frame) -> Bounds {
         }
     }
     Bounds::of(points.into_iter())
+}
+
+#[cfg(test)]
+mod tests {
+    use mahito_kernel::surface::Flat;
+    use mahito_kernel::{Cap, Curve, Ends, Nurbs, NurbsCurve, Op, Patch, Profile, Registry, combine, prism, sew, v2};
+
+    use super::*;
+
+    /// A bar along y with a parabola for its top, which is highest between the points its edges are known at,
+    /// and what is left of it when a block takes the end off.
+    #[test]
+    fn a_sketch_on_a_flat_face_with_free_form_edges() {
+        let (left, right, high) = (-2.0, 2.0, 16.0 / 7.0);
+        let row = |y: f64| {
+            let corners = [v3(right, y, 0.0), v3(left, y, 0.0), v3(left, y, 1.0)];
+            let top = NurbsCurve {
+                degree: 2,
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                points: vec![corners[2], v3(0.5, y, 4.0), corners[0]],
+                weights: vec![1.0; 3],
+            };
+            vec![NurbsCurve::line(corners[0], corners[1]), NurbsCurve::line(corners[1], corners[2]), top]
+        };
+        let rows = [row(0.0), row(3.0)];
+        let side = |i: usize| {
+            let surface = Nurbs::over(&rows.each_ref().map(|r| r[i].clone()), 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Patch { surface: surface.into(), label: "side".into() }
+        };
+        let cap =
+            |y: f64, rank: i32, up: V3| Cap { plane: Flat::through(V3::Y * y, V3::Y), label: "cap".into(), rank, up };
+        let mut registry = Registry::default();
+        // The sketch of the first end has its y down. The other end is in the plane of none.
+        let bar = sew(&mut registry, &[0, 1, 2].map(side), &[cap(0.0, -1, -V3::Z), cap(3.0, 1, V3::ZERO)]).unwrap();
+        let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)].map(|(x, y)| v2(x, y));
+        let round = (0..4).map(|i| (Curve::Line { a: square[i], b: square[(i + 1) % 4] }, "cut".into())).collect();
+        let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::X };
+        let plane = Frame::new(v3(0.0, 2.0, 0.0), V3::Y, V3::Z);
+        let block = prism(&mut registry, &plane, &Profile::new(vec![round]), 0.0, 5.0, 0.0, &ends).unwrap();
+        let cut = combine(&bar, &block, Op::Difference).unwrap();
+        for (solid, y, n, up) in [
+            (&bar, 0.0, -V3::Y, -V3::Z),
+            (&bar, 3.0, V3::Y, V3::X),
+            (&cut, 0.0, -V3::Y, -V3::Z),
+            (&cut, 2.0, V3::Y, V3::X),
+        ] {
+            let brep = Brep::of(solid);
+            let on = |f: &usize| brep.surface(*f).is_plane() && brep.normal(*f, brep.faces[*f].inside).dist(n) < 1e-9;
+            let f = (0..brep.faces.len()).find(on).unwrap();
+            let axes = Axes::new(&brep, f).frame();
+            assert!(axes.y.dist(up) < 1e-9 && axes.z.dist(n) < 1e-9 && axes.o.dist(V3::Y * y) < 1e-9, "{axes:?}");
+            let middle = middle(&brep, f);
+            assert!(middle.dist(v3(0.0, y, high * 0.5)) < 1e-8, "{middle:?}");
+        }
+    }
 }

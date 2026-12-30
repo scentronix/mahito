@@ -390,6 +390,32 @@ pub fn untangle(solid: &Solid) -> Result<Option<Solid>> {
     Ok(Some(out))
 }
 
+/// Whether facets of a solid run through each other anywhere but where they meet at an edge.
+pub(crate) fn crosses_itself(solid: &Solid) -> bool {
+    let mut pool = Pool::default();
+    let mut works = load(&mut pool, solid);
+    let own: Vec<Vec<(u32, u32)>> =
+        works.iter().map(|w| edges_of(&w.loops).map(|(p, q)| edge_key(p, q)).collect()).collect();
+    for (i, j) in pairs(&works, &works).into_iter().filter(|(i, j)| i < j) {
+        let (head, tail) = works.split_at_mut(j as usize);
+        let (a, b) = (&mut head[i as usize], &mut tail[0]);
+        meet(a, b, i, j, &mut pool);
+        let level = !a.level.is_empty();
+        let through = a.segments.iter().any(|&(p, q)| {
+            let key = edge_key(p, q);
+            !own[i as usize].contains(&key) && !own[j as usize].contains(&key)
+        });
+        if through && !level {
+            return true;
+        }
+        for work in [a, b] {
+            work.segments.clear();
+            work.level.clear();
+        }
+    }
+    false
+}
+
 /// The facets of a solid with their corners in the pool.
 fn load(pool: &mut Pool, solid: &Solid) -> Vec<Work> {
     let ids: Vec<u32> = solid.points.iter().map(|&p| pool.add(p)).collect();

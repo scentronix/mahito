@@ -5,8 +5,9 @@ use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use crate::boolean::ring;
-use crate::math::{Frame, V3, v2, v3};
-use crate::solid::{Bounds, Facet, FxMap, Sets, Solid, edges_of};
+use crate::math::{Frame, V2, V3, v2, v3};
+use crate::nurbs::{Nurbs, NurbsCurve, SIDES};
+use crate::solid::{Bounds, Facet, FxMap, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Surface, circles_shared, settle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -247,15 +248,16 @@ struct Sums([f64; 8]);
 
 impl Brep {
     pub fn of(solid: &Solid) -> Brep {
-        let (mut brep, face_of) = Brep::traced(solid);
-        brep.measure(&face_of);
+        let (mut brep, face_of, seams) = Brep::traced(solid);
+        brep.measure(&face_of, &seams);
         brep.bounds = brep.exact_bounds();
         brep
     }
 
     /// The boundary without what it measures, which takes most of the time. With the face of every facet.
-    pub(crate) fn traced(solid: &Solid) -> (Brep, Vec<u32>) {
+    pub(crate) fn traced(solid: &Solid) -> (Brep, Vec<u32>, Seams) {
         let solid = settled(solid);
+        let seams = Seams::of(&solid);
         let (face_of, count) = connected_faces(&solid);
         let mut faces: Vec<BrepFace> = (0..count)
             .map(|_| BrepFace {
@@ -272,11 +274,12 @@ impl Brep {
             faces[f as usize].facets.push(i as u32);
         }
 
-        let (edges, vertices) = trace_edges(&solid, &face_of, &faces);
+        let (edges, vertices, parts) = trace_edges(&solid, &face_of, &faces, &seams);
         let mut brep =
             Brep { faces, edges, vertices, volume: 0.0, area: 0.0, centre: V3::ZERO, bounds: Bounds::EMPTY, solid };
         brep.trace_loops();
-        (brep, face_of)
+        brep.trace_seamed(&face_of, &seams, &parts);
+        (brep, face_of, seams)
     }
 
     pub fn surface(&self, face: usize) -> &Surface {
@@ -292,7 +295,7 @@ impl Brep {
         self.solid.faces[self.faces[face].source as usize].normal(p)
     }
 
-    fn measure(&mut self, face_of: &[u32]) {
+    fn measure(&mut self, face_of: &[u32], seams: &Seams) {
         let rule = rule();
         let solid = &self.solid;
         // Facet edges between two faces run along both surfaces; others along their own.
@@ -305,17 +308,24 @@ impl Brep {
         // Volumes are measured from a corner of the solid, so a far-off part loses no digits.
         let base = solid.points.first().copied().unwrap_or(V3::ZERO);
         let mut whole = Sums::default();
+        // Where an edge of a free-form face runs, worked out once for both sides of it.
+        let mut runs: FxMap<(u32, u32), [V3; NODES]> = FxMap::default();
         for (f, face) in self.faces.iter_mut().enumerate() {
             let record = &solid.faces[face.source as usize];
             let mut sums = Sums::default();
             let mut best = (-1.0, V3::ZERO);
+            let mut feet: FxMap<u32, V2> = FxMap::default();
             for &i in &face.facets {
                 let facet = &solid.facets[i as usize];
                 let near = facet.loops[0].iter().fold(V3::ZERO, |s, &v| s + solid.points[v as usize])
                     * (1.0 / facet.loops[0].len() as f64);
                 let chart = record.surface.chart(near);
                 let mut part = Sums::default();
-                for (a, b) in edges_of(&facet.loops) {
+                let sheet = record
+                    .surface
+                    .free()
+                    .map(|s| (s, sheet(s, facet, &solid.points, seams.centre[i as usize], &mut feet)));
+                for (k, (a, b)) in edges_of(&facet.loops).enumerate() {
                     let across = other.get(&(a, b)).copied();
                     let neighbour = across.map(|j| (face_of[j as usize], solid.facets[j as usize].face));
                     let mut on = [&record.surface, &record.surface];
@@ -326,10 +336,35 @@ impl Brep {
                         on[1] = &solid.faces[source as usize].surface;
                         surfaces = 2;
                     }
+                    let mut nodes = None;
+                    if surfaces == 2 && on.iter().any(|s| s.free().is_some()) {
+                        let (low, high) = edge_key(a, b);
+                        let run = runs.entry((low, high)).or_insert_with(|| {
+                            let (p, q) = (solid.points[low as usize], solid.points[high as usize]);
+                            let inner = |i: usize| (1..NODES - 1).contains(&i);
+                            std::array::from_fn(|i| {
+                                let at = p.lerp(q, rule.t[i]);
+                                if inner(i) { settle(at, &on) } else { [p, q][usize::from(i > 0)] }
+                            })
+                        });
+                        let mut run = *run;
+                        if a > b {
+                            run.reverse();
+                        }
+                        nodes = Some(run);
+                    }
+                    if let Some((s, sheet)) = &sheet {
+                        let from = seams.centre[i as usize].x;
+                        for path in sheet[k].paths(s, nodes.as_ref()) {
+                            path_integral(rule, s, &path, from, base, &mut part);
+                        }
+                        continue;
+                    }
                     edge_integral(
                         rule,
                         &chart,
                         &on[..surfaces],
+                        nodes.as_ref(),
                         solid.points[a as usize],
                         solid.points[b as usize],
                         record,
@@ -408,14 +443,81 @@ impl Brep {
         }
     }
 
+    /// The same for the faces that a seam closes. The seam is walked both ways, and a whole circle
+    /// begins and ends on it, so what comes next is asked of the facets round the vertex.
+    fn trace_seamed(&mut self, face_of: &[u32], seams: &Seams, parts: &FxMap<(u32, u32), (u32, bool)>) {
+        if seams.edges.is_empty() {
+            return;
+        }
+        let mut after: FxMap<(u32, u32), u32> = FxMap::default();
+        let mut starts: Vec<((u32, u32), u32)> = Vec::new();
+        let mut seamed = vec![false; self.faces.len()];
+        for (i, facet) in self.solid.facets.iter().enumerate() {
+            for points in &facet.loops {
+                let n = points.len();
+                for k in 0..n {
+                    let (a, b) = (points[k], points[(k + 1) % n]);
+                    after.insert((a, b), points[(k + 2) % n]);
+                    if parts.contains_key(&(a, b)) {
+                        starts.push(((a, b), face_of[i]));
+                    }
+                    seamed[face_of[i] as usize] |= seams.edges.contains_key(&edge_key(a, b));
+                }
+            }
+        }
+        starts.sort_unstable();
+        let mut done: FxMap<(u32, u32), ()> = FxMap::default();
+        let mut found: Vec<Vec<Vec<(u32, bool)>>> = vec![Vec::new(); self.faces.len()];
+        for (start, f) in starts.into_iter().filter(|(_, f)| seamed[*f as usize]) {
+            if done.contains_key(&start) {
+                continue;
+            }
+            let mut chain: Vec<(u32, bool)> = Vec::new();
+            let mut at = start;
+            while done.insert(at, ()).is_none() {
+                let part = parts[&at];
+                // A whole edge again straight after itself is a closed one gone round once.
+                if chain.last() != Some(&part) {
+                    chain.push(part);
+                }
+                let mut next = (at.1, after[&at]);
+                while !parts.contains_key(&next) {
+                    next = (next.0, after[&(next.1, next.0)]);
+                }
+                at = next;
+            }
+            if chain.len() > 1 && chain.first() == chain.last() {
+                chain.pop();
+            }
+            found[f as usize].push(chain);
+        }
+        for (f, mut loops) in found.into_iter().enumerate().filter(|(f, _)| seamed[*f]) {
+            // The seam is in the outer one.
+            loops.sort_by_key(|l| !l.iter().any(|(e, _)| self.edges[*e as usize].faces == [f as u32; 2]));
+            self.faces[f].loops = loops;
+        }
+    }
+
+    /// The points where an edge goes furthest along these axes, if it is one of a free-form face.
+    pub fn furthest(&self, e: usize, axes: &[V3]) -> Vec<V3> {
+        let mut out = Vec::new();
+        let on = self.edges[e].faces.map(|f| self.surface(f as usize));
+        if self.edges[e].curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some()) {
+            bulge(&self.edges[e], &on, axes, |p| out.push(p));
+        }
+        out
+    }
+
     fn exact_bounds(&self) -> Bounds {
         let mut bounds = self.solid.bounds();
         // A curved face can bulge past every facet point: step onto the surface's own extremes.
-        for face in &self.faces {
+        for (f, face) in self.faces.iter().enumerate() {
             let record = &self.solid.faces[face.source as usize];
             if record.surface.is_plane() {
                 continue;
             }
+            // Facets of a free-form face can lean over both ways at once.
+            let least = if record.surface.free().is_some() { 0.97 } else { 0.99 };
             for axis in [V3::X, V3::Y, V3::Z] {
                 for sign in [1.0, -1.0] {
                     let to = axis * sign;
@@ -424,11 +526,17 @@ impl Brep {
                         // The extreme is where the normal is the axis direction; only a facet
                         // whose normal is close to it can hold it.
                         let n = if record.flip { -facet.flat.n } else { facet.flat.n };
-                        if n.dot(to) < 0.99 {
+                        if n.dot(to) < least {
                             continue;
                         }
                         if let Some(p) = extreme(&record.surface, to, self.solid.points[facet.loops[0][0] as usize])
-                            && self.over_facet(facet, p)
+                            && match record.surface.free() {
+                                Some(s) => {
+                                    let foot = s.foot(p, None);
+                                    self.over_free(s, f, &p, v2(foot.u, foot.v))
+                                }
+                                None => self.over_facet(facet, p),
+                            }
                         {
                             bounds.min = bounds.min.min(p);
                             bounds.max = bounds.max.max(p);
@@ -440,12 +548,17 @@ impl Brep {
         let within = bounds;
         let mut take = |p: V3| (bounds.min, bounds.max) = (bounds.min.min(p), bounds.max.max(p));
         for edge in &self.edges {
+            let on = edge.faces.map(|f| self.surface(f as usize));
+            let free_form = edge.curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some());
+            if free_form {
+                bulge(edge, &on, &[V3::X, V3::Y, V3::Z], &mut take);
+            }
             let (frame, long, short, start, sweep) = match &edge.curve {
                 EdgeCurve::Line => continue,
                 EdgeCurve::Circle { frame, r, start, sweep } => (frame, *r, *r, start, sweep),
                 EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, *major, *minor, start, sweep),
+                EdgeCurve::Free if free_form => continue,
                 EdgeCurve::Free => {
-                    let on = edge.faces.map(|f| self.surface(f as usize));
                     edge.turns(&on, &within).into_iter().for_each(&mut take);
                     continue;
                 }
@@ -484,6 +597,10 @@ impl Brep {
     pub fn off_face(&self, f: usize, p: V3) -> Option<f64> {
         let surface = self.surface(f);
         let q = surface.project(p);
+        if let Some(s) = surface.free() {
+            let foot = s.foot(p, None);
+            return self.over_free(s, f, &foot.p, v2(foot.u, foot.v)).then(|| foot.p.dist(p));
+        }
         let over = self.faces[f].facets.iter().any(|&i| {
             let facet = &self.solid.facets[i as usize];
             let slack = 0.02 * self.solid.facet_bounds(facet).size().max(1e-6);
@@ -491,6 +608,358 @@ impl Brep {
         });
         over.then(|| surface.dist(p).abs())
     }
+
+    /// Whether a point of a free-form surface is on the face, which its parameters say best.
+    fn over_free(&self, s: &Nurbs, f: usize, p: &V3, at: V2) -> bool {
+        self.faces[f].facets.iter().any(|&i| {
+            let facet = &self.solid.facets[i as usize];
+            let bounds = self.solid.facet_bounds(facet);
+            let slack = 0.05 * bounds.size().max(1e-6);
+            let gap = (bounds.min - *p).max(*p - bounds.max);
+            if gap.x.max(gap.y).max(gap.z) > slack || facet.flat.dist(*p).abs() > slack {
+                return false;
+            }
+            let centre = centre(s, facet, &self.solid.points);
+            let sheet = sheet(s, facet, &self.solid.points, centre, &mut FxMap::default());
+            let mut sheet = sheet.into_iter();
+            let shape: Vec<Vec<V2>> = (facet.loops.iter())
+                .map(|l| sheet.by_ref().take(l.len()).flat_map(|side| [side.corner, side.from]).collect())
+                .collect();
+            // Both parameters as lengths, so that near means the same for each.
+            let c = s.at(centre.x, centre.y);
+            let scale = |q: V2| v2((q.x - centre.x) * c.du.len(), (q.y - centre.y) * c.dv.len());
+            let shape: Vec<Vec<V2>> = shape.iter().map(|l| l.iter().map(|q| scale(*q)).collect()).collect();
+            let q = scale(v2(s.unwound(0, at.x, centre.x), s.unwound(1, at.y, centre.y)));
+            crate::arrange::inside(q, shape.iter().map(Vec::as_slice))
+                || crate::arrange::near_boundary(q, shape.iter().map(Vec::as_slice), 1e-3 * bounds.size())
+        })
+    }
+
+    /// An edge as a B-spline: exactly where it is a line, an arc or a curve of one of its surfaces
+    /// where a parameter stands still, and else within 1e-7 cm.
+    pub fn spline(&self, edge: usize) -> NurbsCurve {
+        let edge = &self.edges[edge];
+        let last = edge.points[edge.points.len() - 1];
+        match &edge.curve {
+            EdgeCurve::Line => return NurbsCurve::line(edge.points[0], last),
+            EdgeCurve::Circle { frame, r, start, sweep } => return NurbsCurve::arc(frame, *r, *start, *sweep),
+            _ => {}
+        }
+        let on = edge.faces.map(|f| self.surface(f as usize));
+        on.iter().find_map(|s| still(s.free()?, &edge.points)).unwrap_or_else(|| fitted(&edge.points, &on))
+    }
+}
+
+/// Where free-form faces that close on themselves do so, and for each facet of a free-form face
+/// where it is on its surface.
+pub(crate) struct Seams {
+    centre: Vec<V2>,
+    edges: FxMap<(u32, u32), ()>,
+}
+
+impl Seams {
+    fn of(solid: &Solid) -> Seams {
+        let mut out = Seams { centre: Vec::new(), edges: FxMap::default() };
+        if !solid.faces.iter().any(|f| f.surface.free().is_some()) {
+            return out;
+        }
+        let surface = |facet: &Facet| solid.faces[facet.face as usize].surface.free();
+        out.centre =
+            solid.facets.iter().map(|f| surface(f).map_or(v2(0.0, 0.0), |s| centre(s, f, &solid.points))).collect();
+        let mut seen: FxMap<(u32, u32), u32> = FxMap::default();
+        for (i, facet) in solid.facets.iter().enumerate() {
+            let Some(s) = surface(facet).filter(|s| s.closed() != [false; 2]) else { continue };
+            for (a, b) in edges_of(&facet.loops) {
+                let Some(j) = seen.insert(edge_key(a, b), i as u32) else { continue };
+                if solid.facets[j as usize].face != facet.face {
+                    continue;
+                }
+                // The facets on its two sides are at the two ends of the parameter.
+                let (p, q) = (out.centre[i], out.centre[j as usize]);
+                if s.unwound(0, q.x, p.x) != q.x || s.unwound(1, q.y, p.y) != q.y {
+                    out.edges.insert(edge_key(a, b), ());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where the middle of a facet is on its surface.
+fn centre(s: &Nurbs, facet: &Facet, points: &[V3]) -> V2 {
+    let sum = facet.loops[0].iter().fold(V3::ZERO, |sum, &v| sum + points[v as usize]);
+    let foot = s.foot(sum * (1.0 / facet.loops[0].len() as f64), None);
+    v2(foot.u, foot.v)
+}
+
+/// A side of a facet in the parameters of its surface.
+struct SideRun {
+    /// The end of the side before it: another place only at a border that is a point.
+    corner: V2,
+    from: V2,
+    to: V2,
+}
+
+/// The sides of a facet in the parameters of its surface, in the order of its edges. Where that
+/// closes, they are on the same side of the seam as the facet is.
+fn sheet(s: &Nurbs, facet: &Facet, points: &[V3], centre: V2, feet: &mut FxMap<u32, V2>) -> Vec<SideRun> {
+    let mut out: Vec<SideRun> = Vec::new();
+    for ring in &facet.loops {
+        let n = ring.len();
+        let at: Vec<V2> = ring
+            .iter()
+            .map(|&v| {
+                let foot = *feet.entry(v).or_insert_with(|| {
+                    let foot = s.foot(points[v as usize], None);
+                    v2(foot.u, foot.v)
+                });
+                v2(s.unwound(0, foot.x, centre.x), s.unwound(1, foot.y, centre.y))
+            })
+            .collect();
+        // At a border that is a point the other parameter means nothing: it is that of the neighbour.
+        let pole = |q: V2| {
+            SIDES.into_iter().find(|side| {
+                let (low, high) = s.range(side.0);
+                s.is_pole(*side) && ([q.x, q.y][side.0] - s.end(*side)).abs() < 1e-6 * (high - low)
+            })
+        };
+        let beside = |i: usize, j: usize| match pole(at[i]) {
+            Some((0, _)) => v2(at[i].x, at[j].y),
+            Some(_) => v2(at[j].x, at[i].y),
+            None => at[i],
+        };
+        for i in 0..n {
+            let (before, next) = ((i + n - 1) % n, (i + 1) % n);
+            out.push(SideRun { corner: beside(i, before), from: beside(i, next), to: beside(next, i) });
+        }
+    }
+    out
+}
+
+/// A line in the parameters of a surface: straight, or through nodes.
+enum Path {
+    Straight(V2, V2),
+    Through([V2; NODES]),
+}
+
+impl Path {
+    /// The place at `t` from 0 to 1, and how it moves.
+    fn at(&self, rule: &Rule, t: f64) -> (V2, V2) {
+        match self {
+            Path::Straight(a, b) => (*a + (*b - *a) * t, *b - *a),
+            Path::Through(nodes) => {
+                let (mut p, mut d) = (v2(0.0, 0.0), v2(0.0, 0.0));
+                for (i, node) in nodes.iter().enumerate() {
+                    let others = || (0..NODES).filter(move |&k| k != i);
+                    let part = |k: usize| (t - rule.t[k]) / (rule.t[i] - rule.t[k]);
+                    let slope = |k: usize| {
+                        let rest: f64 = others().filter(|&m| m != k).map(part).product();
+                        rest / (rule.t[i] - rule.t[k])
+                    };
+                    p = p + *node * others().map(part).product::<f64>();
+                    d = d + *node * others().map(slope).sum::<f64>();
+                }
+                (p, d)
+            }
+        }
+    }
+}
+
+impl SideRun {
+    /// What to integrate along for this side. Between facets of one face any line will do that both
+    /// go along, and a border of the surface is straight; a cut goes through its `nodes`.
+    fn paths(&self, s: &Nurbs, nodes: Option<&[V3; NODES]>) -> Vec<Path> {
+        let mut out = Vec::with_capacity(2);
+        if self.corner.dist(self.from) > 0.0 {
+            out.push(Path::Straight(self.corner, self.from));
+        }
+        let straight = Path::Straight(self.from, self.to);
+        let Some(nodes) = nodes else {
+            out.push(straight);
+            return out;
+        };
+        let near = |i: usize, from: V2| {
+            let foot = s.foot(nodes[i], Some((from.x, from.y)));
+            v2(s.unwound(0, foot.u, from.x), s.unwound(1, foot.v, from.y))
+        };
+        let middle = near(NODES / 2, (self.from + self.to) * 0.5);
+        let on_border = SIDES.into_iter().any(|side| {
+            let (low, high) = s.range(side.0);
+            [self.from, middle, self.to].iter().all(|q| ([q.x, q.y][side.0] - s.end(side)).abs() < 1e-7 * (high - low))
+        });
+        if on_border {
+            out.push(straight);
+            return out;
+        }
+        let mut at = [self.from; NODES];
+        for i in 1..NODES - 1 {
+            at[i] = near(i, at[i - 1]);
+        }
+        at[NODES - 1] = self.to;
+        out.push(Path::Through(at));
+        out
+    }
+}
+
+/// Adds `∮ G dv` along a path over a free-form surface, where G is the integral along u from
+/// `from`. Between knots everything is smooth, so that is what is integrated over at a time.
+fn path_integral(rule: &Rule, s: &Nurbs, path: &Path, from: f64, base: V3, out: &mut Sums) {
+    let mut stops = vec![0.0, 1.0];
+    for dir in 0..2 {
+        let of = |t: f64| {
+            let q = path.at(rule, t).0;
+            [q.x, q.y][dir]
+        };
+        let nodes: [f64; NODES] = rule.t.map(of);
+        for (knot, _) in &s.spans(dir)[1..] {
+            for i in 1..NODES {
+                if (nodes[i - 1] - knot) * (nodes[i] - knot) < 0.0 {
+                    let (mut low, mut high) = (rule.t[i - 1], rule.t[i]);
+                    for _ in 0..40 {
+                        let middle = (low + high) * 0.5;
+                        let over = (of(middle) - knot) * (nodes[i] - knot) > 0.0;
+                        *(if over { &mut high } else { &mut low }) = middle;
+                    }
+                    stops.push((low + high) * 0.5);
+                } else if i < NODES - 1 && nodes[i] == *knot {
+                    stops.push(rule.t[i]);
+                }
+            }
+        }
+    }
+    stops.sort_by(f64::total_cmp);
+    for w in stops.windows(2).filter(|w| w[1] - w[0] > 1e-12) {
+        for (x, weight) in rule.g {
+            let (at, along) = path.at(rule, w[0] + (w[1] - w[0]) * x);
+            let weight = weight * (w[1] - w[0]) * along.y;
+            if weight == 0.0 {
+                continue;
+            }
+            let (low, high) = (from.min(at.x), from.max(at.x));
+            let mut ends = vec![low];
+            ends.extend(s.spans(0)[1..].iter().map(|(knot, _)| *knot).filter(|knot| low < *knot && *knot < high));
+            ends.push(high);
+            for span in ends.windows(2) {
+                let weight = weight * (span[1] - span[0]) * (at.x - from).signum();
+                for (x, gw) in rule.g {
+                    let spot = s.at(span[0] + (span[1] - span[0]) * x, at.y);
+                    let (n, k) = (spot.du.cross(spot.dv), weight * gw);
+                    let q = spot.p - base;
+                    let area = n.len() * k;
+                    let parts = [
+                        area,
+                        area * q.x,
+                        area * q.y,
+                        area * q.z,
+                        q.dot(n) * k / 3.0,
+                        0.5 * q.x * q.x * n.x * k,
+                        0.5 * q.y * q.y * n.y * k,
+                        0.5 * q.z * q.z * n.z * k,
+                    ];
+                    out.0.iter_mut().zip(parts).for_each(|(sum, part)| *sum += part);
+                }
+            }
+        }
+    }
+}
+
+/// Takes the points where an edge of a free-form face goes furthest along these axes, also between those it
+/// is known at.
+fn bulge(edge: &Edge, on: &[&Surface; 2], axes: &[V3], mut take: impl FnMut(V3)) {
+    let points = &edge.points;
+    let n = points.len();
+    for axis in axes {
+        for to in [*axis, -*axis] {
+            let Some(i) = (0..n).max_by(|&i, &j| points[i].dot(to).total_cmp(&points[j].dot(to))) else { continue };
+            for w in points[i.saturating_sub(1)..(i + 2).min(n)].windows(2) {
+                let at = |t: f64| settle(w[0].lerp(w[1], t), on);
+                let (mut low, mut high) = (0.0, 1.0);
+                for _ in 0..24 {
+                    let third = (high - low) / 3.0;
+                    if at(low + third).dot(to) < at(high - third).dot(to) { low += third } else { high -= third }
+                }
+                take(at((low + high) * 0.5));
+            }
+        }
+    }
+}
+
+/// The curve of a surface through points that all have one of its parameters in common.
+fn still(s: &Nurbs, points: &[V3]) -> Option<NurbsCurve> {
+    let mut last = s.foot(points[points.len() / 2], None);
+    let middle = last;
+    let mut feet = vec![v2(0.0, 0.0); points.len()];
+    let half = points.len() / 2;
+    // From the middle to both ends, so that an end on the seam is on the right side of it.
+    for i in (half..points.len()).chain((0..half).rev()) {
+        if i + 1 == half {
+            last = middle;
+        }
+        let foot = s.foot(points[i], None);
+        (last.u, last.v) = (s.unwound(0, foot.u, last.u), s.unwound(1, foot.v, last.v));
+        feet[i] = v2(last.u, last.v);
+    }
+    (0..2).find_map(|dir| {
+        let of = |q: &V2, dir: usize| [q.x, q.y][dir];
+        let (low, high) = s.range(dir);
+        let at = of(&feet[half], dir);
+        let snapped = [low, high].into_iter().find(|end| (at - end).abs() < 1e-6 * (high - low)).unwrap_or(at);
+        if feet.iter().any(|q| (of(q, dir) - at).abs() > 1e-6 * (high - low)) {
+            return None;
+        }
+        let (low, high) = s.range(1 - dir);
+        let end = |q: &V2| of(q, 1 - dir).clamp(low, high);
+        let curve = s.iso(dir, snapped, end(&feet[0]), end(&feet[feet.len() - 1]));
+        let near = |c: &NurbsCurve| {
+            let (from, to) = c.range();
+            c.at(from).dist(points[0]) < 1e-6 && c.at(to).dist(points[points.len() - 1]) < 1e-6
+        };
+        near(&curve).then_some(curve)
+    })
+}
+
+/// A cubic through exact points in the exact directions, with more of them until it is as near in
+/// between.
+fn fitted(points: &[V3], on: &[&Surface; 2]) -> NurbsCurve {
+    let way = |p: V3, rough: V3| {
+        let along = on[0].normal(p).cross(on[1].normal(p));
+        // Where the surfaces only touch, their normals say nothing.
+        if along.len() < 1e-4 { rough.unit() } else { along.unit() * along.dot(rough).signum() }
+    };
+    let n = points.len();
+    let mut nodes: Vec<(V3, V3)> =
+        (0..n).map(|i| (points[i], way(points[i], points[(i + 1).min(n - 1)] - points[i.saturating_sub(1)]))).collect();
+    // The length of the arc between two of them, from its chord and how far it turns.
+    let long = |a: &(V3, V3), b: &(V3, V3)| {
+        let chord = b.0 - a.0;
+        let lean = (a.1 + b.1).dot(chord.unit()) * 0.5;
+        chord.len() * (1.0 + (1.0 - lean.clamp(0.5, 1.0)) / 3.0)
+    };
+    for _ in 0..4 {
+        let mut next = vec![nodes[0]];
+        for w in nodes.windows(2) {
+            let middle = (w[0].0 + w[1].0) * 0.5 + (w[0].1 - w[1].1) * (long(&w[0], &w[1]) / 8.0);
+            let p = settle(middle, on);
+            if p.dist(middle) > 5e-8 {
+                next.push((p, way(p, w[1].0 - w[0].0)));
+            }
+            next.push(w[1]);
+        }
+        let same = next.len() == nodes.len();
+        nodes = next;
+        if same {
+            break;
+        }
+    }
+    let (mut knots, mut control, mut at) = (vec![0.0; 4], vec![nodes[0].0], 0.0);
+    for w in nodes.windows(2) {
+        let run = long(&w[0], &w[1]);
+        at += run;
+        control.extend([w[0].0 + w[0].1 * (run / 3.0), w[1].0 - w[1].1 * (run / 3.0), w[1].0]);
+        knots.extend([at; 3]);
+    }
+    knots.push(at);
+    NurbsCurve { degree: 3, knots, weights: vec![1.0; control.len()], points: control }
 }
 
 /// Adds `∮ G dv` along one facet edge, for each integrand.
@@ -499,6 +968,7 @@ fn edge_integral(
     rule: &Rule,
     chart: &crate::surface::Chart,
     on: &[&Surface],
+    nodes: Option<&[V3; NODES]>,
     a: V3,
     b: V3,
     face: &crate::solid::Face,
@@ -508,7 +978,9 @@ fn edge_integral(
     let mut uv = [(None, 0.0); NODES];
     for (i, slot) in uv.iter_mut().enumerate() {
         let p = a.lerp(b, rule.t[i]);
-        let p = if i == 0 || i == NODES - 1 {
+        let p = if let Some(nodes) = nodes {
+            nodes[i]
+        } else if i == 0 || i == NODES - 1 {
             p
         } else if on.len() == 1 && !on[0].is_plane() {
             on[0].project(p)
@@ -563,6 +1035,10 @@ fn between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> Option<V3> {
 /// The point of a surface furthest along `to`, near `from` where there is a line of them.
 fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     match *surface {
+        Surface::Free(ref s) => {
+            let near = s.foot(from, None);
+            s.extreme(to, (near.u, near.v)).map(|spot| spot.p)
+        }
         Surface::Sphere { o, r } => Some(o + to * r),
         Surface::Cylinder { o, axis, r } => {
             let out = to - axis * axis.dot(to);
@@ -684,11 +1160,19 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
             }
         }
     }
+    // On a seam a point is on both ends of its surface.
+    let mut seamed: FxMap<u32, u32> = FxMap::default();
+    let seams = Seams::of(solid).edges;
+    for facet in solid.facets.iter().filter(|_| !seams.is_empty()) {
+        for (a, b) in edges_of(&facet.loops).filter(|(a, b)| seams.contains_key(&edge_key(*a, *b))) {
+            seamed.extend([(a, facet.face), (b, facet.face)]);
+        }
+    }
     let mut surfaces = Vec::new();
     let mut out = solid.points.clone();
-    for (p, faces) in out.iter_mut().zip(&at) {
+    for (v, (p, faces)) in out.iter_mut().zip(&at).enumerate() {
         surfaces.clear();
-        surfaces.extend(faces.iter().map(|&f| &solid.faces[f as usize].surface));
+        surfaces.extend(faces.iter().chain(seamed.get(&(v as u32))).map(|&f| &solid.faces[f as usize].surface));
         if surfaces.iter().any(|s| s.dist(*p).abs() > 1e-12) {
             let q = settle(*p, &surfaces);
             if q.dist(*p) < far {
@@ -727,7 +1211,11 @@ fn connected_faces(solid: &Solid) -> (Vec<u32>, usize) {
     (numbers, ids.len())
 }
 
-fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>, Vec<V3>) {
+/// Each directed side of a facet that is part of an edge: which, and whether it goes along it.
+type Parts = FxMap<(u32, u32), (u32, bool)>;
+
+/// The edges, the vertices, and if there are seams what the edges are made of.
+fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams) -> (Vec<Edge>, Vec<V3>, Parts) {
     // Border segments, each directed with its face on the left and the other face noted.
     let mut left: FxMap<(u32, u32), u32> = FxMap::default();
     for (i, facet) in solid.facets.iter().enumerate() {
@@ -743,6 +1231,15 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
             (f != g && (rank(g), f) < (rank(f), g)).then_some((a, b, [f, g]))
         })
         .collect();
+    // A seam runs the way of the parameter along it.
+    border.extend(seams.edges.keys().filter_map(|&(a, b)| {
+        let f = *left.get(&(a, b))?;
+        let s = solid.faces[faces[f as usize].source as usize].surface.free()?;
+        let [p, q] = [a, b].map(|v| s.foot(solid.points[v as usize], None));
+        let on = usize::from(s.closed()[0] && (!s.closed()[1] || (p.v - q.v).abs() > (p.u - q.u).abs()));
+        let rises = [q.u - p.u, q.v - p.v][on] > 0.0;
+        Some(if rises { (a, b, [f; 2]) } else { (b, a, [f; 2]) })
+    }));
     border.sort_unstable();
     let mut around: FxMap<u32, Vec<u32>> = FxMap::default();
     for (i, &(a, b, _)) in border.iter().enumerate() {
@@ -768,7 +1265,8 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
             vertices.len() as u32 - 1
         })
     };
-    let mut edges = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut parts = Parts::default();
     let mut walk = |start: usize, used: &mut Vec<bool>, vertices: &mut Vec<V3>| {
         let (a, b, pair) = border[start];
         used[start] = true;
@@ -789,6 +1287,12 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
         let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
         let run = if one.run == V3::ZERO { two.run } else { one.run };
         let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
+        if !seams.edges.is_empty() {
+            for w in chain.windows(2) {
+                let e = edges.len() as u32;
+                parts.extend([((w[0], w[1]), (e, !against)), ((w[1], w[0]), (e, against))]);
+            }
+        }
         edges.push(if against { edge.reversed() } else { edge });
     };
     // Edges that end at corners first, from the end that runs forwards; what is left is closed.
@@ -802,7 +1306,7 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace]) -> (Vec<Edge>
             walk(i, &mut used, &mut vertices);
         }
     }
-    (edges, vertices)
+    (edges, vertices, parts)
 }
 
 /// Finds out what curve an edge is from where it runs.
@@ -812,11 +1316,14 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     let closed = vertices[0] == vertices[1];
     let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length };
     // All the way round: a short piece of many another curve is as close to a circle or an ellipse.
+    // A free-form surface ends somewhere, so there the edge itself has to do, if it bends enough.
+    let bounded = surfaces.iter().any(|s| s.free().is_some());
     let whole = |frame: &Frame, major: f64, minor: f64| {
-        (0..12).map(|i| (TAU * i as f64 / 12.0).sin_cos()).all(|(sin, cos)| {
-            let s = frame.at(v2(major * cos, minor * sin));
-            surfaces.iter().all(|surface| surface.has(s, 1e-7 * major.max(1.0)))
-        })
+        bounded && major < 1e3 * points.iter().map(|p| p.dist(first)).fold(0.0, f64::max)
+            || (0..12).map(|i| (TAU * i as f64 / 12.0).sin_cos()).all(|(sin, cos)| {
+                let s = frame.at(v2(major * cos, minor * sin));
+                surfaces.iter().all(|surface| surface.has(s, 1e-7 * major.max(1.0)))
+            })
     };
     // Where points start on a circle, or on an ellipse whose y is `scale` too short, and how far they
     // go round: all the way if they close. None if they only go out and back again.
