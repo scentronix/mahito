@@ -868,3 +868,53 @@ fn a_pipe_bends_in_every_direction() {
         assert_eq!(of_kind(&b, "NurbsCurve3D"), 0);
     }
 }
+
+fn polygon(points: &[V2]) -> Loop {
+    let ends = points.iter().zip(points.iter().cycle().skip(1));
+    ends.map(|(a, b)| (Curve::Line { a: *a, b: *b }, label("side"))).collect()
+}
+
+fn plate(loops: Vec<Loop>, taper: f64) -> Solid {
+    prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, taper, &ends()).unwrap()
+}
+
+/// The triangles of every facet have to cover it once, and together they have to close.
+#[track_caller]
+fn check_triangles(s: &Solid) {
+    let mut covered = vec![0.0; s.facets.len()];
+    let mut edges = std::collections::HashMap::new();
+    for (t, f) in s.triangles() {
+        let [a, b, c] = t.map(|v| s.points[v as usize]);
+        let area = (b - a).cross(c - a).dot(s.facets[f as usize].flat.n) * 0.5;
+        assert!(area > -1e-9, "a triangle of {area} on {}", s.faces[s.facets[f as usize].face as usize].label);
+        covered[f as usize] += area;
+        (0..3).for_each(|k| *edges.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1);
+    }
+    for (facet, covered) in s.facets.iter().zip(covered) {
+        let ends = facet.loops.iter().flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)));
+        let twice = ends.fold(V3::ZERO, |sum, (a, b)| sum + s.points[*a as usize].cross(s.points[*b as usize]));
+        close(covered, twice.dot(facet.flat.n) * 0.5);
+    }
+    assert!(edges.iter().all(|((a, b), n)| *n == 1 && edges.get(&(*b, *a)) == Some(&1)));
+}
+
+#[test]
+fn triangles_leave_every_hole_open() {
+    let mut loops = vec![rect(-2.0, -2.0, 2.0, 2.0)];
+    loops.extend([(-1.5, -1.4), (-1.5, 1.4), (1.5, -1.4), (1.5, 1.4)].map(|(x, y)| disc(x, y, 0.1)));
+    check_triangles(&plate(loops, 0.0));
+}
+
+fn turned(angle: f64, points: &[(f64, f64)]) -> Loop {
+    let (sin, cos) = angle.sin_cos();
+    polygon(&points.iter().map(|(x, y)| v2(x * cos - y * sin, x * sin + y * cos)).collect::<Vec<_>>())
+}
+
+#[test]
+fn triangles_stay_in_a_plate_with_its_holes_in_line() {
+    // At a slant rounding puts corners that are in line on either side of the line.
+    let slant = 204f64.to_radians();
+    let mut loops = vec![turned(slant, &[(0.0, 0.0), (1.0, 0.0), (1.0, 3.0), (0.0, 3.0)])];
+    loops.extend([0.5, 1.5, 2.5].map(|y| turned(slant, &[(0.6, y + 0.2), (0.6, y - 0.2), (0.3, y)])));
+    check_triangles(&plate(loops, 0.0));
+}
