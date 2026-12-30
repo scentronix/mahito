@@ -637,3 +637,54 @@ fn a_profile_on_an_edge_is_cut_with_it() {
     );
     assert_eq!(volumes, json!([0.5, 0.45, 0.25, 0.5]));
 }
+
+/// How Fusion numbers names that are taken, asked of 2707.1.38.
+#[test]
+fn a_taken_name_gets_a_number() {
+    let names = built(
+        &open(),
+        r#"
+        const cube = (i) => box(2 * i, 0, 2 * i + 1, 1, "5 mm"), [a, b, c, d, e] = [0, 1, 2, 3, 4].map(cube)
+        const call = (thing, name) => { thing.name = name; return thing.name }
+        const plane = root.constructionPlanes.createInput(); plane.setByOffset(XY, value("5 mm"))
+        const p = root.constructionPlanes.add(plane), s = root.sketches.toArray(), bodies = root.bRepBodies.toArray()
+        const out = {
+          features: [call(a, "x"), call(b, "x"), call(b, "x"), call(c, "x (5)"), call(d, "x"), call(e, "x (1)"), call(e, "X"), call(e, " x ")],
+          sketches: [call(s[0], "x"), call(s[1], "x"), call(s[2], "y"), call(e, "y")],
+          planes: [call(p, "x"), call(e, "x")],
+          bodies: [call(bodies[0], "x"), call(bodies[1], "x")],
+        }
+        call(e, "Extrude6"); call(s[4], "Sketch6")
+        out.given = [cube(5).name, root.sketches.item(5).name, cube(6).name, root.sketches.item(6).name]
+        const part = () => root.occurrences.addNewComponent(adsk.core.Matrix3D.create())
+        const one = part(), two = part()
+        out.parts = [call(one.component, "lid"), call(two.component, "lid"), two.name]
+        const inside = two.component.sketches.add(two.component.xYConstructionPlane)
+        out.parts.push(call(inside, "x"), call(two.component, root.name), call(a, "lid"))
+        call(bodies[2], "Body8")
+        out.own = [cube(7).bodies.item(0).name, cube(8).bodies.item(0).name]
+        for (const [i, o] of [one, two].entries()) { const t = o.component.sketches.add(o.component.xYConstructionPlane); rect(t, 0, 0, 1, 1); o.component.features.extrudeFeatures.addSimple(prof(t), value(`${i + 1} cm`), NEW) }
+        const joint = () => {
+          const top = (o) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", true), null, F.JointKeyPointTypes.CenterKeyPoint)
+          const input = root.joints.createInput(top(two), top(one)); input.setAsRigidJointMotion(); return root.joints.add(input)
+        }
+        const j = joint(), k = joint()
+        out.joints = [call(j, "X"), call(j, "x"), call(k, "x"), call(b, "hinge"), call(j, "hinge"), call(k, "hinge"), call(c, "hinge (1)"), call(s[3], "hinge")]
+        // These can be there twice, and keep the name when they are given it again.
+        call(j, "Rigid 3"); call(p, "Plane2"); call(a, "Extrude12")
+        out.twice = [joint(), root.constructionPlanes.add(plane), cube(9)].map((it) => [it.name, call(it, it.name)])
+        try { a.name = "" } catch (e) { out.empty = e.code }
+        return out"#,
+    );
+    assert_eq!(names["features"], json!(["x", "x (1)", "x (1)", "x (5)", "x (2)", "x (1) (1)", "X", " x "]));
+    assert_eq!(names["sketches"], json!(["x", "x (1)", "y", "y (1)"]));
+    assert_eq!(names["planes"], json!(["x", "x (3)"]));
+    assert_eq!(names["bodies"], json!(["x", "x (1)"]));
+    assert_eq!(names["given"], json!(["Extrude6", "Sketch6 (1)", "Extrude7", "Sketch7"]));
+    assert_eq!(names["parts"], json!(["lid", "lid (1)", "lid (1):1", "x", "test (1)", "lid"]));
+    assert_eq!(names["own"], json!(["Body8 (1)", "Body9"]));
+    let joints = ["X", "x", "x (1)", "hinge", "hinge", "hinge (1)", "hinge (1) (1)", "hinge"];
+    assert_eq!(names["joints"], json!(joints));
+    assert_eq!(names["twice"], json!([["Rigid 3", "Rigid 3"], ["Plane2", "Plane2"], ["Extrude12", "Extrude12"]]));
+    assert_eq!(names["empty"], "TYPE_ERROR");
+}

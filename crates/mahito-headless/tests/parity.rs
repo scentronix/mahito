@@ -184,6 +184,39 @@ fn a_divided_profile_is_pushed_whole() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
+#[test]
+fn names_arrive_as_they_are() {
+    let names = |model: &Model| model.doc.timeline.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    let mut model = build(
+        r#"
+        const one = box(0, 0, 1, 1, "5 mm"), two = box(2, 0, 3, 1, "5 mm"), [s, t] = root.sketches.toArray()
+        one.name = "x"; s.name = "x"; two.name = "Sketch1"; t.name = "Extrude1"
+        const [a, b] = [1, 2].map((i) => {
+          const o = root.occurrences.addNewComponent(adsk.core.Matrix3D.create()), c = o.component, s = c.sketches.add(c.xYConstructionPlane)
+          rect(s, 0, 0, i, 1); c.features.extrudeFeatures.addSimple(prof(s), value("5 mm"), NEW)
+          return F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", true), null, F.JointKeyPointTypes.CenterKeyPoint)
+        })
+        const input = root.joints.createInput(b, a); input.setAsRigidJointMotion()
+        const joint = root.joints.add(input); box(4, 0, 5, 1, "5 mm").name = "hinge"; joint.name = "hinge""#,
+    );
+    let parts = ["", "Sketch3", "Extrude3", "", "Sketch4", "Extrude4", "hinge", "Sketch5", "hinge"];
+    let wanted = [&["x", "x", "Extrude1", "Sketch1"][..], &parts[..]].concat();
+    assert_eq!(names(&model), wanted);
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    assert_eq!(names(&there.model()), wanted);
+
+    // As a document from before names were numbered can have it.
+    model.doc.feature_mut("f4").expect("the second extrusion").name = "x".into();
+    let old = Model::new(Document::from_json(&model.doc.to_json()).expect("it reads")).expect("it evaluates");
+    assert_eq!(names(&old), [&["x", "x", "Extrude1", "x"][..], &parts[..]].concat());
+    let (report, there) = pushed(&old);
+    assert_eq!(report["error"], json!(null));
+    assert_eq!(names(&there.model()), [&["x", "x", "Extrude1", "x (1)"][..], &parts[..]].concat());
+    assert_eq!(report["result"]["notes"].as_array().map(Vec::len), Some(1), "{report}");
+}
+
 /// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.
 #[test]
 fn documents_can_be_read_back_feature_by_feature() {

@@ -149,16 +149,26 @@ fn one_thing_is_shown_alone() {
         assert_eq!((&error["code"], &error["hint"]), (&json!("BAD_PARAMS"), &json!(hint)), "{wrong:?}");
     }
 
+    // Names are numbered now, but a document from before can have the same one twice.
+    let twice = |numbered: &str, name: &str| {
+        let file = here.0.join("part.mahito");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(numbered), "{text}");
+        std::fs::write(file, text.replace(numbered, name)).unwrap();
+    };
+
     // All bodies of one name in a component are shown, not only the first.
     let more = "const c = root.occurrences.item(1).component, s = c.sketches.add(c.xYConstructionPlane)
         s.sketchCurves.sketchLines.addTwoPointRectangle(point(3, 0, 0), point(5, 2, 0))
         const b = c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3).bodies.item(0); b.name = 'Body1'";
     here.ma(&["run", "-e", more]);
+    twice("Body1 (1)", "Body1");
     let both = picture(&["--component", "lid", "--body", "Body1"]);
     assert!(both != lid && both == picture(&["--component", "lid"]));
 
     // Components of one name cannot be told apart by it.
     here.ma(&["run", "-e", "root.occurrences.item(0).component.name = 'lid'"]);
+    twice("lid (1)", "lid");
     let error = here.fails(&["preview", "--component", "lid"]);
     assert_eq!(error["message"], "There are 2 components named 'lid': lid:1, lid:1.");
     assert!(error["hint"].as_str().unwrap().contains("give one another name first"), "{error}");

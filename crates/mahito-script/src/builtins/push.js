@@ -344,7 +344,7 @@
       const made = known ? component.occurrences.addExistingComponent(known, matrix) : component.occurrences.addNewComponent(matrix);
       if (!known) {
         components.set(f.places, made.component);
-        made.component.name = outline.components.find((c) => c.id === f.places).name;
+        call(made.component, outline.components.find((c) => c.id === f.places).name);
       }
       if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
       if (f.pinned) made.isGrounded = true;
@@ -369,21 +369,36 @@
     },
   };
 
+  // Fusion numbers a name that is taken. A document can still hold one twice: Mahito did not always
+  // number them, and neither program does with the names it gives new features itself.
+  const call = (made, name) => {
+    if (made.name !== name) made.name = name;
+    if (made.name !== name) notes.push(`${name}: it is called ${made.name} there, because something else has that name already`);
+  };
+  // A feature gets no name that a sketch, plane or joint has, but they get one that a feature has. So
+  // those step aside until every feature has its name.
+  const yields = (f) => ["sketch", "plane", "joint"].includes(f.type), waiting = [];
+  const taken = new Set(outline.timeline.filter((f) => !yields(f)).map((f) => `${f.component} ${f.name}`));
+
   for (const f of outline.timeline) {
     try {
       const made = MAKE[f.type](components.get(f.component), f);
       done.set(f.id, made);
-      if (f.type !== "occurrence" && made.name !== f.name) made.name = f.name;
+      if (yields(f) && taken.has(`${f.component} ${f.name}`)) {
+        made.name = `Mahito ${waiting.length}`;
+        waiting.push([made, f.name]);
+      } else if (f.type !== "occurrence") call(made, f.name);
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
       throw new Error(`${f.name} could not be rebuilt: ${e.message}`);
     }
   }
   for (const [parameter, expression] of later) parameter.expression = expression;
+  for (const [made, name] of waiting) call(made, name);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
   const misnamed = outline.bodies.map((body) => [bodyAt(body), body.name]).filter(([made, name]) => made.name !== name);
   misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
-  for (const [made, name] of misnamed) made.name = name;
+  for (const [made, name] of misnamed) call(made, name);
   // Which document this is, and what was in it, for the pull that brings it back.
   for (const [name, text] of Object.entries(stamp ?? {})) design.attributes.add("Mahito", name, text);
   return { features: outline.timeline.length, notes };

@@ -106,7 +106,8 @@ face's edges along, so it has a profile outside your circle as well as the one i
   `"width"` in expressions. That is what makes the design worth handing over.
 - **Constrain sketches** with dimensions that name parameters, not only with the points you drew.
   A redundant constraint is refused, in Fusion too.
-- **Name what you make**: `body.name = "plate"`. Later scripts find it by that name.
+- **Name what you make**: `body.name = "plate"`. Later scripts find it by that name. If something else
+  has the name, it becomes `plate (1)`, as in Fusion.
 - **One change per run.** One that fails costs nothing; a large one that is half right is hard to mend.
 - **In an assembly**, pick faces through the occurrence (`occurrence.bRepBodies`): that is where they
   are in the assembly, which joints need.
