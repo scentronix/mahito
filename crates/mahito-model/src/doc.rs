@@ -741,15 +741,7 @@ impl Document {
     pub fn quantities(&self) -> Vec<(&Feature, &'static str, Kind, &Quantity)> {
         let mut out = Vec::new();
         for feature in &self.timeline {
-            let mut what = feature.what.clone();
-            let mut order = Vec::new();
-            what.visit(&mut |role, kind, q| order.push((role, kind, q.name.clone())));
-            // Borrowed again from the document itself, in the same order.
-            let mut found = Vec::new();
-            feature.what.each(&mut |q| found.push(q));
-            for ((role, kind, _), q) in order.into_iter().zip(found) {
-                out.push((feature, role, kind, q));
-            }
+            feature.what.each(&mut |role, kind, q| out.push((feature, role, kind, q)));
         }
         out
     }
@@ -892,9 +884,9 @@ impl What {
         walk_quantities!(self, visit, iter_mut, mut);
     }
 
-    pub fn each<'a>(&'a self, visit: &mut dyn FnMut(&'a Quantity)) {
-        let mut plain = |_: &'static str, _: Kind, q: &'a Quantity| visit(q);
-        walk_quantities!(self, &mut plain, iter);
+    /// The same, by references that outlive the call.
+    pub fn each<'a>(&'a self, visit: &mut dyn FnMut(&'static str, Kind, &'a Quantity)) {
+        walk_quantities!(self, visit, iter);
     }
 }
 
