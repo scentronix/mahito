@@ -4,4 +4,3 @@ dist/
 result
 *.so
 *.pyd
-__pycache__/

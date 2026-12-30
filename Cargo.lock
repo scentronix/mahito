@@ -405,6 +405,7 @@ dependencies = [
  "mahito-link",
  "mahito-model",
  "mahito-script",
+ "serde",
  "serde_json",
 ]
 
