@@ -3005,8 +3005,8 @@ mod tests {
 
     use super::*;
 
-    /// A round loft that bulges, with a rod through it along x and so through its seam, and the same
-    /// for a square one that turns.
+    /// A round loft that bulges, with a rod through it along x and so through its seam, the half of it
+    /// that lies across the seam, and a square one that turns with a rod through it.
     fn lofts(high: f64, wide: f64, rod: f64) -> Vec<Arc<Body>> {
         let ring = |z: f64, r: f64| {
             let arc = NurbsCurve::arc(&Frame::translation(v3(0.0, 0.0, z)), r, 0.0, std::f64::consts::TAU);
@@ -3020,7 +3020,7 @@ mod tests {
             (0..4).map(|i| NurbsCurve::line(at(i), at(i + 1))).collect()
         };
         let round = [ring(0.0, wide), ring(high * 0.3, wide * 1.6), ring(high * 0.6, wide * 0.4), ring(high, wide)];
-        let bodies = [(3, round.to_vec()), (1, vec![square(0.0, 0.0), square(high, 0.5)])];
+        let bodies = [(3, round.to_vec()), (3, round.to_vec()), (1, vec![square(0.0, 0.0), square(high, 0.5)])];
         let made = bodies.into_iter().enumerate().map(|(k, (degree, rows))| {
             let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
             let side = |i: usize| {
@@ -3040,8 +3040,14 @@ mod tests {
             let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, rod), 0.3), "hole".into())]]);
             let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::ZERO };
             let along = Frame::new(V3::ZERO, V3::X, V3::Y);
-            let rod = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
-            let solid = mahito_kernel::combine(&solid, &rod, Op::Difference).unwrap();
+            let mut tool = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
+            if k == 1 {
+                let square = [(-9.0, -9.0), (9.0, -9.0), (9.0, 9.0), (-9.0, 9.0)].map(|(x, y)| v2(x, y));
+                let sides = (0..4).map(|i| (Curve::Line { a: square[i], b: square[(i + 1) % 4] }, "half".into()));
+                let wide = Profile::new(vec![sides.collect()]);
+                tool = prism(&mut registry, &along, &wide, -9.0, 0.0, 0.0, &ends).unwrap();
+            }
+            let solid = mahito_kernel::combine(&solid, &tool, Op::Difference).unwrap();
             Arc::new(Body::new(format!("f{k}:0"), "root", Lump::new(Arc::new(solid))))
         });
         made.collect()
@@ -3055,13 +3061,19 @@ mod tests {
                 let (a, b) = (old.brep(), new.brep());
                 assert_eq!((a.faces.len(), a.edges.len()), (b.faces.len(), b.edges.len()));
                 // In a body like it a thing is where it was, but for how much all of it has grown.
+                let mut taken = Vec::new();
                 for f in 0..a.faces.len() {
                     let r = face_ref(was.iter(), a, f, &Frame::WORLD);
                     let (body, found) = find_face(now.iter(), &r).unwrap();
                     assert_eq!((&body.id, b.label(found)), (&old.id, a.label(f)));
                     assert_eq!(b.surface(found).kind(), a.surface(f).kind());
+                    assert!(a.faces[f].centroid.y * b.faces[found].centroid.y > -1e-9, "on the other side");
+                    taken.push(found);
                 }
-                let mut taken = Vec::new();
+                taken.sort_unstable();
+                taken.dedup();
+                assert_eq!(taken.len(), a.faces.len(), "each is another one");
+                taken.clear();
                 for e in 0..a.edges.len() {
                     let r = edge_ref(was.iter(), a, e, &Frame::WORLD);
                     let (body, found) = find_edge(now.iter(), &r).unwrap();
