@@ -37,6 +37,8 @@
     const a = [low.x, low.y, low.z], b = [high.x, high.y, high.z];
     return { min: a.map((v) => round(v)), max: b.map((v) => round(v)), size_mm: a.map((v, i) => round((b[i] - v) * 10, 4)) };
   };
+  // Fusion's plain box is a little larger than what is in it.
+  const extent = (of) => span(read(of, "preciseBoundingBox") ?? read(of, "boundingBox"));
   const listing = (items, limit, describe) => {
     const out = { count: items.length, items: items.slice(0, limit).map(describe) };
     if (items.length > limit) out.truncated = `showing ${limit} of ${items.length}; raise limit to see more`;
@@ -63,6 +65,10 @@
       out.toolpaths = operations.filter((o) => read(o, "hasToolpath") && read(o, "isToolpathValid")).length;
       out.nc_programs = count(read(cam, "ncPrograms"));
     }
+    // Reading them all takes a while in a design that has thousands.
+    if (out.parameters <= 1000) {
+      out.expressions = Object.fromEntries(list(read(design, "allParameters")).map((p) => [p.name, read(p, "expression")]));
+    }
     const line = timeline();
     if (line !== undefined) {
       // Fusion pads an occurrence's name with a space: " base:1".
@@ -80,19 +86,22 @@
       .map(({ item, state, ...rest }) => ({ ...rest, state: HEALTH[state], message: text(read(item, "errorOrWarningMessage")) }));
   }
 
-  // What differs from an earlier digest: {bodies: "+1", timeline: "+2", added: [...]}.
+  // What differs from an earlier digest: {bodies: "+1", added: ["Extrude2"], set: {width: "40 mm -> 6 cm"}}.
   function changes({ before }) {
     const after = digest(), changed = {};
     if (before && after) {
       for (const [key, value] of Object.entries(after)) {
-        const delta = value - (before[key] ?? 0);
-        if (key !== "features" && delta !== 0) changed[key] = (delta > 0 ? "+" : "") + delta;
+        const delta = typeof value === "number" ? value - (before[key] ?? 0) : 0;
+        if (delta !== 0) changed[key] = (delta > 0 ? "+" : "") + delta;
       }
       const was = new Set(before.features), now = new Set(after.features);
       const added = (after.features ?? []).filter((n) => !was.has(n));
       const removed = (before.features ?? []).filter((n) => !now.has(n));
       if (added.length > 0) changed.added = added.slice(0, 40);
       if (removed.length > 0) changed.removed = removed.slice(0, 40);
+      const old = before.expressions ?? {}, set = Object.entries(after.expressions ?? {})
+        .filter(([name, value]) => name in old && old[name] !== value).slice(0, 40);
+      if (set.length > 0) changed.set = Object.fromEntries(set.map(([name, value]) => [name, `${old[name]} -> ${value}`]));
     }
     return { changed, issues: nothing(design) ? [] : issues() };
   }
@@ -162,7 +171,7 @@
 
   const SECTIONS = {
     summary() {
-      const { features, ...counts } = digest();
+      const { features, expressions, ...counts } = digest();
       counts.user_parameters = count(read(design, "userParameters"));
       counts.joints = gathered("allJoints", "joints").length;
       const out = {
@@ -171,7 +180,7 @@
         display_units: read(design, "unitsManager", "defaultLengthUnits"),
         root: read(design, "rootComponent", "name"),
         active_component: read(design, "activeComponent", "name"),
-        counts, bounding_box: span(read(design, "rootComponent", "boundingBox")), issues: issues().length,
+        counts, bounding_box: extent(read(design, "rootComponent")), issues: issues().length,
       };
       const line = timeline(), marker = read(line, "markerPosition");
       if (line !== undefined && marker !== undefined && marker !== line.count) {
@@ -195,7 +204,7 @@
     bodies: (limit) => listing(inEvery("bRepBodies"), limit, ({ component, item: b }) => ({
       name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
       volume_cm3: round(read(b, "volume")), area_cm2: round(read(b, "area")),
-      faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: span(read(b, "boundingBox")),
+      faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: extent(b),
       material: read(b, "material", "name"),
     })),
     sketches: (limit) => listing(inEvery("sketches"), limit, ({ component, item: s }) => ({
@@ -282,7 +291,7 @@
       return out;
     };
     const one = (path) => (b) => {
-      const centre = read(b, "physicalProperties", "centerOfMass"), box = span(read(b, "preciseBoundingBox") ?? b.boundingBox); // Fusion's plain one is loose
+      const centre = read(b, "physicalProperties", "centerOfMass"), box = extent(b);
       return {
         body: path + b.name, volume: b.volume, area: b.area,
         centre: centre === undefined ? null : [centre.x, centre.y, centre.z], min: box?.min, max: box?.max,
