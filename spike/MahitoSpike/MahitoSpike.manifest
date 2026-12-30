@@ -1,0 +1,12 @@
+{
+    "autodeskProduct": "Fusion",
+    "type": "addin",
+    "author": "Mahito contributors",
+    "description": {
+        "": "Development-only spike channel for Mahito. Runs Python sent over localhost. Do not install."
+    },
+    "version": "0.0.1",
+    "runOnStartup": true,
+    "supportedOS": "windows|mac",
+    "editEnabled": true
+}
