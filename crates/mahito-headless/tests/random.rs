@@ -254,6 +254,7 @@ fn check(seed: u64) -> Came {
             fills_what_it_says(&part, &model, &mut came);
             measures_the_same_when_finer(&model, &mut came);
             comes_back(&model, &mut came);
+            is_kept(&model, &mut came);
         }
         Err((_, why)) if why.contains(NOTHING_THERE) => {
             came.missed = true;
@@ -441,7 +442,7 @@ fn measures_the_same_when_finer(model: &Model, came: &mut Came) {
 }
 
 /// The document says all of it. Read from its text it is the same, and read from its outline too, which
-/// works it out again to the same measures, to the last digit. With #10, a design that was saved belongs here as well.
+/// works it out again to the same measures, to the last digit.
 fn comes_back(model: &Model, came: &mut Came) {
     let text = model.doc.to_json();
     if Document::from_json(&text).map_or(true, |doc| doc.to_json() != text) {
@@ -460,6 +461,36 @@ fn comes_back(model: &Model, came: &mut Came) {
                     format!("worked out again it measures {:?}, not {:?}", measures(&back), measures(model)),
                 );
             }
+        }
+    }
+}
+
+/// A design that was kept is to the last bit what its text works out to, also when one goes on from it.
+fn is_kept(model: &Model, came: &mut Came) {
+    let bytes = |model: &Model| {
+        // It tells of the bodies after every feature, and has those worked out that are not kept.
+        let _ = model.outline();
+        model.packed()
+    };
+    let read_back = |model: &Model| {
+        let text = model.doc.to_json();
+        let again = bytes(&Document::from_json(&text).ok().and_then(|doc| Model::new(doc).ok())?)?;
+        let afresh = model.afresh().ok()?;
+        let back = Model::unpacked(&text, &afresh.packed()?)?;
+        [&afresh, &back].iter().all(|model| bytes(model).as_ref() == Some(&again)).then_some(back)
+    };
+    let Some(back) = read_back(model) else {
+        return came.wrong(Sign::Other, "kept, it is not what its text works out to");
+    };
+    for at in ["0", "all.length - 1"] {
+        let headless = Arc::new(Headless::new(back.clone(), false));
+        let host: Arc<dyn Host> = headless.clone();
+        let change = "p.expression = `(${p.expression}) * 1.01`";
+        let script = format!("const all = design.allParameters.toArray(), p = all[{at}]; {change}");
+        // Where that is refused, the part is as it was.
+        execute(&host, Job::Script(&script), &Options::default());
+        if read_back(&headless.model()).is_none() {
+            came.wrong(Sign::Other, format!("kept and then changed at {at}, it is not what its text works out to"));
         }
     }
 }
