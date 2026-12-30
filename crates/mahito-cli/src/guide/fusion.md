@@ -59,6 +59,8 @@ shapes without the history.
   machine, `ma fusion snapshot restore before-fillets` opens it as a new document.
 - **All of the API** is there, not only the part Mahito's own modeller has. `ma fusion describe loft`
   searches the API of the Fusion that is running.
+- **A rectangular pattern of one row** needs `input.quantityTwo = value("1")` there. Without it Fusion makes
+  three rows on top of each other, where Mahito makes one.
 - **`--no-atomic`** runs a script outside Fusion's undo, for what a command cannot hold, such as
   opening documents. Then nothing is taken back if it fails.
 
