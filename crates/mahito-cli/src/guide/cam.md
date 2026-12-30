@@ -9,6 +9,10 @@ API, as steps that can be undone. Four things a script cannot do have commands o
    document's `adsk.cam.CAM`.
 3. `ma fusion cam generate` computes the toolpaths and waits. It answers with the state of each,
    Fusion's warning or error for it, and the machining time.
+   Then look at them: `ma fusion preview --setup top` takes a picture of a setup's toolpaths, on the
+   part as it is after them, and `--operation "face top"` of one. The cuts are blue, the links between
+   them yellow and the ramps red. An operation without a valid toolpath is not in the picture: the
+   answer lists it as `left_out`.
 4. `ma fusion cam post <post>` writes a setup's NC code into the project folder.
    `ma fusion cam posts <word>` searches the post processors.
 

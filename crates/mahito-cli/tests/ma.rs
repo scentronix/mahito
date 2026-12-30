@@ -178,6 +178,9 @@ fn one_thing_is_shown_alone() {
 
     here.ma(&["new", "none"]);
     assert_eq!(here.fails(&["preview", "-d", "none", "--body", "nose"])["hint"], "There are none.");
+    let error = here.fails(&["preview", "-d", "none", "--setup", "top"]);
+    assert_eq!(error["code"], "NEEDS_FUSION");
+    assert!(error["hint"].as_str().unwrap().contains("`ma fusion preview`"), "{error}");
 }
 
 #[test]

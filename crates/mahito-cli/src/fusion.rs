@@ -85,8 +85,14 @@ fn run(context: &Context, mut params: Params) -> Result<Json, Failure> {
 
 fn preview(context: &Context, params: &Params, name: &str) -> Result<Json, Failure> {
     workspace(&context.project, "previews")?;
-    let alone = params.contains_key("component") || params.contains_key("body");
-    let script = if alone { "preview.alone" } else { "preview" };
+    let given = |names: [&str; 2]| names.iter().any(|name| params.contains_key(*name));
+    let script = if given(["setup", "operation"]) {
+        "preview.toolpaths"
+    } else if given(["component", "body"]) {
+        "preview.alone"
+    } else {
+        "preview"
+    };
     fusion::builtin(context, script, Json::Object(picture(context, params, name)))
 }
 

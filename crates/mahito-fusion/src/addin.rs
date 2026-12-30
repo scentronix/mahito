@@ -355,7 +355,14 @@ impl Addin {
         };
         let outcome = match mode {
             Mode::Read | Mode::Direct => self.perform(py, &task)?,
-            Mode::Edit | Mode::Probe => self.transact(py, task)?,
+            Mode::Edit => self.transact(py, task)?,
+            Mode::Probe => {
+                let selected = self.selected(py);
+                let outcome = self.transact(py, task);
+                // Not worth losing the answer for.
+                let _ = selected.and_then(|selected| self.select(py, &selected));
+                outcome?
+            }
         };
         if outcome.ok
             && mode == Mode::Direct
@@ -372,6 +379,27 @@ impl Addin {
             }
         }
         Ok(outcome.text)
+    }
+
+    /// What the person has selected.
+    fn selected<'py>(&self, py: Python<'py>) -> PyResult<Vec<Object<'py>>> {
+        let selections = self.app.bind(py).getattr("userInterface")?.getattr("activeSelections")?;
+        Ok(each(&selections)?.iter().filter_map(|selection| ask(selection, "entity")).collect())
+    }
+
+    /// Selects that again, if it is not what is selected now. A command that is taken back brings back
+    /// the design, but not this.
+    fn select(&self, py: Python<'_>, wanted: &[Object<'_>]) -> PyResult<()> {
+        let now = self.selected(py)?;
+        if now.len() == wanted.len() && now.iter().zip(wanted).all(|(a, b)| a.eq(b).unwrap_or(false)) {
+            return Ok(());
+        }
+        let selections = self.app.bind(py).getattr("userInterface")?.getattr("activeSelections")?;
+        selections.call_method0("clear")?;
+        for entity in wanted {
+            let _ = selections.call_method1("add", (entity,)); // one that is gone cannot be
+        }
+        Ok(())
     }
 
     /// Runs a script. What it starts from is asked for now: beginning a command, or an undo, may

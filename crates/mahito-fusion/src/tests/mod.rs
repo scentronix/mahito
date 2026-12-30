@@ -530,6 +530,92 @@ fn operations_are_not_mixed_up() {
 }
 
 #[test]
+fn a_picture_has_the_toolpaths_that_were_asked_for() {
+    let fusion = with_a_setup();
+    cam(|cam| {
+        let other = cam.add_setup("bottom");
+        cam.add_operation(other, "rough");
+        cam.add_setup("empty");
+    });
+    fusion.ma(&["cam", "generate"]);
+    let shown = |more: &[&str]| {
+        let out = fusion.ma(&[&["preview"], more].concat());
+        assert!(Path::new(text(&out, "path")).is_file());
+        let seen = fake::with(|world| world.toolpaths.pop()).expect("a picture");
+        assert_eq!(out["operations"], json!(seen), "it says what is in it");
+        out
+    };
+    let out = shown(&["--setup", "top"]);
+    assert_eq!((&out["setup"], &out["operations"]), (&json!("top"), &json!(["face", "drill"])));
+    assert!(out.get("left_out").is_none() && text(&out, "path").ends_with("fusion-setup-top-iso.png"), "{out:#}");
+    let out = shown(&["--operation", "drill", "--view", "top", "--out", "drill.png"]);
+    assert_eq!((&out["setup"], &out["operations"]), (&json!("top"), &json!(["drill"])));
+    let out = shown(&["--setup", "bottom", "--operation", "rough"]);
+    assert_eq!((&out["setup"], &out["operations"]), (&json!("bottom"), &json!(["rough"])));
+
+    let wrong = |more: &[&str], message: &str, hint: &str| {
+        let error = fusion.fails(&[&["preview"], more].concat());
+        assert!(text(&error, "message").contains(message), "{error:#}");
+        assert!(text(&error, "hint").contains(hint), "{error:#}");
+        assert!(fake::with(|world| world.toolpaths.is_empty()), "no picture is taken");
+        error["code"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(wrong(&["--setup", "nose"], "no setup named 'nose'", "'top', 'bottom', 'empty'"), "BAD_PARAMS");
+    wrong(&["--setup", "empty"], "'empty' has no operations", "setup.operations");
+    wrong(&["--setup", "empty", "--operation", "face"], "'empty' has no operations", "setup.operations");
+    wrong(&["--setup", "bottom", "--operation", "drill"], "no operation named 'drill'", "There are: 'rough'.");
+    wrong(&["--setup", "top", "--body", "block"], "whole part", "Leave");
+    wrong(&["--setup", "top", "--view", "all"], "one view at a time", "one after another");
+
+    // One that is not as it should be is told, and never shown as if it were.
+    cam(|cam| cam.operations[0].toolpath = Some(false));
+    let out = shown(&["--setup", "top"]);
+    assert_eq!(out["operations"], json!(["drill"]));
+    assert_eq!(out["left_out"], json!([{ "name": "face", "toolpath": "out of date" }]));
+    cam(|cam| cam.operations[1].suppressed = true);
+    let code = wrong(
+        &["--setup", "top"],
+        "'face' (out of date), 'drill' (suppressed)",
+        "`ma fusion cam generate --setup \"top\"`",
+    );
+    assert_eq!(code, "NO_TOOLPATH");
+    wrong(
+        &["--setup", "top", "--operation", "face"],
+        "'face' (out of date)",
+        "`ma fusion cam generate --setup \"top\" --operation \"face\"`",
+    );
+    wrong(&["--operation", "drill"], "'drill' (suppressed)", "isSuppressed");
+}
+
+#[test]
+fn a_picture_of_toolpaths_leaves_fusion_as_it_was() {
+    let fusion = with_a_setup();
+    fusion.ma(&["cam", "generate"]);
+    fusion.ma(&["run", "--no-atomic", "-e", "ui.activeSelections.add(root.bRepBodies.item(0))"]);
+    let before = cam(|cam| cam.clone());
+    for (workspace, blind) in
+        [("FusionSolidEnvironment", false), ("FusionSolidEnvironment", true), ("CAMEnvironment", true)]
+    {
+        fake::with(|world| (world.workspace, world.blind, world.camera) = (workspace.to_owned(), blind, 5));
+        let args = ["preview", "--setup", "top", "--view", "top"];
+        if blind {
+            assert_eq!(fusion.fails(&args)["code"], "FUSION_ERROR");
+        } else {
+            fusion.ma(&args);
+        }
+        let now = fake::with(|world| (world.workspace.clone(), world.camera));
+        assert_eq!(now, (workspace.to_owned(), 5));
+        let selection = fusion.ma(&["inspect", "selection"])["selection"].take();
+        assert_eq!((&selection["count"], &selection["items"][0]["name"]), (&json!(1), &json!("block")));
+        assert!(cam(|cam| *cam == before));
+        assert_eq!(fusion.ma(&["undo"])["steps"], 0);
+    }
+    // Changing the workspace would end what the person is doing.
+    fake::with(|world| world.active_command = "Extrude".to_owned());
+    assert_eq!(fusion.fails(&["preview", "--setup", "top"])["code"], "USER_BUSY");
+}
+
+#[test]
 fn posts_are_found() {
     let fusion = Fusion::new();
     let out = fusion.ma(&["cam", "posts", "fanuc", "--limit", "1"]);

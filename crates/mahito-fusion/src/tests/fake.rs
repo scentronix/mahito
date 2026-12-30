@@ -60,6 +60,7 @@ pub struct Operation {
     pub error: &'static str,
     /// Whether it has a toolpath, and whether that fits the design as it is now.
     pub toolpath: Option<bool>,
+    pub suppressed: bool,
     /// How often the event loop has to turn before its toolpath is there.
     pub takes: usize,
     /// How many of those turns are left. It has none while it does not compute.
@@ -108,6 +109,14 @@ pub struct World {
     pub notes: Vec<String>,
     /// The features there were each time a picture was taken.
     pub seen: Vec<Features>,
+    /// What is selected, of any document.
+    pub selected: Vec<Py<PyAny>>,
+    /// The operations whose toolpaths were in each picture.
+    pub toolpaths: Vec<Vec<String>>,
+    /// The side the camera looks from.
+    pub camera: i64,
+    /// Taking a picture raises.
+    pub blind: bool,
     /// What an archive keeps of the document it was made of, by its file.
     archives: HashMap<String, Attributes>,
     /// And the bodies that could be seen then.
@@ -438,9 +447,26 @@ fn core(core: &Bound<'_, PyModule>) {
         .get("commandDefinitions", "'CommandDefinitions'", |args| object(args.py(), "core.CommandDefinitions", (0, 0)))
         .get("workspaces", "'Workspaces'", |args| object(args.py(), "core.Workspaces", (0, 0)))
         .get("activeWorkspace", "'Workspace'", |args| workspace(args.py(), &with(|world| world.workspace.clone())))
+        .get("activeSelections", "'Selections'", |args| object(args.py(), "core.Selections", (0, 0)))
         .method("messageBox", "self, text: str", "", |_| panic!("a message box would block Fusion"))
         .done();
 
+    Class::new(core, "Selections", "core.Base")
+        .holds(|_| with(|world| world.selected.len()), |py, _, i| object(py, "core.Selection", (i, 0)))
+        .method("add", "self, entity: 'Base' -> bool", "", |args| {
+            let entity = args.get_item(1)?.unbind();
+            with(|world| world.selected.push(entity));
+            give(args.py(), true)
+        })
+        .method("clear", "self -> bool", "", |args| {
+            let old = with(|world| std::mem::take(&mut world.selected));
+            drop(old);
+            give(args.py(), true)
+        })
+        .done();
+    Class::new(core, "Selection", "core.Base")
+        .get("entity", "'Base'", |args| Ok(with(|world| world.selected[at(args).0].clone_ref(args.py()))))
+        .done();
     Class::new(core, "Workspaces", "core.Base")
         .method("itemById", "self, id: str", "", |args| workspace(args.py(), &args.get_item(1)?.extract::<String>()?))
         .done();
@@ -555,7 +581,12 @@ fn core(core: &Bound<'_, PyModule>) {
     Class::new(core, "Viewport", "core.Base")
         .method("refresh", "self", "", nothing)
         .method("saveAsImageFile", "self, filename: str, width: int, height: int -> bool", "", |args| {
+            let toolpaths = toolpaths(args)?;
+            if with(|world| world.blind) {
+                return Err(no("there is nothing to draw on"));
+            }
             with(|world| {
+                world.toolpaths.push(toolpaths);
                 let features = world.active.map(|at| world.documents[at].features.clone());
                 world.seen.push(features.unwrap_or_default());
                 let shown = world.active.map(|at| shown(&world.documents[at].switches));
@@ -564,12 +595,25 @@ fn core(core: &Bound<'_, PyModule>) {
             std::fs::write(args.get_item(1)?.extract::<String>()?, b"\x89PNG fake")?;
             give(args.py(), true)
         })
-        .property("camera", "'Camera'", |args| object(args.py(), "core.Camera", (0, 0)), Some(nothing))
+        .property(
+            "camera",
+            "'Camera'",
+            |args| {
+                let made = object(args.py(), "core.Camera", (0, 0))?;
+                made.setattr(args.py(), "_viewOrientation", with(|world| world.camera))?;
+                Ok(made)
+            },
+            Some(|args: Args<'_, '_>| {
+                let side = args.get_item(1)?.getattr("_viewOrientation")?.extract()?;
+                with(|world| world.camera = side);
+                Ok(args.py().None())
+            }),
+        )
         .done();
     Class::new(core, "Camera", "core.Base")
         .property("isSmoothTransition", "bool", |args| give(args.py(), true), Some(nothing))
         .property("isFitView", "bool", |args| give(args.py(), true), Some(nothing))
-        .property("viewOrientation", "int", |args| give(args.py(), 0), Some(nothing))
+        .keeps("viewOrientation")
         .done();
     Class::new(core, "ViewOrientations", "").set("TopViewOrientation", 3).set("IsoTopRightViewOrientation", 7).done();
     Class::new(core, "ImportManager", "core.Base")
@@ -595,7 +639,7 @@ fn core(core: &Bound<'_, PyModule>) {
         .fixed("get", " -> 'Application'", "", |args| object(args.py(), "core.Application", (0, 0)))
         .get("version", "str", |args| give(args.py(), "9.9.9"))
         .get("userInterface", "'UserInterface'", |args| object(args.py(), "core.UserInterface", (0, 0)))
-        .get("activeViewport", "'Viewport'", |args| object(args.py(), "core.Viewport", (0, 0)))
+        .get("activeViewport", "'Viewport'", |args| object(args.py(), "core.Viewport", viewport()))
         .get("importManager", "'ImportManager'", |args| object(args.py(), "core.ImportManager", (0, 0)))
         .get("documents", "'Documents'", |args| object(args.py(), "core.Documents", (0, 0)))
         .get("activeDocument", "'Document'", |args| match with(|world| world.active) {
@@ -630,6 +674,29 @@ fn core(core: &Bound<'_, PyModule>) {
 }
 
 const MANUFACTURE: &str = "CAMEnvironment";
+
+/// Each workspace has a viewport of its own. This tells that of the Manufacture workspace from the other.
+fn viewport() -> (usize, usize) {
+    (usize::from(with(|world| world.workspace == MANUFACTURE)), 0)
+}
+
+/// The names of the operations whose toolpaths can be seen in a viewport: those that are selected, and
+/// only in the one of the Manufacture workspace, while that is open.
+fn toolpaths(args: Args<'_, '_>) -> PyResult<Vec<String>> {
+    let (py, own) = (args.py(), at(args));
+    let selected = with(|world| match own == (1, 0) && world.workspace == MANUFACTURE {
+        true => world.selected.iter().map(|entity| entity.clone_ref(py)).collect(),
+        false => Vec::new(),
+    });
+    let kind = py.import("adsk.cam")?.getattr("Operation")?;
+    let mut out = Vec::new();
+    for entity in &selected {
+        if entity.bind(py).is_instance(&kind)? {
+            out.push(entity.getattr(py, "name")?.extract(py)?);
+        }
+    }
+    Ok(out)
+}
 
 fn workspace(py: Python<'_>, id: &str) -> PyResult<Py<PyAny>> {
     let made = object(py, "core.Workspace", (0, 0))?;
@@ -931,7 +998,7 @@ fn cam(cam: &Bound<'_, PyModule>) {
         .get("parentSetup", "'Setup'", |args| {
             object(args.py(), "cam.Setup", (at(args).0, operation(args, |own| own.setup)))
         })
-        .get("isSuppressed", "bool", |args| give(args.py(), false))
+        .get("isSuppressed", "bool", |args| give(args.py(), operation(args, |own| own.suppressed)))
         .get("hasToolpath", "bool", |args| give(args.py(), operation(args, |own| own.toolpath.is_some())))
         .get("isToolpathValid", "bool", |args| give(args.py(), operation(args, |own| own.toolpath == Some(true))))
         .get("isGenerating", "bool", |args| give(args.py(), operation(args, |own| own.left > 0)))
