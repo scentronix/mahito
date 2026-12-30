@@ -26,7 +26,7 @@ pub use build::{Curve, Ends, Loop, Profile, Registry, prism, revolve};
 pub use clearance::{Extent, Nearest, Shape, nearest};
 pub use math::{Frame, V2, V3, v2, v3};
 pub use overlap::{Overlap, overlap};
-pub use shell::shell;
+pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
 pub use surface::Surface;
 pub use sweep::{Leg, Path, sweep};

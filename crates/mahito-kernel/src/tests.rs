@@ -1001,3 +1001,154 @@ fn a_block_with_a_round_groove_is_hollowed_out() {
     let below = |r: f64, h: f64| r * r * (PI - (h / r).acos()) + h * (r * r - h * h).sqrt();
     close(hollow.volume, 3.0 * (4.0 - below(0.5, 0.3)) - 2.7 * (1.7 * 1.85 - below(0.65, 0.15)));
 }
+
+/// A chamfer or fillet at the end of a cylinder keeps its size when that gets another radius.
+#[test]
+fn a_cylinder_gets_another_radius() {
+    let mut r = Registry::default();
+    for (round, volume) in [
+        (
+            Blend::Chamfer(0.1),
+            2.9 * 0.4925f64.powi(2) + 0.1 * (0.4925 * 0.4925 + 0.4925 * 0.3925 + 0.3925 * 0.3925) / 3.0,
+        ),
+        // The round is half a disc's quarter further in, by Pappus.
+        (Blend::Fillet(0.1), {
+            let middle = 0.3925 + 4.0 * 0.1 / (3.0 * PI);
+            2.9 * 0.4925f64.powi(2) + 0.1 * 0.3925 * 0.3925 + 2.0 * middle * 0.25 * PI * 0.01
+        }),
+    ] {
+        let shaft = rod(&mut r, 0.0, 0.0, 0.5, 0.0, 3.0);
+        let b = Brep::of(&blended(&mut r, &shaft, round, |e| e.points[0].z > 2.9));
+        let side = b.face_at(v3(0.5, 0.0, 1.0), 1e-3).unwrap();
+        let narrow = Brep::of(&resize(&b, &[side], 0.4925, |l| l.starts_with("blend")).unwrap());
+        assert_eq!(counts(&narrow), counts(&b));
+        close(narrow.volume, PI * volume);
+    }
+    // A shaft that is much thinner than its thread, and the volume that Fusion has for it.
+    let thin = rod(&mut r, 0.0, 0.0, 0.45, 0.0, 3.0);
+    let b = Brep::of(&blended(&mut r, &thin, Blend::Fillet(0.05), |e| e.points[0].z > 2.9));
+    let side = b.face_at(v3(0.45, 0.0, 1.0), 1e-3).unwrap();
+    let wide = Brep::of(&resize(&b, &[side], 0.4925, |_| true).unwrap()).volume;
+    assert!((wide - 2.284_416).abs() < 1e-6, "{wide}");
+    // A bore does not get wider than the block it is in.
+    let block =
+        combine(&cuboid(V3::ZERO, v3(2.0, 2.0, 1.0)), &rod(&mut r, 1.0, 1.0, 0.5, -1.0, 2.0), Op::Difference).unwrap();
+    let b = Brep::of(&block);
+    let bore = b.face_at(v3(1.5, 1.0, 0.5), 1e-3).unwrap();
+    close(Brep::of(&resize(&b, &[bore], 0.9, |_| false).unwrap()).volume, 4.0 - 0.81 * PI);
+    let got = resize(&b, &[bore], 1.5, |_| false);
+    assert!(matches!(got, Err(KernelError::Unsupported(_))), "{got:?}");
+}
+
+/// It comes out as if it was drawn with that radius, whatever else was cut from it.
+#[test]
+fn a_shaft_that_is_cut_gets_another_radius() {
+    type Cut = fn(&mut Registry, Solid) -> Solid;
+    let flat: Cut = |_, s| combine(&s, &cuboid(v3(0.35, -1.0, -1.0), v3(2.35, 1.0, 4.0)), Op::Difference).unwrap();
+    let hole: Cut = |r, s| bored(r, &s, 0.0, 1.0, 0.1);
+    // Its side passes facets of the shaft.
+    let beside: Cut = |r, s| bored(r, &s, 0.1006, 1.54, 0.17);
+    for (which, cut) in [flat, hole, beside].into_iter().enumerate() {
+        for round in [Blend::Chamfer(0.08), Blend::Fillet(0.05)] {
+            let made = |radius: f64| {
+                learned(|r| {
+                    let shaft = rod(r, 0.0, 0.0, radius, 0.0, 3.0);
+                    let shaft = blended(r, &shaft, round, |e| e.points[0].z > 2.9);
+                    cut(r, shaft)
+                })
+            };
+            for (from, to) in [(0.5, 0.4925), (0.48, 0.4925)] {
+                if (which, from, round) == (0, 0.48, Blend::Fillet(0.05)) {
+                    continue; // is refused: the flat gets wider than the facets of the round
+                }
+                let (drawn, wanted) = (made(from), made(to));
+                let side = drawn.face_at(v3(-from, 0.0, 0.3), 1e-3).unwrap();
+                let got = resize(&drawn, &[side], to, |l| l.starts_with("blend"));
+                let got = Brep::of(&got.unwrap_or_else(|e| panic!("{which} {round:?} {from}: {e}")));
+                assert_eq!(counts(&got), counts(&wanted), "{which} {round:?} {from}");
+                close(got.volume, wanted.volume);
+            }
+        }
+    }
+}
+
+/// Two bars cut from a shaft leave a sliver that is gone between the two radii, or an edge that comes out there.
+#[test]
+fn a_shaft_does_not_lose_a_sliver() {
+    let up = |x: f64, y: f64| Frame::new(v3(x, y, 0.0), V3::Z, V3::X);
+    let sliver = [(up(0.84, -0.72), 0.53), (Frame::new(v3(0.14, 0.0, 0.33), V3::Y, V3::Z), 0.59)];
+    let edge =
+        [(up(0.626_047, -0.691_389), 0.279_028), (Frame::new(v3(0.0, -0.676_378, 0.835), V3::X, V3::Y), 0.094_481)];
+    for (from, to, high, bars, lumps) in [(1.39, 1.3442, 2.46, sliver, 2), (0.883, 0.843_25, 1.032, edge, 1)] {
+        let shaft = learned(|registry| {
+            let shaft = rod(registry, 0.0, 0.0, from, 0.0, high);
+            bars.iter().fold(shaft, |s, (at, r)| {
+                let bar = prism(registry, at, &Profile::new(vec![disc(0.0, 0.0, *r)]), -9.0, 9.0, 0.0, &ends());
+                combine(&s, &bar.unwrap(), Op::Difference).unwrap()
+            })
+        });
+        assert_eq!(shaft.solid.lumps().len(), lumps);
+        let least = shaft.solid.lumps().iter().map(Brep::of).min_by(|a, b| a.volume.total_cmp(&b.volume)).unwrap();
+        let is_side = |f: &usize| matches!(least.surface(*f), Surface::Cylinder { r, .. } if (r - from).abs() < 1e-9);
+        let sides: Vec<usize> = (0..least.faces.len()).filter(is_side).collect();
+        let got = resize(&least, &sides, to, |_| false);
+        assert!(matches!(got, Err(KernelError::Unsupported(_))), "{from}");
+    }
+}
+
+/// In Fusion a round that goes over into the cylinder moves along with it, however it was made, and a
+/// cone only when it is a chamfer.
+#[test]
+fn a_round_moves_along_and_a_drawn_cone_stays() {
+    let line = |a: V2, b: V2| (Curve::Line { a, b }, label("line"));
+    let turned = |end: (Curve, Label)| {
+        let (from, to) = (end.0.at(0.0), end.0.at(1.0));
+        let (low, foot) = (v2(0.0, 0.0), v2(0.5, 0.0));
+        let tip = v2(0.0, to.y);
+        let outline = vec![line(low, foot), line(foot, from), end, line(to, tip), line(tip, low)];
+        let outline = Profile::new(vec![outline]);
+        Brep::of(&revolve(&mut Registry::default(), &Frame::WORLD, &outline, 0.0, TAU, &ends()).unwrap())
+    };
+    let arc = Curve::Arc { c: v2(0.4, 2.9), r: 0.1, start: 0.0, sweep: PI / 2.0 };
+    for (shape, volume) in [
+        (turned((arc, label("line"))), 2.279_699),
+        (turned(line(v2(0.5, 2.9), v2(0.4, 3.0))), 2.273_629),
+        (turned(line(v2(0.5, 2.0), v2(0.2, 3.0))), 1.932_141),
+    ] {
+        let side = shape.face_at(v3(0.5, 0.0, 1.0), 1e-3).unwrap();
+        let got = Brep::of(&resize(&shape, &[side], 0.4925, |_| false).unwrap());
+        assert!((got.volume - volume).abs() < 1e-6, "{} is not {volume}", got.volume);
+    }
+}
+
+/// Fusion was not asked what becomes of a pipe where only one of its legs gets wider or narrower.
+#[test]
+fn a_leg_of_a_bent_rod_keeps_its_radius() {
+    let sharp = [line(V3::ZERO, v3(3.0, 0.0, 0.0)), line(v3(3.0, 0.0, 0.0), v3(3.0, 3.0, 0.0))];
+    for path in [&bend()[..], &sharp] {
+        let rod = along(&mut Registry::default(), V3::ZERO, V3::X, vec![disc(0.0, 0.0, 0.5)], path).unwrap();
+        let leg = rod.face_at(v3(1.0, 0.0, 0.5), 1e-3).unwrap();
+        for radius in [0.4925, 0.51] {
+            let got = resize(&rod, &[leg], radius, |_| false);
+            assert!(matches!(got, Err(KernelError::Unsupported(_))), "{radius}");
+        }
+    }
+}
+
+/// The corners of the flat slide along its round edges, past the points that are there.
+#[test]
+fn a_shaft_with_a_flat_gets_another_radius() {
+    let mut r = Registry::default();
+    let shaft = rod(&mut r, 0.0, 0.0, 0.5, 0.0, 5.0);
+    for deep in (0..40).map(|i| 0.05 + 0.01 * f64::from(i)) {
+        let cut = combine(&shaft, &cuboid(v3(-2.0, deep, 1.7), v3(2.0, 2.0, 2.7)), Op::Difference).unwrap();
+        let b = Brep::of(&cut);
+        let side = b.face_at(v3(0.0, -0.5, 1.0), 1e-3).unwrap();
+        for radius in [0.4785, 0.4925, 0.4988, 0.51] {
+            let made = Brep::of(&resize(&b, &[side], radius, |_| false).unwrap());
+            assert_eq!(counts(&made), counts(&b), "{deep} {radius}");
+            let segment = radius * radius * (deep / radius).acos() - deep * (radius * radius - deep * deep).sqrt();
+            close(made.volume, 5.0 * PI * radius * radius - segment);
+        }
+    }
+}
