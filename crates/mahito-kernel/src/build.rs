@@ -63,7 +63,7 @@ impl Curve {
         }
     }
 
-    fn mapped(&self, map: impl Fn(V2) -> V2, mirrored: bool) -> Curve {
+    pub(crate) fn mapped(&self, map: impl Fn(V2) -> V2, mirrored: bool) -> Curve {
         match *self {
             Curve::Line { a, b } => Curve::Line { a: map(a), b: map(b) },
             Curve::Arc { c, r, sweep, .. } => {
@@ -181,16 +181,20 @@ impl Registry {
         Frame::from_normal(o - d * d.dot(o), d)
     }
 
-    fn line(&mut self, o: V3, d: V3, tag: [f64; 3], ends: &[f64]) -> &[f64] {
+    fn find(&self, o: V3, d: V3, tag: [f64; 3]) -> Option<usize> {
         let (frame, near) = (Self::frame(o, d), 1e-6);
-        let found = self.lines.iter().position(|l| {
+        self.lines.iter().position(|l| {
             l.o.dist(frame.o) < near
                 && l.d.dist(frame.z) < 1e-7
                 && l.tag.iter().zip(tag).all(|(a, b)| (a - b).abs() < near)
-        });
-        let (i, known) = match found {
+        })
+    }
+
+    fn line(&mut self, o: V3, d: V3, tag: [f64; 3], ends: &[f64]) -> &[f64] {
+        let (i, known) = match self.find(o, d, tag) {
             Some(i) => (i, true),
             None => {
+                let frame = Self::frame(o, d);
                 self.lines.push(Line { o: frame.o, d: frame.z, tag, breaks: Vec::new() });
                 (self.lines.len() - 1, false)
             }
@@ -251,19 +255,10 @@ impl Registry {
     }
 
     /// A curve of a profile lying in `plane`, as the parameters its points are at.
-    fn stops(&mut self, plane: &Frame, curve: &Curve) -> Vec<f64> {
+    pub(crate) fn stops(&mut self, plane: &Frame, curve: &Curve) -> Vec<f64> {
         match *curve {
             Curve::Line { .. } => vec![0.0, 1.0],
-            Curve::Arc { c, start, sweep, .. } => {
-                let centre = plane.at(c);
-                let frame = Self::frame(centre, plane.z);
-                // The angle of a direction of the plane, in the line's own frame.
-                let sign = plane.x.cross(plane.y).dot(frame.z).signum();
-                let zero = frame.local_dir(plane.x);
-                let shift = zero.y.atan2(zero.x);
-                let stops = self.divide(centre, plane.z, [0.0; 3], shift + sign * start, sign * sweep);
-                stops.iter().map(|a| (sign * (a - shift) - start) / sweep).collect()
-            }
+            Curve::Arc { c, start, sweep, .. } => self.divided(&Dial::flat(plane, c), start, sweep),
         }
     }
 
@@ -272,20 +267,127 @@ impl Registry {
     fn tube_stops(&mut self, axis: &Frame, curve: &Curve) -> Vec<f64> {
         match *curve {
             Curve::Line { .. } => vec![0.0, 1.0],
-            Curve::Arc { c, r, start, sweep } => {
-                let line = Self::frame(axis.o, axis.z);
-                let sign = line.z.dot(axis.z).signum();
-                let height = line.z.dot(axis.o - line.o) + sign * c.y;
-                // Angles from the outward direction towards the settled axis direction.
-                let stops = self.divide(axis.o, axis.z, [1.0 + c.x, height, r], sign * start, sign * sweep);
-                stops.iter().map(|a| (sign * a - start) / sweep).collect()
-            }
+            Curve::Arc { c, r, start, sweep } => self.divided(&Dial::tube(axis, c, r), start, sweep),
         }
+    }
+
+    fn divided(&mut self, dial: &Dial, start: f64, sweep: f64) -> Vec<f64> {
+        let stops = self.divide(dial.o, dial.d, dial.tag, dial.shift + dial.sign * start, dial.sign * sweep);
+        stops.iter().map(|a| (dial.sign * (a - dial.shift) - start) / sweep).collect()
+    }
+
+    /// The parameters of an arc that sweeps several surfaces, each round a line of its own, so that
+    /// all of them are divided alike. Each line learns the angles of the others. `extra` are angles
+    /// there has to be a point at.
+    pub(crate) fn agreed(&mut self, dials: &[Dial], start: f64, sweep: f64, extra: &[f64]) -> Vec<f64> {
+        const SAME: f64 = 1e-7;
+        let known: Vec<(usize, usize)> =
+            dials.iter().filter_map(|d| self.find(d.o, d.d, d.tag)).map(|i| (i, self.lines[i].breaks.len())).collect();
+        let (full, stale) = (sweep.abs() > TAU - 1e-9, self.stale);
+        // How far round from the start, going the way of the arc.
+        let round = |angle: f64| {
+            let a = ((angle - start) * sweep.signum()).rem_euclid(TAU);
+            if a > TAU - SAME && (full || sweep.abs() < TAU - 2.0 * SAME) { 0.0 } else { a }
+        };
+        let has = |list: &[f64], a: f64| list.iter().any(|b| (a - b).abs() < SAME);
+        for dial in dials {
+            let ends: Vec<f64> = extra.iter().map(|a| dial.shift + dial.sign * a).collect();
+            self.line(dial.o, dial.d, dial.tag, &ends);
+        }
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            let lists: Vec<Vec<f64>> = dials
+                .iter()
+                .map(|dial| {
+                    let mut list: Vec<f64> = self.divided(dial, start, sweep).iter().map(|t| t * sweep.abs()).collect();
+                    if full {
+                        list.pop();
+                        list.iter_mut().for_each(|a| *a = round(start + *a * sweep.signum()));
+                        list.sort_by(f64::total_cmp);
+                    }
+                    list
+                })
+                .collect();
+            all = lists[0].clone();
+            if lists.iter().all(|l| l.len() == all.len() && l.iter().all(|a| has(&all, *a))) {
+                break;
+            }
+            // First what has to be there, then the even divisions that leave no sliver.
+            let mut wanted: Vec<f64> = if full { Vec::new() } else { vec![0.0, sweep.abs()] };
+            for dial in dials {
+                let breaks = self.line(dial.o, dial.d, dial.tag, &[]).to_vec();
+                for a in breaks.iter().map(|b| round(dial.sign * (b - dial.shift))) {
+                    if a < sweep.abs() && !has(&wanted, a) {
+                        wanted.push(a);
+                    }
+                }
+            }
+            let room = TAU / self.turn() as f64 * 0.05;
+            for a in lists.iter().flatten() {
+                let gap = |b: &f64| if full { (a - b).abs().min(TAU - (a - b).abs()) } else { (a - b).abs() };
+                if wanted.iter().all(|b| gap(b) > room) {
+                    wanted.push(*a);
+                }
+            }
+            for (dial, list) in dials.iter().zip(&lists) {
+                let missing = wanted.iter().filter(|a| !has(list, **a));
+                let angles: Vec<f64> =
+                    missing.map(|a| wrap(dial.shift + dial.sign * (start + a * sweep.signum()))).collect();
+                if let Some(i) = self.find(dial.o, dial.d, dial.tag) {
+                    self.lines[i].breaks.extend(angles);
+                }
+            }
+            wanted.sort_by(f64::total_cmp);
+            all = wanted;
+        }
+        // A line that is new here has not been divided in any other way yet.
+        self.stale = stale || known.iter().any(|(i, breaks)| self.lines[*i].breaks.len() > *breaks);
+        if full {
+            all.push(all[0] + TAU);
+        }
+        all.iter().map(|a| a / sweep.abs()).collect()
+    }
+}
+
+/// How the angles of a circle in a profile's plane lie about the line it is divided round: there
+/// each is `shift + sign * angle`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dial {
+    o: V3,
+    d: V3,
+    tag: [f64; 3],
+    shift: f64,
+    sign: f64,
+}
+
+impl Dial {
+    /// For a circle about `c` that is swept straight out of its plane.
+    pub fn flat(plane: &Frame, c: V2) -> Dial {
+        let centre = plane.at(c);
+        let frame = Registry::frame(centre, plane.z);
+        // The angle of a direction of the plane, in the line's own frame.
+        let sign = plane.x.cross(plane.y).dot(frame.z).signum();
+        let zero = frame.local_dir(plane.x);
+        Dial { o: centre, d: plane.z, tag: [0.0; 3], shift: zero.y.atan2(zero.x), sign }
+    }
+
+    /// For a circle in the half plane of an axis it is swept round. Its angles go from the outward
+    /// direction towards the settled axis direction.
+    pub fn tube(axis: &Frame, c: V2, r: f64) -> Dial {
+        let line = Registry::frame(axis.o, axis.z);
+        let sign = line.z.dot(axis.z).signum();
+        let height = line.z.dot(axis.o - line.o) + sign * c.y;
+        Dial { o: axis.o, d: axis.z, tag: [1.0 + c.x, height, r], shift: 0.0, sign }
+    }
+
+    /// For angles that run the other way, from the one that is `zero` here.
+    pub fn mirrored(self, zero: f64) -> Dial {
+        Dial { shift: self.shift + self.sign * zero, sign: -self.sign, ..self }
     }
 }
 
 /// A profile's loops as points, and for each point the curve that leaves it.
-fn outline(loops: &[Loop], mut stops: impl FnMut(&Curve) -> Vec<f64>) -> Vec<Vec<(V2, usize)>> {
+pub(crate) fn outline(loops: &[Loop], mut stops: impl FnMut(&Curve) -> Vec<f64>) -> Vec<Vec<(V2, usize)>> {
     let mut index = 0;
     loops
         .iter()
@@ -303,7 +405,7 @@ fn outline(loops: &[Loop], mut stops: impl FnMut(&Curve) -> Vec<f64>) -> Vec<Vec
         .collect()
 }
 
-fn check_profile(profile: &Profile) -> Result<()> {
+pub(crate) fn check_profile(profile: &Profile) -> Result<()> {
     if profile.loops.is_empty() || profile.area() < WELD * WELD {
         return Err(KernelError::Impossible("The profile encloses no area.".into()));
     }
@@ -406,7 +508,7 @@ pub fn swept(
 
 /// The face a curve sweeps along the plane's normal. Loops keep the material on their left, so an
 /// arc turning left is an outside surface and one turning right a hole.
-fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
+pub(crate) fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
     let (surface, flip) = match *curve {
         Curve::Line { a, b } => {
             let d = (b - a).unit();
@@ -582,6 +684,18 @@ pub fn push_facet(facets: &mut Vec<Facet>, pool: &Pool, mut points: Vec<u32>, fa
     }
 }
 
+/// Whether a profile in the half plane of an axis reaches over it.
+pub(crate) fn crosses_axis(profile: &Profile) -> bool {
+    let low = profile.curves().map(|(c, _)| match *c {
+        Curve::Line { a, b } => a.x.min(b.x),
+        Curve::Arc { c: centre, r, .. } => {
+            let steps = (0..=64).map(|i| c.at(f64::from(i) / 64.0).x).fold(f64::MAX, f64::min);
+            if centre.x - r >= -WELD { centre.x - r } else { steps }
+        }
+    });
+    low.fold(f64::MAX, f64::min) < -1e-5
+}
+
 /// The solid a profile sweeps round an axis. The profile is in the axis's half plane: `x` is the
 /// distance from the axis and `y` the height along `axis.z`. The turn begins at `axis.x`.
 pub fn revolve(
@@ -596,17 +710,7 @@ pub fn revolve(
     if sweep.abs() < 1e-9 {
         return Err(KernelError::Impossible("The revolution has no angle.".into()));
     }
-    let low = profile
-        .curves()
-        .map(|(c, _)| match *c {
-            Curve::Line { a, b } => a.x.min(b.x),
-            Curve::Arc { c: centre, r, .. } => {
-                let steps = (0..=64).map(|i| c.at(f64::from(i) / 64.0).x).fold(f64::MAX, f64::min);
-                if centre.x - r >= -WELD { centre.x - r } else { steps }
-            }
-        })
-        .fold(f64::MAX, f64::min);
-    if low < -1e-5 {
+    if crosses_axis(profile) {
         return Err(KernelError::Impossible("The profile crosses the axis it turns about.".into()));
     }
     let turning = axis.z * sweep.signum();
@@ -682,7 +786,7 @@ pub fn revolve(
 }
 
 /// The face a curve of a half-plane profile sweeps round the axis.
-fn turned(axis: &Frame, curve: &Curve, label: &Label) -> Face {
+pub(crate) fn turned(axis: &Frame, curve: &Curve, label: &Label) -> Face {
     let on_axis = |z: f64| axis.o + axis.z * z;
     let (surface, flip) = match *curve {
         Curve::Line { a, b } => {

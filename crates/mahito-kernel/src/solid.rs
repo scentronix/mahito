@@ -49,13 +49,16 @@ pub struct Face {
     /// between. Nothing but the direction of edges depends on it, and joints depend on that.
     pub rank: i32,
     /// Where a side face was swept to: along a line, or about an axis by the right hand. The
-    /// edges between two sides run the same way.
+    /// edges between two sides run the same way. Zero where that is for the other side to say.
     pub run: V3,
+    /// Points where an edge of it ends though no other face meets there: round a sharp corner of a
+    /// sweep Fusion has two halves of an ellipse.
+    pub halves: Vec<V3>,
 }
 
 impl Face {
     pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
-        Face { surface, flip, label, rank: 0, run: V3::ZERO }
+        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new() }
     }
 
     /// The direction out of the solid at `p`.
@@ -271,7 +274,8 @@ impl Solid {
                 .iter()
                 .map(|f| {
                     let rank = if mirrored { -f.rank } else { f.rank };
-                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), ..f.clone() }
+                    let halves = f.halves.iter().map(|&p| by.point(p)).collect();
+                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), halves, ..f.clone() }
                 })
                 .collect(),
         }
