@@ -1009,7 +1009,7 @@ fn python_loads_the_module() {
 // --- pull ------------------------------------------------------------------------------------------
 
 #[test]
-fn a_pull_reads_the_bodies_of_a_hole() {
+fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
     let fusion = Fusion::new();
     let design = Python::attach(|py| {
         let code = c_str(include_str!("plates.py"));
@@ -1021,4 +1021,10 @@ fn a_pull_reads_the_bodies_of_a_hole() {
     assert_eq!(pulled["beyond"], json!([]), "{pulled:#}");
     let hole = &pulled["outline"]["timeline"][1];
     assert_eq!(hole["bodies"], json!([{ "component": "root", "centre": [2, 2, 1.5], "volume": 16 }]), "{hole:#}");
+    assert_eq!(
+        pulled["notes"],
+        json!([
+            "Materials were left out, it is all steel in the document. Aluminum AlSi10Mg: low of two plates; ABS Plastic: peg, low of lid",
+        ])
+    );
 }

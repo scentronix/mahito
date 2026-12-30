@@ -124,7 +124,7 @@ fusion.BRepBody < Base
   material parentComponent assemblyContext nativeObject
   pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy)
 core.Material < Base
-  name
+  name id
 fusion.BRepFaces < Base
   count item(index)
 fusion.BRepFace < Base
