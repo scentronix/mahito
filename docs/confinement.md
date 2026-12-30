@@ -16,8 +16,10 @@ add-in's port.
 It is **not** a sandbox around an agent that also has a shell on the machine. Such an agent can pass
 `--allow` itself, or write files directly. To hold an agent to the confined surface, give it the MCP
 server and no shell; `ma mcp` fixes the capabilities when it starts and no tool parameter can change
-them. On Fusion's side, `allow_ceiling` in `~/.mahito/config.json` caps what any client can be given
-(`{"allow_ceiling": []}` hands out nothing).
+them. On Fusion's side, `~/.mahito/config.json` sets what no client can get past: `allow_ceiling`
+lists the capabilities that can be given at all (`[]` for none), and `project_ceiling` names the folder
+that every project folder has to be in. Without the second a client picks its own project folder, and
+with it where files go.
 
 ## How it is enforced
 

@@ -35,6 +35,8 @@ struct Shared {
     listening: String,
     /// The most a request may ask for, if the owner of this Fusion set a limit.
     ceiling: Option<Vec<String>>,
+    /// The folder every client's project folder has to be in, if there is one.
+    projects: Option<PathBuf>,
     started: Instant,
     state: Mutex<State>,
     changed: Condvar,
@@ -68,8 +70,9 @@ impl Job {
 }
 
 impl Server {
-    /// Starts listening. `<home>/config.json` may set `bind`, `port`, a fixed `token` and an
-    /// `allow_ceiling`; without them it is a free local port and the token given.
+    /// Starts listening. `<home>/config.json` may set `bind`, `port`, a fixed `token`, an
+    /// `allow_ceiling` and a `project_ceiling`; without them it is a free local port and the token
+    /// given.
     pub fn start(
         home: &Path,
         token: &str,
@@ -86,6 +89,13 @@ impl Server {
             TcpListener::bind((bind.as_str(), port)).map_err(|e| format!("Cannot listen on {bind}:{port}: {e}"))?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
         let ceiling = config["allow_ceiling"].as_array();
+        let projects = match config["project_ceiling"].as_str().map(|given| (given, Path::new(given).canonicalize())) {
+            None => None,
+            Some((_, Ok(folder))) => Some(folder),
+            Some((given, Err(e))) => {
+                return Err(format!("config.json: the project_ceiling {given} does not open: {e}"));
+            }
+        };
         let (waker, wakes) = channel();
         let shared = Arc::new(Shared {
             home: home.to_owned(),
@@ -93,6 +103,7 @@ impl Server {
             fusion: fusion.to_owned(),
             listening: address.to_string(),
             ceiling: ceiling.map(|list| list.iter().filter_map(Json::as_str).map(str::to_owned).collect()),
+            projects,
             started: Instant::now(),
             state: Mutex::default(),
             changed: Condvar::new(),
@@ -266,6 +277,13 @@ impl Shared {
                     .hint("Its owner said so with allow_ceiling in config.json."));
             }
         }
+        if let (Some(most), Some(project)) = (&self.projects, request["project"].as_str())
+            && !Path::new(project).canonicalize().is_ok_and(|folder| folder.starts_with(most))
+        {
+            let message = format!("This Fusion only works with projects in {}, not with {project}.", most.display());
+            return Err(Failure::new("DENIED", message)
+                .hint("Its owner said so with project_ceiling in config.json. Name one with --project."));
+        }
         Ok(())
     }
 
@@ -277,6 +295,7 @@ impl Shared {
             "fusion": self.fusion,
             "listening": self.listening,
             "allow_ceiling": self.ceiling,
+            "project_ceiling": self.projects,
             "uptime_s": self.started.elapsed().as_secs(),
             "responsive": true,
         })

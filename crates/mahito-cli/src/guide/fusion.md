@@ -52,5 +52,5 @@ shapes without the history.
 The add-in listens on its own machine only, and wants a token it writes to `~/.mahito/endpoint.json`.
 To reach it from elsewhere, forward the port over SSH and set `MAHITO_HOST`, `MAHITO_PORT` and
 `MAHITO_TOKEN`. In `~/.mahito/config.json` on Fusion's machine, `port` and `token` make both stay the
-same, and `allow_ceiling` limits what `--allow` can grant. Files are written on that machine then, in
-`~/.mahito/files`.
+same, `allow_ceiling` limits what `--allow` can grant, and `project_ceiling` names the folder that
+projects have to be in. Files are written on that machine then, in `~/.mahito/files`.

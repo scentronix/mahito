@@ -173,6 +173,10 @@ class Addin(unittest.TestCase):
         self.configure(allow_ceiling=["fs"])
         self.assertEqual(self.fails("run", "-e", "1", "--allow", "cloud")["code"], "DENIED")
         self.ma("run", "-e", "1", "--allow", "fs")
+        self.configure(project_ceiling=self.folder)
+        self.ma("run", "-e", "1")
+        self.folder = os.path.dirname(self.folder)
+        self.assertEqual(self.fails("run", "-e", "1")["code"], "DENIED")
 
     # -- looking and writing --------------------------------------------------------------------------
 

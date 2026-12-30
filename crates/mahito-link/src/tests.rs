@@ -105,6 +105,20 @@ fn strangers_and_other_versions_are_refused() {
 }
 
 #[test]
+fn projects_can_be_held_to_one_folder() {
+    let most = std::env::temp_dir().join(format!("mahito-projects-{}", std::process::id()));
+    std::fs::create_dir_all(most.join("one")).unwrap();
+    let echo = start(json!({ "project_ceiling": most }), Some(|_| Ok("1".into())));
+    let ask = |project: &std::path::Path| echo.ask("run", |r| r.project = Some(project.to_string_lossy().into_owned()));
+    assert_eq!(ask(&most.join("one")), Ok(json!(1)));
+    assert_eq!(echo.ask("run", |r| r.project = None), Ok(json!(1)));
+    for outside in [std::path::Path::new("/"), &most.join("one/../.."), &most.join("none")] {
+        assert_eq!(code(ask(outside)), "DENIED");
+    }
+    std::fs::remove_dir_all(most).unwrap();
+}
+
+#[test]
 fn one_command_runs_at_a_time() {
     let slow = start(
         json!({}),
