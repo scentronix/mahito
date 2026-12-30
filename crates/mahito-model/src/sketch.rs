@@ -107,6 +107,11 @@ pub struct Dimension {
     /// Where its text sits.
     #[serde(default)]
     pub text: [f64; 2],
+    /// Which of the ways to draw the same measure is meant: a point left or right of another, one of
+    /// the angles two lines make. Settled the first time it is solved, by how the sketch is drawn
+    /// then, so that a value may pass through zero, change its sign, and come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,13 +221,20 @@ struct System {
     x: Vec<f64>,
     free: Vec<bool>,
     rows: Vec<Row>,
+    /// Which way each dimension is drawn, where there is more than one.
+    ways: Vec<Option<u8>>,
+    /// Rows to go by first, in the place of others: a distance that changes sides has to be led there.
+    leads: Vec<(usize, Row)>,
 }
 
+#[derive(Clone, Copy)]
 enum Row {
     /// Two values equal.
     Same(usize, usize),
     /// Distance between points, less a length.
     Distance(usize, usize, f64),
+    /// How far a point is from another in one direction, less a length.
+    Toward(usize, usize, V2, f64),
     /// Distance between two points equal to that between two others.
     EqualLength([usize; 4]),
     /// The difference of two values.
@@ -296,6 +308,7 @@ impl System {
         match *row {
             Row::Same(i, j) => self.x[i] - self.x[j],
             Row::Distance(a, b, d) => self.p(a).dist(self.p(b)) - d,
+            Row::Toward(a, b, way, d) => (self.p(b) - self.p(a)).dot(way) - d,
             Row::EqualLength([a, b, c, d]) => self.p(a).dist(self.p(b)) - self.p(c).dist(self.p(d)),
             Row::Gap(i, j, d) => self.x[j] - self.x[i] - d,
             Row::Across([a, b, c, d]) => dir(a, b).cross(dir(c, d)),
@@ -324,7 +337,7 @@ impl System {
         match row {
             Row::Same(i, j) | Row::Gap(i, j, _) => return vec![*i, *j],
             Row::Middle(m, a, b) => return vec![*m, *a, *b],
-            Row::Distance(a, b, _) => [a, b].into_iter().for_each(|i| point(*i)),
+            Row::Distance(a, b, _) | Row::Toward(a, b, ..) => [a, b].into_iter().for_each(|i| point(*i)),
             Row::EqualLength(p) | Row::Across(p) | Row::Along(p) | Row::Angle(p, _) => p.iter().for_each(|i| point(*i)),
             Row::OffLine { p, a, b, .. } => [p, a, b].into_iter().for_each(|i| point(*i)),
             Row::OnCircle { p, c, r } => {
@@ -510,7 +523,7 @@ impl Sketch {
                 free.push(c.projected.is_none());
             }
         }
-        let mut s = System { x, free, rows: Vec::new() };
+        let mut s = System { x, free, rows: Vec::new(), ways: Vec::new(), leads: Vec::new() };
         let point = |id: &str| self.points.iter().position(|p| p.id == id).map(|i| i * 2);
         let need = |id: &str| point(id).ok_or_else(|| format!("There is no point '{id}' in the sketch."));
         let line = |id: &str| -> Result<(usize, usize), String> {
@@ -644,16 +657,35 @@ impl Sketch {
                 _ => return Err(format!("A {:?} constraint does not fit {:?}.", c.rule, c.on)),
             }
         }
+        let (mut settled, mut leads) = (Vec::with_capacity(self.dimensions.len()), Vec::new());
         for (d, &value) in self.dimensions.iter().zip(values) {
             let on: Vec<&str> = d.on.iter().map(String::as_str).collect();
+            let mut way = None;
+            // The way that is meant, or else the one the sketch is drawn in.
+            let mut meant = |ways: &[Row]| {
+                let miss = |i: &usize| s.residual(&ways[*i]).abs();
+                let nearest = || (0..ways.len()).min_by(|i, j| miss(i).total_cmp(&miss(j))).unwrap_or(0);
+                let i = d.way.map(usize::from).filter(|i| *i < ways.len()).unwrap_or_else(nearest);
+                way = Some(i as u8);
+                ways[i]
+            };
             match (d.measure, on.as_slice()) {
-                (Measure::Distance, [p, q]) => rows.push(Row::Distance(need(p)?, need(q)?, value)),
+                (Measure::Distance, [p, q]) => {
+                    let (p, q, below) = (need(p)?, need(q)?, u8::from(value < 0.0));
+                    let gap = s.p(q) - s.p(p);
+                    if gap.len() < 1e-9 {
+                        // Any direction will do that is not across one a constraint may leave.
+                        leads.push((rows.len(), Row::Toward(p, q, v2(0.8, 0.6), value)));
+                    } else if d.way.is_some_and(|was| was != below) && value != 0.0 {
+                        leads.push((rows.len(), Row::Toward(p, q, gap.unit(), -value.abs())));
+                    }
+                    way = Some(below);
+                    rows.push(Row::Distance(p, q, value.abs()));
+                }
                 (Measure::DistanceX | Measure::DistanceY, [p, q]) => {
                     let axis = usize::from(d.measure == Measure::DistanceY);
                     let (p, q) = (need(p)? + axis, need(q)? + axis);
-                    // Kept on the side it is drawn on.
-                    let (p, q) = if s.x[q] < s.x[p] { (q, p) } else { (p, q) };
-                    rows.push(Row::Gap(p, q, value));
+                    rows.push(meant(&[Row::Gap(p, q, value), Row::Gap(q, p, value)]));
                 }
                 (Measure::Offset, [l, p]) => {
                     let (a, b) = line(l)?;
@@ -664,8 +696,7 @@ impl Sketch {
                             vec![c, d]
                         }
                     };
-                    let side = if s.off_line(ends[0], a, b) < 0.0 { -1.0 } else { 1.0 };
-                    rows.push(Row::OffLine { p: ends[0], a, b, d: value * side });
+                    rows.push(meant(&[value, -value].map(|d| Row::OffLine { p: ends[0], a, b, d })));
                     if let [_, end] = ends[..] {
                         rows.push(Row::Across([a, b, ends[0], end]));
                     }
@@ -674,20 +705,18 @@ impl Sketch {
                 (Measure::Diameter, [c]) => rows.push(Row::Size(round(c)?.1, value * 0.5)),
                 (Measure::Angle, [k, l]) => {
                     let ((a, b), (c, d)) = (line(k)?, line(l)?);
-                    // Whichever ends and turning sense already read closest to the value.
-                    let ways = [[a, b, c, d], [b, a, c, d]];
-                    let best = ways.into_iter().flat_map(|w| [(w, value), (w, -value)]).min_by(|p, q| {
-                        let miss = |(w, v): &([usize; 4], f64)| s.residual(&Row::Angle(*w, *v)).abs();
-                        miss(p).total_cmp(&miss(q))
-                    });
-                    if let Some((w, v)) = best {
-                        rows.push(Row::Angle(w, v));
-                    }
+                    // From whichever end of the first line, and in whichever turning sense.
+                    let (ahead, back) = ([a, b, c, d], [b, a, c, d]);
+                    let ways = [(ahead, value), (ahead, -value), (back, value), (back, -value)];
+                    rows.push(meant(&ways.map(|(on, turn)| Row::Angle(on, turn))));
                 }
                 _ => return Err(format!("A {:?} dimension does not fit {:?}.", d.measure, d.on)),
             }
+            settled.push(way);
         }
         s.rows = rows;
+        s.ways = settled;
+        s.leads = leads;
         Ok(s)
     }
 
@@ -697,6 +726,19 @@ impl Sketch {
             return Ok(());
         }
         let mut s = self.system(values)?;
+        for (d, way) in self.dimensions.iter_mut().zip(&s.ways) {
+            d.way = *way;
+        }
+        if !s.leads.is_empty() {
+            let (meant, before) = (s.rows.clone(), s.x.clone());
+            for (i, lead) in std::mem::take(&mut s.leads) {
+                s.rows[i] = lead;
+            }
+            if s.solve().is_err() {
+                s.x = before;
+            }
+            s.rows = meant;
+        }
         s.solve().map_err(|worst| {
             format!(
                 "The sketch cannot satisfy all its constraints and dimensions at once (off by {:.3} mm).",
@@ -743,7 +785,13 @@ impl Sketch {
     pub fn read(&self, measure: Measure, on: &[String]) -> Result<f64, String> {
         let probe = Sketch {
             constraints: Vec::new(),
-            dimensions: vec![Dimension { value: Quantity::default(), measure, on: on.to_vec(), text: [0.0; 2] }],
+            dimensions: vec![Dimension {
+                value: Quantity::default(),
+                measure,
+                on: on.to_vec(),
+                text: [0.0; 2],
+                way: None,
+            }],
             ..self.clone()
         };
         let s = probe.system(&[0.0])?;
@@ -1097,6 +1145,7 @@ mod tests {
             measure,
             on: on.iter().map(|x| (*x).to_owned()).collect(),
             text: [0.0; 2],
+            way: None,
         });
     }
 

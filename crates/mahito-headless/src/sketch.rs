@@ -785,7 +785,13 @@ impl State {
         // It starts out as what it measures.
         let mut with = sketch.clone();
         let expression = self.model.doc.units.show(now, measure.kind());
-        let new = Dimension { value: Quantity { name: String::new(), expression }, measure, on, text: [at.x, at.y] };
+        let new = Dimension {
+            value: Quantity { name: String::new(), expression },
+            measure,
+            on,
+            text: [at.x, at.y],
+            way: None,
+        };
         with.dimensions.push(new.clone());
         let mut values = self.dimension_values(sketch);
         values.push(now);

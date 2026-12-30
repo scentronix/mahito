@@ -91,6 +91,8 @@ takes every case through a push and a pull, with a Fusion that is running. Some 
   `setOneSideExtent` through all in the negative direction. Mahito refuses both and says what to use.
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
 - Fusion measures bodies with a free-form edge to about 1 in 5000.
+- A dimension below zero is measured on the other side, and the side it is drawn on first stays the
+  positive one. (At exactly zero Fusion forgets which side that was. Mahito does not.)
 
 ## Inside Fusion
 

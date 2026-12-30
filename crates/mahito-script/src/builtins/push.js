@@ -174,21 +174,30 @@
         notes.push(`${f.name}: a ${rule} constraint was left out (${e.message})`);
       }
     }
-    const dimensions = sketch.sketchDimensions, D = F.DimensionOrientations;
+    const dimensions = sketch.sketchDimensions, D = F.DimensionOrientations, placed = [];
     for (const { value: q, measure, on, text } of f.dimensions ?? []) {
-      const [one, two] = on.map(entity), words = at(text);
-      let made;
-      if (measure === "distance") made = dimensions.addDistanceDimension(one, two, D.AlignedDimensionOrientation, words);
-      else if (measure === "distancex" || measure === "distancey") {
-        if (!level && !upright) { tilted += 1; continue; }
-        const across = (measure === "distancex") === level;
-        made = dimensions.addDistanceDimension(one, two, across ? D.HorizontalDimensionOrientation : D.VerticalDimensionOrientation, words);
-      } else if (measure === "offset") made = dimensions.addOffsetDimension(one, two, words);
-      else if (measure === "radius") made = dimensions.addRadialDimension(one, words);
-      else if (measure === "diameter") made = dimensions.addDiameterDimension(one, words);
-      else made = dimensions.addAngularDimension(one, two, corner(one, two, q.value));
-      christen(made.parameter, q, false);
+      const [one, two] = on.map(entity), words = at(text), aligned = measure === "distancex" || measure === "distancey";
+      if (aligned && !level && !upright) { tilted += 1; continue; }
+      const across = (measure === "distancex") === level;
+      const measured = () => {
+        if (measure === "distance") return dimensions.addDistanceDimension(one, two, D.AlignedDimensionOrientation, words);
+        if (aligned) return dimensions.addDistanceDimension(one, two, across ? D.HorizontalDimensionOrientation : D.VerticalDimensionOrientation, words);
+        if (measure === "offset") return dimensions.addOffsetDimension(one, two, words);
+        if (measure === "radius") return dimensions.addRadialDimension(one, words);
+        if (measure === "diameter") return dimensions.addDiameterDimension(one, words);
+        return dimensions.addAngularDimension(one, two, corner(one, two, q.value));
+      };
+      placed.push({ q, measured, made: measured(), below: q.value < 0 && measure !== "angle" });
     }
+    // The side a dimension is drawn on is Fusion's positive one. For a value below zero that has to be
+    // the other side: go there first, and measure again. All of them, or they would change order.
+    const below = placed.filter((d) => d.below);
+    for (const { made, q } of below) made.parameter.value = q.value;
+    if (below.length > 0) {
+      for (const { made } of placed) made.deleteMe();
+      for (const d of placed) d.made = d.measured();
+    }
+    for (const { made, q } of placed) christen(made.parameter, q, false);
     if (tilted > 0) {
       notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out. The sketch is on a tilted plane, where Mahito and Fusion lay the sketch's axes out differently.`);
     }
