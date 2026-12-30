@@ -313,7 +313,8 @@ pub const COMMANDS: &[Command] = &[
         places: &[Fusion],
         summary: "Open an empty design and give it a session.",
         details: "A session is a name for one open document. Commands with --session go to that document, whichever \
-                  one the person has in front.",
+                  one the person has in front. The name is kept with the document, for after a restart of Fusion \
+                  if the document is saved.",
         params: &[
             param("name", Kind::Text, "The session's name.").subject().required(),
             param("units", Kind::Text, "The design's unit of length.").one_of(&["mm", "cm", "m", "in", "ft"]),
@@ -324,7 +325,8 @@ pub const COMMANDS: &[Command] = &[
         name: "session.attach",
         places: &[Fusion],
         summary: "Give a document that is open a session.",
-        details: "",
+        details: "The name is written on the document, which marks it as changed. If another document had it, the \
+                  session moves.",
         params: &[
             param("name", Kind::Text, "The session's name.").subject().required(),
             param("document", Kind::Text, "The document's name, or its place in `status` as #2. The one in front when left out."),
@@ -335,7 +337,8 @@ pub const COMMANDS: &[Command] = &[
         name: "session.close",
         places: &[Fusion],
         summary: "Forget a session. Its document stays open.",
-        details: "",
+        details: "The name is taken off the document, which marks it as changed. One that is not open now, or not \
+                  saved afterwards, still has it when it is opened again.",
         params: &[param("name", Kind::Text, "The session's name.").subject().required()],
         examples: &["session close bracket"],
     },

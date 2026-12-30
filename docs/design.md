@@ -125,6 +125,12 @@ until the Manufacture workspace has been opened on it. Toolpaths compute after a
 starting them inside one discards the ones there are. Posting goes through an NC program made in a
 command that is then thrown away: the file stays, the document gains nothing.
 
+**A session's name is kept in its document**, as an attribute, so that it is found again after a
+restart. Such an attribute is not in the undo history, and an archive has it too. The add-in goes by
+the document it holds for a session, and finds one by its name only when it holds none that is open.
+`status`, and giving or closing a session, read the names on every open document. A restored snapshot
+is a copy, so the names are taken off it.
+
 **One file is Python, because Fusion loads an add-in as one**: `addin/Mahito/Mahito.py`. It passes on
 Fusion's `run` and `stop`. Events, commands and which document is meant are in the module
 (`crates/mahito-fusion/src/addin.rs`), which makes the classes that Fusion's events want at run time.
@@ -135,4 +141,4 @@ Fusion's `run` and `stop`. Events, commands and which document is meant are in t
 the real add-in, driven by the real `ma` over its port, on a stand-in for Fusion in
 `crates/mahito-fusion/src/tests`. That one needs a Python on the machine, as Fusion's API is Python's.
 The stand-in has Fusion's shape where the add-in touches it: events, commands that roll back, undo,
-documents. What Fusion itself does is only ever settled with Fusion.
+documents with their attributes, toolpaths and posts. What Fusion itself does is only ever settled with Fusion.

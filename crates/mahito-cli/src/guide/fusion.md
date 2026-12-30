@@ -18,9 +18,10 @@ ma pull                      # reads the design in front in Fusion into the docu
 `push` opens a new design and makes everything again with Fusion's own features: the timeline has the
 same sketches, features, components and joints, with the same names and expressions. A person can
 change a parameter there and the design follows. It then measures every body on both sides and says
-whether they are the `same`. The person's documents are not touched, and nothing is saved: that is up
-to them. Pushing again opens another new design. What was added by hand to the last one is only in the
-document after `ma pull`, so pull before you go on. A document with `issues` is not pushed.
+whether they are the `same`. The person's other documents are not touched, and nothing is saved: that
+is up to them. Pushing again opens another new design, and takes the session's name off the last one,
+which marks that one as changed. What was added to it by hand is only in the document after `ma pull`,
+so pull before you go on. A document with `issues` is not pushed.
 
 `pull` reads a design feature by feature, also one that was never Mahito's. It goes into the document
 it was pushed from, as one step for `ma undo`; into the one named with `-d`; or into a new one. If
@@ -39,6 +40,12 @@ shapes without the history.
 - **Sessions** pin a name to a document. Without one, commands go to whatever is in front, which
   changes when the person clicks another tab. `ma fusion session new bracket` opens an empty design,
   `ma fusion session attach bracket` takes the one in front; then `-s bracket`.
+  The name is written on the document, which marks it as changed. So a session is there again after a
+  restart of Fusion, once its document is open again, if that was saved after it got the name. An
+  unsaved document is gone then, and its session with it. A name that moves or is closed is only taken
+  off documents that are open, and for good only once they are saved. A copy that a person makes in
+  Fusion has the names too. A session stays with its document while that is open. Otherwise, as after a
+  restart, `ma` asks which one it is if two open documents have the name.
 - **`BUSY`** means that another command is running, **`USER_BUSY`** that the person is in the middle
   of one. Both can be tried again; nothing was changed.
 - **Snapshots** before anything long: `ma fusion snapshot save before-fillets` keeps a copy on this

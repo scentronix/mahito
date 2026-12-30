@@ -4,7 +4,7 @@
 //! What it does is in this file and in [`WORLD`]. Its classes are Python's all the same, with
 //! functions and properties as SWIG makes them, because those are what the add-in reads the API from.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -22,9 +22,17 @@ pub type Features = Vec<(String, bool)>;
 /// What a command that fails puts back, and an undo too.
 type Design = (Features, Option<Cam>);
 
+/// The attributes of a document: the value of each, by its group and its name.
+type Attributes = BTreeMap<(String, String), String>;
+
 #[derive(Default)]
 pub struct Document {
     pub open: bool,
+    /// They stay as they are when a step is undone.
+    pub attributes: Attributes,
+    /// How often its attributes were written, which is all that marks it as changed here.
+    pub writes: usize,
+    pub read_only: bool,
     pub features: Features,
     /// There is none until the Manufacture workspace was opened.
     pub cam: Option<Cam>,
@@ -97,6 +105,8 @@ pub struct World {
     pub notes: Vec<String>,
     /// The features there were each time a picture was taken.
     pub seen: Vec<Features>,
+    /// What an archive keeps of the document it was made of, by its file.
+    archives: HashMap<String, Attributes>,
     queue: VecDeque<String>,
     events: HashMap<String, Py<PyAny>>,
     pub definitions: HashMap<String, Py<PyAny>>,
@@ -125,6 +135,14 @@ impl World {
     pub fn close(&mut self, at: usize) {
         self.documents[at].open = false;
         self.active = self.open().last().copied();
+    }
+
+    /// Opens a document again as it was saved. If it is still open, this one is a copy of it.
+    pub fn open_again(&mut self, at: usize) -> usize {
+        let attributes = self.documents[at].attributes.clone();
+        let opened = self.add();
+        self.documents[opened].attributes = attributes;
+        opened
     }
 }
 
@@ -450,7 +468,8 @@ fn core(core: &Bound<'_, PyModule>) {
     Class::new(core, "Document", "core.Base")
         .get("name", "str", |args| give(args.py(), "Untitled"))
         .get("isSaved", "bool", |args| give(args.py(), false))
-        .get("isModified", "bool", |args| give(args.py(), false))
+        .get("isModified", "bool", |args| give(args.py(), with(|world| world.documents[at(args).0].writes > 0)))
+        .get("attributes", "'Attributes'", |args| object(args.py(), "core.Attributes", at(args)))
         .get("isValid", "bool", |args| give(args.py(), with(|world| world.documents[at(args).0].open)))
         .get("isActive", "bool", |args| give(args.py(), with(|world| world.active == Some(at(args).0))))
         .get("products", "'Products'", |args| object(args.py(), "core.Products", at(args)))
@@ -464,6 +483,48 @@ fn core(core: &Bound<'_, PyModule>) {
         })
         .done();
     Class::new(core, "FusionDocument", "core.Document").done();
+    /// Changes the attributes of the document an object belongs to.
+    fn mark<T>(args: Args<'_, '_>, work: impl FnOnce(&mut Attributes) -> T) -> PyResult<T> {
+        with(|world| {
+            let document = &mut world.documents[at(args).0];
+            if document.read_only {
+                return Err(no("the document is read-only"));
+            }
+            document.writes += 1;
+            Ok(work(&mut document.attributes))
+        })
+    }
+    fn attribute(args: Args<'_, '_>, key: (String, String)) -> PyResult<Py<PyAny>> {
+        let made = object(args.py(), "core.Attribute", at(args))?;
+        made.setattr(args.py(), "_key", key)?;
+        Ok(made)
+    }
+    let key = move |args: Args<'_, '_>| own(args, "_key")?.extract::<(String, String)>(args.py());
+    Class::new(core, "Attribute", "core.Base")
+        .get("value", "str", move |args| {
+            let key = key(args)?;
+            give(args.py(), with(|world| world.documents[at(args).0].attributes[&key].clone()))
+        })
+        .method("deleteMe", "self", "", move |args| {
+            let key = key(args)?;
+            give(args.py(), mark(args, |all| all.remove(&key))?.is_some())
+        })
+        .done();
+    Class::new(core, "Attributes", "core.Base")
+        .method("add", "self, groupName: str, name: str, value: str", "", |args| {
+            let key = (args.get_item(1)?.extract()?, args.get_item(2)?.extract()?);
+            let value = args.get_item(3)?.extract()?;
+            mark(args, |all| all.insert(key.clone(), value))?;
+            attribute(args, key)
+        })
+        .method("itemByName", "self, groupName: str, name: str", "", |args| {
+            let key = (args.get_item(1)?.extract()?, args.get_item(2)?.extract()?);
+            match with(|world| world.documents[at(args).0].attributes.contains_key(&key)) {
+                true => attribute(args, key),
+                false => Ok(args.py().None()),
+            }
+        })
+        .done();
     Class::new(core, "Products", "core.Base")
         .method("itemByProductType", "self, productType: str", "", |args| {
             match args.get_item(1)?.extract::<String>()?.as_str() {
@@ -509,8 +570,14 @@ fn core(core: &Bound<'_, PyModule>) {
             args.get_item(1).map(Bound::unbind)
         })
         .method("importToNewDocument", "self, importOptions -> 'Document'", "", |args| {
-            assert!(std::path::Path::new(&args.get_item(1)?.extract::<String>()?).is_file());
-            object(args.py(), "core.FusionDocument", (with(World::add), 0))
+            let file: String = args.get_item(1)?.extract()?;
+            assert!(std::path::Path::new(&file).is_file());
+            let opened = with(|world| {
+                let opened = world.add();
+                world.documents[opened].attributes = world.archives.get(&file).cloned().unwrap_or_default();
+                opened
+            });
+            object(args.py(), "core.FusionDocument", (opened, 0))
         })
         .done();
     Class::new(core, "HttpRequest", "core.Base")
@@ -712,7 +779,9 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
             },
         )
         .method("execute", "self, exportOptions: 'ExportOptions' -> bool", "", |args| {
-            std::fs::write(args.get_item(1)?.getattr("filename")?.extract::<String>()?, "archive")?;
+            let file: String = args.get_item(1)?.getattr("filename")?.extract()?;
+            std::fs::write(&file, "archive")?;
+            with(|world| world.archives.insert(file, world.documents[at(args).0].attributes.clone()));
             give(args.py(), true)
         })
         .done();
@@ -731,7 +800,7 @@ fn fusion(fusion: &Bound<'_, PyModule>) {
     Class::new(fusion, "Design", "core.Base")
         .get("designType", "int", |args| give(args.py(), 1))
         .get("rootComponent", "'Component'", |args| object(args.py(), "fusion.Component", at(args)))
-        .get("exportManager", "'ExportManager'", |args| object(args.py(), "fusion.ExportManager", (0, 0)))
+        .get("exportManager", "'ExportManager'", |args| object(args.py(), "fusion.ExportManager", at(args)))
         .get("fusionUnitsManager", "'FusionUnitsManager'", |args| {
             object(args.py(), "fusion.FusionUnitsManager", at(args))
         })

@@ -92,6 +92,13 @@ impl Fusion {
         self.call("run");
     }
 
+    /// Starts the add-in again, after `meanwhile` with none.
+    fn restart(&self, meanwhile: impl FnOnce(&mut fake::World)) {
+        self.call("stop");
+        fake::with(meanwhile);
+        self.call("run");
+    }
+
     fn call(&self, name: &str) {
         Python::attach(|py| self.addin.call_method1(py, name, (py.None(),)).map(drop)).unwrap();
     }
@@ -522,6 +529,153 @@ fn a_session_keeps_to_its_document() {
     assert_eq!(fusion.fails(&["inspect", "-s", "bracket"])["code"], "NO_DOCUMENT");
 }
 
+/// The sessions of each open document, as `status` has them.
+fn sessions(fusion: &Fusion) -> Vec<Json> {
+    let mut status = fusion.ma(&["status"]);
+    status["documents"].as_array_mut().unwrap().iter_mut().map(|document| document["sessions"].take()).collect()
+}
+
+#[test]
+fn a_session_is_found_again_after_a_restart() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "attach", "first"]);
+    assert_eq!(fusion.ma(&["status"])["documents"][0]["modified"], true);
+    fusion.ma(&["session", "attach", "alias"]); // a document can have several
+    fusion.ma(&["session", "attach", "alias"]);
+    // One write for each name: taking the old ones off first could lose them.
+    assert_eq!(fake::with(|world| world.documents[0].writes), 2);
+    fusion.ma(&["session", "new", "bracket"]);
+    fusion.ma(&["run", "-e", SKETCH, "-s", "bracket"]);
+    fusion.ma(&["undo", "-s", "bracket"]);
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!(["alias", "first"]), json!(["bracket"])]);
+    fake::with(|world| world.active = Some(0));
+    fusion.ma(&["run", "-e", SKETCH, "-s", "bracket"]);
+    assert_eq!(counts(), [0, 1]);
+    assert!(text(&fusion.fails(&["inspect", "-s", "nope"]), "hint").contains("alias, bracket, first"));
+
+    // A Fusion that was quit: the person opens the one they had saved.
+    fusion.restart(|world| {
+        world.close(1);
+        world.close(0);
+        world.open_again(0);
+        world.add();
+    });
+    fusion.ma(&["run", "-e", SKETCH, "-s", "first"]);
+    assert_eq!(counts(), [1, 0]);
+    assert_eq!(fusion.fails(&["inspect", "-s", "bracket"])["code"], "NO_DOCUMENT");
+    fusion.ma(&["session", "close", "first"]);
+    assert_eq!(sessions(&fusion), [json!(["alias"]), json!([])]);
+    fusion.restart(|_| ());
+    fusion.ma(&["session", "close", "alias"]); // also one it has not used since
+    assert_eq!(sessions(&fusion), [json!([]), json!([])]);
+    assert_eq!(fusion.fails(&["session", "close", "alias"])["code"], "NO_DOCUMENT");
+}
+
+#[test]
+fn a_document_that_is_opened_again_has_its_session() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "attach", "bracket"]);
+    fake::with(|world| world.close(0));
+    assert_eq!(fusion.ma(&["status"])["closed_sessions"], json!(["bracket"]));
+    fake::with(|world| world.open_again(0));
+    let status = fusion.ma(&["status"]);
+    assert_eq!((&status["closed_sessions"], &status["documents"][0]["sessions"]), (&json!([]), &json!(["bracket"])));
+    fusion.ma(&["inspect", "-s", "bracket"]);
+}
+
+#[test]
+fn a_copy_is_not_taken_for_its_document() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "attach", "bracket"]);
+    fake::with(|world| world.open_again(0));
+    assert_eq!(sessions(&fusion), [json!(["bracket"]), json!([])]);
+    fusion.ma(&["run", "-e", SKETCH, "-s", "bracket"]);
+    assert_eq!(counts(), [1, 0]);
+
+    fusion.restart(|_| ());
+    let error = fusion.fails(&["run", "-e", SKETCH, "-s", "bracket"]);
+    let says = "2 open documents have the session 'bracket': #1 'Untitled', #2 'Untitled'.";
+    assert_eq!(text(&error, "message"), says);
+    // Without the quotes it is a comment to a shell.
+    assert!(text(&error, "hint").contains("session attach bracket --document '#1'"), "{error:#}");
+    assert_eq!(counts(), [1, 0]);
+    fusion.ma(&["session", "attach", "bracket", "--document", "#2"]);
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!([]), json!(["bracket"])]);
+}
+
+#[test]
+fn a_session_that_moves_leaves_no_name_behind() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "attach", "plate"]);
+    fusion.ma(&["snapshot", "save", "before", "-s", "plate"]);
+    fusion.ma(&["snapshot", "restore", "before", "-s", "plate"]);
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!([]), json!(["plate"])]);
+    fusion.ma(&["session", "new", "plate"]); // which is how `push` starts
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!([]), json!([]), json!(["plate"])]);
+}
+
+/// A copy that is open beside its document, or without it, must not pass for it.
+#[test]
+fn a_restored_snapshot_has_no_session_but_its_own() {
+    let fusion = Fusion::new();
+    fusion.ma(&["session", "attach", "bracket"]);
+    fusion.ma(&["session", "attach", "alias"]);
+    fusion.ma(&["snapshot", "save", "before"]);
+    fusion.ma(&["snapshot", "restore", "before", "-s", "try"]);
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!(["alias", "bracket"]), json!(["try"])]);
+    fake::with(|world| world.close(1));
+
+    fusion.ma(&["inspect", "-s", "bracket"]);
+    fusion.ma(&["snapshot", "restore", "before"]);
+    fake::with(|world| world.close(0));
+    assert!(text(&fusion.fails(&["run", "-e", SKETCH, "-s", "bracket"]), "message").contains("closed"));
+    assert_eq!(counts(), [0]);
+    fusion.ma(&["session", "close", "bracket"]);
+    fusion.ma(&["snapshot", "restore", "before"]);
+    assert_eq!(fusion.fails(&["inspect", "-s", "bracket"])["code"], "NO_DOCUMENT");
+    assert_eq!(sessions(&fusion), [json!([]), json!([])]);
+}
+
+#[test]
+fn a_name_that_stays_on_a_document_is_told() {
+    let fusion = Fusion::new();
+    assert_eq!(fusion.ma(&["session", "attach", "bracket"])["note"], Json::Null);
+    fake::with(|world| world.documents[0].read_only = true);
+    let error = fusion.fails(&["session", "close", "bracket"]);
+    assert_eq!(error["code"], "FUSION_ERROR");
+    assert!(text(&error, "message").contains("still on #1 'Untitled'"), "{error:#}");
+    fusion.ma(&["inspect", "-s", "bracket"]); // so it is not half closed
+    let moved = fusion.ma(&["session", "new", "bracket"]);
+    assert!(text(&moved, "note").contains("still on #1 'Untitled'"), "{moved:#}");
+    assert_eq!(sessions(&fusion), [json!([]), json!(["bracket"])]);
+    // What is refused changes nothing, also not on the document that would have let go of the name.
+    assert_eq!(fusion.fails(&["session", "close", "bracket"])["code"], "FUSION_ERROR");
+    assert_eq!(sessions(&fusion), [json!([]), json!(["bracket"])]);
+    fusion.restart(|_| ());
+    assert_eq!(sessions(&fusion), [json!(["bracket"]), json!(["bracket"])]);
+    assert!(text(&fusion.fails(&["inspect", "-s", "bracket"]), "message").contains("2 open documents"));
+    fake::with(|world| world.documents[0].read_only = false);
+    fusion.ma(&["session", "close", "bracket"]);
+    assert_eq!(sessions(&fusion), [json!([]), json!([])]);
+}
+
+#[test]
+fn a_document_that_takes_no_name_has_its_session_until_a_restart() {
+    let fusion = Fusion::new();
+    fake::with(|world| world.documents[0].read_only = true);
+    let out = fusion.ma(&["session", "attach", "bracket"]);
+    assert!(text(&out, "note").contains("until Fusion or the add-in is restarted"), "{out:#}");
+    fusion.ma(&["inspect", "-s", "bracket"]);
+    assert_eq!(sessions(&fusion), [json!(["bracket"])]);
+    fusion.restart(|_| ());
+    assert_eq!(fusion.fails(&["inspect", "-s", "bracket"])["code"], "NO_DOCUMENT");
+}
+
 #[test]
 fn the_person_goes_first() {
     let fusion = Fusion::new();
@@ -531,6 +685,7 @@ fn the_person_goes_first() {
     assert!(names().is_empty());
     assert_eq!(fusion.ma(&["status"])["user_command"], "Extrude");
     fusion.ma(&["inspect"]); // looking does not disturb
+    assert_eq!(fusion.fails(&["session", "attach", "bracket"])["code"], "USER_BUSY"); // it writes the name
     fusion.ma(&["run", "-e", SKETCH, "--force"]);
 }
 
