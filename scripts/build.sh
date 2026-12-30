@@ -20,8 +20,8 @@ portable() {
 }
 
 # PYO3_BUILD_EXTENSION_MODULE keeps the module from linking a Python of its own: inside Fusion
-# it has to use the one that Fusion runs.
-PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release -p mahito-fusion
+# it has to use the one that Fusion runs. With PYO3_NO_PYTHON it takes none to build either.
+PYO3_BUILD_EXTENSION_MODULE=1 PYO3_NO_PYTHON=1 cargo build --release -p mahito-fusion
 case "$(uname -s)" in
   Darwin) built=target/release/libmahito_fusion.dylib; name=_mahito.abi3.so ;;
   Linux) built=target/release/libmahito_fusion.so; name=_mahito.abi3.so ;;
