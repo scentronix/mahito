@@ -212,6 +212,13 @@
     return { sides: { one: side(one, f.taperAngleOne), two: side(two, f.taperAngleTwo) } };
   };
 
+  const thread = (info, f) => {
+    if (read(info, "isTapered")) cannot("a tapered thread");
+    if (f.isModeled) cannot("a modelled thread");
+    const it = { of: info.threadType, designation: info.threadDesignation, class: info.threadClass, left: !info.isRightHanded };
+    return f.isFullLength ? it : { ...it, reach: { offset: quantity(f.threadOffset), length: quantity(f.threadLength) } };
+  };
+
   const READ = {
     Sketch: sketch,
     ConstructionPlane(component, f) {
@@ -262,11 +269,20 @@
       it.points = points.map(drawn.get(it.sketch).point);
       if (kind(how) === "DistanceExtentDefinition") it.depth = quantity(how.distance);
       else if (!["AllExtentDefinition", "ThroughAllExtentDefinition"].includes(kind(how))) cannot(`a hole that ends at a ${words(kind(how))}`);
-      if ((read(f, "holeTapType") ?? 0) !== 0) notes.push(`${f.name}: the thread is not kept, only the hole`);
-      const T = F.HoleTypes;
+      const T = F.HoleTypes, tap = read(f, "holeTapType") ?? 0;
+      if (tap === F.HoleTapTypes.ClearanceHoleTapType) notes.push(`${f.name}: it is kept as a plain hole, without the screw it is a clearance for`);
+      else if (tap !== F.HoleTapTypes.SimpleHoleTapType) it.thread = { ...thread(f.tappedHoleInfo, f.thread), number: Number(/(\d*)$/.exec(f.thread.name)[1]) };
       if (f.holeType === T.CounterboreHoleType) it.head = { counterbore: { diameter: quantity(f.counterboreDiameter), depth: quantity(f.counterboreDepth) } };
       else if (f.holeType === T.CountersinkHoleType) it.head = { countersink: { diameter: quantity(f.countersinkDiameter), angle: quantity(f.countersinkAngle) } };
       return it;
+    },
+    ThreadFeature(component, f) {
+      const faces = list(f.inputCylindricalFaces).map(native), info = f.threadInfo;
+      if (faces.some((it) => !it.body.parentComponent.equals(component))) cannot("a thread on a face of another component");
+      return {
+        type: "thread", faces: faces.map(face), axes: faces.map((it) => xyz(it.geometry.axis)), thread: thread(info, f), inside: info.isInternal,
+        end: f.threadLocation === F.ThreadLocations.LowEndThreadLocation ? "low" : "high",
+      };
     },
     FilletFeature(component, f) {
       const sets = list(f.edgeSets).map((set) => {

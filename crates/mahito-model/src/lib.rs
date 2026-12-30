@@ -9,6 +9,7 @@ pub mod doc;
 pub mod eval;
 pub mod exchange;
 pub mod sketch;
+pub mod thread;
 pub mod units;
 
 pub use definition::Definition;

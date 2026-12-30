@@ -954,3 +954,188 @@ fn a_countersink_counts_its_diameter_before_its_angle() {
     );
     assert_eq!(said, json!(["HoleDepth", "HoleDiameter", "TipAngle", "CSDiameter", "CSAngle"]));
 }
+
+/// What a script can ask of threads and change on them.
+#[test]
+fn threads_are_read_and_changed() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        const near = (v) => Number(v.toFixed(4)), wide = (faces) => near(faces.item(0).geometry.radius * 20)
+        const shaft = rod(0, 0, 0.5, "30 mm"), on = shaft.sideFaces.item(0), { threadFeatures: threads, holeFeatures: holes } = root.features
+        const query = F.ThreadDataQuery.create(), type = query.defaultMetricThreadType, out = { wide: [] }
+        out.lists = [query.allThreadTypes, query.allDesignations(type, "10.0"), query.allClasses(false, type, "M10x1.5"), query.allClasses(true, type, "M10x1.5"), query.allSizes("Whitworth")]
+        const t = thread(on, threads.createThreadInfo(false, type, "M10x1.5", "6g")), look = () => out.wide.push(wide(t.faces))
+        look(); out.whole = [t.name, t.isFullLength, t.threadLength, t.threadOffset, t.threadLocation, t.isModeled, t.hole, t.timelineObject.index]
+        const { threadInfo: info } = t
+        out.info = [info.threadSize, info.threadAngle, near(info.threadPitch), near(info.majorDiameter), near(info.minorDiameter), info.isInternal]
+        info.threadDesignation = "M10x1"; look()
+        info.redefine(false, false, "ANSI Unified Screw Threads", "3/8-16 UNC", "2A", false); look()
+        out.left = [t.isRightHanded, t.threadInfo.threadDesignation]
+        t.isSuppressed = true; out.wide.push(wide(shaft.sideFaces)); t.isSuppressed = false; look()
+
+        const s = sketch(flat(body(), "z", true)), input = holes.createSimpleInput(value("4.2 mm"))
+        input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm")); input.setToTappedHole(screw("M5x0.8", "6H", true)); input.setLengthAndOffset(value("8 mm"), value("1 mm"))
+        const hole = holes.add(input), own = hole.thread
+        out.hole = [own.name, own.hole.equals(hole), own.timelineObject, own.threadLocation, threads.count, threads.item(1).equals(own), root.features.count, hole.holeTapType, hole.holeDiameter.expression, wide(own.faces)]
+        out.roles = ["threadOffset", "threadLength"].map((name) => own[name].role)
+        own.threadLength.expression = "13 mm"
+        out.long = hole.errorOrWarningMessage
+        own.threadLength.expression = "11 mm"
+        try { own.name = "x" } catch (e) { out.named = e.message }
+        return { ...out, last: hole.errorOrWarningMessage }"#,
+    );
+    let ten = ["M10x1.5", "M10x1.25", "M10x1", "M10x0.75"];
+    let types = ["ISO Metric profile", "ANSI Unified Screw Threads"];
+    assert_eq!(said["lists"], json!([types, ten, ["4g6g", "6g"], ["6H"], []]));
+    assert_eq!(said["wide"], json!([9.85, 9.884, 9.3726, 10, 9.3726]));
+    assert_eq!(said["whole"], json!(["Thread1", true, null, null, 0, false, null, 2]));
+    assert_eq!(said["info"], json!(["10.0", 60, 0.15, 0.985, 0.8141, false]));
+    assert_eq!(said["left"], json!([false, "3/8-16 UNC"]));
+    assert_eq!(said["hole"], json!(["Hole1-Thread2", true, null, 1, 2, true, 3, 2, "4.2 mm", 4.234]));
+    assert_eq!(said["roles"], json!(["ThreadOffset", "ThreadDepth"]));
+    let long = "The thread ends at 14 mm, and what it is on at 12 mm. Make it shorter, or as long as the cylinder: \
+                `isFullLength = true`.";
+    assert_eq!((&said["long"], &said["last"]), (&json!(long), &json!("")));
+    assert_eq!(said["named"], "The thread of a tapped hole goes by its hole: name, suppress or delete that.");
+}
+
+/// In Fusion the input of a thread feature says which way it turns, whatever its ThreadInfo says. A hole has
+/// only the info.
+#[test]
+fn a_thread_turns_the_way_its_input_says() {
+    let said = built(
+        &open(),
+        r#"
+        const { threadFeatures: threads, holeFeatures: holes } = root.features, info = screw("M10x1.5", "6g", false, false)
+        const made = (x, set) => {
+          const input = threads.createInput(rod(x, 0, 0.5, "30 mm").sideFaces.item(0), info), first = input.isRightHanded
+          set(input); const t = threads.add(input); return [first, t.isRightHanded, t.threadInfo.isRightHanded]
+        }
+        const out = [made(0, () => {}), made(3, (input) => { input.isRightHanded = false })]
+        const s = sketch(flat(body(), "z", true)), input = holes.createSimpleInput(value("4.2 mm"))
+        input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm"))
+        try { input.setLengthAndOffset(value("8 mm"), value("0 mm")) } catch (e) { out.push([e.code, e.message]) }
+        input.setToTappedHole(screw("M5x0.8", "6H", true, false))
+        return [...out, holes.add(input).thread.isRightHanded]"#,
+    );
+    let plain = ["MODEL_ERROR", "The hole has no thread that could have a length."];
+    assert_eq!(said, json!([[true, true, true], [true, false, false], plain, false]));
+}
+
+/// The first Mahitos read a tapped hole as a plain one, so they have to refuse the document. They refuse a
+/// thread feature by themselves.
+#[test]
+fn only_a_tapped_hole_needs_the_second_format() {
+    let host = open();
+    let format = || {
+        let text = host.model().doc.to_json();
+        assert!(Document::from_json(&text).is_ok());
+        serde_json::from_str::<Json>(&text).unwrap()["mahito"].clone()
+    };
+    built(
+        &host,
+        r#"const post = rod(0, 0, 0.5, "30 mm"); thread(post.sideFaces.item(0), screw("M10x1.5", "6g", false))"#,
+    );
+    assert_eq!(format(), 1);
+    let hole = r#"
+        const s = sketch(flat(body(), "z", true)), input = root.features.holeFeatures.createSimpleInput(value("4.2 mm"))
+        input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm")); input.setToTappedHole(screw("M5x0.8", "6H", true))
+        root.features.holeFeatures.add(input)"#;
+    built(&host, hole);
+    assert_eq!(format(), 2);
+    built(&host, "root.features.holeFeatures.item(0).deleteMe()");
+    assert_eq!(format(), 1);
+}
+
+/// How Fusion 2707.1.38 numbers them: the threads of holes count along.
+#[test]
+fn the_threads_of_holes_count_along() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        box(0, 0, 9, 3, "20 mm"); const pin = rod(20, 0, 0.5, "30 mm")
+        const s = sketch(flat(body(), "z", true)), holes = root.features.holeFeatures
+        const tap = (x) => {
+          const input = holes.createSimpleInput(value("8.5 mm")); input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(x, 1.5, 2))))
+          input.setDistanceExtent(value("15 mm")); input.setToTappedHole(screw("M10x1.5", "6H", true)); return holes.add(input)
+        }
+        const made = [1.5, 4.5, 7.5].map(tap), own = thread(pin.sideFaces.item(0), screw("M10x1.5", "6g", false))
+        const names = made.map((h) => h.thread.name)
+        made[0].deleteMe(); made[1].tappedHoleInfo.redefine(false, true, "ISO Metric profile", "M10x1", "6H", true)
+        return { names, own: own.name, still: made[1].thread.name }"#,
+    );
+    assert_eq!(said["names"], json!(["Hole1-Thread1", "Hole2-Thread2", "Hole3-Thread3"]));
+    assert_eq!((&said["own"], &said["still"]), (&json!("Thread4"), &json!("Hole2-Thread2")));
+}
+
+/// The numbers Fusion 2707.1.38 gives the dimensions of a tapped hole: those of the hole without a
+/// thread, and always two more.
+#[test]
+fn a_tapped_hole_takes_two_more_dimensions() {
+    let said = built(
+        &open(),
+        r#"
+        box(0, 0, 9, 9, "20 mm"); const s = sketch(flat(body(), "z", true)), holes = root.features.holeFeatures
+        const plain = () => holes.createSimpleInput(value("8.5 mm")), bored = () => holes.createCounterboreInput(value("8.5 mm"), value("16 mm"), value("5 mm"))
+        const sunk = () => holes.createCountersinkInput(value("8.5 mm"), value("16 mm"), value("90 deg"))
+        const all = () => design.allParameters.toArray().map((p) => Number(p.name.slice(1)))
+        const made = (input, x, deep, thread) => {
+          const before = Math.max(...all()); input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(x, thread === undefined ? 2 : 6, 2))))
+          if (deep) input.setDistanceExtent(value("16 mm")); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection)
+          if (thread !== undefined) input.setToTappedHole(screw("M10x1.5", "6H", true))
+          if (thread === "full") input.isFullLength = true
+          const hole = holes.add(input), own = design.allParameters.toArray().filter((p) => p.createdBy.name === hole.name)
+          const next = root.constructionPlanes.createInput(); next.setByOffset(XY, value("1 mm")); const plane = root.constructionPlanes.add(next)
+          return [Object.fromEntries(own.map((p) => [p.role, Number(p.name.slice(1)) - before])), Number(plane.definition.offset.name.slice(1)) - before]
+        }
+        return [made(plain(), 1, true), made(plain(), 1, true, ""), made(plain(), 3, false, ""), made(plain(), 4.5, true, "full"), made(bored(), 6, true, ""), made(sunk(), 8, true, "")]"#,
+    );
+    let wanted = json!([
+        [{ "HoleDepth": 1, "HoleDiameter": 2, "TipAngle": 3 }, 4],
+        [{ "HoleDepth": 1, "HoleDiameter": 2, "TipAngle": 3, "ThreadOffset": 4, "ThreadDepth": 5 }, 6],
+        [{ "HoleDiameter": 1, "TipAngle": 2, "ThreadOffset": 3, "ThreadDepth": 4 }, 5],
+        [{ "HoleDepth": 1, "HoleDiameter": 2, "TipAngle": 3 }, 6],
+        [{ "HoleDepth": 1, "HoleDiameter": 2, "TipAngle": 3, "CBDepth": 4, "CBDiameter": 5, "ThreadOffset": 6, "ThreadDepth": 7 }, 8],
+        [{ "HoleDepth": 1, "HoleDiameter": 2, "TipAngle": 3, "CSDiameter": 4, "CSAngle": 5, "ThreadOffset": 6, "ThreadDepth": 7 }, 8],
+    ]);
+    assert_eq!(said, wanted);
+}
+
+/// What a thread cannot be is said before anything is made, with what there is instead.
+#[test]
+fn a_thread_says_what_there_is() {
+    let says = built(
+        &open(),
+        r#"
+        const shaft = rod(0, 0, 0.5, "30 mm"), on = shaft.sideFaces.item(0), out = [], m10 = screw("M10x1.5", "6g", false)
+        const no = (make) => { try { make(); out.push("nothing") } catch (e) { out.push(`${e.code}: ${e.message}`) } }
+        no(() => F.ThreadInfo.create(false, false, "Whitworth", "1/4", "", true))
+        no(() => screw("M10x1.12", "6g", false))
+        no(() => screw("M10x1.5", "5g6g", false))
+        no(() => F.ThreadInfo.create(true, true, "ISO Metric profile", "M10x1.5", "6H", true))
+        no(() => { const input = root.features.threadFeatures.createInput(on, m10); input.isModeled = true })
+        no(() => thread(on, screw("M10x1.5", "6H", true)))
+        no(() => thread(shaft.endFaces.item(0), m10))
+        no(() => thread(on, m10, "25 mm", "6 mm"))
+        no(() => { const input = root.features.threadFeatures.createInput(on, m10); input.isFullLength = false; root.features.threadFeatures.add(input) })
+        return [...out, root.features.threadFeatures.count]"#,
+    );
+    let wanted = [
+        "NEEDS_FUSION: Mahito has no threads of the type 'Whitworth'. It has ISO Metric profile and ANSI Unified Screw Threads.",
+        "NEEDS_FUSION: Mahito has no thread 'M10x1.12' of the type 'ISO Metric profile'. Of that size it has M10x1.5, M10x1.25, M10x1, M10x0.75.",
+        "MODEL_ERROR: There is no class '5g6g' for M10x1.5 on a shaft, only 4g6g, 6g.",
+        "NEEDS_FUSION: A tapered thread",
+        "NEEDS_FUSION: A modelled thread",
+        "MODEL_ERROR: Thread1: That face is a shaft, and the thread is one for a hole.",
+        "TYPE_ERROR: adsk.fusion.ThreadFeatures.createInput: inputCylindricalFaces must be a cylindrical face",
+        "MODEL_ERROR: Thread1: The thread ends at 31 mm, and what it is on at 30 mm.",
+        "MODEL_ERROR: The ThreadFeatureInput has no threadLength yet.",
+    ];
+    for (i, wanted) in wanted.into_iter().enumerate() {
+        assert!(says[i].as_str().unwrap().starts_with(wanted), "{} is not {wanted}", says[i]);
+    }
+    assert_eq!(says[wanted.len()], 0);
+}

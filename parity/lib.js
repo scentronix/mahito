@@ -52,6 +52,18 @@ const elbow = (x = 0, y = 0) => {
 }
 // A circle or a rectangle that looks along x, in the plane x = 0: by its middle, in y and z.
 const facing = (draw) => { const s = sketch(YZ); draw(s, (y, z) => { const p = s.modelToSketchSpace(point(0, y, z)); return [p.x, p.y] }); return s }
+// A thread by its names, on a face or in a hole.
+const screw = (designation, kind, inside, right = true) => F.ThreadInfo.create(false, inside, /^M/.test(designation) ? "ISO Metric profile" : "ANSI Unified Screw Threads", designation, kind, right)
+const barrel = (b, r) => b.faces.toArray().find((f) => f.geometry.surfaceType === C.SurfaceTypes.CylinderSurfaceType && Math.abs(f.geometry.radius - r) < 1e-6)
+const thread = (faces, info, length, offset = "0 mm", low = false, right = true) => {
+  const input = root.features.threadFeatures.createInput(collection([faces].flat()), info)
+  if (!right) input.isRightHanded = false // what the info says does not count here
+  if (length) {
+    input.isFullLength = false; input.threadLength = value(length); input.threadOffset = value(offset)
+    input.threadLocation = F.ThreadLocations[low ? "LowEndThreadLocation" : "HighEndThreadLocation"]
+  }
+  return root.features.threadFeatures.add(input)
+}
 const count = (list) => { const out = {}; for (const k of list.sort()) out[k] = (out[k] ?? 0) + 1; return out }
 const SURFACE = Object.fromEntries(["Plane", "Cylinder", "Cone", "Sphere", "Torus", "EllipticalCylinder", "EllipticalCone", "Nurbs"].map(n => [C.SurfaceTypes[n + "SurfaceType"], n]))
 const CURVE = Object.fromEntries(["Line3D", "Arc3D", "Circle3D", "Ellipse3D", "EllipticalArc3D", "InfiniteLine3D", "NurbsCurve3D"].map(n => [C.Curve3DTypes[n + "CurveType"], n]))

@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
-/// The version of the file format.
-pub const FORMAT: u32 = 1;
+/// The versions of the file format that are read. The first Mahitos leave out the thread of a tapped hole
+/// without a word, so a document that has one is of the second, which they refuse. All others are of the first.
+pub const FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -105,6 +106,7 @@ pub enum What {
     Revolve(Revolve),
     Sweep(Sweep),
     Hole(Hole),
+    Thread(Threaded),
     Fillet(Fillet),
     Chamfer(Chamfer),
     Shell(Shell),
@@ -118,6 +120,15 @@ pub enum What {
 }
 
 impl What {
+    /// How many numbers of dimensions Fusion uses up without showing them, after those it shows: a tapped
+    /// hole takes two for the offset and length of its thread, also when that goes all the way.
+    pub fn unseen(&self) -> u32 {
+        match self {
+            What::Hole(Hole { thread: Some(Thread { reach: None, .. }), .. }) => 2,
+            _ => 0,
+        }
+    }
+
     /// The word the feature's default name begins with.
     pub fn word(&self) -> &'static str {
         match self {
@@ -127,6 +138,7 @@ impl What {
             What::Revolve(_) => "Revolve",
             What::Sweep(_) => "Sweep",
             What::Hole(_) => "Hole",
+            What::Thread(_) => "Thread",
             What::Fillet(_) => "Fillet",
             What::Chamfer(_) => "Chamfer",
             What::Shell(_) => "Shell",
@@ -353,6 +365,9 @@ pub struct Hole {
     pub depth: Option<Quantity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<Head>,
+    /// Missing: a plain hole. A tapped one is as wide as its thread leaves it, whatever its diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<Thread>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -360,6 +375,58 @@ pub struct Hole {
 pub enum Head {
     Counterbore { diameter: Quantity, depth: Quantity },
     Countersink { diameter: Quantity, angle: Quantity },
+}
+
+/// A thread by its names in Fusion's lists, which `thread::measures` knows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thread {
+    /// The standard: `ISO Metric profile`.
+    pub of: String,
+    /// `M10x1.5`
+    pub designation: String,
+    /// `6H`
+    pub class: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+    /// Of a tapped hole's, the one in its name: `Hole1-Thread3`. A thread of its own has a name, and 0 here.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub number: u32,
+    /// Missing: all along the cylinder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The part of a cylinder that has a thread, from the end it starts at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reach {
+    pub offset: Quantity,
+    pub length: Quantity,
+}
+
+/// Threads on round faces that are there already. It stays a smooth cylinder, but one as wide as the
+/// thread is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Threaded {
+    pub faces: Vec<FaceRef>,
+    pub thread: Thread,
+    /// In a hole, not on a shaft.
+    pub inside: bool,
+    /// The end that a thread starts at which does not have all of the cylinder.
+    #[serde(default)]
+    pub end: End,
+}
+
+/// An end of a cylinder: the one its axis points to, or the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum End {
+    #[default]
+    High,
+    Low,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -518,7 +585,7 @@ fn numbered(name: &str, taken: impl Fn(&str) -> bool) -> String {
 impl Document {
     pub fn new(name: &str, units: Units) -> Document {
         Document {
-            mahito: FORMAT,
+            mahito: 1,
             name: name.to_owned(),
             units,
             parameters: Vec::new(),
@@ -542,6 +609,12 @@ impl Document {
         serde_json::from_str(text).map_err(|e| format!("It does not read as a Mahito document: {e}."))
     }
 
+    /// The oldest format that says all there is in it.
+    fn format(&self) -> u32 {
+        let tapped = |f: &Feature| matches!(&f.what, What::Hole(h) if h.thread.is_some());
+        if self.timeline.iter().any(tapped) { 2 } else { 1 }
+    }
+
     pub fn to_json(&self) -> String {
         // Arithmetic leaves the odd -0.0, which means nothing and shows up in every comparison.
         fn tidy(json: &mut serde_json::Value) {
@@ -554,6 +627,7 @@ impl Document {
         }
         let mut json = serde_json::to_value(self).unwrap_or_default();
         tidy(&mut json);
+        json["mahito"] = self.format().into();
         let mut text = serde_json::to_string_pretty(&json).unwrap_or_default();
         text.push('\n');
         text
@@ -765,6 +839,16 @@ macro_rules! walk_quantities {
                         visit("CSAngle", Kind::Angle, angle);
                     }
                     None => {}
+                }
+                if let Some(Thread { reach: Some(reach), .. }) = & $($m)? h.thread {
+                    visit("ThreadOffset", Kind::Length, & $($m)? reach.offset);
+                    visit("ThreadDepth", Kind::Length, & $($m)? reach.length);
+                }
+            }
+            What::Thread(t) => {
+                if let Some(reach) = & $($m)? t.thread.reach {
+                    visit("ThreadOffset", Kind::Length, & $($m)? reach.offset);
+                    visit("ThreadLength", Kind::Length, & $($m)? reach.length);
                 }
             }
             What::Fillet(Fillet { sets }) => {

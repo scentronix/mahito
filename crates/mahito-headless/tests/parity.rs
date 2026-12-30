@@ -253,3 +253,29 @@ fn facts(headless: Headless) -> Value {
     let script = "return { bodies: ma.measure(), rest: ma.inspect('parameters,timeline') }";
     execute(&host, Job::Script(script), &Options::default())["result"].take()
 }
+
+/// The axis of a face may point the other way in the other program, whose high end is then the low one.
+/// And a thread Mahito does not have is told as something it does not have.
+#[test]
+fn a_thread_keeps_its_end_and_an_unknown_one_is_told() {
+    let mut outline = build(
+        r#"const shafts = [0, 3].map((x) => rod(x, 0, 0.5, "30 mm").sideFaces.item(0))
+        thread(shafts, screw("M10x1.5", "6g", false), "10 mm", "2 mm")"#,
+    )
+    .outline();
+    let last = outline["timeline"].as_array().map_or(0, Vec::len) - 1;
+    let end = |outline: &Value| {
+        let (back, notes) = Model::from_outline(outline).expect("the outline reads");
+        (back.outline()["timeline"][last]["end"].clone(), notes.len())
+    };
+    assert_eq!(end(&outline), (json!("high"), 0));
+    outline["timeline"][last]["axes"] = json!([[0, 0, -1], [0, 0, -1]]);
+    assert_eq!(end(&outline), (json!("low"), 0));
+    outline["timeline"][last]["axes"] = json!([[0, 0, -1], [0, 0, 1]]);
+    assert_eq!(end(&outline), (json!("low"), 1));
+
+    assert_eq!(mahito_model::exchange::beyond(&outline), [""; 0]);
+    outline["timeline"][last]["thread"]["designation"] = json!("M10x1.12");
+    let beyond = mahito_model::exchange::beyond(&outline);
+    assert!(beyond.len() == 1 && beyond[0].starts_with("Thread1: Mahito has no thread 'M10x1.12'"), "{beyond:?}");
+}

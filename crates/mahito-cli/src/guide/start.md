@@ -38,10 +38,10 @@ ma push                            # the same design in Fusion, timeline and all
 - **Read `ma guide scripting` before the first script**, and `ma guide recipes` for scripts to
   start from. `ma describe <name>` looks up the API: do that instead of guessing.
 - **Mahito's own modeller does part of what Fusion does**: sketches of lines, arcs and circles;
-  extrude, revolve, sweep along lines and arcs, hole, fillet, chamfer, shell, combine, mirror,
-  patterns; components, joints that are rigid, revolute or slide. Asked for more, it changes nothing
-  and says so: `NO_MEMBER` for a part of the API it does not have, `NEEDS_FUSION` for a shape it
-  cannot make. It never gives an approximation and calls it the real thing.
+  extrude, revolve, sweep along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell,
+  combine, mirror, patterns; components, joints that are rigid, revolute or slide. Asked for more,
+  it changes nothing and says so: `NO_MEMBER` for a part of the API it does not have, `NEEDS_FUSION`
+  for a shape it cannot make. It never gives an approximation and calls it the real thing.
 - **The document is plain JSON**, so it can be compared, reviewed and kept in version control. Undo
   history is beside it in `.mahito/`, which ignores itself there.
 - **Files stay in the project folder**, the one `ma` was started in. `ma guide confinement` says

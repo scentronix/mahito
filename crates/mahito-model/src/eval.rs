@@ -6,12 +6,13 @@ use std::sync::{Arc, OnceLock};
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::{
-    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Leg, Loop, Op, Path, Profile, Registry, Solid, V2, V3,
-    blend, combine, prism, revolve, shell, sweep, tangent_chain, v2, v3,
+    Blend, Bounds, Brep, EdgeCurve, Ends, Frame, KernelError, Leg, Loop, Op, Path, Profile, Registry, Solid, Surface,
+    V2, V3, blend, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::doc::*;
 use crate::sketch::{Entity, Found, Shape, Sketch};
+use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
 /// Why a document, or a change to one, does not work out.
@@ -277,6 +278,12 @@ impl Model {
         let add = |doc: &mut Document| {
             let id = format!("f{}", doc.count("feature"));
             doc.name_quantities(&mut what);
+            if let What::Hole(Hole { thread: Some(thread), .. }) = &mut what {
+                thread.number = doc.count("Thread");
+            }
+            for _ in 0..what.unseen() {
+                doc.count("d");
+            }
             let word = what.word();
             // Joints of every kind are numbered together.
             let name = match what {
@@ -972,6 +979,7 @@ impl Work<'_> {
             What::Revolve(r) => self.revolve(r),
             What::Sweep(s) => self.sweep(s),
             What::Hole(h) => self.hole(h),
+            What::Thread(t) => self.thread(t),
             What::Fillet(f) => self.blends(&mut f.sets, true),
             What::Chamfer(c) => self.blends(&mut c.sets, false),
             What::Shell(s) => self.shell(s),
@@ -1329,10 +1337,13 @@ impl Work<'_> {
 
     fn hole(&mut self, h: &mut Hole) -> Result<()> {
         let frame = self.feature_frame(&h.sketch)?;
-        let radius = self.value(&h.diameter) * 0.5;
+        let mut radius = self.value(&h.diameter) * 0.5;
         let tip = self.value(&h.tip);
         if radius <= 0.0 {
             return Err(ModelError::model("A hole needs a diameter above zero."));
+        }
+        if let Some(thread) = &h.thread {
+            radius = thread_radius(thread, true)?;
         }
         let through = h.depth.is_none();
         let depth = match &h.depth {
@@ -1402,7 +1413,71 @@ impl Work<'_> {
                 bodies: Vec::new(),
             });
         }
-        self.apply(tools)
+        self.apply(tools)?;
+        let Some(reach) = h.thread.as_ref().and_then(|t| t.reach.as_ref()) else { return Ok(()) };
+        for id in &h.points {
+            let Some(sketch) = self.model.doc.sketch(&h.sketch) else { continue };
+            let (top, wall) = (frame.at(sketch.at(id)), self.label(&format!("wall:{id}")));
+            let walls = Faces::called(&wall, self.own()).0;
+            let deep = walls.iter().map(|(b, f)| along(b.brep(), *f, top, -frame.z).1).fold(0.0, f64::max);
+            self.reaches(reach, deep)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a thread is within the cylinder it is on.
+    fn reaches(&self, reach: &Reach, long: f64) -> Result<()> {
+        let (offset, length) = (self.value(&reach.offset), self.value(&reach.length));
+        if length <= 0.0 || offset < 0.0 {
+            return Err(ModelError::model("A thread needs a length above zero, and an offset that is not below it."));
+        }
+        if offset + length > long + 1e-6 {
+            let mm = |cm: f64| (cm * 1e4).round() / 1e3;
+            return Err(ModelError::model(format!(
+                "The thread ends at {} mm, and what it is on at {} mm. Make it shorter, or as long as the cylinder: \
+                 `isFullLength = true`.",
+                mm(offset + length),
+                mm(long)
+            )));
+        }
+        Ok(())
+    }
+
+    fn thread(&mut self, t: &mut Threaded) -> Result<()> {
+        let radius = thread_radius(&t.thread, t.inside)?;
+        let mut jobs: Vec<(Arc<Body>, Vec<usize>)> = Vec::new();
+        for r in &mut t.faces {
+            let (body, f) = self.face(r)?;
+            let brep = body.brep();
+            let Surface::Cylinder { o, axis, .. } = *brep.surface(f) else {
+                return Err(ModelError::model("A thread goes on a cylinder, and that face is none."));
+            };
+            if brep.solid.faces[brep.faces[f].source as usize].flip != t.inside {
+                let (is, wants) = if t.inside { ("a shaft", "a hole") } else { ("a hole", "a shaft") };
+                return Err(ModelError::model(format!("That face is {is}, and the thread is one for {wants}.")));
+            }
+            if let Some(reach) = &t.thread.reach {
+                let (low, high) = along(brep, f, o, axis);
+                self.reaches(reach, high - low)?;
+            }
+            match jobs.iter_mut().find(|(b, _)| b.id == body.id) {
+                Some((_, list)) => list.push(f),
+                None => jobs.push((body, vec![f])),
+            }
+        }
+        if jobs.is_empty() {
+            return Err(ModelError::model("The thread has no faces."));
+        }
+        // A chamfer or fillet that a feature made keeps its size, and so does the tip of a hole.
+        let made = |label: &mahito_kernel::Label| {
+            let end = |rest: &str| ["chamfer:", "fillet:", "tip:"].iter().any(|kind| rest.starts_with(kind));
+            label.split_once(':').is_some_and(|(_, rest)| end(rest))
+        };
+        for (body, faces) in jobs {
+            let solid = resize(body.brep(), &faces, radius, made)?;
+            self.replace(&body.id, solid.lumps());
+        }
+        Ok(())
     }
 
     /// Puts the tools to work on the component's bodies.
@@ -1854,6 +1929,19 @@ impl Work<'_> {
         self.step.output.frame = Some(place_two.then(&two));
         Ok(())
     }
+}
+
+/// The radius of the cylinder a thread is shown as.
+fn thread_radius(thread: &Thread, inside: bool) -> Result<f64> {
+    let is = measures(&thread.of, &thread.designation, &thread.class, inside)?;
+    Ok(if inside { is.minor } else { is.major } * 0.5)
+}
+
+/// From where to where a face goes along a line.
+fn along(brep: &Brep, f: usize, o: V3, way: V3) -> (f64, f64) {
+    let points = brep.faces[f].facets.iter().flat_map(|i| brep.solid.facets[*i as usize].loops.iter().flatten());
+    let heights = points.map(|p| (brep.solid.points[*p as usize] - o).dot(way));
+    heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| (low.min(h), high.max(h)))
 }
 
 /// Where a joint on a flat face sits, and the way it points.
