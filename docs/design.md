@@ -95,6 +95,7 @@ takes every case through a push and a pull, with a Fusion that is running. Some 
 - Fusion measures bodies with a free-form edge to about 1 in 5000.
 - A dimension below zero is measured on the other side, and the side it is drawn on first stays the
   positive one. (At exactly zero Fusion forgets which side that was. Mahito does not.)
+- `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
 
