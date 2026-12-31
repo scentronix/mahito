@@ -574,7 +574,10 @@ impl Brep {
                         if n.dot(to) < least {
                             continue;
                         }
+                        // Many facets near a flat top find the same one, and whether it is on the face takes long.
+                        let further = |p: V3| bounds.min.min(p) != bounds.min || bounds.max.max(p) != bounds.max;
                         if let Some(p) = extreme(&record.surface, to, self.solid.points[facet.loops[0][0] as usize])
+                            && further(p)
                             && match record.surface.free() {
                                 Some(s) => {
                                     let foot = s.foot(p, None);
@@ -1372,7 +1375,10 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     match *surface {
         Surface::Free(ref s) => {
             let near = s.foot(from, None);
-            s.extreme(to, (near.u, near.v)).map(|spot| spot.p)
+            // Past its borders the surface only goes on for the searches.
+            let on = |t: f64, (low, high): (f64, f64)| t > low - 1e-9 && t < high + 1e-9;
+            let spot = s.extreme(to, (near.u, near.v)).filter(|spot| on(spot.u, s.range(0)) && on(spot.v, s.range(1)));
+            spot.map(|spot| spot.p)
         }
         Surface::Sphere { o, r } => Some(o + to * r),
         Surface::Cylinder { o, axis, r } => {
