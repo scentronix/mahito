@@ -1133,9 +1133,36 @@ fn with_pieces(doc: &Document, list: &[String], takes: impl Fn(&str, &str) -> bo
     }
 }
 
+/// A name as what comes before those of curves, those, and what comes after: `f2:side:`, `f1.c3+f1.c5` and `#f4.1`.
+fn parts(name: &str) -> (&str, &str, &str) {
+    let from = name.find(":side:").map_or(name.len(), |at| at + ":side:".len());
+    let to = name[from..].find([':', '#']).map_or(name.len(), |n| from + n);
+    (&name[..from], &name[from..to], &name[to..])
+}
+
+/// Whether two names are of the same face. A side that goes on along several curves has the names of all of them,
+/// and is found by each, as such curves come together and apart.
+fn alike(a: &str, b: &str) -> bool {
+    a == b
+        || (a.contains('+') || b.contains('+')) && {
+            let ((p, x, s), (q, y, t)) = (parts(a), parts(b));
+            (p, s) == (q, t) && x.split('+').any(|x| y.split('+').any(|y| x == y))
+        }
+}
+
+/// The same for the names at both sides of an edge, whichever comes first.
+fn same_edge(a: &[String; 2], b: &[String; 2]) -> bool {
+    alike_edges(a, b) || alike_edges(&reversed(a), b)
+}
+
+fn alike_edges(a: &[String; 2], b: &[String; 2]) -> bool {
+    alike(&a[0], &b[0]) && alike(&a[1], &b[1])
+}
+
 /// How much two lists of names differ.
 fn unlike(a: &[String], b: &[String]) -> usize {
-    a.iter().filter(|x| !b.contains(x)).count() + b.iter().filter(|x| !a.contains(x)).count()
+    let lacks = |a: &[String], b: &[String]| a.iter().filter(|x| !b.iter().any(|y| alike(x, y))).count();
+    lacks(a, b) + lacks(b, a)
 }
 
 fn names_of(brep: &Brep, faces: impl Iterator<Item = u32>, but: &[u32]) -> Vec<String> {
@@ -1166,6 +1193,54 @@ fn reversed([a, b]: &[String; 2]) -> [String; 2] {
     [b.clone(), a.clone()]
 }
 
+/// Where a reference has found a part of a side of several curves that have come apart since: that, and the pieces of
+/// the side that it goes on in, which `beside` tells of two. What a cut has parted from it is not among them.
+fn goes_on_in(first: usize, count: usize, beside: impl Fn(usize, usize) -> bool) -> Vec<usize> {
+    let mut all = vec![first];
+    let mut next = 0;
+    while let Some(&from) = all.get(next) {
+        let more: Vec<usize> = (0..count).filter(|to| !all.contains(to) && beside(from, *to)).collect();
+        all.extend(more);
+        next += 1;
+    }
+    all
+}
+
+fn face_pieces(brep: &Brep, f: usize, name: &str) -> Vec<usize> {
+    if !name.contains('+') {
+        return vec![f];
+    }
+    goes_on_in(f, brep.faces.len(), |from, to| {
+        let sides = [from as u32, to as u32];
+        let meet = |e: &mahito_kernel::Edge| e.faces == sides || e.faces == [sides[1], sides[0]];
+        alike(brep.label(to), name) && brep.label(to) != brep.label(from) && brep.edges.iter().any(meet)
+    })
+}
+
+fn edge_pieces(brep: &Brep, e: usize, between: &[String; 2]) -> Vec<usize> {
+    if !between.iter().any(|name| name.contains('+')) {
+        return vec![e];
+    }
+    goes_on_in(e, brep.edges.len(), |from, to| {
+        let (names, own) = (edge_names(brep, to), edge_names(brep, from));
+        let meet = brep.edges[from].vertices.iter().any(|v| brep.edges[to].vertices.contains(v));
+        meet && same_edge(&names, between) && names != own && names != reversed(&own)
+    })
+}
+
+/// An error if the side at an edge has come apart there, for what takes only one. Which of the pieces Fusion goes on
+/// with depends on how they were drawn, in a way that is not known.
+fn whole_edge(brep: &Brep, e: usize, between: &[String; 2]) -> Result<()> {
+    if edge_pieces(brep, e, between).len() == 1 {
+        return Ok(());
+    }
+    Err(ModelError::new(
+        "NEEDS_FUSION",
+        "The side at this edge has come apart, and Mahito does not know which of its pieces Fusion goes on with. Pick \
+         one of their edges.",
+    ))
+}
+
 /// How badly something fits a reference: in what is around it, then in where it is.
 type Miss = (usize, f64);
 
@@ -1193,7 +1268,7 @@ impl<'a> Faces<'a> {
     fn called(name: &str, bodies: impl Iterator<Item = &'a Arc<Body>>) -> Faces<'a> {
         let all: Vec<_> = bodies
             .flat_map(|b| (0..b.brep().faces.len()).map(move |f| (b, f)))
-            .filter(|(b, f)| **b.brep().label(*f) == *name)
+            .filter(|(b, f)| alike(b.brep().label(*f), name))
             .collect();
         let places = all.iter().map(|(b, f)| b.brep().faces[*f].centroid).collect();
         Faces(all, places)
@@ -1221,12 +1296,12 @@ struct Edges<'a>(Vec<(&'a Arc<Body>, usize)>, Vec<V3>);
 
 impl<'a> Edges<'a> {
     fn between(names: &[String; 2], bodies: impl Iterator<Item = &'a Arc<Body>>) -> Edges<'a> {
-        let back = reversed(names);
         let all: Vec<_> = bodies
             .flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)))
             .filter(|(b, e)| {
-                let these = edge_names(b.brep(), *e);
-                these == *names || these == back
+                let [p, q] = b.brep().edges[*e].faces.map(|f| b.brep().label(f as usize));
+                let [a, b] = names;
+                (alike(p, a) && alike(q, b)) || (alike(p, b) && alike(q, a))
             })
             .collect();
         let places = all.iter().map(|(b, e)| b.brep().edges[*e].middle()).collect();
@@ -1240,7 +1315,7 @@ impl<'a> Edges<'a> {
         let turned = r.between[0] != r.between[1]
             && r.heading.is_some_and(|heading| {
                 let way = V3::from(heading).dot(edge.heading());
-                (if edge_names(brep, e) == r.between { way } else { -way }) < 0.0
+                (if alike(brep.label(edge.faces[0] as usize), &r.between[0]) { way } else { -way }) < 0.0
             });
         let far = astray(&self.1, edge.middle(), r.among).unwrap_or_else(|| edge.middle().dist(V3::from(r.at)));
         (ends + usize::from(turned), far)
@@ -1300,7 +1375,8 @@ fn taken(mine: Miss, others: impl Iterator<Item = Miss>) -> bool {
 }
 
 /// What became of a face that somebody has held on to since the bodies were `was`. Of two that came
-/// from the same place only one may be left, and that need not be this one.
+/// from the same place only one may be left, and that need not be this one. A side whose curves have come together
+/// or apart since is another one, as in Fusion.
 pub fn follow_face<'a>(
     was: &[Arc<Body>],
     now: impl Iterator<Item = &'a Arc<Body>> + Clone,
@@ -1310,7 +1386,8 @@ pub fn follow_face<'a>(
     let Some(found) = left.best(r) else { return find_face(now, r) };
     let old = Faces::called(&r.face, was.iter());
     let others = old.0.iter().map(|(b, f)| left.miss(&old.refer(b.brep(), *f, &Frame::WORLD), found));
-    (!taken(left.miss(r, found), others)).then_some(found)
+    let same = *r.face == **found.0.brep().label(found.1);
+    (same && !taken(left.miss(r, found), others)).then_some(found)
 }
 
 pub fn follow_edge<'a>(
@@ -1322,7 +1399,9 @@ pub fn follow_edge<'a>(
     let Some(found) = left.best(r) else { return find_edge(now, r) };
     let old = Edges::between(&r.between, was.iter());
     let others = old.0.iter().map(|(b, e)| left.miss(&old.refer(b.brep(), *e, &Frame::WORLD), found));
-    (!taken(left.miss(r, found), others)).then_some(found)
+    let names = edge_names(found.0.brep(), found.1);
+    let same = names == r.between || names == reversed(&r.between);
+    (same && !taken(left.miss(r, found), others)).then_some(found)
 }
 
 impl Faces<'_> {
@@ -1527,7 +1606,15 @@ impl Work<'_> {
         Ok(found)
     }
 
+    /// The edge of a feature that takes only one.
     fn edge(&self, r: &mut EdgeRef) -> Result<(Arc<Body>, usize)> {
+        let between = r.between.clone();
+        let (body, e) = self.any_edge(r)?;
+        whole_edge(body.brep(), e, &between)?;
+        Ok((body, e))
+    }
+
+    fn any_edge(&self, r: &mut EdgeRef) -> Result<(Arc<Body>, usize)> {
         let (body, e) = find_edge(self.own(), r).ok_or_else(|| {
             ModelError::new(
                 "LOST_REFERENCE",
@@ -1536,6 +1623,44 @@ impl Work<'_> {
         })?;
         let found = (body.clone(), e);
         renew_edge(r, edge_ref(self.own(), found.0.brep(), e, &Frame::WORLD));
+        Ok(found)
+    }
+
+    /// The faces a feature takes several of. Where the curves of a side have come apart since, that is all of its
+    /// pieces, as in Fusion, and where they have come together it is the side once.
+    fn faces(&self, refs: &mut Vec<FaceRef>) -> Result<Vec<(Arc<Body>, usize)>> {
+        let mut found: Vec<(Arc<Body>, usize)> = Vec::new();
+        for mut r in std::mem::take(refs) {
+            let name = r.face.clone();
+            let (body, f) = self.face(&mut r)?;
+            for piece in face_pieces(body.brep(), f, &name) {
+                let own = if piece == f { r.clone() } else { face_ref(self.own(), body.brep(), piece, &Frame::WORLD) };
+                let joined = name.contains('+') || own.face.contains('+');
+                if !joined || !found.iter().any(|(b, o)| b.id == body.id && *o == piece) {
+                    found.push((body.clone(), piece));
+                    refs.push(own);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The same for edges.
+    fn edges(&self, refs: &mut Vec<EdgeRef>) -> Result<Vec<(Arc<Body>, usize)>> {
+        let joined = |r: &[String; 2]| r.iter().any(|name| name.contains('+'));
+        let mut found: Vec<(Arc<Body>, usize)> = Vec::new();
+        for mut r in std::mem::take(refs) {
+            let names = r.between.clone();
+            let (body, e) = self.any_edge(&mut r)?;
+            for piece in edge_pieces(body.brep(), e, &names) {
+                let own = if piece == e { r.clone() } else { edge_ref(self.own(), body.brep(), piece, &Frame::WORLD) };
+                let once = joined(&names) || joined(&own.between);
+                if !once || !found.iter().any(|(b, o)| b.id == body.id && *o == piece) {
+                    found.push((body.clone(), piece));
+                    refs.push(own);
+                }
+            }
+        }
         Ok(found)
     }
 
@@ -1751,7 +1876,7 @@ impl Work<'_> {
         let mut found = Vec::new();
         for c in &mut s.curves {
             let Some(edge) = &mut c.projected else { continue };
-            let (body, e) = self.edge(edge)?;
+            let (body, e) = self.any_edge(edge)?;
             found.push((c.id.clone(), body, e));
         }
         let mut drawn: Vec<(&String, Drawn)> =
@@ -1841,8 +1966,10 @@ impl Work<'_> {
         Ends { start: self.label("start"), end: self.label("end"), ranks, up }
     }
 
-    /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`.
-    fn owned(&self, profile: Profile) -> Profile {
+    /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`. Curves that go on in each other make
+    /// one face, as in Fusion, if this is not an older feature: see [`Extrude::joined`].
+    fn owned(&self, profile: Profile, joined: bool) -> Profile {
+        let profile = if joined { profile.joined() } else { profile };
         let own = |l: Loop| l.into_iter().map(|(c, label)| (c, self.label(&format!("side:{label}")))).collect();
         Profile { loops: profile.loops.into_iter().map(own).collect() }
     }
@@ -1852,7 +1979,7 @@ impl Work<'_> {
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         let mut tools = Vec::new();
         for profile in profiles {
-            let profile = self.owned(profile);
+            let profile = self.owned(profile, e.joined);
             let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, plane.y);
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
                 tools.push(Tool {
@@ -1942,7 +2069,7 @@ impl Work<'_> {
             tools.push(Tool {
                 shape: Recipe::Turned {
                     axis,
-                    profile: self.owned(profile.mapped(map, mirrored)),
+                    profile: self.owned(profile.mapped(map, mirrored), r.joined),
                     start,
                     sweep,
                     // As for an extrusion: the edges on the profile run round the way it goes from there.
@@ -2054,7 +2181,7 @@ impl Work<'_> {
         let tools = profiles.into_iter().map(|profile| Tool {
             shape: Recipe::Swept {
                 plane,
-                profile: self.owned(profile),
+                profile: self.owned(profile, s.joined),
                 path: path.clone(),
                 at,
                 ends: self.ends([if forward { -1 } else { 1 }, 1], plane.y),
@@ -2079,7 +2206,7 @@ impl Work<'_> {
                     if profiles.len() > 1 {
                         return Err(ModelError::needs_fusion("A loft of profiles that do not touch"));
                     }
-                    let mut loops = self.owned(profiles.remove(0)).loops;
+                    let mut loops = self.owned(profiles.remove(0), true).loops;
                     if loops.len() > 1 {
                         return Err(ModelError::needs_fusion("A loft of a profile with a hole in it"));
                     }
@@ -2278,8 +2405,7 @@ impl Work<'_> {
     fn thread(&mut self, t: &mut Threaded) -> Result<()> {
         let radius = thread_radius(&t.thread, t.inside)?;
         let mut jobs: Vec<(Arc<Body>, Vec<usize>)> = Vec::new();
-        for r in &mut t.faces {
-            let (body, f) = self.face(r)?;
+        for (body, f) in self.faces(&mut t.faces)? {
             let brep = body.brep();
             let Surface::Cylinder { o, axis, .. } = *brep.surface(f) else {
                 return Err(ModelError::model("A thread goes on a cylinder, and that face is none."));
@@ -2715,8 +2841,7 @@ impl Work<'_> {
                 (None, false) => Blend::Chamfer(size),
             };
             let mut found: Vec<(Arc<Body>, Vec<u32>)> = Vec::new();
-            for r in &mut set.edges {
-                let (body, e) = self.edge(r)?;
+            for (body, e) in self.edges(&mut set.edges)? {
                 match found.iter_mut().find(|(b, _)| b.id == body.id) {
                     Some((_, list)) => list.push(e as u32),
                     None => found.push((body, vec![e as u32])),
@@ -2748,8 +2873,7 @@ impl Work<'_> {
     fn shell(&mut self, s: &mut Shell) -> Result<()> {
         let thickness = self.value(&s.thickness);
         let mut jobs: Vec<(Arc<Body>, Vec<usize>)> = Vec::new();
-        for r in &mut s.faces {
-            let (body, f) = self.face(r)?;
+        for (body, f) in self.faces(&mut s.faces)? {
             match jobs.iter_mut().find(|(b, _)| b.id == body.id) {
                 Some((_, list)) => list.push(f),
                 None => jobs.push((body, vec![f])),
@@ -2937,6 +3061,7 @@ impl Work<'_> {
             }
             Spot::Edge(r) => {
                 let (body, e) = find_edge(bodies.clone(), r).ok_or_else(|| lost("edge"))?;
+                whole_edge(body.brep(), e, &r.between)?;
                 renew_edge(r, edge_ref(bodies, body.brep(), e, &Frame::WORLD));
                 edge_spot(body.brep(), e)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on an edge that is not round"))?

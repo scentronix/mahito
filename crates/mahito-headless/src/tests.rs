@@ -27,6 +27,16 @@ pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
     run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
+/// A document as Mahito up to 0.1.4 would have it, which made a side of each piece.
+pub(crate) fn as_in_0_1_4(text: &str) -> Document {
+    let mut old: Json = serde_json::from_str(text).unwrap();
+    old["mahito"] = json!(1);
+    for feature in old["timeline"].as_array_mut().unwrap() {
+        feature.as_object_mut().unwrap().remove("joined");
+    }
+    Document::from_json(&old.to_string()).unwrap()
+}
+
 /// A square turned by 30 degrees on its way up, with a rod through it if asked.
 pub(crate) fn twisted(hole: bool) -> Site {
     let host = open();
@@ -1970,6 +1980,219 @@ fn an_older_document_keeps_what_stands_on_a_partial_revolve() {
     ]);
     assert_eq!(said, json!([0, bodies, [1, 0, 0, 3, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]]));
     assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 1,"));
+}
+
+/// Mahito 0.1.4 made a face of each piece where a side was drawn in two lines, or a circle in two halves. The document
+/// was made by it, and `sides_in_pieces.json` is what it said of it at three heights. On such pieces there are sketches,
+/// with and without their outline in use, a plane, a mirror, a thread, a fillet and a joint, and along the edge between
+/// two of them a row, a ring and a revolve.
+#[test]
+fn an_older_document_keeps_what_stands_on_sides_in_pieces() {
+    let old = Document::from_json(include_str!("older/sides_in_pieces.mahito")).unwrap();
+    let host = Arc::new(Headless::new(Model::new(old).unwrap(), false));
+    let said = run(
+        &host,
+        r#"const r = (n) => Math.round(n * 1e5) / 1e5 + 0, P = (p) => [p.x, p.y, p.z].map(r), out = []
+        for (const h of ["20 mm", "15 mm", "30 mm"]) {
+          design.userParameters.itemByName("h").expression = h
+          const bodies = root.bRepBodies.toArray().map((b) => [b.name, r(b.volume), P(b.physicalProperties.centerOfMass), b.faces.count])
+          const ends = (s) => s.sketchCurves.sketchLines.toArray().map((l) => [l.startSketchPoint, l.endSketchPoint].map((p) => P(s.sketchToModelSpace(p.geometry))))
+          const sketches = root.sketches.toArray().map((s) => [s.name, ...[s.origin, s.xDirection, s.yDirection].map(P), ...ends(s)])
+          out.push({ bodies, sketches, joined: root.occurrences.item(1).transform2.asArray().map(r), threads: ma.threads().length, issues: ma.issues().length })
+        }
+        return out"#,
+    );
+    let was: Json = serde_json::from_str(include_str!("older/sides_in_pieces.json")).unwrap();
+    for (now, was) in said.as_array().unwrap().iter().zip(was.as_array().unwrap()) {
+        was.as_object().unwrap().iter().for_each(|(what, was)| assert_eq!(&now[what], was, "{what}"));
+    }
+    assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 3,"));
+}
+
+/// One that is new has its sides whole, also beside an older one, and the document says which is which.
+#[test]
+fn a_new_side_is_whole_beside_an_older_one_in_pieces() {
+    let host = open();
+    let outline = "const s = root.sketches.add(PLANE), at = [[0, 0], [2, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        at.forEach((p, i) => s.sketchCurves.sketchLines.addByTwoPoints(p, at[(i + 1) % 5]))
+        root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), adsk.fusion.FeatureOperations.HOW)";
+    let faces = |host: &Arc<Headless>| run(host, "return root.bRepBodies.toArray().map((b) => b.faces.count)");
+    run(&host, &outline.replace("PLANE", "root.xYConstructionPlane").replace("HOW", "NewBodyFeatureOperation"));
+    let new = host.model().doc.to_json();
+    assert!(new.starts_with("{\n  \"mahito\": 5,"), "{new}");
+    assert_eq!(faces(&host), json!([6]));
+    let host = Arc::new(Headless::new(Model::new(as_in_0_1_4(&new)).unwrap(), false));
+    assert_eq!(faces(&host), json!([7]));
+    let below = |down: u8| {
+        format!(
+            "(() => {{ const i = root.constructionPlanes.createInput(); i.setByOffset(root.xYConstructionPlane, value(-{down})); return root.constructionPlanes.add(i) }})()"
+        )
+    };
+    run(&host, &outline.replace("PLANE", &below(9)).replace("HOW", "NewBodyFeatureOperation"));
+    assert_eq!(faces(&host), json!([7, 6]));
+    // Both in one body: what is flush after a join is one face there, as for any two bodies.
+    run(&host, &outline.replace("PLANE", &below(1)).replace("HOW", "JoinFeatureOperation"));
+    assert_eq!(faces(&host), json!([6, 6]));
+    let both = host.model().doc.to_json();
+    assert_eq!((both.matches("\"joined\": true").count(), both.contains("\"mahito\": 5")), (2, true));
+    let again = Arc::new(Headless::new(Model::new(Document::from_json(&both).unwrap()).unwrap(), false));
+    assert_eq!((faces(&again), again.model().doc.to_json()), (faces(&host), both));
+}
+
+/// Nor does a side of an older document become one when its lines come to lie in one line. The numbers are those
+/// 0.1.4 gave.
+#[test]
+fn sides_of_an_older_document_do_not_become_one() {
+    let host = open();
+    built(
+        &host,
+        r#"design.userParameters.add("k", value("24 mm"), "mm", "")
+        const s = sketch(), P = [[0, 0], [3, -0.4], [6, 0], [6, 2], [0, 2], [3, 2]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        P.forEach((p, i) => { if (i !== 1) p.isFixed = true }); for (let i = 0; i < 5; i++) line(s, P[i], P[(i + 1) % 5])
+        const O = F.DimensionOrientations, D = s.sketchDimensions
+        D.addDistanceDimension(P[0], P[1], O.HorizontalDimensionOrientation, point(1, -1, 0)); D.addDistanceDimension(P[5], P[1], O.VerticalDimensionOrientation, point(4, 1, 0)).parameter.expression = "k"
+        const b = extrude(prof(s), 1).bodies.item(0), [f] = b.faces.toArray().filter((f) => isPlane(f) && f.centroid.y < 0).sort((a, b) => b.centroid.x - a.centroid.x)
+        extrude(prof(root.sketches.add(f)), 0.5)"#,
+    );
+    let at = |host: &Arc<Headless>, k: u8| {
+        run(
+            host,
+            &format!(
+                "design.userParameters.itemByName('k').expression = '{k} mm'
+                return [root.bRepBodies.toArray().map((b) => Math.round(b.volume * 1e6) / 1e6), ma.issues().map((i) => i.name)]"
+            ),
+        )
+    };
+    let bent = json!([[13.2, 1.513275], []]);
+    let old = Arc::new(Headless::new(Model::new(as_in_0_1_4(&host.model().doc.to_json())).unwrap(), false));
+    assert_eq!([24, 20, 24].map(|k| at(&old, k)), [bent.clone(), json!([[12, 1.5], []]), bent.clone()]);
+    // A new one has no edge there any more to draw along. Fusion loses the plane of such a sketch as well.
+    assert_eq!([24, 20, 24].map(|k| at(&host, k)), [bent.clone(), json!([[12], ["Sketch2", "Extrude2"]]), bent]);
+}
+
+/// What needs the fifth format: sides that are one, or a name of such a side. Not lines that only nearly go on, or
+/// that go on in the sketch but not round a profile that is used.
+#[test]
+fn only_joined_sides_need_the_fifth_format() {
+    let front = "const at = (bend, y) => { const s = sketch(), p = [[0, 0], [3, bend], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+          p.forEach((a, i) => line(s, a, p[(i + 1) % 5])); return [p[1], extrude(prof(s), 1).bodies.item(0)] }";
+    let apart = "const [mid, b] = at(0), f = fillet(b.edges.toArray().filter((e) => ends(e).every((p) => p.y < 0.1 && p.z > 0.99)), 0.1)
+        f.timelineObject.isSuppressed = true; mid.move(C.Vector3D.create(0, -0.3, 0))";
+    let divided = "const s = sketch(); [[0, 0, 3, 0], [3, 0, 6, 0], [6, 0, 6, 4], [6, 4, 0, 4], [0, 4, 0, 0], [1, 0, 1, 4], [5, 0, 5, 4]].forEach(([a, b, c, d]) => line(s, point(a, b, 0), point(c, d, 0)))
+        s.profiles.toArray().filter((p) => p.areaProperties().area < 5).forEach((p) => extrude(p, 1))";
+    for (format, script) in [(5, "at(0)"), (1, "at(1e-9)"), (5, apart), (1, divided)] {
+        let host = open();
+        built(
+            &host,
+            &format!(
+                "{front}
+{script}"
+            ),
+        );
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{script}: {}", &text[..20]);
+    }
+}
+
+/// The pieces of a side can come together and apart when the sketch changes. A feature on any of them is on the
+/// whole then, and one on the whole on all of them: the volumes are Fusion's.
+#[test]
+fn what_is_on_a_side_stays_when_its_pieces_join_or_part() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"const out = {}, r = (v) => Math.round(v * 1e8) / 1e8
+        const bent = (y) => { const s = sketch(), at = [[0, 0], [3, y], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))); at.forEach((p, i) => line(s, p, at[(i + 1) % 5])); return [at[1], extrude(prof(s), 1).bodies.item(0)] }
+        const top = (b) => b.edges.toArray().filter((e) => isLine(e) && ends(e).every((p) => p.z > 0.99 && p.y < 1) && Math.abs(ends(e)[0].x - ends(e)[1].x) > 1)
+        const front = (b) => b.faces.toArray().filter((f) => isPlane(f) && f.boundingBox.maxPoint.y < 0.1)
+        const uses = { fillet: (b) => fillet(top(b), 0.1), chamfer: (b) => chamfer(top(b), 0.1), shell: (b) => { const l = root.features.shellFeatures, i = l.createInput(collection(front(b)), false); i.insideThickness = value(0.2); return l.add(i) } }
+        for (const [from, to] of [[-0.5, 0], [0, -0.5], [0, 0.5]]) for (const [name, use] of Object.entries(uses)) for (const asleep of [false, true]) {
+          const [mid, b] = bent(from), f = use(b)
+          if (asleep) f.timelineObject.isSuppressed = true
+          mid.move(C.Vector3D.create(0, to - from, 0))
+          if (asleep) f.timelineObject.isSuppressed = false
+          ;(out[`${name} ${from} > ${to}`] ??= []).push(ma.issues().map((i) => i.message)[0] ?? r(root.bRepBodies.item(0).volume))
+          while (design.timeline.count) design.timeline.item(design.timeline.count - 1).entity.deleteMe()
+        }
+        return out"#,
+    );
+    let refused = "A blend that runs into something next to its edge is not something Mahito's own kernel can do.";
+    let volumes = [
+        ("-0.5 > 0", [json!(23.98712389), json!(23.97), json!(11.232)]),
+        ("0 > -0.5", [json!(25.48694628), json!(25.46958619), json!(11.836)]),
+        // The blends of a corner that goes in run into each other. Fusion makes them.
+        ("0 > 0.5", [json!(refused), json!(refused), json!(10.628)]),
+    ];
+    for (moved, want) in volumes {
+        for (name, want) in ["fillet", "chamfer", "shell"].iter().zip(want) {
+            assert_eq!(said[format!("{name} {moved}")], json!([want, want]), "{name} {moved}");
+        }
+    }
+}
+
+/// Where a cut has divided the side before, only what was picked comes apart in more: the volumes are Fusion's. A flange
+/// goes on with one part there, by a rule that is not known.
+#[test]
+fn what_is_on_a_part_of_a_side_stays_on_that_part() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"const r = (v) => Math.round(v * 1e8) / 1e8, near = (v) => Math.abs(v) < 1e-6
+        const outline = () => { const s = sketch(), at = [[0, 0], [3, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))); at.forEach((p, i) => line(s, p, at[(i + 1) % 5])); return [at[1], prof(s)] }
+        const part = (deep) => { const [mid, p] = outline(), c = (extrude(p, 1), sketch()); rect(c, 2.5, -1, 3.5, deep); extrude(prof(c), 1, CUT)
+          return [mid, root.bRepBodies.toArray().flatMap((b) => b.faces.toArray()).filter((f) => near(f.centroid.y)).sort((a, b) => a.centroid.x - b.centroid.x)[0]] }
+        const top = (f) => f.edges.toArray().filter((e) => ends(e).every((p) => p.z > 0.99))
+        const uses = { shell: (f) => { const l = root.features.shellFeatures, i = l.createInput(collection([f]), false); i.insideThickness = value(0.2); return l.add(i) }, fillet: (f) => fillet(top(f), 0.1), chamfer: (f) => chamfer(top(f), 0.1) }
+        const moved = (mid) => { mid.move(C.Vector3D.create(0, -0.3, 0)); const said = [root.bRepBodies.toArray().map((b) => r(b.volume)).sort((a, b) => a - b), ma.issues().map((i) => i.message.slice(0, 40))]; while (design.timeline.count) design.timeline.item(design.timeline.count - 1).entity.deleteMe(); return said }
+        const out = [5, 1].map((deep) => Object.values(uses).map((use) => { const [mid, f] = part(deep); use(f); return moved(mid) }))
+        const [mid, p] = outline(), b = SM.flanges().add(SM.flanges().createBaseFlangeInput([p])).bodies.item(0)
+        SM.edge(b.edges.toArray().find((e) => ends(e).every((p) => near(p.y) && near(p.z))), 1)
+        return [...out, moved(mid)]"#,
+    );
+    let through = json!([[[5.367, 10.3125], []], [[10.3071082, 10.3125], []], [[10.29993766, 10.3125], []]]);
+    let slot = json!([[[11.80325687], []], [[23.6196082], []], [[23.61243766], []]]);
+    assert_eq!(said, json!([through, slot, [[6.225], ["The side at this edge has come apart, an"]]]));
+}
+
+/// A side that a script holds is another one once its lines have come together or apart, as in Fusion.
+#[test]
+fn a_side_that_joined_or_parted_is_not_the_one_held() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"return [[-0.4, 0], [0, -0.4], [-0.4, -0.3]].map(([from, to], z) => {
+          const s = sketch(), at = [[0, 0], [3, from], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x + 9 * z, y, 0))); at.forEach((p, i) => line(s, p, at[(i + 1) % 5]))
+          const held = extrude(prof(s), 1).bodies.item(0).faces.toArray().filter((f) => isPlane(f) && f.boundingBox.maxPoint.y < 0.1)
+          at[1].move(C.Vector3D.create(0, to - from, 0)); return held.map((f) => f.isValid) })"#,
+    );
+    assert_eq!(said, json!([[false, false], [false], [true, true]]));
+}
+
+/// Fusion takes arcs for one up to 1e-6 cm. What is next to them stays as straight and as round as it was.
+#[test]
+fn arcs_that_nearly_go_on_leave_their_neighbours_as_they_are() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"const wrong = []
+        for (const next of ["line", "arc"]) for (const d of [0, 1e-8, 2.1e-8, 1e-7, 5e-7, 9e-7]) for (const moved of [false, true]) for (const taper of next === "line" ? ["", "5 deg", "-5 deg"] : [""]) {
+          const s = sketch(), arcs = s.sketchCurves.sketchArcs, R = moved ? 1 : 1 + d, x = moved ? d : 0
+          arcs.addByCenterStartSweep(point(0, 0, 0), point(0, -1, 0), Math.PI / 2); arcs.addByCenterStartSweep(point(x, 0, 0), point(x + R, 0, 0), Math.PI / 2)
+          if (next === "line") line(s, point(x, R, 0), point(-2, R, 0)); else arcs.addByCenterStartSweep(point(x - 1, R, 0), point(x, R, 0), Math.PI)
+          line(s, point(-2, R, 0), point(-2, -1, 0)); line(s, point(-2, -1, 0), point(0, -1, 0))
+          const i = root.features.extrudeFeatures.createInput(prof(s), NEW); i.setDistanceExtent(false, value(1)); if (taper) i.taperAngle = value(taper)
+          let said = "no profile"
+          try {
+            const b = root.features.extrudeFeatures.add(i).bodies.item(0), edges = b.edges.toArray()
+            said = [b.faces.count, ...new Set(edges.map((e) => CURVE[e.geometry.curveType]))].sort().join()
+            if (next === "line") fillet(edges.filter((e) => isLine(e) && ends(e).every((p) => p.z > 0.99 && p.y > 0.5)), 0.1)
+          } catch (e) { said = e.message }
+          if (said !== "6,Arc3D,Line3D") wrong.push([next, d, moved, taper, said])
+          while (design.timeline.count) design.timeline.item(design.timeline.count - 1).entity.deleteMe()
+        }
+        return wrong"#,
+    );
+    assert_eq!(said, json!([]));
 }
 
 /// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own

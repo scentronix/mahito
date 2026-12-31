@@ -375,14 +375,14 @@
       const start = read(f, "startExtent");
       if (start !== undefined && kind(start) !== "ProfilePlaneStartDefinition") cannot("an extrusion that starts away from its sketch");
       const does = operation(f.operation);
-      return { type: "extrude", profiles: profiles(f), operation: does, extent: extent(f), ...limited(f, does) };
+      return { type: "extrude", profiles: profiles(f), joined: true, operation: does, extent: extent(f), ...limited(f, does) };
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;
       if (kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
       if (read(f, "isSolid") === false) cannot("a revolved surface");
       const axis = axisOf(component, f.axis), does = operation(f.operation);
-      return { type: "revolve", profiles: profiles(f), axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, forward: true, ...limited(f, does) };
+      return { type: "revolve", profiles: profiles(f), joined: true, axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");
@@ -390,7 +390,7 @@
       if (read(f, "isSolid") === false) cannot("a swept surface");
       for (const more of ["taper", "twist"]) if (Math.abs(read(f, `${more}Angle`)?.value ?? 0) > 1e-9) cannot(`a sweep with a ${more}`);
       const path = list(f.path).map(({ entity }) => curveOf(entity));
-      const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), path, operation: does, ...limited(f, does) };
+      const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), joined: true, path, operation: does, ...limited(f, does) };
       // With the profile at an end of its path a sweep has one distance.
       const one = read(f, "distanceOne"), two = read(f, "distanceTwo");
       it.one = quantity(one ?? two);

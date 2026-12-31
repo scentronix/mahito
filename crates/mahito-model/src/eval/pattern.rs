@@ -167,29 +167,32 @@ impl Work<'_> {
 
 /// The corner of an outline whose edge goes back to the sketch. That is where the outline begins, or for
 /// one that goes backwards, where the first of its lines ends. It begins with the line that was drawn last,
-/// if all were drawn the same way round. Otherwise nobody knows.
+/// if all were drawn the same way round and that is a side by itself. Otherwise nobody knows.
 fn begins(sketch: &Sketch, outline: &Loop, feature: &str, up: bool) -> Option<usize> {
     let count = outline.len();
     let mut lines = Vec::new();
     for (i, (curve, label)) in outline.iter().enumerate() {
-        let id = label.strip_prefix(&*format!("{feature}:side:"))?.rsplit('.').next()?;
-        let nth = sketch.curves.iter().position(|c| c.id == id)?;
-        let (Curve::Line { a, b }, Some(Curve::Line { a: p, b: q })) =
-            (curve, sketch.geometry(&sketch.curves[nth]).plain())
-        else {
-            return None;
-        };
-        // The outline of one that goes backwards is seen from behind.
-        let seen = |p: V2| if up { p } else { v2(p.x, -p.y) };
-        let (p, q) = (seen(p), seen(q));
-        let forwards = a.dist(p) < 1e-6 && b.dist(q) < 1e-6;
-        if !forwards && !(a.dist(q) < 1e-6 && b.dist(p) < 1e-6) {
-            return None;
+        let pieces: Vec<&str> = label.strip_prefix(&*format!("{feature}:side:"))?.split('+').collect();
+        for piece in &pieces {
+            let id = piece.rsplit('.').next()?;
+            let nth = sketch.curves.iter().position(|c| c.id == id)?;
+            let (Curve::Line { a, b }, Some(Curve::Line { a: p, b: q })) =
+                (curve, sketch.geometry(&sketch.curves[nth]).plain())
+            else {
+                return None;
+            };
+            // The outline of one that goes backwards is seen from behind.
+            let seen = |p: V2| if up { p } else { v2(p.x, -p.y) };
+            let (p, q) = (seen(p), seen(q));
+            // A line that the outline only has a part of goes past its ends.
+            if [p, q].iter().any(|p| a.dist(*p) + p.dist(*b) > a.dist(*b) + 1e-6) {
+                return None;
+            }
+            lines.push((nth, (q - p).dot(*b - *a) > 0.0, i, pieces.len()));
         }
-        lines.push((nth, forwards, i));
     }
-    let (_, forwards, last) = *lines.iter().max()?;
-    if lines.iter().any(|line| line.1 != forwards) {
+    let (_, forwards, last, pieces) = *lines.iter().max()?;
+    if pieces > 1 || lines.iter().any(|line| line.1 != forwards) {
         return None;
     }
     // The outline runs clockwise for whoever looks at a sketch that is extruded backwards.
@@ -202,8 +205,8 @@ fn begins(sketch: &Sketch, outline: &Loop, feature: &str, up: bool) -> Option<us
 fn along(sides: &[String; 2], own: &[String; 2], d: V3) -> Option<V3> {
     match own {
         [left, right] if left == right => None,
-        _ if own == sides => Some(d),
-        _ if reversed(own) == *sides => Some(-d),
+        _ if alike_edges(own, sides) => Some(d),
+        _ if alike_edges(&reversed(own), sides) => Some(-d),
         _ => None,
     }
 }

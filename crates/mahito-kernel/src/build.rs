@@ -96,6 +96,75 @@ fn reversed(curves: &Loop) -> Loop {
     curves.iter().rev().map(|(c, l)| (c.reversed(), l.clone())).collect()
 }
 
+/// Whether a curve goes on in the one after it, as one line or round one circle, and not back over itself.
+pub fn goes_on(one: &Curve, next: &Curve) -> bool {
+    match (*one, *next) {
+        // Fusion takes directions for one up to 1e-10, however long the lines are.
+        (Curve::Line { a, b }, Curve::Line { a: p, b: q }) => {
+            let (d, e) = ((b - a).unit(), (q - p).unit());
+            d.cross(e).abs() < 1e-10 && d.dot(e) > 0.0
+        }
+        // And circles up to 1e-6 cm, which the weld is too.
+        (Curve::Arc { c, r, sweep, .. }, Curve::Arc { c: d, r: s, sweep: more, .. }) => {
+            c.dist(d) < WELD && (r - s).abs() < WELD && sweep * more > 0.0
+        }
+        _ => false,
+    }
+}
+
+/// The curve that the pieces of a chain are parts of, if they are of one. Each is held against the first, or
+/// many short lines round a bend would be one.
+fn whole(pieces: &[(Curve, Label)]) -> Option<Curve> {
+    let (first, last) = (pieces.first()?.0, pieces.last()?.0);
+    pieces.iter().all(|(c, _)| goes_on(&first, c)).then(|| match first {
+        Curve::Line { a, .. } => Curve::Line { a, b: last.at(1.0) },
+        Curve::Arc { c, r, start, .. } => {
+            let turn = |piece: &Curve| if let Curve::Arc { sweep, .. } = *piece { sweep } else { 0.0 };
+            Curve::Arc { c, r, start, sweep: pieces.iter().map(|(c, _)| turn(c)).sum() }
+        }
+    })
+}
+
+/// The loop with what is one curve in one piece. It gets the names of all of them, `c3+c5`, in the order they were
+/// drawn in, so that it is the same wherever the loop begins.
+fn joined(mut curves: Loop) -> Loop {
+    let n = curves.len();
+    let goes_on = |i: usize| goes_on(&curves[i].0, &curves[(i + 1) % n].0);
+    if n < 2 || !(0..n).any(goes_on) {
+        return curves;
+    }
+    // What goes on across the end of the loop is where it begins.
+    let tail = (1..n).take_while(|k| goes_on(n - k)).count();
+    curves.rotate_right(tail);
+    let mut out = Loop::new();
+    let mut rest = &curves[..];
+    while let Some(first) = rest.first() {
+        let (mut side, mut count) = (first.0, 1);
+        while let Some(longer) = rest.get(..=count).and_then(whole) {
+            (side, count) = (longer, count + 1);
+        }
+        let (pieces, after) = rest.split_at(count);
+        let mut names: Vec<&str> = pieces.iter().map(|(_, name)| &**name).collect();
+        names.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+        out.push((side, if count == 1 { first.1.clone() } else { names.join("+").into() }));
+        rest = after;
+    }
+    if let [(Curve::Arc { sweep, .. }, _)] = &mut out[..] {
+        *sweep = TAU.copysign(*sweep);
+    }
+    // The whole arc ends a hair from where the last piece did, and the line after it has to begin there: from
+    // 2e-8 on its edges would be no lines any more.
+    for i in 0..out.len() {
+        let next = (i + 1) % out.len();
+        match [out[i].0, out[next].0] {
+            [arc @ Curve::Arc { .. }, Curve::Line { b, .. }] => out[next].0 = Curve::Line { a: arc.at(1.0), b },
+            [Curve::Line { a, .. }, arc @ Curve::Arc { .. }] => out[i].0 = Curve::Line { a, b: arc.at(0.0) },
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Profile {
     /// From one loop per boundary, in any direction: the largest is the outside.
     pub fn new(mut loops: Vec<Loop>) -> Profile {
@@ -114,6 +183,11 @@ impl Profile {
 
     pub fn curves(&self) -> impl Iterator<Item = &(Curve, Label)> {
         self.loops.iter().flatten()
+    }
+
+    /// With arcs of one circle, and lines in one line, that follow each other as one curve.
+    pub fn joined(self) -> Profile {
+        Profile { loops: self.loops.into_iter().map(joined).collect() }
     }
 
     /// The profile seen in other coordinates of its plane.
@@ -277,7 +351,18 @@ impl Registry {
     pub(crate) fn stops(&mut self, plane: &Frame, curve: &Curve) -> Vec<f64> {
         match *curve {
             Curve::Line { .. } => vec![0.0, 1.0],
-            Curve::Arc { c, start, sweep, .. } => self.divided(&Dial::flat(plane, c), start, sweep),
+            Curve::Arc { c, r, start, sweep } => {
+                let mut stops = self.divided(&Dial::flat(plane, c), start, sweep);
+                // A blend beside the arc can begin a hair before its end, and points that near are one.
+                let near = WELD / (r * sweep.abs());
+                let end = stops.pop();
+                stops.dedup_by(|next, t| *next - *t < near);
+                while stops.len() > 1 && end.zip(stops.last()).is_some_and(|(end, t)| end - t < near) {
+                    stops.pop();
+                }
+                stops.extend(end);
+                stops
+            }
         }
     }
 

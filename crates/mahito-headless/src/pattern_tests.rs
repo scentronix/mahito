@@ -5,7 +5,7 @@ use mahito_model::{Document, Model};
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::tests::{built, open};
+use crate::tests::{as_in_0_1_4, built, open};
 
 /// Builders for these tests, after those of the parity cases.
 const ROWS: &str = r#"
@@ -327,4 +327,108 @@ fn a_row_is_left_out_once_its_way_is_not_known() {
     assert_eq!(model.bodies().len(), 2);
     let why = model.first_issue().expect("it is another edge");
     assert!(why.code == "NEEDS_FUSION" && why.message.contains("no longer lies between the two faces"), "{why:?}");
+}
+
+/// A plate whose front is drawn as two lines. The lines are drawn from the `first` of the five on, the way of the
+/// clock if they go `back`, and `up` is how far it is extruded.
+const SPLIT: &str = "
+    const split = (back, first, up) => {
+        const s = sketch(), p = [[0, 0], [2, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        for (let k = 0; k < 5; k++) { const i = (first + (back ? 5 - k : k)) % 5, ends = [p[i], p[(i + 1) % 5]]; line(s, ...(back ? ends.reverse() : ends)) }
+        return [p[1], extrude(prof(s), up).bodies.item(0)]
+    }
+";
+
+/// Fusion was asked for each: the corner whose edge goes back to the sketch, and the way along the front. It has no
+/// rule that is known where the line that was drawn last is a piece of the front.
+#[test]
+fn a_row_goes_along_a_side_of_several_lines_as_in_fusion() {
+    let host = open();
+    let script = "const out = []
+        for (const back of [false, true]) for (const up of [1, -1]) for (const first of [0, 1, 2, 3, 4]) {
+            const [, b] = split(back, first, up), n = (v) => v === 0 ? 0 : v
+            if (String(way(edge(b, 3, 0, 0))) !== '1,0,0' || String(way(edge(b, 3, 0, up))) !== `${-up},0,0`) out.push('front')
+            const corners = [[0, 0], [6, 0], [6, 4], [0, 4]].filter(([x, y]) => { try { return way(edge(b, x, y, up / 2))[0][2] * up < 0 } catch { return false } })
+            out.push(corners.length ? corners[0].map(n) : null)
+        }
+        return out";
+    assert_eq!(
+        told(&host, &format!("{SPLIT}{script}")),
+        json!([
+            // Upwards, then downwards.
+            [0, 4],
+            null,
+            null,
+            [6, 0],
+            [6, 4],
+            [0, 0],
+            null,
+            null,
+            [6, 4],
+            [0, 4],
+            // Drawn the way of the clock.
+            null,
+            [6, 4],
+            [0, 4],
+            [0, 0],
+            null,
+            null,
+            [0, 4],
+            [0, 0],
+            [6, 0],
+            null
+        ])
+    );
+}
+
+/// The front comes apart in two sides, and together again. Fusion goes on along one of them, by a rule that is not
+/// known. What a pull has read of any piece counts for the whole.
+#[test]
+fn a_row_along_a_side_that_comes_apart_waits_for_it() {
+    let host = open();
+    let script = "const [mid, b] = split(false, 0, 1), mark = box(0, 9, 1, 10, '10 mm').bodies.item(0)
+        row([mark], edge(b, 3, 0, 1), '2', '40 mm')
+        const goes = (y) => { mid.move(C.Vector3D.create(0, y, 0)); return ma.issues()[0]?.message.slice(0, 35) ?? at(root.bRepBodies.item(2)) }
+        return [goes(0), goes(-1.5), goes(1.5)]";
+    let ways = json!([[-3.5, 9.5, 0.5], "The side at this edge has come apar", [-3.5, 9.5, 0.5]]);
+    assert_eq!(told(&host, &format!("{SPLIT}{script}")), ways);
+    let doc = host.model().doc;
+    let with = |change: &dyn Fn(&mut Row)| {
+        let mut doc = doc.clone();
+        for feature in &mut doc.timeline {
+            if let What::Rectangular(p) = &mut feature.what {
+                change(&mut p.one);
+            }
+        }
+        doc
+    };
+    let place = |model: &Model| model.bodies()[2].brep().centre.x;
+    let AxisRef::Edge(edge) = with(&|_| ())
+        .timeline
+        .iter()
+        .find_map(|f| match &f.what {
+            What::Rectangular(p) => Some(p.one.axis.clone()),
+            _ => None,
+        })
+        .unwrap()
+    else {
+        panic!("it goes along no edge")
+    };
+    let [side, end] =
+        if edge.between[0].contains('+') { edge.between } else { [edge.between[1].clone(), edge.between[0].clone()] };
+    let (one, other) = side.split_once('+').expect("the front has the names of both lines");
+    for name in [one.to_owned(), format!("f2:side:{other}"), side.clone()] {
+        let read = |sides: [&String; 2]| {
+            let way = Way::Read(sides.map(Clone::clone));
+            place(&Model::new(with(&|row| row.way = way.clone())).unwrap())
+        };
+        let mut both = [read([&name, &end]), read([&end, &name])];
+        both.sort_by(f64::total_cmp);
+        assert!((both[0] + 3.5).abs() < 1e-9 && (both[1] - 4.5).abs() < 1e-9, "{name}: {both:?}");
+    }
+    // As 0.1.4 had it: the front is in pieces, and the row goes along one of them the way it went there.
+    let text = with(&|row| row.way = Way::Drawn).to_json();
+    let old = Model::new(as_in_0_1_4(&text.replace(&*side, one))).unwrap();
+    assert_eq!((old.first_issue(), old.bodies()[0].brep().faces.len()), (None, 7));
+    assert!((place(&old) - 4.5).abs() < 1e-9, "{}", place(&old));
 }

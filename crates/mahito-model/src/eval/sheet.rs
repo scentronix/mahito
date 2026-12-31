@@ -44,7 +44,7 @@ impl Work<'_> {
         let (plane, profiles) = self.profiles(&mut b.profiles)?;
         let [profile] = <[_; 1]>::try_from(profiles)
             .map_err(|_| ModelError::needs_fusion("One base flange from profiles that do not touch each other"))?;
-        let (profile, ends) = (self.owned(profile), self.ends([-1, 1], plane.y));
+        let (profile, ends) = (self.owned(profile, true), self.ends([-1, 1], plane.y));
         let mut sheet = prism(&mut self.model.registry, &plane, &profile, from, to, 0.0, &ends)?;
         if b.side == Side::Two {
             // Down its sides, and not the way the sketch looks.

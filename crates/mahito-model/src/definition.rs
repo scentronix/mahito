@@ -148,6 +148,22 @@ impl Reference<'_> {
     }
 }
 
+/// Whether a feature refers to a side by the names of several curves that make it, as only the fifth format has.
+pub(crate) fn names_long_sides(what: &What) -> bool {
+    let long = |names: &[String]| names.iter().any(|name| name.contains('+'));
+    let read = |row: &Row| matches!(&row.way, Way::Read(sides) if long(sides));
+    let mut found = matches!(what, What::Rectangular(p) if p.rows().any(read));
+    strip(&mut what.clone(), &mut |reference, _| {
+        found |= match reference {
+            Reference::Face(r) => r.face.contains('+') || long(&r.beside),
+            Reference::Edge(r) => long(&r.between) || long(&r.beside),
+            Reference::Vertex(r) => long(&r.corner),
+            Reference::Profiles(_) => false,
+        }
+    });
+    found
+}
+
 /// Takes out what follows from something else, and shows each reference to `visit`, with the occurrence
 /// it is in. Those of which there can be more or fewer come last, for the others to keep their places.
 ///
@@ -189,10 +205,19 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
-        What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {
+        What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _, joined: _ }) => {
             visit(Reference::Profiles(profiles), None)
         }
-        What::Revolve(Revolve { profiles, axis, operation: _, angle: _, symmetric: _, forward: _, bodies: _ }) => {
+        What::Revolve(Revolve {
+            profiles,
+            axis,
+            operation: _,
+            angle: _,
+            symmetric: _,
+            forward: _,
+            bodies: _,
+            joined: _,
+        }) => {
             self::axis(axis, visit);
             visit(Reference::Profiles(profiles), None);
         }
@@ -207,6 +232,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             taper: _,
             parallel: _,
             bodies: _,
+            joined: _,
         }) => {
             visit(Reference::Profiles(profiles), None);
             for leg in path {
