@@ -773,6 +773,28 @@ impl State {
                 Ok((&about).into())
             }
             "document" => Ok(self.model.doc.to_json().into()),
+            // Where the threads of a component are, each with its place among its `threadFeatures`.
+            #[cfg(test)]
+            "threads" if crate::tests::AS_IN_FUSION.get() => Ok(Value::Null),
+            "threads" => {
+                let of =
+                    if let Some(Value::Object(of)) = args.first() { Some(self.at(of.handle)?.clone()) } else { None };
+                let Some(Obj::Component(id)) = of else {
+                    return Err(Failure::new("TYPE_ERROR", "Threads are of a Component."));
+                };
+                let own = self.threads(&id);
+                let nth = |thread: &str| {
+                    own.iter().position(|o| matches!(o, Obj::Feature(id) | Obj::HoleThread(id) if **id == *thread))
+                };
+                let list = |v: [f64; 3]| Value::List(v.map(Value::Num).to_vec());
+                let told = self.model.thread_places(&id).into_iter().filter_map(|w| {
+                    let nth = nth(&w.thread)? as f64;
+                    let of = [("nth", nth.into()), ("at", list(w.at.array())), ("along", list(w.way.array()))];
+                    let reach = [("from", w.from.into()), ("to", w.to.into())];
+                    Some(Value::Map(of.into_iter().chain(reach).map(|(k, v)| (k.to_owned(), v)).collect()))
+                });
+                Ok(Value::List(told.collect()))
+            }
             // Nothing here happens in the background, so there is nothing to wait for.
             "pump" => Ok(Value::Null),
             _ => Err(Failure::new("INTERNAL", format!("Mahito's own modeller has no service '{name}'."))),

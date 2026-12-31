@@ -80,6 +80,7 @@ impl State {
 
     /// A face a script has held on to, in the design as it is now.
     pub fn current_face(&self, site: &Site, i: usize) -> Got<(Site, usize)> {
+        site.in_design()?;
         let component = self.home(&site.body);
         let own = self.model.bodies().iter().filter(|b| b.component == component);
         if let Some(body) = own.clone().find(|b| *b.id == *site.body) {
@@ -95,6 +96,7 @@ impl State {
     }
 
     pub fn current_edge(&self, site: &Site, i: usize) -> Got<(Site, usize)> {
+        site.in_design()?;
         let component = self.home(&site.body);
         let own = self.model.bodies().iter().filter(|b| b.component == component);
         if let Some(body) = own.clone().find(|b| *b.id == *site.body) {
@@ -112,6 +114,7 @@ impl State {
     /// A vertex a script has held on to: where the edges that met in it meet now. If no two of them
     /// still do, it is gone.
     pub fn current_vertex(&self, site: &Site, v: usize) -> Got<(Site, usize)> {
+        site.in_design()?;
         let was = site.brep.vertices[v];
         let mut met: Vec<(Site, u32, usize)> = Vec::new();
         let edges = edges_at(&site.brep, v as u32);
@@ -142,15 +145,15 @@ impl State {
         match obj {
             Obj::Body(path, id) => self.get_body(path, id, prop),
             Obj::Face(site, i) => {
-                let (site, i) = self.current_face(site, *i)?;
+                let (site, i) = if site.loose() { (site.clone(), *i) } else { self.current_face(site, *i)? };
                 Ok(self.get_face(&site, i, prop))
             }
             Obj::Edge(site, i) => {
-                let (site, i) = self.current_edge(site, *i)?;
+                let (site, i) = if site.loose() { (site.clone(), *i) } else { self.current_edge(site, *i)? };
                 self.get_edge(&site, i, prop)
             }
             Obj::Vertex(site, v) => {
-                let (site, v) = self.current_vertex(site, *v)?;
+                let (site, v) = if site.loose() { (site.clone(), *v) } else { self.current_vertex(site, *v)? };
                 Ok(self.get_vertex(&site, v, prop))
             }
             Obj::Loop(site, f, l) => {
@@ -196,18 +199,7 @@ impl State {
         let made = match prop {
             "volume" => return Ok(Some(brep.volume.into())),
             "area" => return Ok(Some(brep.area.into())),
-            "faces" => {
-                let faces = (0..brep.faces.len()).map(|i| Obj::Face(site.clone(), i)).collect();
-                return Ok(Some(self.fixed("fusion.BRepFaces", faces)));
-            }
-            "edges" => {
-                let edges = (0..brep.edges.len()).map(|i| Obj::Edge(site.clone(), i)).collect();
-                return Ok(Some(self.fixed("fusion.BRepEdges", edges)));
-            }
-            "vertices" => {
-                let vertices = (0..brep.vertices.len()).map(|i| Obj::Vertex(site.clone(), i)).collect();
-                return Ok(Some(self.fixed("fusion.BRepVertices", vertices)));
-            }
+            "faces" | "edges" | "vertices" => return Ok(Some(self.borders(&site, prop))),
             "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
             "physicalProperties" => {
                 Obj::Mass { density: self.kg_per_cm3(id), volume: brep.volume, area: brep.area, centre: brep.centre }
@@ -217,12 +209,24 @@ impl State {
         Ok(Some(self.put(made)))
     }
 
+    /// The faces, edges or vertices of a body.
+    pub(crate) fn borders(&mut self, site: &Site, prop: &str) -> Value {
+        let brep = &site.brep;
+        let (class, list): (_, Vec<Obj>) = match prop {
+            "faces" => ("fusion.BRepFaces", (0..brep.faces.len()).map(|i| Obj::Face(site.clone(), i)).collect()),
+            "edges" => ("fusion.BRepEdges", (0..brep.edges.len()).map(|i| Obj::Edge(site.clone(), i)).collect()),
+            _ => ("fusion.BRepVertices", (0..brep.vertices.len()).map(|i| Obj::Vertex(site.clone(), i)).collect()),
+        };
+        self.fixed(class, list)
+    }
+
     fn get_face(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {
         let brep = site.brep.clone();
         let face = &brep.faces[i];
         let edges = || face.loops.iter().flatten().map(|(e, _)| *e as usize);
         let made = match prop {
             "area" => return Some(face.area.into()),
+            "tempId" => return Some((i as f64).into()),
             "centroid" => Obj::Point(face.centroid),
             "pointOnFace" => Obj::Point(face.inside),
             "geometry" => surface_of(&brep, i),
@@ -267,6 +271,7 @@ impl State {
     /// What faces and edges have in common.
     fn get_shared(&mut self, site: &Site, part: Obj, prop: &str) -> Option<Value> {
         let made = match prop {
+            "body" if site.loose() => Obj::Loose(site.brep.clone()),
             "body" => Obj::Body(site.path.clone(), site.body.clone()),
             "assemblyContext" | "nativeObject" if site.path.is_empty() => return Some(Value::Null),
             "assemblyContext" => Obj::Occurrence(site.path.clone()),

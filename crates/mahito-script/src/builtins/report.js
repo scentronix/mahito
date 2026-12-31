@@ -49,6 +49,8 @@
   };
   // Fusion's plain box is a little larger than what is in it.
   const extent = (of) => span(read(of, "preciseBoundingBox") ?? read(of, "boundingBox"));
+  const xyz = (p) => [p.x, p.y, p.z];
+  const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0), add = (a, b, k) => a.map((v, i) => v + b[i] * k);
   const listing = (items, limit, describe) => {
     const out = { count: items.length, items: items.slice(0, limit).map(describe) };
     if (items.length > limit) out.truncated = `showing ${limit} of ${items.length}; raise limit to see more`;
@@ -224,7 +226,7 @@
         const how = text(read(item, "definition", "objectType")).replace(/^.*::Construction(Plane|Axis|Point)|Definition$/g, "");
         const out = { name: read(item, "name"), component: read(c, "name"), kind, by: how.replace(/\B([A-Z])/g, " $1").toLowerCase() };
         if (read(item, "timelineObject", "isSuppressed")) return { ...out, suppressed: true };
-        const g = read(item, "geometry"), xyz = (p) => [p.x, p.y, p.z], tidy = (a) => a.map((v) => round(v) + 0);
+        const g = read(item, "geometry"), tidy = (a) => a.map((v) => round(v) + 0);
         if (g === undefined) return out;
         if (kind === "point") return { ...out, at: tidy(xyz(g)) };
         const o = xyz(g.origin), d = xyz(g[heading]), along = o.reduce((sum, v, i) => sum + v * d[i], 0);
@@ -402,8 +404,6 @@
       for (const kind of kinds.sort()) out[kind] = (out[kind] ?? 0) + 1;
       return out;
     };
-    const xyz = (p) => [p.x, p.y, p.z];
-    const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0), add = (a, b, k) => a.map((v, i) => v + b[i] * k);
     // The plane, or the axis and the radii. A cone is told by its tip and the way it opens, because
     // programs differ in where on the axis they describe it, and in which direction.
     // Any other surface is told by points of the face, and a B-spline by what it is made of too: two
@@ -515,22 +515,221 @@
     throw new Error(`There is no body or component '${given}'. There are: ${some}${names.length > 30 ? ", ..." : ""}.`);
   }
 
+  const cross = (a, b) => [0, 1, 2].map((i) => a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3]);
+  const sized = (a, size) => a.map((v) => (v / Math.hypot(...a)) * size);
+  // Some points of a face that show how far it is from an axis: a few of every edge, and one within.
+  const spots = (f) => [f.pointOnFace, ...list(f.edges).flatMap((e) => [read(e, "startVertex", "geometry"), read(e, "endVertex", "geometry"), e.pointOnEdge])]
+    .filter((p) => !nothing(p)).map(xyz);
+  const SAME = 1e-4; // a micrometre
+  // Where on an axis a point is, and how far from it.
+  const seen = ({ at, along }, p) => {
+    const off = add(p, at, -1), z = dot(off, along);
+    return { z, far: Math.hypot(...add(off, along, -z)) };
+  };
+  // A way square to another, of this size.
+  const square = (along, size) => sized(cross(along, Math.abs(along[0]) < 0.6 ? [1, 0, 0] : [0, 1, 0]), size);
+
+  const isCylinder = (f) => f.geometry.surfaceType === C.SurfaceTypes.CylinderSurfaceType;
+  const hollow = (f) => {
+    const g = f.geometry, normal = xyz(f.evaluator.getNormalAtPoint(f.pointOnFace)[1]);
+    return dot(normal, add(xyz(f.pointOnFace), xyz(g.origin), -1)) < 0;
+  };
+  // From where to where along an axis some faces go. An edge that is not flat goes furthest anywhere.
+  const reach = (faces, axis) => {
+    const ends = faces.map((f) => {
+      const box = app.measureManager.getOrientedBoundingBox(f, ...[axis.along, square(axis.along, 1)].map((v) => C.Vector3D.create(...v)));
+      const { z } = seen(axis, xyz(box.centerPoint));
+      return [z - box.length / 2, z + box.length / 2];
+    });
+    return [Math.min(...ends.map(([low]) => low)), Math.max(...ends.map(([, high]) => high))];
+  };
+  const inLine = (axis, at, along) => [0, 1].every((z) => seen(axis, add(at, along, z)).far < SAME);
+  const about = (f, axis, radius) => isCylinder(f) && Math.abs(f.geometry.radius - radius) < 2e-6 && inLine(axis, xyz(f.geometry.origin), xyz(f.geometry.axis));
+
+  const named = (f) => {
+    const own = read(f, "nativeObject") ?? f, body = read(own, "body");
+    return [read(body, "parentComponent", "id"), read(body, "name"), read(own, "tempId")].join();
+  };
+  // Where in the timeline something is. What is in a closed group has the place of that.
+  const LAST = Number.MAX_VALUE; // when that cannot be told
+  const step = (o) => { const at = read(o, "index") ?? -1; return at < 0 ? read(o, "parentGroup", "index") ?? LAST : at; };
+  const onlyTakes = (f) => [F.FeatureOperations.CutFeatureOperation, F.FeatureOperations.IntersectFeatureOperation].includes(read(f, "operation"))
+    || /(Hole|Chamfer|Fillet|Thread)Feature$/.test(read(f, "objectType"));
+
+  // Whether the face of a thread may not be what it was put on, by the faces that something later made at its ends. A
+  // thread of a length begins at one: that has to be the old one. Any other only has to have grown no longer.
+  function remade(t, faces, axis, copy, known) {
+    known.makers ??= components().flatMap((c) => list(read(c, "features"))).map((f) => ({ f, at: step(read(f, "timelineObject")) }));
+    const after = t.at === LAST ? 0 : t.at, own = faces.map(named), whole = t.long === undefined;
+    const [low, high] = reach(faces, axis), ends = whole ? [low, high] : [t.high ? high : low];
+    const there = faces.flatMap((f) => list(f.edges)).filter((e) => { const [a, b] = reach([e], axis); return ends.some((z) => z > a - SAME && z < b + SAME); })
+      .flatMap((e) => list(e.faces)).map(named).filter((name) => !own.includes(name));
+    return known.makers.some((it) => {
+      if (it.at < after || t.of.some((f) => f.equals(it.f)) || (whole && onlyTakes(it.f))) return false;
+      it.faces ??= new Set(list(read(it.f, "faces")).map(named));
+      const has = (name) => it.faces.has(name);
+      return copy ? there.some(has) && !own.some(has) : there.some(has) || (whole && own.some(has));
+    });
+  }
+
+  // Where the threads of a component are in Fusion, which tells the faces each is on. Of those that a pattern or mirror
+  // made it does not tell what they are copies of. Where a thread is unsure, it goes from and to no end.
+  function placesInFusion(component, all, own, known) {
+    const made = ["rectangularPatternFeatures", "circularPatternFeatures", "mirrorFeatures"].flatMap((kind) => list(read(component, "features", kind)))
+      .flatMap((f) => list(read(f, "faces")).filter(isCylinder).map((face) => ({ face, at: step(read(f, "timelineObject")), mirror: /Mirror/.test(read(f, "objectType")) })));
+    const axis = (f) => ({ at: xyz(f.geometry.origin), along: xyz(f.geometry.axis) });
+    const since = new Map(made.map((it) => [named(it.face), it.at]));
+    const live = all.flatMap((t, i) => {
+      const hole = read(t, "hole"), wide = read(hole, "countersinkDiameter", "value");
+      if (read(t, "isSuppressed") || read(hole, "isSuppressed")) return [];
+      const long = read(t, "isFullLength") ? undefined : read(t, "threadLength", "value"), offset = read(t, "threadOffset", "value");
+      // That of a hole is measured from the top, and its cylinder begins below what is wider there.
+      const above = read(hole, "counterboreDepth", "value") ?? (wide === undefined ? 0 : (wide - hole.holeDiameter.value) / 2 / Math.tan(hole.countersinkAngle.value / 2));
+      const at = step(read(t, "timelineObject") ?? read(hole, "timelineObject"));
+      const it = {
+        ...own[i], of: [t, hole].filter((f) => f !== undefined), at, faces: list(read(t, "faces")).filter((f) => isCylinder(f) && !(since.get(named(f)) > at)),
+        long, offset, start: long === undefined ? undefined : offset - above, high: read(t, "threadLocation") === 0, top: read(hole, "position"),
+      };
+      // What is cut out of it later leaves more faces than one.
+      const places = it.faces.map((f) => [axis(f), it.faces.filter((other) => about(other, axis(f), it.radius))]);
+      return [{ ...it, places, sure: places.length > 0 && places.every(([axis, faces]) => !remade(it, faces, axis, false, known)) }];
+    }).sort((a, b) => Math.sign(a.at - b.at));
+    const like = (f, t) => Math.abs(f.geometry.radius - t.radius) < 2e-6 && hollow(f) === t.inside;
+    const marked = new Set([...live.flatMap((t) => t.faces), ...made.map((it) => it.face)].map(named));
+    const plain = made.length === 0 ? [] : list(component.bRepBodies).flatMap((b) => list(b.faces)).filter((f) => isCylinder(f) && !marked.has(named(f)));
+    const place = (t, axis, faces, copy, sure) => {
+      const { name, kind, pitch, inside, radius } = t, [low, high] = reach(faces, axis);
+      const it = { name, kind, pitch, inside, radius, ...axis, faces: faces.map(named) };
+      let from = low, to = high;
+      if (t.long !== undefined && !copy && t.top !== undefined) {
+        const z = seen(axis, xyz(t.top)).z, way = low + high > 2 * z ? 1 : -1;
+        [from, to] = [t.offset, t.offset + t.long].map((down) => z + way * down).sort((a, b) => a - b);
+      } else if (!sure) return { ...it, from: -Infinity, to: Infinity };
+      else if (t.long !== undefined) {
+        from = t.high ? high - t.start - t.long : low + t.start;
+        to = from + t.long;
+      }
+      return { ...it, from: Math.max(from, low), to: Math.min(to, high) };
+    };
+    return live.flatMap((t, i) => {
+      // One that can be a copy of what differs is of none: rather an overlap too many than one that goes missing.
+      const copies = made.filter(({ face, at, mirror }) => {
+        const all = live.filter((u) => like(face, u)), as = (u) => ["kind", "long", "start", "high"].every((key) => u[key] === t[key]);
+        return all[0] === live[i] && all.every((u) => as(u) && u.sure && at > u.at) && !(mirror && t.long !== undefined) && !plain.some((f) => like(f, t));
+      });
+      return [
+        ...t.places.map(([axis, faces]) => place(t, axis, faces, false, t.sure)),
+        ...copies.map(({ face }) => place(t, axis(face), [face], true, !remade(t, [face], axis(face), true, known))),
+      ];
+    });
+  }
+
+  // The threads of a component and their copies: the axis, the radius, and from where to where along the axis.
+  function threadPlaces(component, known) {
+    const all = list(read(component, "features", "threadFeatures")), own = all.map((t) => {
+      const info = read(t, "threadInfo"), inside = read(info, "isInternal");
+      return {
+        name: read(info, "threadDesignation"), kind: [read(info, "threadType"), read(info, "threadDesignation"), read(t, "isRightHanded")].join(),
+        pitch: read(info, "threadPitch"), inside, radius: read(info, inside ? "minorDiameter" : "majorDiameter") / 2,
+      };
+    });
+    const told = all.length > 0 ? H.service("threads", component) : [];
+    const wound = told === null ? placesInFusion(component, all, own, known) : told.map(({ nth, ...place }) => ({ ...own[nth], ...place }));
+    // Where another was made later on the same cylinder, a thread ends.
+    return wound.flatMap((t, i) => wound.slice(i + 1).reduce((left, u) => {
+      if (u.kind === t.kind || u.inside !== t.inside || Math.abs(u.radius - t.radius) > 2e-6 || !inLine(t, u.at, u.along)) return left;
+      const { z } = seen(t, u.at), way = Math.sign(dot(u.along, t.along)), [low, high] = [u.from, u.to].map((at) => z + way * at).sort((a, b) => a - b);
+      return left.flatMap((it) => [{ ...it, to: Math.min(it.to, low) }, { ...it, from: Math.max(it.from, high) }]).filter((it) => it.to - it.from > SAME);
+    }, [t])).filter((t) => Number.isFinite(t.to - t.from));
+  }
+
+  // Those of a body where it stands.
+  function threaded(body, known) {
+    const home = read(body, "parentComponent"), id = read(home, "id");
+    if (!known.threads.has(id)) known.threads.set(id, threadPlaces(home, known));
+    const m = read(body, "assemblyContext", "transform2")?.asArray() ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    const put = (p, one) => [0, 4, 8].map((row) => dot(p, m.slice(row, row + 3)) + one * m[row + 3]);
+    const faces = known.threads.get(id).length > 0 ? list(body.faces).filter(isCylinder) : [];
+    return known.threads.get(id).map((t) => ({ ...t, at: put(t.at, 1), along: put(t.along, 0) })).filter((t) => faces.some((f) => {
+      if (!about(f, t, t.radius) || hollow(f) !== t.inside || t.faces?.includes(named(f)) === false) return false;
+      const [low, high] = reach([f], t);
+      return Math.min(high, t.to) - Math.max(low, t.from) > SAME;
+    }));
+  }
+
+  // The threads that two bodies are screwed together by, if those are all that they have in common. A thread is a
+  // smooth cylinder here, so what they have in common is a tube, as thick as the thread is deep.
+  function screwed(one, two, bodies, known) {
+    const [some, others] = [one, two].map((body) => threaded(body, known)), held = [];
+    for (const a of some) {
+      for (const b of others) {
+        if (a.kind !== b.kind || a.inside === b.inside) continue;
+        const ends = [b.from, b.to].map((z) => seen(a, add(b.at, b.along, z)));
+        if (ends.some((p) => p.far > SAME)) continue;
+        const from = Math.max(a.from, Math.min(...ends.map((p) => p.z))), to = Math.min(a.to, Math.max(...ends.map((p) => p.z)));
+        if (to - from < SAME) continue;
+        const [thin, wide] = [a.radius, b.radius].sort((p, q) => p - q);
+        held.push({ ...a, thin, wide, from, to, nut: a.inside ? one : two });
+      }
+    }
+    if (held.length === 0) return [];
+    const point = (h, z, turn = [0, 0, 0]) => C.Point3D.create(...add(add(h.at, h.along, z), turn, 1));
+    const solid = (body, p) => body.pointContainment(p) === F.PointContainment.PointInsidePointContainment;
+    for (const h of held) {
+      // The chamfer that a thread begins with is less than a turn of it. At the bottom of a hole there is none.
+      const [low, high] = reach(list(h.nut.faces).filter((f) => about(f, h, h.thin)), h);
+      const u = square(h.along, h.thin - 1e-3), w = cross(h.along, u);
+      const shut = (z) => [u, w, u.map((v) => -v), w.map((v) => -v)].some((turn) => solid(h.nut, point(h, z, turn)));
+      h.low = shut(low - 2e-3) ? Math.max(low, h.from - h.pitch) : h.from - h.pitch;
+      h.high = shut(high + 2e-3) ? Math.min(high, h.to + h.pitch) : h.to + h.pitch;
+    }
+    const used = new Map();
+    for (const body of bodies) {
+      for (const f of list(body.faces)) {
+        const h = held.find((h) => {
+          if (!spots(f).map((p) => seen(h, p)).every(({ far }) => far > h.thin - SAME && far < h.wide + SAME)) return false;
+          const [low, high] = reach([f], h);
+          return low > h.low - SAME && high < h.high + SAME;
+        });
+        if (h === undefined) return [];
+        used.set(h, [...(used.get(h) ?? []), f]);
+      }
+      // A screw that goes through the bottom of its hole has the middle in common with it as well.
+      for (const h of used.keys()) {
+        const zs = list(body.faces).flatMap(spots).map((p) => seen(h, p).z).sort((a, b) => a - b);
+        const middles = zs.slice(1).map((z, i) => [zs[i], z]).filter(([a, b]) => b - a > 1e-6).map(([a, b]) => (a + b) / 2);
+        if (middles.some((z) => solid(body, point(h, z)))) return [];
+      }
+    }
+    return [...used].map(([h, faces]) => {
+      const [[a, b], [c, d]] = [h.thin, h.wide].map((radius) => reach(faces.filter((f) => about(f, h, radius)), h));
+      return { thread: h.name, length: round(Math.min(b, d, h.to) - Math.max(a, c, h.from)) };
+    });
+  }
+
   // Which of these bodies overlap, two by two, of the pairs that are wanted. To touch is not to overlap.
   // It takes bodies: of an occurrence, Fusion leaves out those whose own light bulb is off.
-  function common(bodies, wanted = () => true) {
+  // Two that are `joined` by something are no overlap.
+  function common(bodies, wanted = () => true, joined = () => []) {
+    const known = { threads: new Map() };
     const homes = bodies.map((b) => read(b, "parentComponent")), titles = bodies.map((b) => read(b, "name"));
     const analyse = (places) => {
       const input = design.createInterferenceInput(collection(places.map((i) => bodies[i])));
       input.areCoincidentFacesIncluded = false;
       return list(design.analyzeInterference(input));
     };
-    const overlaps = [], not_checked = [], asked = new Set();
+    const overlaps = [], joints = [], not_checked = [], asked = new Set();
     const name = (places) => places.map((i) => called(bodies[i]));
     const pairs = (some, others) => some.flatMap((i) => others.filter((j) => i !== j).map((j) => (i < j ? [i, j] : [j, i])));
     const record = (places, found) => {
       const [one, two] = name(places), pair = { one, two };
+      const parts = () => found.map((r) => r.interferenceBody);
       try {
-        overlaps.push({ ...pair, volume: found.reduce((sum, r) => sum + r.interferenceBody.volume, 0) });
+        const by = joined(...places.map((i) => bodies[i]), parts(), known);
+        if (by.length > 0) return void joints.push(...by.map((thread) => ({ ...pair, ...thread })));
+      } catch {} // what cannot be told of its threads is an overlap
+      try {
+        overlaps.push({ ...pair, volume: parts().reduce((sum, b) => sum + b.volume, 0) });
       } catch (e) {
         overlaps.push({ ...pair, volume: null, reason: e.message });
       }
@@ -556,14 +755,14 @@
     };
     if (all.length < 3) {
       if (all.length === 2) both(all);
-      return { overlaps, not_checked };
+      return { overlaps, joints, not_checked };
     }
     let found;
     try {
       found = analyse(all);
     } catch {
       pairs(all, all).forEach(both); // one pair that cannot be worked out must not cost the others
-      return { overlaps, not_checked };
+      return { overlaps, joints, not_checked };
     }
     const plain = new Map();
     for (const r of found) {
@@ -572,14 +771,14 @@
       else if (wanted(...can[0])) plain.set(can[0].join(), [...(plain.get(can[0].join()) ?? []), r]);
     }
     plain.forEach((results, key) => record(key.split(",").map(Number), results));
-    return { overlaps, not_checked };
+    return { overlaps, joints, not_checked };
   }
 
   function interference() {
     const all = standing(), solids = all.filter((b) => read(b, "isSolid") !== false);
-    const { overlaps, not_checked } = common(solids);
+    const { overlaps, joints: threads, not_checked } = common(solids, undefined, screwed);
     const others = all.filter((b) => !solids.includes(b)).map((b) => ({ bodies: [called(b)], reason: "It is not a solid." }));
-    return { compared: solids.length, overlaps: overlaps.sort((a, b) => b.volume - a.volume), not_checked: [...others, ...not_checked] };
+    return { compared: solids.length, overlaps: overlaps.sort((a, b) => b.volume - a.volume), threads, not_checked: [...others, ...not_checked] };
   }
 
   function clearance(...given) {

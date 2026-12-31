@@ -469,10 +469,11 @@ impl Bridge {
                 Ok(b.throw(cx, Failure::new(code.unwrap_or("SCRIPT_ERROR"), message)))
             }),
             ("service", |b, cx, a| {
-                if !b.trusted {
+                let name = text(cx, a.get(0));
+                // `ma.interference` asks for the threads in any script. They only tell something.
+                if !b.trusted && name != "threads" {
                     return Err(Failure::new("DENIED", "That is for Mahito's own scripts.").into());
                 }
-                let name = text(cx, a.get(0));
                 let mut args = Vec::new();
                 for i in 1..4 {
                     args.push(b.take(cx, a.get(i), 0)?);

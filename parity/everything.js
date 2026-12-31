@@ -120,6 +120,6 @@ features.shellFeatures.createInput(all(rod.bodies.item(0)), true); features.comb
 F.ThroughAllExtentDefinition.create(); C.Point2D.create(1, 2); C.Plane.create(P(0, 0, 0), C.Vector3D.create(0, 0, 1))
 app.activeViewport.camera; app.documents.item(0).products.item(0); s.profiles.item(0).areaProperties()
 for (const c of [E, oval, curve, guided]) c.geometry
-ma.interference(); ma.clearance(rod.bodies.item(0), parts[0])
+ma.interference(); ma.clearance(rod.bodies.item(0), parts[0]); app.measureManager.getOrientedBoundingBox(rod.bodies.item(0), C.Vector3D.create(1, 0, 0), C.Vector3D.create(0, 1, 0))
 ma.inspect({ what: "summary,bodies,sketches,construction,parameters,threads,joints,timeline,components" })
 return ma.measure()

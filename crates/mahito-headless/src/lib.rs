@@ -61,6 +61,22 @@ pub(crate) struct Site {
     pub own: Arc<[Arc<mahito_model::Body>]>,
 }
 
+impl Site {
+    /// Whether the body is in no component, only held. It can be looked at.
+    pub fn loose(&self) -> bool {
+        self.body.is_empty()
+    }
+
+    /// Nothing is made on a loose one, though there can be a face of the design in the same place.
+    pub fn in_design(&self) -> Got<()> {
+        if self.loose() {
+            Err(needs_fusion("Using a face or an edge of a body that is in no component"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum ValueIn {
     Real(f64),
@@ -129,6 +145,8 @@ pub(crate) enum Obj {
     Camera(Camera),
     Measurer,
     Measured(Nearest),
+    /// How far something goes along three axes.
+    Turned(Bounds, [V3; 3]),
     /// The bodies and occurrences to look for overlaps between.
     Suspects(Vec<Obj>),
     /// Two of those, and what they have in common, unless that is too thin to tell.
@@ -557,6 +575,7 @@ impl State {
             Obj::Camera(_) => "core.Camera",
             Obj::Measurer => "core.MeasureManager",
             Obj::Measured(_) => "core.MeasureResults",
+            Obj::Turned(..) => "core.OrientedBoundingBox3D",
             Obj::Suspects(_) => "fusion.InterferenceInput",
             Obj::Overlap(..) => "fusion.InterferenceResult",
             Obj::Point(_) => "core.Point3D",
@@ -825,7 +844,9 @@ impl State {
                     _ => Ok(got),
                 }
             }
-            Obj::Measured(_) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => self.get_measured(&obj, prop),
+            Obj::Measured(_) | Obj::Turned(..) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => {
+                self.get_measured(&obj, prop)
+            }
             Obj::Material(_) | Obj::Density(_) | Obj::Library => self.get_material(&obj, prop),
             Obj::Body(..) | Obj::Face(..) | Obj::Loop(..) | Obj::Edge(..) | Obj::Vertex(..) | Obj::Evaluator(..) => {
                 self.get_brep(&obj, prop)

@@ -208,6 +208,72 @@ pub struct Output {
     pub(crate) tools: Vec<Tool>,
     /// The way each row of a rectangular pattern goes, also of one that is suppressed.
     pub(crate) courses: Vec<Course>,
+    /// The threads it made, and the copies of threads.
+    pub(crate) threads: Vec<ThreadPlace>,
+}
+
+/// Where a thread is in its component. It is on faces, and only becomes shorter: what is made anew where some of it
+/// was cut off is plain, though it can be as wide and in line with it.
+#[derive(Clone, Debug)]
+pub struct ThreadPlace {
+    pub component: String,
+    /// The feature the thread is of, also for a copy.
+    pub thread: String,
+    /// The names of the faces it is on.
+    pub(crate) faces: Vec<String>,
+    pub inside: bool,
+    pub radius: f64,
+    /// A point on its axis, the way that goes, and from where to where along it the thread is.
+    pub at: V3,
+    pub way: V3,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl ThreadPlace {
+    /// The same on a copy of its faces, which have this after their names.
+    fn copied(&self, by: &Frame, mark: &str) -> ThreadPlace {
+        let faces = self.faces.iter().map(|name| format!("{name}{mark}")).collect();
+        ThreadPlace { faces, at: by.point(self.at), way: by.dir(self.way), ..self.clone() }
+    }
+
+    fn has(&self, label: &str) -> bool {
+        self.faces.iter().any(|name| alike(name, label))
+    }
+
+    /// From where to where the faces of a body on this cylinder go, each with its name.
+    fn round<'a>(&self, body: &'a Body) -> Vec<(&'a str, f64, f64)> {
+        let brep = body.brep();
+        let on = |f: usize| {
+            let Surface::Cylinder { o, axis, r } = *brep.surface(f) else { return false };
+            let off = o - self.at;
+            (r - self.radius).abs() < 1e-6
+                && axis.cross(self.way).len() < 1e-6
+                && (off - self.way * off.dot(self.way)).len() < 1e-6
+                && brep.solid.faces[brep.faces[f].source as usize].flip == self.inside
+        };
+        let range = |f: usize| {
+            let (low, high) = along(brep, f, self.at, self.way);
+            (&**brep.label(f), low, high)
+        };
+        (0..brep.faces.len()).filter(|f| on(*f)).map(range).collect()
+    }
+
+    /// What is left of it, on the bodies of its component. Of `all` threads the faces are not plain.
+    fn left(self, all: &[ThreadPlace], bodies: &[Arc<Body>]) -> Vec<ThreadPlace> {
+        let own = bodies.iter().filter(|b| b.component == self.component);
+        let round: Vec<_> = own.flat_map(|b| self.round(b)).collect();
+        let on = round.iter().filter(|(name, ..)| self.has(name));
+        let ends = |(low, high): (f64, f64), (_, a, b): &(&str, f64, f64)| (low.min(*a), high.max(*b));
+        let (low, high) = on.fold((f64::INFINITY, f64::NEG_INFINITY), ends);
+        let mut left = vec![(self.from.max(low), self.to.min(high))];
+        let threaded = |name: &str| all.iter().any(|w| w.component == self.component && w.has(name));
+        for (_, low, high) in round.iter().filter(|(name, ..)| !threaded(name)) {
+            left = left.into_iter().flat_map(|(from, to)| [(from, to.min(*low)), (from.max(*high), to)]).collect();
+        }
+        left.retain(|(from, to)| to - from > 1e-6);
+        left.into_iter().map(|(from, to)| ThreadPlace { from, to, ..self.clone() }).collect()
+    }
 }
 
 /// The state of the model after a feature.
@@ -218,6 +284,8 @@ pub(crate) struct Step {
     pub places: BTreeMap<String, Frame>,
     /// The pieces that have been cut off so far, also those that something took away since.
     pub split_off: BTreeSet<String>,
+    /// The threads there are, in the order they were made.
+    pub threads: Vec<ThreadPlace>,
     pub output: Output,
     /// Why the feature could not be worked out. The model goes on without it.
     pub issue: Option<ModelError>,
@@ -909,6 +977,12 @@ impl Model {
         self.steps.get(self.doc.position(feature)?).map(|s| &s.output)
     }
 
+    /// The threads of a component, with their copies, in the order they were made.
+    pub fn thread_places(&self, component: &str) -> Vec<&ThreadPlace> {
+        let all = self.now().map_or(&[][..], |step| &step.threads);
+        all.iter().filter(|w| w.component == component).collect()
+    }
+
     /// Where an occurrence is in its parent component.
     pub fn place(&self, occurrence: &str) -> Frame {
         self.now().and_then(|s| s.places.get(occurrence)).copied().unwrap_or(Frame::WORLD)
@@ -1044,6 +1118,7 @@ impl Model {
         let mut step = match work.run(&mut feature.what).and_then(|()| work.measured()) {
             Ok(()) => {
                 feature.otherwise = work.otherwise || work.changed().any(|b| b.solid.runs_otherwise());
+                work.keep_threads(&before.bodies);
                 let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
                 self.doc.timeline[i] = feature;
@@ -2799,15 +2874,38 @@ impl Work<'_> {
             });
         }
         self.apply(tools)?;
-        let Some(reach) = h.thread.as_ref().and_then(|t| t.reach.as_ref()) else { return Ok(()) };
+        let Some(thread) = &h.thread else { return Ok(()) };
         for id in &h.points {
             let Some(sketch) = self.model.doc.sketch(&h.sketch) else { continue };
             let (top, wall) = (frame.at(sketch.at(id)), self.label(&format!("wall:{id}")));
             let walls = Faces::called(&wall, self.own()).0;
             let deep = walls.iter().map(|(b, f)| along(b.brep(), *f, top, -frame.z).1).fold(0.0, f64::max);
-            self.reaches(reach, deep)?;
+            let (from, to) = match &thread.reach {
+                Some(reach) => {
+                    self.reaches(reach, deep)?;
+                    let from = self.value(&reach.offset);
+                    (from, from + self.value(&reach.length))
+                }
+                None => (0.0, deep),
+            };
+            let (component, thread) = (self.component.clone(), self.feature.clone());
+            let (at, way, faces) = (top, -frame.z, vec![wall.to_string()]);
+            let threads = &mut self.step.output.threads;
+            threads.push(ThreadPlace { component, thread, faces, inside: true, radius, at, way, from, to });
         }
         Ok(())
+    }
+
+    /// Adds the threads of this feature, and takes off what it cut from the others.
+    fn keep_threads(&mut self, before: &[Arc<Body>]) {
+        let Step { bodies, threads, output, .. } = &mut self.step;
+        let same = bodies.len() == before.len() && bodies.iter().zip(before).all(|(a, b)| Arc::ptr_eq(a, b));
+        if threads.is_empty() && output.threads.is_empty() || same {
+            return;
+        }
+        threads.extend(output.threads.iter().cloned());
+        let all = std::mem::take(threads);
+        *threads = all.iter().flat_map(|w| w.clone().left(&all, bodies)).collect();
     }
 
     /// Whether a thread is within the cylinder it is on.
@@ -2840,10 +2938,19 @@ impl Work<'_> {
                 let (is, wants) = if t.inside { ("a shaft", "a hole") } else { ("a hole", "a shaft") };
                 return Err(ModelError::model(format!("That face is {is}, and the thread is one for {wants}.")));
             }
+            let (mut from, mut to) = along(brep, f, o, axis);
             if let Some(reach) = &t.thread.reach {
-                let (low, high) = along(brep, f, o, axis);
-                self.reaches(reach, high - low)?;
+                self.reaches(reach, to - from)?;
+                let (offset, length) = (self.value(&reach.offset), self.value(&reach.length));
+                match t.end {
+                    End::High => (from, to) = (to - offset - length, to - offset),
+                    End::Low => (from, to) = (from + offset, from + offset + length),
+                }
             }
+            let (component, thread) = (self.component.clone(), self.feature.clone());
+            let (at, way, faces) = (o, axis, vec![brep.label(f).to_string()]);
+            let threads = &mut self.step.output.threads;
+            threads.push(ThreadPlace { component, thread, faces, inside: t.inside, radius, at, way, from, to });
             match jobs.iter_mut().find(|(b, _)| b.id == body.id) {
                 Some((_, list)) => list.push(f),
                 None => jobs.push((body, vec![f])),
@@ -3383,6 +3490,13 @@ impl Work<'_> {
                         for face in &mut copy.faces {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
+                        let on = self.body(id)?;
+                        let is_on = |w: &&ThreadPlace| {
+                            w.component == self.component && w.round(&on).iter().any(|(name, ..)| w.has(name))
+                        };
+                        let mark = format!("#{}.{k}", self.feature);
+                        let threads = self.step.threads.iter().filter(is_on).map(|w| w.copied(by, &mark));
+                        self.step.output.threads.extend(threads);
                         let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
                         self.copied.insert(copy, (id.clone(), nth));
                     }
@@ -3402,8 +3516,10 @@ impl Work<'_> {
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
                     for (k, by) in moves.iter().enumerate() {
+                        let mark = format!("#{}.{}", self.feature, k + 1);
+                        self.step.output.threads.extend(output.threads.iter().map(|w| w.copied(by, &mark)));
                         tools.extend(output.tools.iter().map(|t| Tool {
-                            shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
+                            shape: t.shape.moved(by, &mark),
                             copy: Some((id.clone(), k)),
                             ..t.clone()
                         }));

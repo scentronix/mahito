@@ -341,6 +341,13 @@ of its features. Some of what all that settled:
   Only how it rounds them is its own, and four of its sizes that differ from the standard. Some it rounds
   otherwise still, 3/4-10 UNC 2A for one, so where both sides have the same thread its radius may differ by
   0.01 mm, and the faces next to it by what that moves them.
+- So a screw and its nut overlap by a tube, and Fusion counts that as interference. `ma interference` lists it under
+  `threads` if the thread and the axis are the same and the tube is all they have in common. It may go on past the
+  end of a thread for less than a turn, for the chamfer there, but not into the bottom of a hole. A thread is on faces,
+  and only gets shorter: every step keeps where the threads and their copies are (`ThreadPlace`), so what a later
+  feature makes is plain, however wide. Fusion only tells which faces a thread is on. There a copy is known by its
+  diameter, if all threads with that are the same, and a thread does not count once something later may have made an end
+  of it anew. Better an overlap too many than a clash that is called a thread.
 - A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
   Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
   `d2`) than a plain one, also when the thread goes all the way.

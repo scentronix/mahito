@@ -244,10 +244,12 @@ pub const COMMANDS: &[Command] = &[
         places: BOTH,
         summary: "List every pair of bodies that overlap, with the volume they have in common.",
         details: "Bodies count where they stand in the assembly, joints included, and hidden ones as well. Those that \
-                  only touch do not overlap. Volumes are cubic centimetres. One is null, with a `reason`, if the two do \
-                  overlap but by too little to tell how much. `not_checked` names what could not be worked out, and \
-                  why: whether those overlap is not known. `issues` lists the features with a warning or an error: \
-                  what one with an error should have made is not compared.",
+                  only touch do not overlap, nor do a screw and the thread it fits, if nothing else is in the way: \
+                  `threads` has those, with the `length` they share in centimetres. Volumes are cubic centimetres. \
+                  One is null, with a `reason`, if the two do overlap but by too little to tell how much. \
+                  `not_checked` names what could not be worked out, and why: whether those overlap is not known. \
+                  `issues` lists the features with a warning or an error: what one with an error should have made is \
+                  not compared.",
         params: &[],
         examples: &["interference"],
     },
@@ -256,10 +258,10 @@ pub const COMMANDS: &[Command] = &[
         places: BOTH,
         summary: "Measure the smallest distance between two bodies or components.",
         details: "`at` has the point on each where they are nearest. All of it is in centimetres. The distance is 0 if the \
-                  two touch, and also if they overlap; `overlap` tells which, or is null with a `reason` if that \
-                  could not be worked out. `volume` is what they have in common. It is null, with a `reason`, if they \
-                  do overlap but not all of it could be told. Hidden bodies count as well. `issues` lists the features \
-                  with a warning or an error.",
+                  two touch, and also if they overlap, as a screw does with its thread; `overlap` tells which, or is \
+                  null with a `reason` if that could not be worked out. `volume` is what they have in common. It is \
+                  null, with a `reason`, if they do overlap but not all of it could be told. Hidden bodies count as \
+                  well. `issues` lists the features with a warning or an error.",
         params: &[
             param("between", Kind::Words, "The two, by the names `measure` gives (lid:1/Body1), or a component (lid:1, or lid if there is one).")
                 .subject().required(),

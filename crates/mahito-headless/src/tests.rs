@@ -14,6 +14,11 @@ pub(crate) fn open() -> Arc<Headless> {
     Arc::new(Headless::new(model, false))
 }
 
+thread_local! {
+    /// Tells no script where the threads are, as it is in Fusion.
+    pub(crate) static AS_IN_FUSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn run(host: &Arc<Headless>, script: &str) -> Json {
     let host: Arc<dyn Host> = host.clone();
     let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
@@ -4243,4 +4248,146 @@ fn a_loft_says_what_it_cannot_do() {
     ] {
         refused(&script, code, says);
     }
+}
+
+/// Screws in plates and nuts, with the length of thread they share if that is all they have in common. The others also
+/// hit the bottom, have another pitch or hand, are beside it, go in with their head, or go on where one has no thread.
+#[test]
+fn a_screw_in_its_thread_is_no_overlap() {
+    screws(false);
+}
+
+/// Fusion only tells which faces a thread is on. The rest goes by those.
+#[test]
+fn a_screw_in_its_thread_is_no_overlap_in_fusion_either() {
+    screws(true);
+}
+
+fn screws(as_in_fusion: bool) {
+    AS_IN_FUSION.set(as_in_fusion);
+    let found = built(&open(), include_str!("screws.js"));
+    let case = |o: &Json| o["one"].as_str().unwrap().rsplit_once(' ').unwrap().0.to_owned();
+    let list = |key: &str| found[key].as_array().unwrap().iter();
+    let mut threads: Vec<_> = list("threads").map(|o| (case(o), o["length"].as_f64().unwrap())).collect();
+    threads.sort_by(|a, b| a.0.cmp(&b.0));
+    let expected = [
+        ("blind", 0.95), // the screw is 10 mm long, with a chamfer of 0.5 mm
+        ("bored", 0.85),
+        ("collar", 0.4),
+        ("collar", 0.4),
+        ("copied", 0.4),
+        ("copied", 0.4),
+        ("cross", 1.25),
+        ("crossed", 1.75),
+        ("hands", 0.4),
+        ("hands", 0.4),
+        ("milled fits", 0.3),
+        ("new", 0.4),
+        ("round tip fits", 0.9),
+        ("row", 0.65),
+        ("row", 0.65),
+        ("row", 0.65),
+        ("row", 0.65),
+        ("slant", 0.846309),
+        ("slot", 1.25),
+        ("stud", 0.4),
+        ("stud", 0.4),
+        ("studs", 1.0),
+        ("studs", 1.0),
+        ("sunk", 0.4117),
+        ("through", 1.0),
+        ("tilted", 0.4),
+    ];
+    assert_eq!(threads, expected.map(|(name, long)| (name.to_owned(), long)));
+    assert!(list("threads").all(|o| o["thread"] == "M5x0.8"));
+    let mut overlaps: Vec<String> = list("overlaps").map(case).collect();
+    overlaps.sort();
+    let expected = "aside, bottoms, bottoms flat, collar, fork, fork below, half, hands, hands, head, joined, left, \
+                    milled, new, pin, pitch, round tip, shank, short, sleeve, slotted, stud";
+    assert_eq!(overlaps.join(", "), expected);
+    let on_both: Vec<_> = list("threads").filter(|o| case(o) == "hands").map(|o| o["two"].as_str().unwrap()).collect();
+    assert_eq!(on_both, ["hands low left nut:1/Body1", "hands high nut:1/Body1"]);
+    assert_eq!(found["not_checked"], json!([]));
+}
+
+/// The copies of a thread go with the body they are copied from, also while the timeline is rolled back.
+#[test]
+fn a_copied_thread_stays_where_its_copy_is() {
+    let host = open();
+    let found = built(
+        &host,
+        r#"const long = design.userParameters.add("long", value("10 mm"), "mm", ""), s = sketch(); circle(s, 0, 0, 0.25)
+        const bar = extrude(prof(s), "long").bodies.item(0), threads = root.features.threadFeatures, rows = root.features.rectangularPatternFeatures
+        threads.add(threads.createInput(barrel(bar, 0.25), screw("M5x0.8", "6g", false)))
+        const row = rows.add(rows.createInput(collection([bar]), root.xConstructionAxis, value("2"), value("20 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        const nut = sketch(); circle(nut, 2, 0, 0.5); circle(nut, 2, 0, 0.2)
+        const ring = extrude(nut.profiles.toArray().find((p) => p.profileLoops.count === 2), "20 mm").bodies.item(0)
+        threads.add(threads.createInput(barrel(ring, 0.2), screw("M5x0.8", "6H", true)))
+        const told = () => { const { overlaps, threads } = ma.interference(); return [overlaps.length, ...threads.map((t) => t.length)] }
+        const out = [told()]
+        for (const [feature, much] of [[row, "12 mm"], [threads.item(0), "14 mm"]]) { feature.timelineObject.rollTo(true); long.expression = much; design.timeline.moveToEnd(); out.push(told()) }
+        return out"#,
+    );
+    assert_eq!(found, json!([[0, 1], [0, 1.2], [0, 1.4]]));
+}
+
+/// A box that is turned, round a body, a face and an edge. The rod is cut off at 45 degrees.
+#[test]
+fn a_box_goes_along_any_axis() {
+    let found = built(
+        &open(),
+        r#"const s = sketch(); circle(s, 0, 0, 0.5); const bar = extrude(prof(s), "40 mm").bodies.item(0)
+        const v = sketch(root.xZConstructionPlane), P = (x, z) => v.modelToSketchSpace(point(x, 0, z)), at = [P(-1, 1), P(1, 3), P(1, 5), P(-1, 5)]
+        at.forEach((p, i) => line(v, p, at[(i + 1) % 4])); const e = root.features.extrudeFeatures, i = e.createInput(prof(v), CUT)
+        i.setSymmetricExtent(value("40 mm"), true); e.add(i)
+        const V = (...p) => C.Vector3D.create(...p), side = barrel(bar, 0.5), rim = side.edges.toArray().find((e) => e.geometry.objectType.includes("Ellipse"))
+        const round = (what, one, two) => { const b = app.measureManager.getOrientedBoundingBox(what, one, two); return [b.length, b.width, b.height, b.centerPoint.x, b.centerPoint.y, b.centerPoint.z, b.heightDirection.z].map((v) => Number(v.toFixed(9)) + 0) }
+        const no = (work) => { try { work(); return "made" } catch (e) { return e.code } }
+        return { up: round(side, V(0, 0, 2), V(0, 1, 0)), rim: round(rim, V(0, 0, 1), V(1, 0, 0)), along: round(rim, V(1, 0, 1), V(0, 1, 0)), body: round(bar, V(1, 0, 1), V(0, 1, 0)),
+          no: [no(() => round(bar, V(1, 0, 1), V(1, 0, 0))), no(() => round(root, V(1, 0, 0), V(0, 1, 0)))], sort: app.measureManager.getOrientedBoundingBox(bar, V(1, 0, 0), V(0, 1, 0)).objectType }"#,
+    );
+    let half = 0.5_f64.sqrt();
+    let near = |key: &str, wanted: [f64; 7]| {
+        let got: Vec<f64> = serde_json::from_value(found[key].clone()).unwrap();
+        assert!(got.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-8), "{key}: {got:?} {wanted:?}");
+    };
+    near("up", [2.5, 1.0, 1.0, 0.0, 0.0, 1.25, 0.0]);
+    near("rim", [1.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0]);
+    // From (-0.5, 1.5) to (0.5, 2.5), which is along the box and thin the other way.
+    near("along", [2.0 * half, 1.0, 0.0, 0.0, 0.0, 2.0, half]);
+    // From the corner (-0.5, 0) to (0.5, 2.5) along, and from (0.5, 0) to the slanted face across: -0.5 to 3 and -0.5
+    // to 2 of x + z and z - x, with the middles 1.25 and 0.75.
+    near("body", [3.5 * half, 1.0, 2.5 * half, 0.25, 0.0, 1.0, half]);
+    assert_eq!(found["no"], json!(["TYPE_ERROR", "NEEDS_FUSION"]));
+    assert_eq!(found["sort"], "adsk::core::OrientedBoundingBox3D");
+}
+
+/// Any script can ask where the threads are, and is told when it asks for those of something else.
+#[test]
+fn threads_are_asked_of_a_component() {
+    let found = run(
+        &open(),
+        r#"const no = (...of) => { try { return __mh.service("threads", ...of) } catch (e) { return e.code } }
+        return [no(root), no(1), no(), no(design)]"#,
+    );
+    assert_eq!(found, json!([[], "TYPE_ERROR", "TYPE_ERROR", "TYPE_ERROR"]));
+}
+
+/// What two bodies have in common is a body to look at. Nothing is made on it, though the design has faces there too.
+#[test]
+fn a_face_of_what_overlaps_is_only_looked_at() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"const slab = (x, h) => { const s = sketch(); rect(s, x, 0, x + 2, 1); return extrude(prof(s), h).bodies.item(0) }
+        const input = design.createInterferenceInput(collection([slab(0, "10 mm"), slab(1, "5 mm")])), both = design.analyzeInterference(input).item(0).interferenceBody
+        const face = both.faces.toArray().find(isPlane), edge = both.edges.item(0), { filletFeatures: fillets, shellFeatures: shells } = root.features
+        const no = (work) => { try { work(); return "made" } catch (e) { return e.code } }
+        return [both.faces.count, both.edges.count, both.vertices.count, face.edges.count, Math.abs(face.body.volume - 0.5) < 1e-9, edge.faces.count, edge.length > 0,
+          no(() => sketch(face)), no(() => { const i = root.constructionPlanes.createInput(); i.setByOffset(face, value(1)); root.constructionPlanes.add(i) }), no(() => sketch().project(edge)),
+          no(() => { const i = fillets.createInput(); i.edgeSetInputs.addConstantRadiusEdgeSet(collection([edge]), value(0.1), true); fillets.add(i) }),
+          no(() => { const i = shells.createInput(collection([face]), true); i.insideThickness = value(0.1); shells.add(i) })]"#,
+    );
+    let refused = "NEEDS_FUSION";
+    assert_eq!(said, json!([6, 12, 8, 4, true, 2, true, refused, refused, refused, refused, refused]));
 }
