@@ -248,12 +248,15 @@ impl Solid {
 
     /// The volume of the facets, not of the exact shape.
     pub fn facet_volume(&self) -> f64 {
+        // From a corner of it: far from the origin, rounding is more than a small volume.
+        let base = self.facets.first().map_or(V3::ZERO, |f| self.points[f.loops[0][0] as usize]);
+        let at = |v: u32| self.points[v as usize] - base;
         let mut six = 0.0;
         for facet in &self.facets {
             for points in &facet.loops {
-                let a = self.points[points[0] as usize];
+                let a = at(points[0]);
                 for w in points[1..].windows(2) {
-                    six += a.dot(self.points[w[0] as usize].cross(self.points[w[1] as usize]));
+                    six += a.dot(at(w[0]).cross(at(w[1])));
                 }
             }
         }

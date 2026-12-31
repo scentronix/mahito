@@ -215,6 +215,13 @@ fn a_cavity_stays_with_its_solid() {
     close(Brep::of(&lumps[0]).volume, 26.0);
 }
 
+/// 20 m from the origin, rounding in a product of two coordinates is as large as what is measured here.
+#[test]
+fn small_things_far_away_measure_the_same() {
+    let volume = |at: V3| cuboid(at, at + v3(0.001, 0.001, 0.001)).facet_volume();
+    assert!((volume(v3(1400.0, -1900.0, 700.0)) / 1e-9 - 1.0).abs() < 1e-6);
+}
+
 #[test]
 fn a_hole_and_crossing_cylinders() {
     let mut registry = Registry::default();
