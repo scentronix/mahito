@@ -18,7 +18,6 @@
   if (!design) __mh.fail("NO_DESIGN", "The document has no design to pull.");
   if (design.designType !== F.DesignTypes.ParametricDesignType) throw new Error("This design keeps no history, so there is no timeline to read.");
   const timeline = design.timeline, end = timeline.markerPosition;
-  for (const group of list(read(timeline, "timelineGroups"))) group.isCollapsed = false;
 
   const components = [{ id: "root", name: root.name }], ids = new Map([[root.id, "root"]]);
   const idOf = (entity) => `f${entity.timelineObject.index + 1}`;
