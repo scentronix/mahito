@@ -73,9 +73,10 @@ const seam = (e) => { const kinds = e.faces.toArray().map((f) => f.geometry.surf
 const turns = (b) => b.edges.toArray().filter((e) => e.geometry !== null && [C.Curve3DTypes.Arc3DCurveType, C.Curve3DTypes.Circle3DCurveType].includes(e.geometry.curveType) && !seam(e))
   .reduce((sum, e) => { const n = e.geometry.normal; return [sum[0] + n.x * e.length, sum[1] + n.y * e.length, sum[2] + n.z * e.length] }, [0, 0, 0])
 const measureBody = (b) => {
-  const props = b.physicalProperties, bb = b.boundingBox, c = props.centerOfMass
+  // `volume`, `area` and `physicalProperties` of a body are rough where its edges are free-form.
+  const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy), bb = b.boundingBox, c = props.centerOfMass
   return {
-    volume: b.volume, area: b.area, centre: [c.x, c.y, c.z],
+    volume: props.volume, area: props.area, centre: [c.x, c.y, c.z],
     min: [bb.minPoint.x, bb.minPoint.y, bb.minPoint.z], max: [bb.maxPoint.x, bb.maxPoint.y, bb.maxPoint.z],
     faces: count(b.faces.toArray().map(f => SURFACE[f.geometry.surfaceType])),
     edges: count(b.edges.toArray().map(e => e.geometry === null ? "None" : CURVE[e.geometry.curveType])),
