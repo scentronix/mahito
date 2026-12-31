@@ -527,8 +527,9 @@ impl Brep {
             if record.surface.is_plane() {
                 continue;
             }
-            // Facets of a free-form face can lean over both ways at once.
-            let least = if record.surface.free().is_some() { 0.97 } else { 0.99 };
+            // The facet with the outermost point can lean over: a free-form one both ways at once, and those of
+            // the ball in a rounded corner are as long as that is wide.
+            let least = if record.surface.free().is_some() { 0.97 } else { 0.9 };
             for axis in [V3::X, V3::Y, V3::Z] {
                 for sign in [1.0, -1.0] {
                     let to = axis * sign;
@@ -546,7 +547,7 @@ impl Brep {
                                     let foot = s.foot(p, None);
                                     self.over_free(s, f, &p, v2(foot.u, foot.v))
                                 }
-                                None => self.over_facet(facet, p),
+                                None => self.spans(facet, &record.surface, p),
                             }
                         {
                             bounds.min = bounds.min.min(p);
@@ -584,6 +585,23 @@ impl Brep {
             }
         }
         bounds
+    }
+
+    /// Whether the part of a round face that a facet stands for holds `p`. A point on a curved face can fall
+    /// between two neighbouring facets, or beside the one it belongs to, when it is looked at from straight
+    /// above. In the angles of the face itself the facets fit together.
+    fn spans(&self, facet: &crate::solid::Facet, surface: &Surface, p: V3) -> bool {
+        let chart = surface.chart(p);
+        let place = |p: V3| {
+            let (u, v) = chart.uv(p);
+            // `p` is at the angle 0. What is on the far side goes past where the angles start again.
+            u.filter(|u| u.abs() < 2.0).map(|u| v2(u, v))
+        };
+        let shape: Option<Vec<Vec<_>>> =
+            facet.loops.iter().map(|l| l.iter().map(|&v| place(self.solid.points[v as usize])).collect()).collect();
+        let (Some(shape), Some(q)) = (shape, place(p)) else { return false };
+        crate::arrange::inside(q, shape.iter().map(Vec::as_slice))
+            || crate::arrange::near_boundary(q, shape.iter().map(Vec::as_slice), 1e-7)
     }
 
     fn over_facet(&self, facet: &crate::solid::Facet, p: V3) -> bool {

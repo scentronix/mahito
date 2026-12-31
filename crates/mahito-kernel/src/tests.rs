@@ -311,6 +311,52 @@ fn a_crescent_is_right_or_refused() {
     }
 }
 
+/// The lowest point of a tilted ball or ring can be where one facet ends and the next begins.
+#[test]
+fn a_ball_and_a_ring_have_their_box_however_they_lie() {
+    for (major, minor, tilts) in [(0.0, 2.0, 60), (1.5, 0.4, 12), (15.0, 0.1, 12), (60.0, 0.1, 12)] {
+        let solid = match major {
+            0.0 => crate::clearance::tests::ball(minor),
+            _ => crate::clearance::tests::ring(&mut Registry::default(), major, minor),
+        };
+        for (axis, tilt) in [V3::Y, v3(1.0, 2.0, 3.0).unit()].into_iter().flat_map(|a| (0..tilts).map(move |i| (a, i)))
+        {
+            let turned = Frame::rotation(V3::ZERO, axis, f64::from(tilt) * 0.05);
+            let b = Brep::of(&solid.moved(&turned)).bounds;
+            let up = turned.dir(V3::Z).array();
+            let far = up.map(|x| major * (1.0 - x * x).max(0.0).sqrt() + minor);
+            let ends = b.min.array().map(|x| -x).into_iter().chain(b.max.array());
+            let off = ends.zip(far.into_iter().chain(far)).fold(0.0, |most: f64, (x, far)| most.max((x - far).abs()));
+            assert!(off < 1e-9, "{major} {minor} about {axis:?} by {tilt}: {off:e}, {b:?}");
+        }
+    }
+}
+
+/// The ball in a sharp corner has long facets, that lean over more than those round a circle.
+#[test]
+fn a_rounded_wedge_has_its_box() {
+    let r = &mut Registry::default();
+    for size in [1.0, 20.0 / 3.0] {
+        let p = [v2(0.0, 0.0), v2(4.0, 0.0), v2(2.0, 1.0)].map(|p| p * size);
+        let sides = (0..3).map(|i| (Curve::Line { a: p[i], b: p[(i + 1) % 3] }, format!("l{i}").as_str().into()));
+        let outline = Profile::new(vec![sides.collect()]);
+        let wedge = prism(r, &Frame::WORLD, &outline, 0.0, 2.0 * size, 0.0, &ends());
+        let wedge = blended(r, &wedge.unwrap(), Blend::Fillet(0.15 * size), |_| true);
+        for turn in 0..24 {
+            let turned = Frame::rotation(V3::ZERO, v3(1.0, 2.0, 3.0), f64::from(turn) * PI / 12.0);
+            let b = Brep::of(&wedge.moved(&turned));
+            let balls = b.solid.faces.iter().filter_map(|f| match f.surface {
+                Surface::Sphere { o, .. } => Some(o),
+                _ => None,
+            });
+            let balls = Bounds::of(balls);
+            let round = v3(1.0, 1.0, 1.0) * (0.15 * size);
+            let off = b.bounds.min.dist(balls.min - round).max(b.bounds.max.dist(balls.max + round));
+            assert!(off < 1e-9, "{size}, turned by {turn}: {off:e}");
+        }
+    }
+}
+
 #[test]
 fn a_hole_and_crossing_cylinders() {
     let mut registry = Registry::default();
