@@ -516,8 +516,14 @@ impl State {
                 let places = if new {
                     let end = doc.timeline.len();
                     self.change(end, |doc| {
-                        let n = doc.count("Component");
-                        let id = format!("c{n}");
+                        // In a document from `ma pull` the ids can be ahead of the numbers in the names.
+                        let (n, id) = loop {
+                            let n = doc.count("Component");
+                            let id = format!("c{n}");
+                            if doc.component(&id).is_none() {
+                                break (n, id);
+                            }
+                        };
                         let name = doc.free_component_name(&format!("Component{n}"), &id);
                         doc.components.push(Component { id: id.clone(), name });
                         Ok(id)
