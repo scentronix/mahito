@@ -215,13 +215,14 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "inspect",
         places: BOTH,
-        summary: "Describe the design: components, bodies, sketches, parameters, threads, joints, timeline, issues.",
+        summary: "Describe the design: components, bodies, materials, sketches, parameters, threads, joints, timeline, issues.",
         details: "Lengths are centimetres and angles radians, as everywhere in Fusion's API; what ends in _mm is not. \
-                  `issues` lists the features with a warning or an error. `cam` and `selection` only say something in \
+                  `issues` lists the features with a warning or an error. `materials` has the mass of all of it, what is \
+                  made of what, and the library there is to choose from. `cam` and `selection` only say something in \
                   Fusion.",
         params: &[
             param("what", Kind::Words, "The sections wanted.").subject().default("summary").one_of(&[
-                "summary", "components", "bodies", "sketches", "parameters", "threads", "joints", "cam", "timeline", "issues", "selection",
+                "summary", "components", "bodies", "materials", "sketches", "parameters", "threads", "joints", "cam", "timeline", "issues", "selection",
             ]),
             param("limit", Kind::Whole, "The most entries per section.").default("100"),
         ],
@@ -230,7 +231,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "measure",
         places: BOTH,
-        summary: "Measure every body: volume, area, centre of mass, extent, and its faces and edges by kind.",
+        summary: "Measure every body: volume, area, material, mass in kg, centre of mass, extent, and its faces and edges by kind.",
         details: "The same in both programs for the same shape, but for some edges: Fusion divides those that cross \
                   the seam of a cylinder or a torus. `issues` lists the \
                   features with a warning or an error: one with an error is not in the bodies.",
@@ -348,10 +349,11 @@ pub const COMMANDS: &[Command] = &[
                   is now, and two compare those steps. Nothing is changed, and no step is added. `bodies` has those \
                   that were added, removed or `changed`, with what they measured before and after, and the volume \
                   that was added and that was removed, each with the box it is in: a hole that moved shows there. \
-                  One that is the same, by what `ma verify` calls the same, is only counted. `same` says that all \
-                  of them are, though names may differ. `features`, `sketches` and `parameters` have what was \
-                  changed itself, not what only followed from that. `issues` lists the features with a warning or \
-                  an error in the later step. A `problem` is something that could not be compared, and why.",
+                  `before` and `after` have `material` and `mass_kg` too where it is made of something else. \
+                  One that is the same, by what `ma verify` calls the same and by the name of its material, is only \
+                  counted. `same` says that all of them are, though names may differ. `features`, `sketches`, \
+                  `parameters` and `materials` have what was changed itself, not what only followed from that. \
+                  `issues` lists the features with a warning or an error in the later step. A `problem` is something that could not be compared, and why.",
         params: &[
             param("from", Kind::Whole, "The step to compare from, as `history` numbers them.").subject().default("the one before the other"),
             param("to", Kind::Whole, "The step to compare it with.").subject().default("the document as it is now"),

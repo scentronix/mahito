@@ -103,6 +103,21 @@ face's edges along, so it has a profile outside your circle as well as the one i
 - `sketch.modelToSketchSpace(p)` turns a point of the model into one of the sketch. On the origin's
   XZ plane, the sketch's y is the model's -Z.
 
+## Materials
+
+Everything is made of steel until a script says otherwise. `ma inspect materials` lists what there is.
+
+```js
+const library = app.materialLibraries.itemByName("Mahito").materials
+body.material = library.itemByName("PLA")                    // one body
+lid.component.material = library.itemByName("Aluminium")     // all bodies in it, and those still to come
+const resin = design.materials.addByCopy(body.material, "Resin")   // one of your own
+resin.materialProperties.itemById("structural_Density").value = 1180   // kg/m³, for all that is made of it
+```
+
+`physicalProperties.mass` is in kilograms. Fusion has other libraries and not this one: what is to run
+there too makes its own from `design.materials.item(0)`.
+
 ## Habits that pay off
 
 - **Parameters first.** `design.userParameters.add("width", value("40 mm"), "mm", "")`, then

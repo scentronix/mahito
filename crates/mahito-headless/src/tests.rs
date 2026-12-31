@@ -2729,10 +2729,14 @@ fn a_centre_of_mass_counts_the_mass() {
         const light = root.occurrences.addNewComponent(place(0)), heavy = root.occurrences.addNewComponent(place(10))
         cube(light.component).material = own("Foam", 100); cube(heavy.component).material = own("Slag", 300)
         const all = root.physicalProperties, x = (p) => p.centerOfMass.x
-        return [x(all), all.mass, x(heavy.getPhysicalProperties(3))]"#;
+        return [x(all), all.mass, x(heavy.getPhysicalProperties(3)), ma.inspect("materials").materials]"#;
     let out = built(&open(), &format!("{MATERIALS}{script}"));
     let near = |a: &Json, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-9;
     assert!(near(&out[0], (0.5 + 3.0 * 10.5) / 4.0) && near(&out[1], 4e-4) && near(&out[2], 10.5), "{out}");
+    let told = &out[3];
+    assert!(near(&told["mass_kg"], 4e-4) && near(&told["centre"][0], 8.0), "{told}");
+    assert_eq!(told["items"][1], json!({ "name": "Foam", "kg_per_m3": 100, "bodies": 1, "mass_kg": 1e-4 }));
+    assert_eq!(told["library"]["kg_per_m3"]["PLA"], 1240);
 }
 
 #[test]
