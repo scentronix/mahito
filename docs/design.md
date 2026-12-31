@@ -311,6 +311,8 @@ of its features. Some of what all that settled:
   lean inwards until they meet end there, in a point or a ridge.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
+- Through everything, a new body or a join ends where whatever is visible in the design does. Mahito refuses
+  that, but keeps one that a document already has. A cut or an intersection comes to the same however far it goes.
 - A name that is taken gets the lowest number that is free: `lid (1)`. Sketches, planes, joints and
   bodies only look at their own kind in the component, other features at all of its features, and
   components at the whole design with its root. Of the names Fusion gives out itself, only those of

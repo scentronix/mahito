@@ -539,6 +539,13 @@ pub enum Extent {
     },
 }
 
+impl Extent {
+    /// Whether it goes through everything, on one side at least.
+    pub(crate) fn is_endless(&self) -> bool {
+        matches!(self, Extent::All { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Side {
     pub distance: Quantity,

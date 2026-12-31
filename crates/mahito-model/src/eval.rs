@@ -796,6 +796,13 @@ impl Model {
         if self.marker.is_some() {
             return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
         }
+        // There Fusion stops at the end of whatever is visible. An older document can have one, and keeps it.
+        if let What::Extrude(e) = &what
+            && e.extent.is_endless()
+            && matches!(e.operation, Operation::New | Operation::Join)
+        {
+            return Err(ModelError::needs_fusion("Going through everything with a new body or a join"));
+        }
         let add = |doc: &mut Document| {
             let id = format!("f{}", doc.count("feature"));
             doc.name_quantities(&mut what);

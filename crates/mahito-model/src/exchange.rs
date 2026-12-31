@@ -59,7 +59,7 @@ fn axis_of<'a>(bodies: impl Iterator<Item = &'a Arc<Body>> + Clone, face: &FaceR
 }
 
 /// What an outline has that Mahito does not, by the feature it is in: threads it has no sizes of, and
-/// splines that are drawn otherwise there.
+/// splines that are drawn otherwise there, and new bodies that end where the design they are in does.
 pub fn beyond(outline: &Json) -> Vec<String> {
     let features = outline["timeline"].as_array().into_iter().flatten();
     let named = |f: &Json, why: &dyn std::fmt::Display| format!("{}: {why}", f["name"].as_str().unwrap_or_default());
@@ -70,7 +70,7 @@ pub fn beyond(outline: &Json) -> Vec<String> {
         let why = crate::thread::measures(is("of"), is("designation"), is("class"), inside).err()?;
         Some(named(f, &why))
     });
-    let splines = features.filter(|f| f["type"] == "sketch").filter_map(|f| {
+    let splines = features.clone().filter(|f| f["type"] == "sketch").filter_map(|f| {
         // Edges that were projected are told by where they are, and shape no spline.
         let plain = |c: &&Json| c.get("projected").is_none();
         let curves: Json = f["curves"].as_array()?.iter().filter(plain).cloned().collect();
@@ -80,7 +80,14 @@ pub fn beyond(outline: &Json) -> Vec<String> {
         sketch.constraints = serde_json::from_value(f["constraints"].clone()).ok()?;
         (!as_drawn(&mut sketch, &curves).ok()?).then(|| named(f, &format_args!("a {BENT}")))
     });
-    threads.chain(splines).collect()
+    let endless = features.filter(|f| {
+        let all = |of: &Json| of.get("all").is_some_and(|all| !all.is_null());
+        let extent = &f["extent"];
+        let through = all(extent) || ["one", "two"].iter().any(|side| all(&extent["sides"][side]));
+        f["type"] == "extrude" && through && (f["operation"] == "new" || f["operation"] == "join")
+    });
+    let endless = endless.map(|f| named(f, &"a new body or a join that goes through everything"));
+    threads.chain(splines).chain(endless).collect()
 }
 
 /// What Fusion can do more to a spline than Mahito knows of.

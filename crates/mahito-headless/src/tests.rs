@@ -4694,3 +4694,26 @@ fn an_angle_given_as_a_number_is_rounded() {
         assert!((is.as_f64().unwrap() - want).abs() < 1e-8, "{told}");
     }
 }
+
+/// Fusion ends it where the visible design does, so it is refused. It was not at first: a document that has one keeps
+/// its body, and a pull says that Mahito has none like it.
+#[test]
+fn a_new_body_goes_no_longer_through_everything() {
+    let script = |op: &str| {
+        format!("box(-2, -2, 3, 3, 4); const s = sketch(); rect(s, 0, 0, 1, 1)
+        const i = root.features.extrudeFeatures.createInput(prof(s), {op}); i.setAllExtent(F.ExtentDirections.PositiveExtentDirection)
+        try {{ root.features.extrudeFeatures.add(i); return 'made' }} catch (e) {{ return [e.code, design.timeline.count] }}")
+    };
+    for op in ["NEW", "JOIN"] {
+        assert_eq!(built(&open(), &script(op)), json!(["NEEDS_FUSION", 3]), "{op}");
+    }
+    let host = open();
+    assert_eq!(built(&host, &script("CUT")), "made");
+    let text = host.model().doc.to_json();
+    let older = text.replace("\"operation\": \"cut\"", "\"operation\": \"new\"");
+    assert_ne!(older, text);
+    let model = Model::new(Document::from_json(&older).expect("it reads")).expect("it works out");
+    assert_eq!((model.first_issue().is_none(), model.bodies().len()), (true, 2));
+    let endless = ["Extrude2: a new body or a join that goes through everything"];
+    assert_eq!(mahito_model::exchange::beyond(&model.outline()), endless);
+}

@@ -350,3 +350,14 @@ fn a_taper_that_leaves_nothing_ends_in_a_point_or_a_ridge() {
         ("less than 90 degrees", &inwards("square()", 90.0, 10.0)),
     ]);
 }
+
+/// Fusion ends such a body where the visible design does.
+#[test]
+fn a_body_goes_through_everything_on_neither_side() {
+    let tower = "const s = sketch(); rect(s, -2, -2, 3, 3); make(prof(s), (i) => i.setOneSideExtent(dist(40), UP))";
+    let all = |sides: &str, op: &str| format!("{tower}\nreturn make(square(), (i) => {sides}, {op})");
+    refused(&[
+        ("NEEDS_FUSION", &all("i.setTwoSidesExtent(all(), all())", "JOIN")),
+        ("NEEDS_FUSION", &all("i.setTwoSidesExtent(all(), all(), deg(5), deg(5))", "NEW")),
+    ]);
+}
