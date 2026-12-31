@@ -42,6 +42,13 @@ macro_rules! cam {
     };
 }
 
+/// A script that is also given `find.js`, and whatever else.
+macro_rules! finding {
+    ($file:literal $(, $more:expr)*) => {
+        concat!("(params, S) => (", include_str!($file), ")(params, S, ", include_str!("find.js") $(, ", ", $more)*, ")")
+    };
+}
+
 const ALL: &[Builtin] = &[
     builtin("inspect", Mode::Read, "ma.inspect", &[]),
     builtin("measure", Mode::Read, "(params) => ({ bodies: ma.measure(params), issues: ma.issues() })", &[]),
@@ -52,16 +59,11 @@ const ALL: &[Builtin] = &[
     builtin("changes", Mode::Read, "ma.changes", &[]),
     builtin("describe", Mode::Read, "({ target, limit }) => ma.describe(target, limit)", &[]),
     builtin("export", Mode::Read, include_str!("export.js"), &[]),
-    builtin("preview", Mode::Read, include_str!("preview.js"), &[]),
+    builtin("preview", Mode::Read, finding!("preview.js"), &[]),
     // The same for one component or body. Fusion then has to hide the rest, and takes that back.
-    builtin("preview.alone", Mode::Probe, include_str!("preview.js"), &[]),
+    builtin("preview.alone", Mode::Probe, finding!("preview.js"), &[]),
     // The same with toolpaths, for which Fusion has to change its workspace and what is selected.
-    builtin(
-        "preview.toolpaths",
-        Mode::Probe,
-        concat!("(params, S) => (", include_str!("preview.js"), ")(params, S, ", cam!("toolpaths"), ")"),
-        &[Cap::Ui],
-    ),
+    builtin("preview.toolpaths", Mode::Probe, finding!("preview.js", cam!("toolpaths")), &[Cap::Ui]),
     builtin("push", Mode::Edit, include_str!("push.js"), &[]),
     builtin("pull", Mode::Probe, include_str!("pull.js"), &[]),
     builtin("restore", Mode::Direct, include_str!("restore.js"), &[Cap::Cloud]),
