@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use crate::boolean::ring;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
-use crate::nurbs::{Nurbs, NurbsCurve, SIDES};
+use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Surface, circles_shared, settle};
 
@@ -42,6 +42,9 @@ pub struct Edge {
     /// The vertices it runs between, the same one twice when closed.
     pub vertices: [u32; 2],
     pub length: f64,
+    /// Whether it was cut inside a free-form face. Fusion calls that a free-form curve, also where it is
+    /// as good as a circle.
+    pub inside: bool,
 }
 
 impl Edge {
@@ -74,6 +77,7 @@ impl Edge {
                 same => same,
             },
             length: self.length,
+            inside: self.inside,
         }
     }
 
@@ -160,6 +164,7 @@ impl Edge {
     pub fn kind(&self) -> &'static str {
         match self.curve {
             EdgeCurve::Line => "Line3D",
+            _ if self.inside => "NurbsCurve3D",
             EdgeCurve::Circle { .. } if self.closed() => "Circle3D",
             EdgeCurve::Circle { .. } => "Arc3D",
             EdgeCurve::Ellipse { .. } if self.closed() => "Ellipse3D",
@@ -1651,7 +1656,13 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     let n = points.len();
     let (first, last) = (points[0], points[n - 1]);
     let closed = vertices[0] == vertices[1];
-    let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length };
+    let within = |s: &Nurbs| {
+        let at = s.foot(points[n / 2], None);
+        let ends = |side: Side| ([at.u, at.v][side.0] - s.end(side)).abs() < 1e-6;
+        !s.degree().contains(&1) && !SIDES.into_iter().any(ends)
+    };
+    let inside = surfaces.iter().filter_map(|s| s.free()).any(within);
+    let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length, inside };
     // All the way round: a short piece of many another curve is as close to a circle or an ellipse.
     // A free-form surface ends somewhere, so there it is asked closely along the edge itself.
     let whole = |frame: &Frame, major: f64, minor: f64, (start, sweep): (f64, f64)| {
