@@ -544,7 +544,7 @@
         if (kind(geometry) !== "JointGeometry") cannot(`a joint on a ${words(kind(geometry))}`);
         const on = geometry.entityOne, what = kind(on), point = ["BRepVertex", "ConstructionPoint"].includes(what);
         if (!point && (geometry.keyPointType !== F.JointKeyPointTypes.CenterKeyPoint || !["BRepFace", "BRepEdge"].includes(what))) cannot("a joint on anything but a point or the centre of a flat face or a round edge");
-        const it = { on: point ? { point: pointOf(on) } : what === "BRepFace" ? { face: face(on) } : { edge: edge(on) } };
+        const it = point ? { on: { point: pointOf(on) } } : what === "BRepFace" ? { on: { face: face(on) }, centred: true } : { on: { edge: edge(on) } };
         if (read(occurrence, "assemblyContext") !== undefined) cannot("a joint to a part inside a subassembly");
         return kind(occurrence) === "Occurrence" ? { occurrence: idOf(occurrence), ...it } : it;
       };

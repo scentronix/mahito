@@ -1741,6 +1741,27 @@ fn facts(headless: Headless) -> Value {
     execute(&host, Job::Script(script), &Options::default())["result"].take()
 }
 
+/// Fusion puts a joint in the middle that it gives a face, and an older document can have it beside that.
+#[test]
+fn a_push_tells_of_older_joints_beside_the_middle() {
+    let part = |draw: &str| {
+        let model = build(&format!(
+            "const part = (draw, h) => {{ const o = root.occurrences.addNewComponent(C.Matrix3D.create()), c = o.component, s = c.sketches.add(c.xYConstructionPlane)
+               draw(s); c.features.extrudeFeatures.addSimple(prof(s), value(h), NEW); return o }}
+             const on = part((s) => {{ {draw} }}, '9 mm'), lid = part((s) => rect(s, -1, -1, 1, 1), '5 mm'), side = (o, last) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), 'z', last), null, F.JointKeyPointTypes.CenterKeyPoint)
+             const input = root.joints.createInput(side(lid, false), side(on, true)); input.setAsRigidJointMotion(); root.joints.add(input)"
+        ));
+        let mut doc = model.doc.clone();
+        let What::Joint(joint) = &mut doc.timeline.last_mut().unwrap().what else { panic!("the joint is last") };
+        (joint.one.centred, joint.two.centred) = (false, false);
+        [model, Model::new(doc).unwrap()].map(|model| pushed(&model).0["result"]["notes"].clone())
+    };
+    let sector = "const arc = s.sketchCurves.sketchArcs.addByCenterStartSweep(point(0, 0, 0), point(3, 0, 0), 2.2), side = line(s, arc.endSketchPoint, point(0, 0, 0)); line(s, side.endSketchPoint, arc.startSketchPoint)";
+    let note = "Rigid 1: in the middle that Fusion gives the face there, and a little beside that here, as Mahito had it up to 0.1.4";
+    assert_eq!(part(sector), [json!([]), json!([note])]);
+    assert_eq!(part("rect(s, 0, 0, 3, 2)"), [json!([]), json!([])]);
+}
+
 /// Fusion has no edge between the pieces of one side, so what an older document has there is not found, and it is said why.
 #[test]
 fn a_push_tells_of_older_sides_in_pieces() {

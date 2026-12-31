@@ -544,16 +544,6 @@ impl Brep {
         }
     }
 
-    /// The points where an edge goes furthest along these axes, if it is one of a free-form face.
-    pub fn furthest(&self, e: usize, axes: &[V3]) -> Vec<V3> {
-        let mut out = Vec::new();
-        let on = self.edges[e].faces.map(|f| self.surface(f as usize));
-        if self.edges[e].curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some()) {
-            bulge(&self.edges[e], &on, axes, |p| out.push(p));
-        }
-        out
-    }
-
     /// How far it, or a face or edge of it, goes along each of these axes.
     pub fn reach(&self, part: Extent, axes: [V3; 3]) -> Bounds {
         let along = |p: V3| v3(p.dot(axes[0]), p.dot(axes[1]), p.dot(axes[2]));
@@ -721,19 +711,36 @@ impl Brep {
         })
     }
 
-    /// An edge as a B-spline: exactly where it is a line, an arc or a curve of one of its surfaces
-    /// where a parameter stands still, and else within 1e-6 cm of both surfaces. Where a free-form
-    /// one is not met like that there is an error, and on others the nearest there is.
+    /// An edge as a B-spline: exactly where it can be, and else within 1e-6 cm of both surfaces. Where a
+    /// free-form one is not met like that there is an error, and on others the nearest there is.
     pub fn spline(&self, edge: usize) -> Result<NurbsCurve> {
         let edge = &self.edges[edge];
-        let last = edge.points[edge.points.len() - 1];
-        match &edge.curve {
-            EdgeCurve::Line => return Ok(NurbsCurve::line(edge.points[0], last)),
-            EdgeCurve::Circle { frame, r, start, sweep } => return Ok(NurbsCurve::arc(frame, *r, *start, *sweep)),
-            _ => {}
-        }
         let on = edge.faces.map(|f| self.surface(f as usize));
-        on.iter().find_map(|s| still(s.free()?, &edge.points, &on)).map_or_else(|| fitted(&edge.points, &on), Ok)
+        self.formula(edge).map_or_else(|| fitted(&edge.points, &on), Ok)
+    }
+
+    /// An edge as the B-spline that Fusion has for it, with its control points: a line, a part of a circle or an
+    /// ellipse, or a curve of one of its surfaces where a parameter stands still. None for any other, and for one
+    /// that was cut inside a free-form face, which Fusion has points of its own for.
+    pub fn exact(&self, edge: usize) -> Option<NurbsCurve> {
+        let edge = &self.edges[edge];
+        if edge.inside && edge.curve != EdgeCurve::Line { None } else { self.formula(edge) }
+    }
+
+    fn formula(&self, edge: &Edge) -> Option<NurbsCurve> {
+        match &edge.curve {
+            EdgeCurve::Line => Some(NurbsCurve::line(edge.points[0], edge.points[edge.points.len() - 1])),
+            EdgeCurve::Circle { frame, r, start, sweep } => Some(NurbsCurve::arc(frame, *r, *start, *sweep)),
+            EdgeCurve::Ellipse { frame, major, minor, start, sweep } => {
+                let round = NurbsCurve::arc(&Frame::WORLD, 1.0, *start, *sweep);
+                let points = round.points.iter().map(|p| frame.point(v3(p.x * major, p.y * minor, 0.0))).collect();
+                Some(NurbsCurve { points, ..round })
+            }
+            EdgeCurve::Free => {
+                let on = edge.faces.map(|f| self.surface(f as usize));
+                on.iter().find_map(|s| still(s.free()?, &edge.points, &on))
+            }
+        }
     }
 }
 

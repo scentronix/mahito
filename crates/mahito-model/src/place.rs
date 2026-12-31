@@ -2,12 +2,13 @@
 //! the face or the plane changes later, the sketch goes with it as little as it can, so it depends on where
 //! it was before, and a document has to hold it.
 
-use std::f64::consts::PI;
-
-use mahito_kernel::{Bounds, Brep, EdgeCurve, Frame, V3, v3};
+use mahito_kernel::{Bounds, Brep, Frame, NurbsCurve, V3};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::Base;
+use crate::eval::ModelError;
+
+type Result<T> = std::result::Result<T, ModelError>;
 
 /// The origin and the axes of a sketch.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,8 +47,9 @@ impl Axes {
         self.frame().z.cross(laid(brep, f).0).len() < TURNED
     }
 
-    /// Where a sketch that lay here lies now that its face is this one. None if that turned nearly right over.
-    pub fn followed(&self, brep: &Brep, f: usize) -> Option<Axes> {
+    /// Where a sketch that lay here lies now that its face is this one. An error if that turned nearly right over, or
+    /// turned and has no middle that is known.
+    pub fn followed(&self, brep: &Brep, f: usize) -> Result<Axes> {
         let was = self.frame();
         let (n, x) = laid(brep, f);
         if self.is_along(brep, f) {
@@ -55,15 +57,15 @@ impl Axes {
             let y = if was.z.dot(n) < 0.0 { -was.y } else { was.y };
             let far = was.z.dot(brep.faces[f].inside - was.o);
             let o = if far.abs() < 1e-9 { was.o } else { was.o + was.z * far };
-            return Some(Axes::of(&Frame { o, x: was.x, y, z: n }));
+            return Ok(Axes::of(&Frame { o, x: was.x, y, z: n }));
         }
         // If y stays as it was it is known, however far the face turned.
         if was.z.dot(n) < OVER && was.y.dot(n).abs() > TURNED {
-            return None;
+            return Err(ModelError::needs_fusion("A sketch on a face that has turned nearly right over"));
         }
         // The axes of a new one, turned half round if that is nearer to those it had, in the middle.
         let x = if was.y.cross(n).dot(x) < -TURNED { -x } else { x };
-        Some(Axes::of(&Frame { o: middle(brep, f), x, y: n.cross(x), z: n }))
+        Ok(Axes::of(&Frame { o: middle(brep, f)?, x, y: n.cross(x), z: n }))
     }
 
     /// Of a new sketch on a construction plane, which is given with its own first axis as x. That only
@@ -110,55 +112,69 @@ fn laid(brep: &Brep, f: usize) -> (V3, V3) {
     (n, brep.solid.faces[brep.faces[f].source as usize].sketch_y(n).cross(n).unit())
 }
 
-/// The middle of a flat face, as Fusion has it: of the box round it in the axes of a sketch on it.
-pub fn middle(brep: &Brep, f: usize) -> V3 {
+/// The middle of a flat face, as Fusion has it: of the box in the axes of a sketch on it, round the control points
+/// of the edges about it. Those of an arc lie outside it. Those of a hole do not count, wherever they are. An error if
+/// an edge can reach furthest whose control points in Fusion are not known.
+pub fn middle(brep: &Brep, f: usize) -> Result<V3> {
     let (n, x) = laid(brep, f);
     let seen = Frame { o: brep.faces[f].inside, x, y: n.cross(x), z: n };
-    seen.point(spread(brep, f, &seen).centre())
-}
-
-/// What a face takes up, seen in a frame.
-fn spread(brep: &Brep, f: usize, seen: &Frame) -> Bounds {
-    let mut points = Vec::new();
-    for (e, _) in brep.faces[f].loops.iter().flatten() {
-        let edge = &brep.edges[*e as usize];
-        let furthest = brep.furthest(*e as usize, &[seen.x, seen.y]);
-        points.extend(edge.points.iter().chain(&furthest).map(|p| seen.local(*p)));
-        let (own, [a, b], start, sweep) = match &edge.curve {
-            EdgeCurve::Circle { frame, r, start, sweep } => (frame, [*r, *r], start, sweep),
-            EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, [*major, *minor], start, sweep),
-            _ => continue,
-        };
-        // A round edge can reach further than the points it is known at.
-        for axis in [seen.x, seen.y] {
-            let top = (b * own.y.dot(axis)).atan2(a * own.x.dot(axis));
-            let on = [top, top + PI].into_iter().filter(|t| (t - start).rem_euclid(2.0 * PI) <= *sweep);
-            points.extend(on.map(|t| seen.local(own.point(v3(a * t.cos(), b * t.sin(), 0.0)))));
+    let (mut points, mut others) = (Vec::new(), Vec::new());
+    for (e, _) in brep.faces[f].loops.first().into_iter().flatten() {
+        let e = *e as usize;
+        if let Some(curve) = brep.exact(e) {
+            points.extend(curve.points);
+        } else {
+            points.extend(brep.edges[e].vertices.map(|v| brep.vertices[v as usize]));
+            others.extend(reach(&brep.spline(e)?));
         }
     }
-    Bounds::of(points.into_iter())
+    let bounds = |points: &[V3]| Bounds::of(points.iter().map(|p| seen.local(*p)));
+    let known = bounds(&points);
+    let all = known.join(&bounds(&others));
+    if all.min.dist(known.min) > 1e-6 || all.max.dist(known.max) > 1e-6 {
+        return Err(ModelError::needs_fusion("The middle of a face that is widest at a curve without a formula"));
+    }
+    Ok(seen.point(known.centre()))
+}
+
+/// How far the control points of a curve can be from it, however it is made of pieces: along it from any of its
+/// points, and no further than half of what is left to its end, as in the one piece of a parabola.
+fn reach(curve: &NurbsCurve) -> Vec<V3> {
+    const STEPS: usize = 64;
+    let (from, to) = curve.range();
+    let points: Vec<V3> = (0..=STEPS).map(|i| curve.at(from + (to - from) * i as f64 / STEPS as f64)).collect();
+    let runs: Vec<f64> = points.windows(2).map(|w| w[0].dist(w[1])).collect();
+    let all: f64 = runs.iter().sum();
+    let mut gone = 0.0;
+    let mut out = points.clone();
+    for (w, run) in points.windows(2).zip(runs) {
+        let way = (w[1] - w[0]).unit();
+        out.extend([w[0] + way * ((all - gone) * 0.5), w[1] - way * ((gone + run) * 0.5)]);
+        gone += run;
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use mahito_kernel::surface::Flat;
     use mahito_kernel::{
-        Cap, Curve, Ends, Nurbs, NurbsCurve, Op, Patch, Profile, Registry, Ways, combine, prism, sew, v2,
+        Cap, Curve, Ends, Nurbs, NurbsCurve, Op, Patch, Profile, Registry, Ways, combine, prism, sew, v2, v3,
     };
 
     use super::*;
 
-    /// A bar along y with a parabola for its top, which is highest between the points its edges are known at,
+    /// A bar along y with a parabola for its top, of which Fusion takes the control point for how high it is,
     /// and what is left of it when a block takes the end off.
     #[test]
     fn a_sketch_on_a_flat_face_with_free_form_edges() {
-        let (left, right, high) = (-2.0, 2.0, 16.0 / 7.0);
+        let (left, right, high) = (-2.0, 2.0, 4.0);
         let row = |y: f64| {
             let corners = [v3(right, y, 0.0), v3(left, y, 0.0), v3(left, y, 1.0)];
             let top = NurbsCurve {
                 degree: 2,
                 knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                points: vec![corners[2], v3(0.5, y, 4.0), corners[0]],
+                points: vec![corners[2], v3(0.5, y, high), corners[0]],
                 weights: vec![1.0; 3],
             };
             vec![NurbsCurve::line(corners[0], corners[1]), NurbsCurve::line(corners[1], corners[2]), top]
@@ -190,7 +206,7 @@ mod tests {
             let f = (0..brep.faces.len()).find(on).unwrap();
             let axes = Axes::new(&brep, f).frame();
             assert!(axes.y.dist(up) < 1e-9 && axes.z.dist(n) < 1e-9 && axes.o.dist(V3::Y * y) < 1e-9, "{axes:?}");
-            let middle = middle(&brep, f);
+            let middle = middle(&brep, f).unwrap();
             assert!(middle.dist(v3(0.0, y, high * 0.5)) < 1e-8, "{middle:?}");
         }
     }

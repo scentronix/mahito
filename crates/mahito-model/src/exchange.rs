@@ -12,12 +12,12 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::datum::VertexRef;
 use crate::doc::{
-    AxisRef, Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef,
-    ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Through, Way, What,
+    AxisRef, Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, JointEnd, Operation, Parameter,
+    PlaneRef, ProfileRef, ROOT, Rectangular, Revolve, Spot, Sweep, Threaded, Through, Way, What,
 };
 use crate::eval::{
-    Body, Course, Model, ModelError, axis_way, borders, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by,
-    vertex_ref,
+    Body, Course, Model, ModelError, axis_way, borders, edge_ref, face_ref, face_spot, find_edge, find_face,
+    find_vertex, made_by, vertex_ref,
 };
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
@@ -301,6 +301,12 @@ impl Model {
                 let ways = axis_way(self, body.brep(), f).zip(axis_of(before.iter(), face));
                 it["course"] = json!({ "against": ways.map(|(there, here)| there.dot(here) < 0.0) });
             }
+            // An older joint that Fusion puts elsewhere on a face.
+            if let What::Joint(j) = &feature.what
+                && [&j.one, &j.two].iter().any(|end| self.sits_beside(i, feature, end))
+            {
+                it["beside"] = json!(true);
+            }
             if let What::Datum(_) = feature.what {
                 it["makes"] = json!(feature.what.word());
             }
@@ -337,6 +343,21 @@ impl Model {
         out["materials"] = json!(self.doc.all_materials());
         out["bodies"] = self.bodies().iter().map(|b| self.made(b)).collect();
         out
+    }
+
+    /// Whether a joint is beside the middle that Fusion gives the face it is on: see [`JointEnd::centred`].
+    fn sits_beside(&self, i: usize, feature: &Feature, end: &JointEnd) -> bool {
+        let Spot::Face(face) = &end.on else { return false };
+        let home = end.occurrence.as_ref().map_or(Some(&feature.component), |id| match &self.doc.feature(id)?.what {
+            What::Occurrence(o) => Some(&o.places),
+            _ => None,
+        });
+        let own = self.bodies_after(i).iter().filter(|b| Some(&b.component) == home);
+        let [here, there] = match find_face(own, face).filter(|_| !end.centred) {
+            Some((body, f)) => [false, true].map(|centred| face_spot(body.brep(), f, centred).ok()),
+            None => return false,
+        };
+        here.zip(there).is_none_or(|((here, _), (there, _))| here.dist(there) > 1e-6)
     }
 
     /// The bodies whose material has to be told just before a feature: those that it joins into another or takes

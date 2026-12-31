@@ -321,7 +321,8 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             pins.clear();
         }
         What::Joint(Joint { one, two, motion: _, offset: _, angle: _, flip: _ }) => {
-            for JointEnd { occurrence, on } in [one, two] {
+            for JointEnd { occurrence, on, centred } in [one, two] {
+                *centred = false;
                 match on {
                     Spot::Face(face) => visit(Reference::Face(face), occurrence.as_deref()),
                     Spot::Edge(edge) => visit(Reference::Edge(edge), occurrence.as_deref()),

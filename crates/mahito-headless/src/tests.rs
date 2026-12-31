@@ -2750,6 +2750,80 @@ fn a_revolve_about_a_round_edge_is_refused() {
     assert!(out[1].as_str().is_some_and(|why| why.contains("round edge")) && out[2] == 1, "{out}");
 }
 
+/// Before the fifth format a joint on a flat face could be beside the middle that Fusion gives the face.
+#[test]
+fn an_older_document_keeps_its_joints_on_slanting_faces() {
+    let host = open();
+    let chamfer = built(
+        &host,
+        "const part = (draw, h) => { const o = root.occurrences.addNewComponent(C.Matrix3D.create()), c = o.component, s = c.sketches.add(c.xYConstructionPlane)
+           draw(s); c.features.extrudeFeatures.addSimple(prof(s), value(h), NEW); return o }
+         const a = 50 * Math.PI / 180, at = (x, y) => point(x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a), 0), y = Math.sqrt(3)
+         // What a flat at 1 cm leaves of a rod.
+         const bar = part((s) => { const arc = s.sketchCurves.sketchArcs.addByCenterStartSweep(point(0, 0, 0), at(1, y), 4 * Math.PI / 3); line(s, arc.endSketchPoint, arc.startSketchPoint) }, '60 mm')
+         const top = bar.component.bRepBodies.item(0).edges.toArray().filter(isLine).filter((e) => ends(e).every((p) => p.z > 5.9)), chamfers = bar.component.features.chamferFeatures, cut = chamfers.createInput2()
+         cut.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection(top), value('7 mm'), false); chamfers.add(cut)
+         const lid = part((s) => rect(s, -1, -1, 1, 1), '5 mm'), side = (o, up) => F.JointGeometry.createByPlanarFace(o.bRepBodies.item(0).faces.toArray().filter(isPlane).find((f) => up(f.geometry.normal.z)), null, F.JointKeyPointTypes.CenterKeyPoint)
+         const joint = root.joints.createInput(side(lid, (z) => z < -0.9), side(bar, (z) => z > 0.1 && z < 0.9)); joint.setAsRigidJointMotion(); root.joints.add(joint)
+         const { x, y: b, z } = side(bar, (z) => z > 0.1 && z < 0.9).origin; return [x, b, z]",
+    );
+    let place = |host: &Arc<Headless>| {
+        let said = run(host, "const t = root.occurrences.item(1).transform2.translation; return [t.x, t.y, t.z]");
+        said.as_array().unwrap().iter().map(|n| (n.as_f64().unwrap() * 1e4).round() / 1e4).collect::<Vec<_>>()
+    };
+    // Measured in Fusion.
+    assert_eq!(place(&host), [0.3788, 0.4191, 5.7355], "{chamfer}");
+    let mut old: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+    assert_eq!(old["mahito"], 5);
+    let joint = old["timeline"].as_array_mut().unwrap().last_mut().unwrap();
+    for end in ["one", "two"] {
+        assert_eq!(joint[end].as_object_mut().unwrap().remove("centred"), Some(json!(true)));
+    }
+    let old = Document::from_json(&old.to_string()).unwrap();
+    let host = Arc::new(Headless::new(Model::new(old).unwrap(), false));
+    assert_eq!(place(&host), [0.3238, 0.4774, 5.7261]);
+    assert_eq!(run(&host, "return Math.round(root.joints.item(0).geometryOrOriginTwo.origin.z * 1e4)"), json!(57261));
+}
+
+/// A document is for an older Mahito too if that has its joints at the same place. Of one that is suppressed that is
+/// told as well.
+#[test]
+fn a_joint_beside_the_middle_takes_the_fifth_format() {
+    let format = |draw: &str, and: &str| {
+        let host = open();
+        built(
+            &host,
+            &format!(
+                "const part = (draw, h) => {{ const o = root.occurrences.addNewComponent(C.Matrix3D.create()), c = o.component, s = c.sketches.add(c.xYConstructionPlane)
+                   draw(s); c.features.extrudeFeatures.addSimple(prof(s), value(h), NEW); return o }}
+                 const on = part((s) => {{ {draw} }}, '9 mm'), lid = part((s) => rect(s, -1, -1, 1, 1), '5 mm'), side = (o, last) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), 'z', last), null, F.JointKeyPointTypes.CenterKeyPoint)
+                 const input = root.joints.createInput(side(lid, false), side(on, true)); input.setAsRigidJointMotion(); const joint = root.joints.add(input); {and}"
+            ),
+        );
+        let doc: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+        doc["mahito"].as_u64().unwrap()
+    };
+    let sector = "const arc = s.sketchCurves.sketchArcs.addByCenterStartSweep(point(0, 0, 0), point(3, 0, 0), 2.2), side = line(s, arc.endSketchPoint, point(0, 0, 0)); line(s, side.endSketchPoint, arc.startSketchPoint)";
+    assert_eq!(format("rect(s, 0, 0, 3, 2)", ""), 1);
+    assert_eq!([format(sector, ""), format(sector, "joint.isSuppressed = true")], [5, 5]);
+}
+
+/// Fusion has points of its own for what a cut leaves of a free-form face, and its middle is not even that of a circle.
+#[test]
+fn the_middle_of_a_cut_through_a_loft_is_refused() {
+    let host = open();
+    built(
+        &host,
+        "const b = loft([circleAt(0, 2), circleAt(3, 1), circleAt(6, 2)]).bodies.item(0), cut = (s, h) => { const i = root.features.extrudeFeatures.createInput(prof(s), CUT); i.setDistanceExtent(false, value(h)); root.features.extrudeFeatures.add(i) }
+         const top = layer(4.4); rect(top, -5, -5, 5, 5); cut(top, '30 mm')",
+    );
+    let refused = "try { F.JointGeometry.createByPlanarFace(flat(body(), 'z', true), null, F.JointKeyPointTypes.CenterKeyPoint); return 'made' } catch (e) { return `${e.code}: ${e.message.slice(0, 73)}` }";
+    let why = json!("NEEDS_FUSION: The middle of a face that is widest at a curve without a formula is not s");
+    assert_eq!(built(&host, refused), why);
+    built(&host, "const s = sketch(); rect(s, 0.5, -5, 5, 5); extrude(prof(s), '60 mm', CUT)");
+    assert_eq!(built(&host, refused), why);
+}
+
 /// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own
 /// way, and a document of that time has to keep its shape.
 #[test]
