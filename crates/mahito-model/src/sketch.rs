@@ -1,6 +1,6 @@
 //! Sketches: points and curves in a plane, held by constraints and dimensions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::{PI, TAU};
 
 use mahito_kernel::arrange;
@@ -1868,6 +1868,12 @@ impl Sketch {
 
 // --- profiles ----------------------------------------------------------------------------------
 
+/// Whether two boxes, each by its lowest and its highest corner, have nothing in common.
+fn apart(a: [V2; 2], b: [V2; 2]) -> bool {
+    let past = |p: [V2; 2], q: [V2; 2]| p[1].x < q[0].x || p[1].y < q[0].y;
+    past(a, b) || past(b, a)
+}
+
 /// A closed region of a sketch: its boundary, and the curves that make it up.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -2264,10 +2270,7 @@ impl Sketch {
 
     /// Makes one region of those that touch or overlap, without the curves between them.
     pub fn together(&self, found: &[Found], label: impl Fn(&str) -> String) -> Result<Vec<Found>, ModelError> {
-        let near = |a: &Found, b: &Found| {
-            let apart = |p: [V2; 2], q: [V2; 2]| p[1].x < q[0].x || p[1].y < q[0].y;
-            !apart(a.bounds, b.bounds) && !apart(b.bounds, a.bounds)
-        };
+        let near = |a: &Found, b: &Found| !apart(a.bounds, b.bounds);
         let one = |group: Vec<usize>| -> Result<Vec<Found>, ModelError> {
             let found: Vec<&Found> = group.iter().map(|&i| &found[i]).collect();
             if let [alone] = found[..] {
@@ -2309,15 +2312,20 @@ impl Sketch {
             .filter(|(_, g)| !g.is_empty())
             .collect();
         let bent = curves.iter().any(|(c, _)| c.shape.is_free());
+        let mut rooms: Vec<[V2; 2]> = Vec::new();
         if bent {
             // Of those that are the same the first counts.
             let mut k = 0;
             while k < curves.len() {
                 let (one, drawn) = &curves[k];
                 let either = |other: &Entity| one.shape.is_free() || other.shape.is_free();
-                if curves[..k].iter().any(|(other, before)| either(other) && alike(before, drawn)) {
+                let room = drawn.room();
+                let mut before =
+                    curves[..k].iter().zip(&rooms).filter(|((other, _), r)| either(other) && !apart(**r, room));
+                if before.any(|((_, before), _)| alike(before, drawn)) {
                     curves.remove(k);
                 } else {
+                    rooms.push(room);
                     k += 1;
                 }
             }
@@ -2333,6 +2341,7 @@ impl Sketch {
             for j in i + 1..curves.len() {
                 let found = match (&curves[i].1, &curves[j].1) {
                     (Drawn::Plain(a), Drawn::Plain(b)) => crossings(a, b),
+                    _ if apart(rooms[i], rooms[j]) => continue,
                     (a, b) => {
                         let found = meets(a, b);
                         parts.extend(shared(a, b, &found).into_iter().map(|part| (j, i, part)));
@@ -2535,7 +2544,9 @@ impl Sketch {
         if bent && !(arrange::adds_up(&points, &segments, JOIN) && arrange::apart(&points, &regions, JOIN)) {
             return Err(untold());
         }
-        let segment_of = |a: u32, b: u32| segments.iter().position(|s| *s == (a.min(b), a.max(b)));
+        let mut numbers: HashMap<(u32, u32), usize> = HashMap::new();
+        segments.iter().enumerate().for_each(|(i, s)| _ = numbers.entry(*s).or_insert(i));
+        let segment_of = |a: u32, b: u32| numbers.get(&(a.min(b), a.max(b))).copied();
         // In the order their boundaries were drawn, as Fusion has them. Regions that share all
         // their curves have no order to go by there; from the right, here.
         let mut out: Vec<(Vec<usize>, Found)> = Vec::new();
