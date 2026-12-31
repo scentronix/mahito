@@ -616,7 +616,7 @@ mod tests {
             json!([body("a", 2.0, &[face])])
         };
         let ours = part(
-            "NurbsSurface",
+            "Nurbs",
             json!({
                 "points": points(0.0), "degree": [1, 1], "knots": [[0, 0, 1, 1], [0, 0, 1, 1]],
                 "control": [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
@@ -625,7 +625,7 @@ mod tests {
         let theirs = |off: f64| {
             let rows = [-0.5, 0.25, 1.0, 1.5].map(|u| [at(u, -0.2), at(u, 1.3)].map(|p| [p[0], p[1] + off, p[2]]));
             part(
-                "NurbsSurface",
+                "Nurbs",
                 json!({
                     "points": points(off), "degree": [2, 1], "knots": [[3, 3, 3, 5, 7, 7, 7], [0, 0, 1, 1]],
                     "control": rows.concat(), "weights": [1, 1, 1, 1, 1, 1, 1, 1],
