@@ -382,8 +382,11 @@ of its features. Some of what all that settled:
   length. A mirrored or patterned copy of sheet metal is sheet metal, and so is each piece a cut leaves of it.
 - A base flange goes into the active component, whichever component's `flangeFeatures` made it. Mahito
   refuses the two to differ.
-- Which axes a sketch on a face of a flange has was not measured yet, so Mahito makes none there. One that a pull
-  finds keeps those it has in Fusion, until its face turns.
+- A sketch on sheet metal has the axes of a new one on a face with the same normal, but for these. The sides of a
+  base or contour flange have y the way it was swept, as those of an extrusion. On a wall or a hem, y is that of a
+  new sketch on the sheet it goes on from, turned along with the bend, and on its edges it points from the inner side
+  to the outer. The faces that a flange cuts into its sheet were not measured, so Mahito makes no sketch or
+  construction plane there.
 - An edge flange bends to the side of the edge that was picked. The faces of its bend and wall stay apart from
   those of the plate, also where they are level. Walls of one feature that meet in a corner end where their
   inner faces would, less half the rule's gap; walls of later features do not look for each other. What the

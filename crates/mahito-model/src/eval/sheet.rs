@@ -3,7 +3,7 @@
 use mahito_kernel::{V3, prism};
 
 use super::*;
-use crate::sheet::{Base, Length, Rule, Sheet};
+use crate::sheet::{Base, Length, Rule, Sheet, Side};
 use bends::NEAR;
 
 mod bends;
@@ -44,8 +44,13 @@ impl Work<'_> {
         let (plane, profiles) = self.profiles(&mut b.profiles)?;
         let [profile] = <[_; 1]>::try_from(profiles)
             .map_err(|_| ModelError::needs_fusion("One base flange from profiles that do not touch each other"))?;
-        let (profile, ends) = (self.owned(profile), self.ends([-1, 1], V3::ZERO));
-        let sheet = prism(&mut self.model.registry, &plane, &profile, from, to, 0.0, &ends)?;
+        let (profile, ends) = (self.owned(profile), self.ends([-1, 1], plane.y));
+        let mut sheet = prism(&mut self.model.registry, &plane, &profile, from, to, 0.0, &ends)?;
+        if b.side == Side::Two {
+            // Down its sides, and not the way the sketch looks.
+            let sides = sheet.faces.iter_mut().filter(|f| f.label != ends.start && f.label != ends.end);
+            sides.for_each(|f| f.up = -plane.z);
+        }
         self.operate(&Arc::new(sheet), Operation::New, None).map(|_| ())
     }
 }

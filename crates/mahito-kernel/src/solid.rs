@@ -73,16 +73,15 @@ impl Face {
         if self.flip { -n } else { n }
     }
 
-    /// The way y points in a sketch on it, leaned into its plane: with nothing else to go by that is
-    /// the world's y, or its x where the normal is less than 30 degrees from y.
+    /// The way y points in a sketch on it, leaned into its plane.
     pub fn sketch_y(&self, n: V3) -> V3 {
-        if self.up.cross(n).len() > 1e-9 {
-            self.up
-        } else if n.y.abs() > 0.75f64.sqrt() {
-            V3::X
-        } else {
-            V3::Y
-        }
+        if self.up.cross(n).len() > 1e-9 { self.up } else { Face::usual_y(n) }
+    }
+
+    /// The way y points in a sketch with nothing else than its normal to go by: that is the world's y, or its x
+    /// where the normal is less than 30 degrees from y.
+    pub fn usual_y(n: V3) -> V3 {
+        if n.y.abs() > 0.75f64.sqrt() { V3::X } else { V3::Y }
     }
 }
 

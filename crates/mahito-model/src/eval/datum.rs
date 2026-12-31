@@ -251,6 +251,11 @@ impl Work<'_> {
             PlaneRef::Feature(id) => self.constructed(id, "Plane"),
             PlaneRef::Face(face) => {
                 let (body, f) = self.flat_face(face)?;
+                if !self.model.doc.knows_sketches_on(body.brep().label(f)) {
+                    return Err(ModelError::needs_fusion(
+                        "A construction plane on a face that a flange cut into its sheet",
+                    ));
+                }
                 Ok(plane_of(body.brep(), f))
             }
         }

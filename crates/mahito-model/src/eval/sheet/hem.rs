@@ -55,7 +55,7 @@ impl Work<'_> {
         frame.o = frame.o - frame.x * back;
         let [low, high] = side.low_first(["one", "two"]);
         let mut solids = Vec::new();
-        let base = side.rank(back);
+        let (base, y) = (side.rank(back), side.usual_y());
         for (i, (name, outline)) in pieces.into_iter().enumerate() {
             solids.push(self.strip(
                 &frame,
@@ -63,7 +63,7 @@ impl Work<'_> {
                 [0.0, side.width],
                 &|i| format!("{name}:{}", ["out", "head", "in", "foot", low, high][i]),
                 // Each piece comes before the one it goes on from.
-                Runs::Edge { turned: h.flipped, back: [false; 2], base: base + 3 * i as i32 },
+                Runs::Edge { turned: h.flipped, back: [false; 2], base: base + 3 * i as i32, y },
             )?);
         }
         let whole = self.put_on(sheet, &solids, false)?;

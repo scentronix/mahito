@@ -498,6 +498,13 @@ impl Document {
         self.timeline.iter().any(|f| matches!(f.what, What::Sheet(_)) && made_by(&f.id, label))
     }
 
+    /// Whether how Fusion lays a sketch on the face with this label was measured. It was not where a flange cuts into
+    /// the sheet it is on.
+    pub fn knows_sketches_on(&self, label: &str) -> bool {
+        let part = label.split_once(':').map_or("", |(_, part)| part);
+        !self.is_of_sheet(label) || !["relief.", "notch.", "back", "beside."].iter().any(|cut| part.starts_with(cut))
+    }
+
     /// The sheet metal rule of a component, if it has one.
     pub fn rule(&self, component: &str) -> Option<&Rule> {
         let id = self.component(component)?.rule.as_ref()?;
