@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mahito_headless::Headless;
+use mahito_kernel::surface::settle;
 use mahito_kernel::{Bounds, Brep, Op, Solid, V3, combine};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model, ModelError};
@@ -80,7 +81,11 @@ const KNOWN: &[(&str, &[Sign], &[u64])] = &[
         &[Sign::Mesh],
         &[63, 517, 675, 843, 999, 1258, 1576, 1847, 1894, 2390, 2620, 2896],
     ),
-    ("the bounding box reaches past the body, by up to 0.02 mm", &[Sign::Box], &[838, 1258, 2390, 2409, 2636]),
+    (
+        "the bounding box is off where surfaces nearly touch, by up to 0.1 mm",
+        &[Sign::Box],
+        &[838, 1258, 1904, 2390, 2409, 2636],
+    ),
     ("two cuts divide the same shape into other faces in the other order", &[Sign::Order], &[791]),
     ("the area along a free-form edge is off by up to 1 in 15 000", &[Sign::Area], &[682, 1336, 1904, 2277, 2896]),
 ];
@@ -336,7 +341,17 @@ fn stays_in_its_box(part: &Part, b: &Brep, came: &mut Came) {
             }
         }
     }
-    let corners = Bounds::of(b.solid.points.iter().copied());
+    // Where faces nearly touch, an edge runs far past the points of its facets, so there are more of it.
+    let along = b.edges.iter().flat_map(|e| {
+        let on = e.faces.map(|f| *b.surface(f as usize));
+        let steps = if e.kind() == "Line3D" { 1 } else { 40 };
+        let between = move |w: &[V3]| {
+            let (from, to) = (w[0], w[1]);
+            (1..steps).map(move |i| settle(from.lerp(to, f64::from(i) / f64::from(steps)), &on)).collect::<Vec<_>>()
+        };
+        e.points.windows(2).flat_map(between)
+    });
+    let corners = Bounds::of(b.solid.points.iter().copied().chain(along));
     let sides = |b: &Bounds| (b.min.array(), b.max.array());
     let ((min, max), (least, most)) = (sides(&b.bounds), sides(&corners));
     let over = (0..3).map(|i| (low[i] - min[i]).max(max[i] - high[i])).fold(0.0, f64::max);
@@ -345,12 +360,12 @@ fn stays_in_its_box(part: &Part, b: &Brep, came: &mut Came) {
     }
     let out = (0..3).map(|i| (min[i] - least[i]).max(most[i] - max[i])).fold(0.0, f64::max);
     if out > SAME {
-        came.wrong(Sign::Box, format!("a corner of the body is {out:.1e} cm outside of the box"));
+        came.wrong(Sign::Box, format!("an edge of the body runs {out:.1e} cm outside of the box"));
     }
     // Between its corners a round face reaches out by the height of a facet.
     let over = (0..3).map(|i| (least[i] - min[i]).max(max[i] - most[i])).fold(0.0, f64::max);
     if over > height(part.radius()) + NEAR {
-        came.wrong(Sign::Box, format!("the box reaches {over:.1e} cm past the body's own corners"));
+        came.wrong(Sign::Box, format!("the box reaches {over:.1e} cm past the body's own edges"));
     }
 }
 

@@ -110,6 +110,34 @@ impl Edge {
         }
     }
 
+    /// Where a free-form edge between these surfaces turns back along x, y or z and can leave the box.
+    fn turns(&self, on: &[Surface; 2], within: &Bounds) -> Vec<V3> {
+        let mut out = Vec::new();
+        let way = |p: V3| on[0].normal(p).cross(on[1].normal(p));
+        for w in self.points.windows(2) {
+            let (p, q) = (w[0], w[1]);
+            for axis in [V3::X, V3::Y, V3::Z] {
+                // Between two points it goes no further out than they are apart.
+                let room = |p: V3| (p - within.min).dot(axis).min((within.max - p).dot(axis));
+                let (here, there) = (way(p).dot(axis), way(q).dot(axis));
+                if here * there >= 0.0 || room(p).min(room(q)) > p.dist(q) {
+                    continue;
+                }
+                // Half of what is left goes each time.
+                let (mut low, mut high) = (0.0, 1.0);
+                for _ in 0..40 {
+                    let half = (low + high) * 0.5;
+                    match between(p, q, half, on) {
+                        Some(r) if way(r).dot(axis) * here > 0.0 => low = half,
+                        _ => high = half,
+                    }
+                }
+                out.extend(between(p, q, low, on));
+            }
+        }
+        out
+    }
+
     /// How far a point is from the edge. For a free-form edge, from the chords between its points.
     pub fn distance(&self, p: V3) -> f64 {
         if let EdgeCurve::Circle { frame, r, start, sweep } = &self.curve {
@@ -409,16 +437,24 @@ impl Brep {
                 }
             }
         }
+        let within = bounds;
+        let mut take = |p: V3| (bounds.min, bounds.max) = (bounds.min.min(p), bounds.max.max(p));
         for edge in &self.edges {
-            if let EdgeCurve::Circle { frame, r, start, sweep } = &edge.curve {
-                for axis in [V3::X, V3::Y, V3::Z] {
-                    let (x, y) = (frame.x.dot(axis), frame.y.dot(axis));
-                    for a in [y.atan2(x), y.atan2(x) + std::f64::consts::PI] {
-                        if (a - start).rem_euclid(TAU) <= *sweep {
-                            let p = frame.point(v3(r * a.cos(), r * a.sin(), 0.0));
-                            bounds.min = bounds.min.min(p);
-                            bounds.max = bounds.max.max(p);
-                        }
+            let (frame, long, short, start, sweep) = match &edge.curve {
+                EdgeCurve::Line => continue,
+                EdgeCurve::Circle { frame, r, start, sweep } => (frame, *r, *r, start, sweep),
+                EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, *major, *minor, start, sweep),
+                EdgeCurve::Free => {
+                    let on = edge.faces.map(|f| *self.surface(f as usize));
+                    edge.turns(&on, &within).into_iter().for_each(&mut take);
+                    continue;
+                }
+            };
+            for axis in [V3::X, V3::Y, V3::Z] {
+                let (x, y) = (long * frame.x.dot(axis), short * frame.y.dot(axis));
+                for a in [y.atan2(x), y.atan2(x) + std::f64::consts::PI] {
+                    if (a - start).rem_euclid(TAU) <= *sweep {
+                        take(frame.point(v3(long * a.cos(), short * a.sin(), 0.0)));
                     }
                 }
             }
@@ -534,6 +570,10 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
         }
         Surface::Torus { o, axis, major, minor } => {
             let out = to - axis * axis.dot(to);
+            // The normal is `to` across the hole as well, where the ring turns back.
+            if out.dot(from - o) < -1e-9 {
+                return None;
+            }
             let ring = if out.len() < 1e-9 { from - o - axis * (from - o).dot(axis) } else { out };
             Some(o + ring.unit() * major + to * minor)
         }
