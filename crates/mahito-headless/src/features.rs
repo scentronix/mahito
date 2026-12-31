@@ -140,6 +140,7 @@ pub(crate) enum ExtentIn {
     All { back: bool },
     Symmetric { distance: Value, taper: Value, full: bool },
     Angle { angle: Value, symmetric: bool },
+    Angles { one: Value, two: Value },
 }
 
 impl ExtentIn {
@@ -149,6 +150,7 @@ impl ExtentIn {
             ExtentIn::All { .. } => "fusion.ThroughAllExtentDefinition",
             ExtentIn::Symmetric { .. } => "fusion.SymmetricExtentDefinition",
             ExtentIn::Angle { .. } => "fusion.AngleExtentDefinition",
+            ExtentIn::Angles { .. } => "fusion.TwoSidesAngleExtentDefinition",
         }
     }
 }
@@ -621,7 +623,9 @@ impl State {
                 (ExtentIn::Distance(v), "distance")
                 | (ExtentIn::Symmetric { distance: v, .. }, "distance")
                 | (ExtentIn::Symmetric { taper: v, .. }, "taperAngle")
-                | (ExtentIn::Angle { angle: v, .. }, "angle") => Some(v.clone()),
+                | (ExtentIn::Angle { angle: v, .. }, "angle")
+                | (ExtentIn::Angles { one: v, .. }, "angleOne")
+                | (ExtentIn::Angles { two: v, .. }, "angleTwo") => Some(v.clone()),
                 (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
                 (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
                 (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
@@ -766,7 +770,11 @@ impl State {
             }
             (What::Revolve(r), "extentDefinition") => {
                 let angle = self.parameter(&r.angle);
-                Some(self.put(Obj::Extent(ExtentIn::Angle { angle, symmetric: r.symmetric })))
+                let extent = match &r.against {
+                    Some(against) => ExtentIn::Angles { one: angle, two: self.parameter(against) },
+                    None => ExtentIn::Angle { angle, symmetric: r.symmetric },
+                };
+                Some(self.put(Obj::Extent(extent)))
             }
             (What::Sweep(s), _) => match prop {
                 "profile" => Some(self.profile_obj(&s.profiles)?),
@@ -1333,6 +1341,14 @@ impl State {
                 self.quantity(args, 1, Kind::Angle)?;
                 input.given.insert("symmetric".into(), args.flag(0, false).into());
                 input.given.insert("angle".into(), args.get(1).cloned().unwrap_or(Value::Null));
+                input.given.remove("against");
+            }
+            ("fusion.RevolveFeatureInput", "setTwoSideAngleExtent") => {
+                for (i, prop) in ["angle", "against"].into_iter().enumerate() {
+                    self.quantity(args, i, Kind::Angle)?;
+                    input.given.insert(prop.into(), args.get(i).cloned().unwrap_or(Value::Null));
+                }
+                input.given.remove("symmetric");
             }
             ("fusion.HoleFeatureInput", _) => match name {
                 "setPositionBySketchPoint" | "setPositionBySketchPoints" => {
@@ -1469,6 +1485,7 @@ impl State {
                 } else {
                     return Err(input.missing("angle"));
                 },
+                against: if has("against") { Some(input.read("against", |a| self.turn(a, 0))?) } else { None },
                 symmetric: flag("symmetric", false),
                 forward: true,
                 bodies: kept(self)?,

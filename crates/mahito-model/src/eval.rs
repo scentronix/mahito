@@ -373,6 +373,9 @@ pub(crate) enum Recipe {
         /// The way y points in a sketch on its flat sides. It also says where the round ones begin to count
         /// angles, see `Face::up`. Zero: they are as they come.
         up: V3,
+        /// Of what turns both ways each side ranks over those of the curves after it, or with -1 of those before it.
+        /// 0 if they all rank the same.
+        order: i32,
     },
     /// `at` is how far along the path the profile is.
     Swept {
@@ -398,11 +401,18 @@ impl Recipe {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
                 prism(registry, plane, profile, *from, *to, *taper, ends)?
             }
-            Recipe::Turned { axis, profile, start, sweep, ends, up } => {
+            Recipe::Turned { axis, profile, start, sweep, ends, up, order } => {
                 let mut solid = revolve(registry, axis, profile, *start, *sweep, ends)?;
                 if *up != V3::ZERO {
                     for face in &mut solid.faces {
                         face.up = if face.surface.is_plane() { *up } else { up.cross(axis.z) };
+                    }
+                }
+                if *order != 0 {
+                    let count = profile.curves().count() as i32;
+                    for face in &mut solid.faces {
+                        let side = profile.curves().position(|(_, label)| *label == face.label);
+                        face.rank = side.map_or(face.rank * count, |i| -order * i as i32);
                     }
                 }
                 solid
@@ -483,7 +493,7 @@ impl Recipe {
                 let ends = swapped(ends(e));
                 Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends }
             }
-            Recipe::Turned { axis, profile, start, sweep, ends: e, up: own } => {
+            Recipe::Turned { axis, profile, start, sweep, ends: e, up: own, order } => {
                 let moved = by.then(axis);
                 let (axis, sign) = if mirrored { (Frame { y: -moved.y, ..moved }, -1.0) } else { (moved, 1.0) };
                 Recipe::Turned {
@@ -493,6 +503,7 @@ impl Recipe {
                     sweep: sign * sweep,
                     ends: ends(e),
                     up: up(*own),
+                    order: if mirrored { -order } else { *order },
                 }
             }
             Recipe::Swept { plane, profile, path, at, ends: e } => {
@@ -2680,8 +2691,23 @@ impl Work<'_> {
         }
         let angle = self.value(&r.angle);
         let full = angle.abs() > std::f64::consts::TAU - 1e-9;
-        let (start, sweep) = if r.symmetric && !full { (-angle, 2.0 * angle) } else { (0.0, angle) };
-        self.otherwise |= r.forward && !r.symmetric && !full;
+        // Fusion makes the two ways one after the other, and the round edges tell. An older document has them all alike.
+        let both = angle > 0.0
+            && match &r.against {
+                Some(against) => self.value(against) > 0.0,
+                None => r.symmetric && !full && r.forward,
+            };
+        let (start, sweep) = match &r.against {
+            Some(against) => self.turned_both_ways(angle, self.value(against))?,
+            None if r.symmetric && !full => (-angle, 2.0 * angle),
+            None => (0.0, angle),
+        };
+        self.otherwise |= r.forward && !full && (both || !r.symmetric);
+        if both && r.against.is_some() && profiles.iter().any(|profile| profile.plain().is_none()) {
+            return Err(ModelError::needs_fusion(
+                "A revolution with an angle each way of a profile with an ellipse or a spline round it",
+            ));
+        }
         let mut tools = Vec::new();
         for profile in profiles {
             // The side of the axis the profile is on becomes its outward direction.
@@ -2707,9 +2733,11 @@ impl Work<'_> {
                     [0.0, 0.5, 1.0].iter().all(|t| (plane.at(c.at(*t)) - o).cross(d).len() < 1e-6)
                 })
             };
-            let ways = if r.forward && full {
+            let ways = if !r.forward || r.against.is_some() {
+                Ways::Old
+            } else if full {
                 Ways::RANKS
-            } else if r.forward {
+            } else {
                 let (axis, mut sides): (Vec<_>, Vec<_>) =
                     self.settled(&r.profiles, &plane, &profile, angle > 0.0).into_iter().partition(|(l, _)| on_axis(l));
                 if r.symmetric {
@@ -2720,11 +2748,17 @@ impl Work<'_> {
                     sides.push((self.label("end"), *left));
                 }
                 Ways::Settled(sides)
-            } else {
-                Ways::Old
             };
             // What is not settled runs as in an extrusion: round the way it goes from the profile.
-            let ranks = [if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1];
+            let one_way = !r.symmetric && r.against.is_none();
+            let ranks = [if one_way && (angle > 0.0) == r.forward { -1 } else { 1 }, 1];
+            let order = if !both {
+                0
+            } else if mirrored {
+                -1
+            } else {
+                1
+            };
             tools.push(Tool {
                 shape: Recipe::Turned {
                     axis,
@@ -2733,6 +2767,7 @@ impl Work<'_> {
                     sweep,
                     ends: self.ends(ranks, ways, plane.y),
                     up: V3::ZERO,
+                    order,
                 },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
@@ -3036,6 +3071,7 @@ impl Work<'_> {
                     sweep: std::f64::consts::TAU,
                     ends: self.ends([1, 1], Ways::RANKS, V3::ZERO),
                     up,
+                    order: 0,
                 },
                 operation: Operation::Cut,
                 bodies: h.bodies.clone(),

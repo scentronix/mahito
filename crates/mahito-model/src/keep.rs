@@ -21,7 +21,7 @@ keep!(struct Tool { shape, operation, bodies, first, own, copy });
 keep!(struct Own { body, faces });
 keep!(enum Recipe {
     0 Prism { plane, profile, from, to, taper, ends },
-    1 Turned { axis, profile, start, sweep, ends, up },
+    1 Turned { axis, profile, start, sweep, ends, up, order },
     2 Swept { plane, profile, path, at, ends },
     3 Lofted { patches, caps },
     4 Again { what },

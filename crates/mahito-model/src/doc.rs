@@ -598,7 +598,11 @@ pub struct Revolve {
     pub profiles: Vec<ProfileRef>,
     pub axis: AxisRef,
     pub operation: Operation,
+    /// Towards the normal of the profile's plane, unless it is below zero.
     pub angle: Quantity,
+    /// The same against the normal, where that has an angle of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<Quantity>,
     #[serde(default)]
     pub symmetric: bool,
     /// As for an extrusion.
@@ -1179,7 +1183,7 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) | What::Along(_) => true,
             What::Extrude(e) => e.is_late(),
-            What::Revolve(r) => constructed(&r.axis),
+            What::Revolve(r) => r.against.is_some() || constructed(&r.axis),
             What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {
@@ -1611,7 +1615,12 @@ macro_rules! walk_quantities {
                 }
                 Extent::All { .. } => {}
             },
-            What::Revolve(r) => visit("AlongAngle", Kind::Angle, & $($m)? r.angle),
+            What::Revolve(r) => {
+                visit("AlongAngle", Kind::Angle, & $($m)? r.angle);
+                if let Some(against) = & $($m)? r.against {
+                    visit("AgainstAngle", Kind::Angle, against);
+                }
+            }
             What::Sweep(s) => {
                 let role = if s.against { "AgainstDistance" } else { "AlongDistance" };
                 visit(role, Kind::Scalar, & $($m)? s.one);

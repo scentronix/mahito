@@ -408,6 +408,8 @@ fusion.SymmetricExtentDefinition < ExtentDefinition
   distance isFullLength taperAngle
 fusion.AngleExtentDefinition < ExtentDefinition
   angle isSymmetric
+fusion.TwoSidesAngleExtentDefinition < ExtentDefinition
+  angleOne angleTwo
 
 fusion.ExtrudeFeatures < Base
   count item(index) itemByName(name) createInput(profile,operation) add(input) addSimple(profile,distance,operation)
@@ -423,7 +425,7 @@ fusion.RevolveFeatures < Base
   count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
 fusion.RevolveFeatureInput < Base
   profile= axis= operation= participantBodies= isSolid=
-  setAngleExtent(isSymmetric,angle)
+  setAngleExtent(isSymmetric,angle) setTwoSideAngleExtent(angleOne,angleTwo)
 fusion.RevolveFeature < Feature
   profile axis operation startFaces endFaces sideFaces extentDefinition participantBodies
 fusion.Path < Base

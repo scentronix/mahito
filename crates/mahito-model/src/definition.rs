@@ -231,6 +231,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             axis,
             operation: _,
             angle: _,
+            against: _,
             symmetric: _,
             forward: _,
             bodies: _,

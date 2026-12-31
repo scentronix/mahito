@@ -1,6 +1,7 @@
 //! What an extrusion sweeps, from one height over its profile to another.
 
 use mahito_kernel::{Bounds, Ends, Frame, Profile, Ways};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::{ModelError, Recipe, Result, Work, backwards};
 use crate::doc::{Extent, Extrude, Far, Side};
@@ -13,7 +14,7 @@ impl Work<'_> {
             Extent::Sides { one, two } => vec![&one.taper, &two.taper],
             Extent::All { .. } => Vec::new(),
         };
-        if tapers.into_iter().any(|t| self.value(t).abs() > std::f64::consts::FRAC_PI_2 - 1e-6) {
+        if tapers.into_iter().any(|t| self.value(t).abs() > FRAC_PI_2 - 1e-6) {
             return Err(ModelError::model("A taper is less than 90 degrees, inwards or outwards."));
         }
         Ok(())
@@ -26,6 +27,19 @@ impl Work<'_> {
             Far::All {} => self.through(plane),
         };
         Ok([to(one)?, to(two)?])
+    }
+
+    /// Where a revolution begins, and by how much it turns from there, that goes so far towards the normal of
+    /// its profile and so far against it. Either can be below zero, and then the profile is not in it.
+    pub(super) fn turned_both_ways(&self, along: f64, against: f64) -> Result<(f64, f64)> {
+        let sweep = along + against;
+        if sweep > TAU - 1e-9 {
+            return Ok((0.0, TAU));
+        }
+        if sweep < 0.0 {
+            return Err(ModelError::needs_fusion("A revolution whose two angles pass one another"));
+        }
+        Ok((-against, sweep))
     }
 
     /// How far it is through everything, whichever way. A mirror or pattern can turn the feature round, so

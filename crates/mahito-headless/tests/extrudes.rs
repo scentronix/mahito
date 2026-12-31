@@ -392,6 +392,46 @@ fn one_side_goes_through_everything() {
     ]);
 }
 
+#[test]
+fn a_revolution_goes_both_ways_by_angles_of_their_own() {
+    every(&[
+        ("60 and 30", "return turn((i) => i.setTwoSideAngleExtent(deg(60), deg(30)))", [2.35619449, 11.42477796], 6),
+        (
+            "left of the axis",
+            "return turn((i) => i.setTwoSideAngleExtent(deg(60), deg(30)), -2, -1)",
+            [2.35619449, 11.42477796],
+            6,
+        ),
+        ("from 20 to 60", "return turn((i) => i.setTwoSideAngleExtent(deg(60), deg(-20)))", [1.04719755, 6.1887902], 6),
+        (
+            "the other 20 to 60",
+            "return turn((i) => i.setTwoSideAngleExtent(deg(-20), deg(60)))",
+            [1.04719755, 6.1887902],
+            6,
+        ),
+        (
+            "a whole turn",
+            "return turn((i) => i.setTwoSideAngleExtent(deg(200), deg(160)))",
+            [9.42477796, 37.69911184],
+            4,
+        ),
+        (
+            "more than that",
+            "return turn((i) => i.setTwoSideAngleExtent(deg(200), deg(200)))",
+            [9.42477796, 37.69911184],
+            4,
+        ),
+        ("against only", "return turn((i) => i.setTwoSideAngleExtent(deg(0), deg(60)))", [1.57079633, 8.28318531], 6),
+        (
+            "a number and an expression",
+            "return turn((i) => i.setTwoSideAngleExtent(value(1), deg(12.34)))",
+            [1.82317094, 9.29268375],
+            6,
+        ),
+    ]);
+    refused(&[("NEEDS_FUSION", "return turn((i) => i.setTwoSideAngleExtent(deg(20), deg(-60)))")]);
+}
+
 /// Fusion ends such a body where the visible design does.
 #[test]
 fn a_body_goes_through_everything_on_neither_side() {

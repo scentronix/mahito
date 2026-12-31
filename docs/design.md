@@ -306,6 +306,8 @@ of its features. Some of what all that settled:
   curve by a rule that was not found. A spline whose control points are not those Mahito finds is refused.
 - A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for
   each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
+- Of the two angles of a revolution the first goes towards the sketch's normal and the second against it. Either
+  can be below zero, and then the profile is not in it. Together they make a whole turn from 360 degrees on.
 - The profile of an extrusion is the section its tapers lean from, on both sides, also where the solid does
   not reach it. The walls of the two sides are faces of their own, unless they go straight on. Walls that
   lean inwards until they meet end there, in a point or a ridge.
@@ -572,8 +574,9 @@ of its features. Some of what all that settled:
 - `push` looks which way each edge that something is on runs in Fusion. If that is the other, as of many in a document
   of up to 0.1.4 and of a few in any other, it turns the angle or distance of a pattern on it round, and flips a joint
   or turns its offset, angle and motion round, for all to come to the same place.
-- What has no rule we know runs by its faces in Mahito, and can differ. Of a feature to both sides or a symmetric
-  one Fusion turns an edge of each outline round. A side of lines that were drawn against each other goes either
+- What has no rule we know runs by its faces in Mahito, and can differ. Of an extrusion to both sides and of a
+  revolution both ways Fusion turns an edge of each outline round, and Mahito does so for the round one of such a
+  revolution, along the inner arc of a rectangle. A side of lines that were drawn against each other goes either
   way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but for
   ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where something is joined
   below the sketch, and the straight ones inside a shell at the far end.

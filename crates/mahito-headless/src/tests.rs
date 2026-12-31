@@ -155,12 +155,20 @@ const CURVED: &str = r#"
     const { sketchFixedSplines } = root.sketches.add(extrude(prof(round), 1).endFaces.item(0)).sketchCurves
     return [f.loftSections, f.sideFaces.item(0).geometry, extrude(prof(s), 1).sideFaces.item(0).geometry, sketchFixedSplines]"#;
 
+/// What is not in there, because Fusion has not measured it as a part of that.
+const MORE: &str = r#"
+const s = sketch(); rect(s, 101, 0, 102, 1)
+const turn = root.features.revolveFeatures.createInput(prof(s), root.yConstructionAxis, NEW)
+turn.setTwoSideAngleExtent(value("20 deg"), value("10 deg")); root.features.revolveFeatures.add(turn)
+"#;
+
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
 fn every_member_has_code() {
     // Sheet metal has a design of its own, as each change makes all that comes after it again.
+    let more = format!("{{{MORE}}}{CURVED}");
     let [(mut seen, mut tried, mut problems), sheet] = std::thread::scope(|s| {
-        [(EVERYTHING, CURVED), (include_str!("sheet/everything.js"), "")]
+        [(EVERYTHING, &*more), (include_str!("sheet/everything.js"), "")]
             .map(|(script, more)| s.spawn(move || members(script, more)))
             .map(|half| half.join().expect("both halves"))
     });
@@ -2582,7 +2590,7 @@ fn what_needs_the_fifth_format() {
         (3, &flush),
         (5, &part),
         (1, &full),
-        (1, &both),
+        (5, &both),
         (5, clockwise),
         (1, &symmetric),
         (1, &sides),
@@ -2623,7 +2631,7 @@ fn what_needs_the_fifth_format() {
     let gone = "const s = sketch(), c = circle(s, 0, 0, 1); extrude(prof(s), 1); c.deleteMe()";
     let (level, leaning) = (hole(0), hole(5));
     let asleep = [(1, "box(0, 0, 4, 3, 2)"), (5, clockwise), (1, &symmetric), (1, &sides), (3, &cut), (1, &level)];
-    let asleep = asleep.into_iter().chain([(5, leaning.as_str()), (5, &part), (1, &full), (1, &both), (5, &along)]);
+    let asleep = asleep.into_iter().chain([(5, leaning.as_str()), (5, &part), (1, &full), (5, &both), (5, &along)]);
     let asleep = asleep.chain([(1, against.as_str()), (1, &bent), (5, edges[0].1), (5, down)]);
     let asleep = asleep.map(|(format, script)| (format, format!("{script}; {suppressed}")));
     let fails = [(5, steep(down)), (1, steep(&up)), (3, missed), (1, gone.to_owned())];

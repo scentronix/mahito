@@ -431,10 +431,12 @@
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;
-      if (kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
+      const two = kind(turn) === "TwoSidesAngleExtentDefinition";
+      if (!two && kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
       if (read(f, "isSolid") === false) cannot("a revolved surface");
       const axis = axisOf(component, f.axis), does = operation(f.operation);
-      return { type: "revolve", profiles: profiles(f), joined: true, axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, forward: true, ...limited(f, does) };
+      const how = two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
+      return { type: "revolve", profiles: profiles(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");

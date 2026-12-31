@@ -553,10 +553,12 @@
     revolve(component, f) {
       const { operation, bodies } = doing({ ...f, bodies: f.bodies ?? f.meets });
       const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation], (input) => {
-        input.setAngleExtent(f.symmetric, amount(f.angle));
+        if (f.against) input.setTwoSideAngleExtent(amount(f.angle), amount(f.against)); else input.setAngleExtent(f.symmetric, amount(f.angle));
         if (bodies.length > 0) input.participantBodies = bodies;
       });
-      christen(made.extentDefinition.angle, f.angle);
+      const turned = made.extentDefinition;
+      christen(f.against ? turned.angleOne : turned.angle, f.angle);
+      if (f.against) christen(turned.angleTwo, f.against);
       return made;
     },
     sweep(component, f) {
