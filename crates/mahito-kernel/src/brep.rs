@@ -4,8 +4,9 @@
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
+use crate::boolean::ring;
 use crate::math::{Frame, V3, v2, v3};
-use crate::solid::{Bounds, FxMap, Sets, Solid, edges_of};
+use crate::solid::{Bounds, Facet, FxMap, Sets, Solid, edges_of};
 use crate::surface::{Surface, circles_shared, settle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,8 +227,7 @@ impl Brep {
 
     /// The boundary without what it measures, which takes most of the time. With the face of every facet.
     pub(crate) fn traced(solid: &Solid) -> (Brep, Vec<u32>) {
-        let mut solid = solid.clone();
-        solid.points = settled_points(&solid);
+        let solid = settled(solid);
         let (face_of, count) = connected_faces(&solid);
         let mut faces: Vec<BrepFace> = (0..count)
             .map(|_| BrepFace {
@@ -516,6 +516,14 @@ fn edge_integral(
     }
 }
 
+/// The point of a curve between two surfaces that is `t` of the way from `a` to `b`. None where they do not
+/// quite meet: it would be anywhere.
+fn between(a: V3, b: V3, t: f64, on: &[Surface; 2]) -> Option<V3> {
+    let (from, chord) = (a.lerp(b, t), a.dist(b));
+    let p = settle(from, on);
+    (p.dist(from) <= chord && on.iter().all(|s| s.dist(p).abs() < 1e-9)).then_some(p)
+}
+
 /// The point of a surface furthest along `to`, near `from` where there is a line of them.
 fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     match *surface {
@@ -531,6 +539,92 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
         }
         _ => None,
     }
+}
+
+/// The solid with every point in its exact place. Where surfaces meet at a small angle, facets can
+/// leave a sliver that the exact faces do not have. Its corners pass one another on the way to their
+/// places and turn it inside out, so each edge that is turned round by that becomes one point.
+fn settled(solid: &Solid) -> Solid {
+    let mut out = solid.clone();
+    let mut exact = settled_points(&out);
+    let mut closed = false;
+    for _ in 0..8 {
+        let turned = turned(&out, &exact);
+        if turned.is_empty() {
+            break;
+        }
+        let mut off = strays(&out, &exact);
+        let mut try_one = |edges: &[(u32, u32)]| {
+            let Some(next) = closed_up(&out, edges) else { return false };
+            let places = settled_points(&next);
+            let strayed = strays(&next, &places);
+            // Not all surfaces that would meet in the one point then have a point in common.
+            // Or a body is all sliver, and nothing would be left of it.
+            let left = Solid { points: places.clone(), ..next.clone() }.facet_volume();
+            if strayed > off.max(1e-9) || left <= 0.0 || next.lumps().len() != out.lumps().len() {
+                return false;
+            }
+            (out, exact, off, closed) = (next, places, strayed, true);
+            true
+        };
+        if !try_one(&turned) && turned.iter().filter(|edge| try_one(&[**edge])).count() == 0 {
+            break;
+        }
+    }
+    out.points = exact;
+    if closed {
+        // The points that were closed up are in no facet any more. The faces keep their numbers.
+        let mut ids = vec![u32::MAX; out.points.len()];
+        let mut points = Vec::with_capacity(out.points.len());
+        for v in out.facets.iter_mut().flat_map(|f| f.loops.iter_mut().flatten()) {
+            let id = &mut ids[*v as usize];
+            if *id == u32::MAX {
+                *id = points.len() as u32;
+                points.push(out.points[*v as usize]);
+            }
+            *v = *id;
+        }
+        out.points = points;
+    }
+    out
+}
+
+/// The edges that run the other way once their ends are in their places.
+fn turned(solid: &Solid, exact: &[V3]) -> Vec<(u32, u32)> {
+    let sides = solid.facets.iter().flat_map(|f| edges_of(&f.loops)).filter(|(a, b)| a < b);
+    let along = |points: &[V3], a: u32, b: u32| points[b as usize] - points[a as usize];
+    sides.filter(|&(a, b)| along(&solid.points, a, b).dot(along(exact, a, b)) < 0.0).collect()
+}
+
+/// The solid with each of these edges made one point. None if it does not close then, or if an outline
+/// comes to that point twice.
+fn closed_up(solid: &Solid, edges: &[(u32, u32)]) -> Option<Solid> {
+    let mut sets = Sets::new(solid.points.len());
+    edges.iter().for_each(|&(a, b)| sets.join(a, b));
+    let mut out = Solid { points: solid.points.clone(), facets: Vec::new(), faces: solid.faces.clone() };
+    let mut seen: Vec<u32> = Vec::new();
+    for facet in &solid.facets {
+        let loops = facet.loops.iter().map(|l| ring(l.iter().map(|&v| sets.find(v)))).filter(|l| l.len() > 2);
+        let loops: Vec<Vec<u32>> = loops.collect();
+        for l in &loops {
+            seen.clear();
+            seen.extend_from_slice(l);
+            seen.sort_unstable();
+            if seen.windows(2).any(|w| w[0] == w[1]) {
+                return None;
+            }
+        }
+        if !loops.is_empty() {
+            out.facets.push(Facet { loops, ..facet.clone() });
+        }
+    }
+    (out.facets.len() > 3 && out.check().is_ok()).then_some(out)
+}
+
+/// How far a point is from the surfaces it should be on, at most.
+fn strays(solid: &Solid, exact: &[V3]) -> f64 {
+    let points = solid.facets.iter().flat_map(|f| f.loops.iter().flatten().map(move |&v| (f.face, v)));
+    points.map(|(f, v)| solid.faces[f as usize].surface.dist(exact[v as usize]).abs()).fold(0.0, f64::max)
 }
 
 /// Every point, moved onto all the surfaces that meet there.
@@ -739,7 +833,7 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: &[Su
     let mut dense = Vec::with_capacity(n * 2);
     for w in points.windows(2) {
         dense.push(w[0]);
-        dense.push(settle(w[0].lerp(w[1], 0.5), surfaces));
+        dense.extend(between(w[0], w[1], 0.5, surfaces));
     }
     dense.push(last);
     let (p, q, r) = (dense[0], dense[dense.len() / 3], dense[2 * dense.len() / 3]);

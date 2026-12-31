@@ -278,7 +278,7 @@ fn collapse(solid: &Solid) -> Option<Solid> {
 }
 
 /// A loop without the points it has twice in a row.
-fn ring(points: impl Iterator<Item = u32>) -> Vec<u32> {
+pub(crate) fn ring(points: impl Iterator<Item = u32>) -> Vec<u32> {
     let mut out: Vec<u32> = points.collect();
     out.dedup();
     while out.len() > 1 && out.first() == out.last() {
