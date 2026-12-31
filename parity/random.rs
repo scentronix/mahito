@@ -30,7 +30,12 @@ pub const NOTHING_THERE: &str = "no body there to cut or intersect";
 
 /// Whether an error says that the modeller cannot make a part, and not that something broke.
 pub fn refuses(code: &str, why: &str) -> bool {
-    code == "NEEDS_FUSION" || (code == "MODEL_ERROR" && why.contains("touch itself"))
+    match code {
+        // A solid that does not close is a mistake of the modeller, though it says that Fusion is needed.
+        "NEEDS_FUSION" => !why.contains("does not close"),
+        "MODEL_ERROR" => why.contains("touch itself"),
+        _ => false,
+    }
 }
 
 /// Random numbers from a seed (SplitMix64), the same on every machine.
