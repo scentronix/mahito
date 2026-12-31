@@ -12,7 +12,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::doc::{
     Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
-    Quantity, ROOT, Revolve, Sweep, Threaded, What,
+    ROOT, Revolve, Sweep, Threaded, What,
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, made_by};
 use crate::material::{Material, STEEL, STEEL_DENSITY};
@@ -617,6 +617,7 @@ impl Document {
             let word = name.trim_end_matches(|c: char| c.is_ascii_digit());
             Some((word.trim_end().to_owned(), name[word.len()..].parse().ok()?))
         };
+        let mut reached = 0;
         for f in &self.timeline {
             seen.extend(tail(&f.id).map(|(_, n)| ("feature".into(), n)));
             let joint = matches!(f.what, What::Joint(_));
@@ -628,9 +629,12 @@ impl Document {
             if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
                 seen.push(("Thread".into(), thread.number));
             }
-            let named = |q: &Quantity| tail(&q.name).filter(|(word, _)| word == "d");
-            f.what.each(&mut |_, _, q| seen.extend(named(q).map(|(word, n)| (word, n + f.what.unseen()))));
+            let mut own = None;
+            f.what.each(&mut |_, _, q| own = own.max(tail(&q.name).filter(|(word, _)| word == "d").map(|(_, n)| n)));
+            // A mirror shows none of its numbers, so they come after those of the features before it.
+            reached = reached.max(own.unwrap_or(reached) + f.what.unseen());
         }
+        seen.extend((reached > 0).then(|| ("d".into(), reached)));
         seen.extend(self.components.iter().filter_map(|c| tail(&c.name)).filter(|(word, _)| word == "Component"));
         seen.extend(self.names_in_use().iter().filter_map(|n| tail(n)).filter(|(word, _)| word == "d"));
         for (id, name) in &self.bodies {

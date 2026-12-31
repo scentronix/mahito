@@ -2406,6 +2406,40 @@ fn a_rod_that_grows_keeps_the_ways_of_its_edges() {
     assert_eq!(edges, wanted);
 }
 
+/// So do these, measured in Fusion with a box after each. A row has room for a second one between its numbers.
+#[test]
+fn mirrors_planes_and_patterns_use_up_dimensions() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        const last = () => Number(box(40, 0, 41, 1, "10 mm").extentOne.distance.name.slice(1)), one = rod(5, 5, 1, "10 mm")
+        const f = root.features, mirrors = f.mirrorFeatures, rings = f.circularPatternFeatures, rows = f.rectangularPatternFeatures, planes = root.constructionPlanes
+        const took = (make) => { const from = last(), made = make(), own = design.allParameters.toArray().filter((p) => made && p.createdBy.name === made.name); return [last() - from - 2, Object.fromEntries(own.map((p) => [p.role, Number(p.name.slice(1)) - from - 1]))] }
+        const row = (second) => () => { const i = rows.createInput(collection([one]), root.xConstructionAxis, value("2"), value("50 mm"), F.PatternDistanceType.SpacingPatternDistanceType); if (second) i.setDirectionTwo(root.yConstructionAxis, value("2"), value("50 mm")); return rows.add(i) }
+        return [
+          took(() => mirrors.add(mirrors.createInput(collection([one]), XZ))), took(() => mirrors.add(mirrors.createInput(collection([one.bodies.item(0)]), YZ))),
+          took(() => { const i = planes.createInput(); i.setByOffset(XY, value("5 mm")); planes.add(i) }),
+          took(() => { const i = rings.createInput(collection([one]), root.zConstructionAxis); i.quantity = value("3"); return rings.add(i) }), took(row(false)), took(row(true)),
+          mirrors.add(mirrors.createInput(collection([one]), XY)).name]"#,
+    );
+    let all = json!({ "countU": 1, "CountV": 2, "uSpaceDistance": 3, "vSpaceDistance": 4 });
+    let wanted = json!([
+        [2, {}],
+        [2, {}],
+        [2, {}],
+        [2, { "countU": 1, "TotalAngle": 2 }],
+        [4, { "countU": 1, "uSpaceDistance": 3 }],
+        [4, all],
+        "Mirror3",
+    ]);
+    assert_eq!(said, wanted);
+    // Read again without the count, it goes on after the mirror at its end.
+    let model = host.model();
+    let (back, _) = Model::from_outline(&model.outline()).unwrap();
+    assert_eq!(back.doc.counters["d"], model.doc.counters["d"]);
+}
+
 /// What a thread cannot be is said before anything is made, with what there is instead.
 #[test]
 fn a_thread_says_what_there_is() {

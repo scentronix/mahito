@@ -158,12 +158,13 @@ pub enum What {
 
 impl What {
     /// How many numbers of dimensions Fusion uses up without showing them, after those it shows: a tapped
-    /// hole takes two for the offset and length of its thread, also when that goes all the way, and an offset
-    /// plane one for its `ExtraOffset`.
+    /// hole takes two for the offset and length of its thread, also when that goes all the way, an offset
+    /// plane one for its `ExtraOffset`, a pattern of one row one for the distance of the other, and a mirror two.
     pub fn unseen(&self) -> u32 {
         match self {
             What::Hole(Hole { thread: Some(Thread { reach: None, .. }), .. }) => 2,
-            What::Plane(_) => 1,
+            What::Plane(_) | What::Rectangular(Rectangular { two: None, .. }) => 1,
+            What::Mirror(_) => 2,
             _ => 0,
         }
     }
@@ -851,6 +852,13 @@ impl Document {
                 None => s.one.name = if s.against { two } else { one },
             }
         }
+        // The count of a second row comes between those of the first, also when there is but one row.
+        if let What::Rectangular(Rectangular { one, two: None, .. }) = what
+            && one.count.name.is_empty()
+        {
+            let [count, _, distance] = [(); 3].map(|()| next());
+            (one.count.name, one.distance.name) = (count, distance);
+        }
         what.visit(&mut |_, _, q| {
             if q.name.is_empty() {
                 q.name = next();
@@ -1140,15 +1148,17 @@ macro_rules! walk_quantities {
             }
             What::Shell(s) => visit("Thickness", Kind::Length, & $($m)? s.thickness),
             What::Rectangular(p) => {
-                visit("Quantity", Kind::Scalar, & $($m)? p.one.count);
-                visit("Distance", Kind::Length, & $($m)? p.one.distance);
+                visit("countU", Kind::Scalar, & $($m)? p.one.count);
                 if let Some(two) = & $($m)? p.two {
-                    visit("Quantity2", Kind::Scalar, & $($m)? two.count);
-                    visit("Distance2", Kind::Length, & $($m)? two.distance);
+                    visit("CountV", Kind::Scalar, & $($m)? two.count);
+                }
+                visit("uSpaceDistance", Kind::Length, & $($m)? p.one.distance);
+                if let Some(two) = & $($m)? p.two {
+                    visit("vSpaceDistance", Kind::Length, & $($m)? two.distance);
                 }
             }
             What::Circular(p) => {
-                visit("Quantity", Kind::Scalar, & $($m)? p.count);
+                visit("countU", Kind::Scalar, & $($m)? p.count);
                 visit("TotalAngle", Kind::Angle, & $($m)? p.angle);
             }
             What::Joint(j) => {
