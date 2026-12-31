@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mahito_headless::Headless;
-use mahito_model::doc::What;
+use mahito_model::doc::{Motion, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -526,6 +526,41 @@ fn copies_in_turned_components_are_pushed_to_where_they_are() {
     let mut wrong = String::new();
     compare("copies", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
     assert_eq!(wrong, "");
+}
+
+/// An older document can have a joint that is turned by any angle. It keeps that, and Fusion rounds it.
+#[test]
+fn a_push_tells_that_a_joint_is_turned_otherwise() {
+    let mut model = build(
+        r#"const part = (x) => {
+          const m = C.Matrix3D.create(); m.translation = vector(x, 0, 0)
+          const o = root.occurrences.addNewComponent(m), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return o }
+        const side = (o, high) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", high), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const post = part(0); for (const angle of [90, 28.6]) {
+          const input = root.joints.createInput(side(part(5), false), side(post, true))
+          input.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection); root.joints.add(input).jointMotion.rotationValue = angle * Math.PI / 180 }"#,
+    );
+    let values = |model: &Model| -> Vec<f64> {
+        let joints =
+            model.doc.timeline.iter().filter_map(|f| if let What::Joint(j) = &f.what { Some(j.motion) } else { None });
+        joints
+            .map(|motion| if let Motion::Revolute { value, .. } = motion { value.to_degrees() } else { 0.0 })
+            .collect()
+    };
+    let last =
+        model.doc.timeline.iter_mut().rev().find_map(|f| if let What::Joint(j) = &mut f.what { Some(j) } else { None });
+    if let Some(Motion::Revolute { value, .. }) = last.map(|j| &mut j.motion) {
+        *value = 0.5;
+    }
+    let old = Model::new(Document::from_json(&model.doc.to_json()).expect("it reads")).expect("it evaluates");
+    let near =
+        |model: &Model, wanted: f64| (values(model)[0] - 90.0).abs() < 1e-9 && (values(model)[1] - wanted).abs() < 1e-9;
+    assert!(near(&old, 0.5_f64.to_degrees()), "{:?}", values(&old));
+    let (report, there) = pushed(&old);
+    let note = "Revolute 2: turned a little otherwise there, as Fusion rounds the angle a joint is driven to";
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([note])));
+    assert!(near(&there.model(), 28.6), "{:?}", values(&there.model()));
 }
 
 /// What Fusion is not given it is not to lose without a word.

@@ -672,6 +672,20 @@ fn a_joint_does_not_move_a_pinned_part() {
     assert_eq!(seen, json!([[0, 30, 0], [5, 30, 0], 1]));
 }
 
+/// As Fusion 2707.1.38 has it, with one decimal for angles in its preferences, as it comes.
+#[test]
+fn a_joint_is_turned_by_tenths_of_a_degree() {
+    let seen = jointed(
+        &open(),
+        "const deg = Math.PI / 180, parts = [part(put(0)), part(put(5)), part(put(10))], pair = (o) => [side(o, [0, 0, -1]), side(o, [0, 0, 1])]
+         const hinge = joined(pair(parts[1])[0], pair(parts[0])[1], (i) => i.setAsRevoluteJointMotion(2)).jointMotion
+         const rail = joined(pair(parts[2])[0], pair(parts[0])[1], (i) => i.setAsSliderJointMotion(2)).jointMotion
+         rail.slideValue = 0.123456789
+         return [...[0.5 / deg, 28.65, -28.65, 0.04, 400.123].map((d) => { hinge.rotationValue = d * deg; return round(hinge.rotationValue / deg) }), rail.slideValue]",
+    );
+    assert_eq!(seen, json!([28.6, 28.7, -28.7, 0, 400.1, 0.123456789]));
+}
+
 /// As Fusion 2707.1.38 has it.
 #[test]
 fn parts_are_grounded_without_being_asked() {
