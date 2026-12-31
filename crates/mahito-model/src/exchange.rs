@@ -16,7 +16,8 @@ use crate::doc::{
     ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Through, Way, What,
 };
 use crate::eval::{
-    Body, Course, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
+    Body, Course, Model, ModelError, borders, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by,
+    vertex_ref,
 };
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
@@ -261,6 +262,13 @@ impl Model {
             }
             if let What::Sketch(sketch) = &feature.what {
                 for (i, entity) in sketch.curves.iter().enumerate() {
+                    // One whose face is gone, or has its edge no more, goes on as if it had come by itself.
+                    if let (Some(face), Some(edge)) = (&entity.face, &entity.projected)
+                        && !entity.stands_in
+                        && !borders(before.iter(), face, edge)
+                    {
+                        it["curves"][i].as_object_mut().and_then(|map| map.remove("face"));
+                    }
                     if let Drawn::Spline(curve) = sketch.geometry(entity) {
                         it["curves"][i]["control"] = curve.points.iter().map(|p| json!([p.x, p.y])).collect();
                     }
@@ -461,6 +469,7 @@ impl Model {
     /// Reads a feature of an outline, with what it refers to found in the model so far.
     fn settle(&self, mut given: Json, notes: &mut Vec<String>) -> Result<Feature> {
         let component = given["component"].as_str().unwrap_or(ROOT).to_owned();
+        let told = given["curves"].clone();
         walk(&mut given, &mut |json| {
             let Some(map) = json.as_object() else { return Ok(None) };
             if let Some(id) = map.get("away") {
@@ -514,6 +523,23 @@ impl Model {
             Some(std::mem::replace(way, json!("fusion"))["read"].take())
         });
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
+        if let What::Sketch(sketch) = &mut feature.what {
+            // An outline has nothing beside it if its face was whole when it came. Fusion does not say.
+            let own = || self.bodies().iter().filter(|b| b.component == component);
+            for (c, given) in sketch.curves.iter_mut().zip(told.as_array().into_iter().flatten()) {
+                let apart = |key: &str| c.ahead.is_none() || given[key].get("beside").is_some();
+                if let Some(face) = c.face.as_mut().filter(|_| apart("face"))
+                    && let Some((b, f)) = find_face(own(), face)
+                {
+                    *face = face_ref(own(), b.brep(), f, &Frame::WORLD);
+                }
+                if let Some(edge) = c.projected.as_mut().filter(|_| c.face.is_some() && apart("projected"))
+                    && let Some((b, e)) = find_edge(own(), edge)
+                {
+                    *edge = edge_ref(own(), b.brep(), e, &Frame::WORLD);
+                }
+            }
+        }
         if let What::Rectangular(p) = &mut feature.what {
             for (row, read) in p.rows_mut().zip(read) {
                 if let (AxisRef::Edge(edge), Some(read)) = (&row.axis, read) {

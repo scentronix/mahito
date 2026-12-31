@@ -258,8 +258,10 @@
         const from = read(c, "referencedEntity");
         // Edges of a face projected as a whole only tell the face.
         const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => covers(c, s.modelToSketchSpace(e.pointOnEdge))) : from;
-        if ((plain || it.shape.startsWith("ellipse")) && kind(source) === "BRepEdge") it.projected = edge(source);
-        else {
+        if ((plain || it.shape.startsWith("ellipse")) && kind(source) === "BRepEdge") {
+          it.projected = edge(source);
+          if (source !== from) it.face = face(from);
+        } else {
           [it.centre, it.start, it.end].forEach(pin);
           notes.push(`${s.name}: a projected curve is kept as a plain one that is held in place`);
         }

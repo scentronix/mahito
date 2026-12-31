@@ -9,7 +9,7 @@ use mahito_kernel::curves::{ALIKE, Drawn, JOIN, Oval, Part, Stretch, alike, cuts
 use mahito_kernel::{Fitted, KernelError, Label, Loop, NurbsCurve, Profile, Pull, V2, V3, v2, v3};
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{EdgeRef, PlaneRef, ProfileRef, Quantity};
+use crate::doc::{EdgeRef, FaceRef, PlaneRef, ProfileRef, Quantity};
 use crate::eval::ModelError;
 use crate::place::Axes;
 use crate::units::Kind;
@@ -37,6 +37,12 @@ pub struct Sketch {
     /// the sketch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lacks: Vec<[f64; 3]>,
+    /// Whether its plane looks the other way than when the outlines in it came.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turned: bool,
+    /// Whether an outline in it has a side of which curves have come apart or together since it came.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub regrouped: bool,
     #[serde(default)]
     pub next: u32,
 }
@@ -69,6 +75,18 @@ pub struct Entity {
     /// The edge this curve is the projection of. It follows the edge and is not solved for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projected: Option<EdgeRef>,
+    /// The face that the edge came with. A line then runs round that, with the face on its left seen from
+    /// outside, and otherwise as the edge did when it was projected. Missing in an older document, where it runs
+    /// as the edge in any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FaceRef>,
+    /// Whether it last ran with that face on its left, seen from the front of the sketch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<bool>,
+    /// Whether it is drawn along the side of a groove instead of its edge: the face fell apart, the outline goes on
+    /// round one piece, and the edge is on another.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stands_in: bool,
 }
 
 /// Curves name their points. An arc runs counter-clockwise from `start` to `end`.
@@ -276,6 +294,8 @@ impl Sketch {
             dimensions: Vec::new(),
             edges: None,
             lacks: Vec::new(),
+            turned: false,
+            regrouped: false,
             next: 1,
         }
     }
@@ -301,6 +321,9 @@ impl Sketch {
             fixed: false,
             turned: false,
             projected: None,
+            face: None,
+            ahead: None,
+            stands_in: false,
         });
         id
     }
@@ -560,6 +583,46 @@ impl Sketch {
             let pull = through.pulled(last, &curve);
             self.constraints[i].strength = Some((pull.strength / half).copysign(pull.along.dot(into)));
         }
+    }
+
+    /// A point that a curve of an outline has for itself, for as long as it is apart from what it met: `c2e` where c2
+    /// ends and nothing begins, as on a groove, and `p5c2` where it had p5, which others have elsewhere now.
+    pub fn own_point(&mut self, id: &str) -> String {
+        if self.points.iter().all(|p| p.id != id) {
+            self.points.push(Point { id: id.to_owned(), at: [0.0; 2], fixed: false });
+        }
+        id.to_owned()
+    }
+
+    fn is_own_point(id: &str) -> bool {
+        id.contains('c')
+    }
+
+    /// The point that a curve has when nothing is apart.
+    pub fn first_name(id: &str) -> Option<&str> {
+        id.split('c').next().filter(|first| !first.is_empty())
+    }
+
+    pub fn set_ends(&mut self, curve: &str, [from, to]: [String; 2]) {
+        let shape = self.curves.iter_mut().find(|c| c.id == curve).map(|c| &mut c.shape);
+        if let Some(Shape::Line { start, end } | Shape::Arc { start, end, .. } | Shape::EllipseArc { start, end, .. }) =
+            shape
+        {
+            (*start, *end) = (from, to);
+        }
+    }
+
+    /// Removes those of them that are no longer used, here or `elsewhere`.
+    pub fn forget_own_points(&mut self, elsewhere: impl Fn(&str) -> bool) {
+        let on = |on: &[String], id: &str| on.iter().any(|x| x == id);
+        let used = |id: &str| {
+            self.curves.iter().any(|c| c.shape.points().iter().any(|p| *p == id))
+                || self.constraints.iter().any(|c| on(&c.on, id))
+                || self.dimensions.iter().any(|d| on(&d.on, id))
+        };
+        let gone = |p: &&Point| Sketch::is_own_point(&p.id) && !used(&p.id) && !elsewhere(&p.id);
+        let gone: Vec<String> = self.points.iter().filter(gone).map(|p| p.id.clone()).collect();
+        self.points.retain(|p| !gone.contains(&p.id));
     }
 
     /// Removes a curve or point with whatever depended on it.
@@ -1677,6 +1740,18 @@ impl Sketch {
         Ok(s)
     }
 
+    /// What is measured from a line that runs the other way now is on the other side of it.
+    pub fn turn_measures(&mut self, turned: impl Fn(&str) -> bool) {
+        for d in &mut self.dimensions {
+            let other = match d.measure {
+                Measure::Offset if turned(&d.on[0]) => 1,
+                Measure::Angle if turned(&d.on[0]) != turned(&d.on[1]) => 2,
+                _ => continue,
+            };
+            d.way = d.way.map(|way| way ^ other);
+        }
+    }
+
     /// Moves the points and radii so that every constraint and dimension holds.
     pub fn solve(&mut self, values: &[f64]) -> Result<(), Unmet> {
         if self.constraints.is_empty() && self.dimensions.is_empty() {
@@ -1699,29 +1774,17 @@ impl Sketch {
             ))),
         })?;
         self.known(&mut s, &before)?;
-        // What is measured from a line that runs the other way now is on the other side of it.
-        let turned: Vec<bool> = self
-            .dimensions
-            .iter()
-            .map(|d| {
-                let lines = d.on.iter().filter_map(|id| match self.curve(id).map(|c| &c.shape) {
-                    Some(Shape::Line { start, end }) => {
-                        Some([start, end].map(|p| self.points.iter().position(|q| q.id == *p).unwrap_or(0) * 2))
-                    }
-                    _ => None,
-                });
-                let turned = |[a, b]: [usize; 2]| s.turned(a, b);
-                match d.measure {
-                    Measure::Offset => lines.take(1).any(turned),
-                    Measure::Angle => lines.filter(|l| turned(*l)).count() == 1,
-                    _ => false,
-                }
-            })
-            .collect();
-        for ((d, way), turned) in self.dimensions.iter_mut().zip(&s.ways).zip(turned) {
-            let other = if d.measure == Measure::Angle { 2 } else { 1 };
-            d.way = way.map(|way| if turned { way ^ other } else { way });
+        for (d, way) in self.dimensions.iter_mut().zip(&s.ways) {
+            d.way = *way;
         }
+        let place = |id: &String| self.points.iter().position(|p| p.id == *id).unwrap_or(0) * 2;
+        let turned = |id: &&String| match self.curve(id).map(|c| &c.shape) {
+            Some(Shape::Line { start, end }) => s.turned(place(start), place(end)),
+            _ => false,
+        };
+        let from_lines = self.dimensions.iter().filter(|d| matches!(d.measure, Measure::Offset | Measure::Angle));
+        let turned: Vec<String> = from_lines.flat_map(|d| &d.on).filter(turned).cloned().collect();
+        self.turn_measures(|id| turned.iter().any(|line| line == id));
         let mut at = 0;
         for p in &mut self.points {
             p.at = [s.x[at], s.x[at + 1]];
@@ -1932,6 +1995,9 @@ pub struct Found {
     pub inside: V2,
 }
 
+/// What a reference means, and whether that is as it was. That is not said of what only is beside its line.
+pub type Meant = (Vec<Found>, Option<bool>);
+
 /// Where a region lies along a stretch of a curve, from one crossing to the next.
 #[derive(Clone, Debug)]
 struct Side {
@@ -1949,6 +2015,7 @@ impl Found {
             curves: self.curves.clone(),
             loops: Vec::new(),
             at: [self.inside.x, self.inside.y],
+            hung: None,
         }
     }
 
@@ -2184,23 +2251,23 @@ fn part(curve: &Curve, from: f64, to: f64) -> Curve {
     }
 }
 
+/// What is not made then, as nobody has looked what becomes of it in Fusion.
+pub(crate) const REGROUPED: &str =
+    "What goes by the outline of a face with a side that has come apart or together since";
+
 impl Sketch {
     /// Every region the sketch's curves enclose. `label` names the side face a curve sweeps.
     pub fn profiles(&self, label: impl Fn(&str) -> String) -> Result<Vec<Found>, ModelError> {
         self.regions(|_| true, label)
     }
 
-    /// The regions that each of a feature's references means, and whether it is as it was; none for one
-    /// that is lost, which the feature goes on without.
+    /// The regions that each of a feature's references means; none for one that is lost, which the feature goes on
+    /// without.
     ///
     /// Those that share curves are looked for among the regions that their curves make, and other curves
     /// count for nothing. As in Fusion, one is found by any piece of its boundary that is still there.
-    pub fn meant(
-        &self,
-        refs: &[&ProfileRef],
-        label: impl Fn(&str) -> String,
-    ) -> Result<Vec<(Vec<Found>, bool)>, ModelError> {
-        let mut out = vec![(Vec::new(), false); refs.len()];
+    pub fn meant(&self, refs: &[&ProfileRef], label: impl Fn(&str) -> String) -> Result<Vec<Meant>, ModelError> {
+        let mut out: Vec<Meant> = vec![(Vec::new(), Some(false)); refs.len()];
         let at = |r: &ProfileRef| v2(r.at[0], r.at[1]);
         if refs.iter().any(|r| r.loops.is_empty()) {
             let all = self.profiles(&label)?;
@@ -2233,6 +2300,9 @@ impl Sketch {
                 out[i].0 = own;
             }
         }
+        for (r, out) in refs.iter().zip(&mut out).filter(|(_, out)| out.0.is_empty()) {
+            *out = (self.beside_outline(r, &label)?.into_iter().collect(), None);
+        }
         // The last resort is the remembered point.
         if out.iter().all(|(found, _)| found.is_empty()) {
             let all = self.profiles(&label)?;
@@ -2243,15 +2313,79 @@ impl Sketch {
         Ok(out)
     }
 
+    /// Whether a curve or a point is of an outline with a side of which curves have come apart or together.
+    pub fn is_unsure(&self, id: &str) -> bool {
+        let of = |c: &Entity| c.id == id || c.shape.points().iter().any(|p| *p == id);
+        self.regrouped && self.curves.iter().any(|c| c.face.is_some() && of(c))
+    }
+
+    /// Whether something in the sketch goes by such a curve or point.
+    pub fn leans_on_unsure(&self) -> bool {
+        let drawn = self.curves.iter().filter(|c| c.face.is_none()).flat_map(|c| c.shape.points());
+        let measured = self.constraints.iter().map(|c| &c.on).chain(self.dimensions.iter().map(|d| &d.on));
+        self.regrouped && drawn.chain(measured.flatten()).any(|id| self.is_unsure(id))
+    }
+
+    /// Whether what was found for a reference can be told to be what Fusion goes on with, or else what cannot.
+    pub fn still_means(&self, r: &mut ProfileRef, found: &[Found]) -> Result<(), &'static str> {
+        let of = |id: &String| self.curve(id);
+        let kept = |id: &String| found.iter().all(|f| f.curves.contains(id));
+        if r.curves.iter().any(|id| of(id).is_some_and(|c| c.stands_in) && !kept(id)) {
+            return Err("A profile along the outline of a face that has come apart like this");
+        }
+        if r.curves.iter().any(|id| self.is_unsure(id)) {
+            return Err(REGROUPED);
+        }
+        let outline: Vec<&Entity> = self.curves.iter().filter(|c| c.face.is_some()).collect();
+        let ends = |c: &Entity| c.shape.ends().map(|ends| ends.map(String::clone));
+        let corners: Vec<String> = outline.iter().filter_map(|c| ends(c)).flatten().collect();
+        let hangs = |c: &Entity| c.face.is_none() && ends(c).iter().flatten().any(|p| corners.contains(p));
+        let own = || r.curves.iter().filter_map(of);
+        if !own().any(|c| c.face.is_some()) || !own().any(hangs) {
+            return Ok(());
+        }
+        let area: f64 = found.iter().map(Found::area).sum();
+        let Some((_, was)) = r.hung.filter(|(turned, _)| *turned != self.turned) else {
+            r.hung = Some((self.turned, area));
+            return Ok(());
+        };
+        // When the sketch itself turns over, Fusion has what was drawn from the start of the second line elsewhere, and
+        // with that other regions. One without it that is as large as it was is the same there.
+        let name = |c: &Entity| c.face.as_ref().map(|face| face.face.clone());
+        let second =
+            |c: &Entity| outline.iter().filter(|other| name(other) == name(c)).nth(1).is_some_and(|s| s.id == c.id);
+        let moved: Vec<String> =
+            outline.iter().filter(|c| second(c)).filter_map(|c| Some(ends(c)?[0].clone())).collect();
+        let round = || found.iter().flat_map(|f| &f.curves).filter_map(of);
+        let elsewhere = round().any(|c| c.face.is_none() && ends(c).iter().flatten().any(|p| moved.contains(p)));
+        let same = !elsewhere && (area - was).abs() < 1e-6 * was.max(1.0);
+        same.then_some(()).ok_or("A profile between lines from the corners of an outline that has turned over")
+    }
+
+    /// What became of a region along a line that came with a face, when that turned round and met other lines at its
+    /// ends. The region stays along the line, and is closed by a curve that is drawn from one of those ends now.
+    fn beside_outline(&self, r: &ProfileRef, label: impl Fn(&str) -> String) -> Result<Option<Found>, ModelError> {
+        let own = r.curves.iter().filter_map(|id| self.curve(id));
+        let sides: Vec<&Entity> = own.filter(|c| c.face.is_some()).collect();
+        let ends: Vec<&String> = sides.iter().filter_map(|c| c.shape.ends()).flatten().collect();
+        let mut found = Vec::new();
+        for other in self.curves.iter().filter(|c| !r.curves.contains(&c.id)) {
+            if other.shape.ends().is_some_and(|own| own.iter().any(|p| ends.contains(p))) {
+                found.extend(self.regions(|id| id == other.id || r.curves.iter().any(|c| c == id), &label)?);
+            }
+        }
+        found.retain(|f| sides.iter().any(|c| f.curves.contains(&c.id)));
+        let lost = |f: &Found| r.curves.iter().filter(|id| !f.curves.contains(id)).count();
+        let miss = |f: &Found| (lost(f), f.miss(v2(r.at[0], r.at[1])));
+        Ok(found
+            .into_iter()
+            .map(|f| (miss(&f), f))
+            .min_by(|(p, _), (q, _)| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)))
+            .map(|(_, f)| f))
+    }
+
     /// Finds the references of a group by the pieces of their boundaries.
-    fn follow(
-        &self,
-        refs: &[&ProfileRef],
-        group: &[usize],
-        found: &[Found],
-        turned: bool,
-        out: &mut [(Vec<Found>, bool)],
-    ) {
+    fn follow(&self, refs: &[&ProfileRef], group: &[usize], found: &[Found], turned: bool, out: &mut [Meant]) {
         let circle = |id: &str| self.curve(id).is_some_and(|c| matches!(c.shape, Shape::Circle { .. }));
         let forget = |all: &mut Vec<Stay>| {
             if turned {
@@ -2269,21 +2403,30 @@ impl Sketch {
         // Several can have the same boundary, as the ends of a bar across a circle. Each of those takes
         // the nearest that no other has, while there are any.
         let mut taken: Vec<(&Vec<Vec<String>>, usize)> = Vec::new();
+        let faced = |id: &String| self.curve(id).is_some_and(|c| c.face.is_some());
+        let outlined = group.iter().any(|&i| refs[i].curves.iter().any(faced));
         for &i in group {
             let (r, mut own) = (refs[i], stays_of(refs[i]));
             forget(&mut own);
-            let same = |all: &Vec<Stay>| own.iter().filter(|stay| all.contains(stay)).count();
-            let most = there.iter().map(|(_, all)| same(all)).max().unwrap_or(0);
-            if most == 0 {
+            // What the outer loop has in common with that of the other counts for more than all of the rest. A line
+            // of an outline round a hole can turn round, and then the hole has the line where this had it.
+            let outer = if outlined { r.loops.first().map_or(0, Vec::len) } else { 0 };
+            let outer_of = |f: &Found| f.loops.first().map_or(0, Vec::len);
+            let same = |all: &Vec<Stay>, first: usize| {
+                let held = |stays: &[Stay], all: &[Stay]| stays.iter().filter(|stay| all.contains(stay)).count();
+                (held(&own[..outer], &all[..first]) > 0, held(&own, all))
+            };
+            let most = there.iter().map(|(f, all)| same(all, outer_of(f))).max().unwrap_or_default();
+            if most.1 == 0 {
                 continue;
             }
             let far = |k: usize| (taken.contains(&(&r.loops, k)), there[k].0.miss(v2(r.at[0], r.at[1])));
             let best = (0..there.len())
-                .filter(|&k| same(&there[k].1) == most)
+                .filter(|&k| same(&there[k].1, outer_of(there[k].0)) == most)
                 .min_by(|&p, &q| far(p).0.cmp(&far(q).0).then(far(p).1.total_cmp(&far(q).1)));
             if let Some(k) = best {
                 taken.push((&r.loops, k));
-                out[i] = (vec![there[k].0.clone()], most == own.len());
+                out[i] = (vec![there[k].0.clone()], Some(most.1 == own.len()));
             }
         }
     }

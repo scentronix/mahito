@@ -1918,8 +1918,8 @@ fn a_sketch_whose_face_turns_nearly_right_over_is_refused() {
     }
 }
 
-/// Edges of a partial revolve run the other way when it turns to the other side. The lines that follow them still
-/// have each end where it was on the body, for what is drawn from there, and their outlines still close.
+/// Edges of a partial revolve run the other way when it turns to the other side. Lines that were projected from them
+/// one by one still have each end where it was on the body, for what is drawn from there, and still close.
 #[test]
 fn a_line_on_an_edge_that_turns_round_keeps_its_ends() {
     let host = open();
@@ -1929,7 +1929,7 @@ fn a_line_on_an_edge_that_turns_round_keeps_its_ends() {
         for (const p of s.profiles.toArray()) {
           const input = root.features.revolveFeatures.createInput(p, root.yConstructionAxis, NEW); input.setAngleExtent(false, value("130 deg"))
           for (const f of root.features.revolveFeatures.add(input).bodies.item(0).faces.toArray().filter(isPlane)) {
-            const on = sketch(f); extrude(prof(on), "2 mm")
+            const on = root.sketches.addWithoutEdges(f); f.edges.toArray().forEach((e) => on.project(e)); extrude(prof(on), "2 mm")
             // Two arcs of the first ring lie between the same two faces, and are taken for each other.
             on.name = (root.features.revolveFeatures.count === 1 && f.edges.count === 4 ? "closed" : "kept") + root.sketches.count
           }
@@ -1953,6 +1953,316 @@ fn a_line_on_an_edge_that_turns_round_keeps_its_ends() {
         let now = turned_to(to);
         assert_eq!((&now[0], &now[1]), (&first[0], &first[1]), "{to}");
     }
+}
+
+/// How the lines of all sketches that came with a face run, as measured in Fusion: with the face on their left, seen
+/// from outside. `sides` counts those that do and those that do not, and `ends` has the ends of the lines
+/// that came with something, and where any other begins.
+const AROUND: &str = r#"
+const r = (v) => Math.round(v * 1e6) / 1e6 + 0, at = (p) => [p.x, p.y, p.z].map(r), sides = [0, 0], ends = {}
+for (const s of root.sketches.toArray()) for (const l of s.sketchCurves.sketchLines.toArray()) {
+  const [a, b] = [l.startSketchPoint.worldGeometry, l.endSketchPoint.worldGeometry], f = l.referencedEntity;
+  (ends[s.name] ??= []).push(f ? [at(a), at(b)] : [at(a)])
+  if (f?.objectType !== "adsk::fusion::BRepFace") continue
+  const n = f.evaluator.getNormalAtPoint(f.pointOnFace)[1], left = n.crossProduct(a.vectorTo(b)), inside = (v) => v > 0.9 && v < 2.1
+  // The two faces with a hole have it from 1 to 2 cm each way.
+  const hole = f.loops.count === 2 && [a.x, a.y, b.x, b.y].every(inside), middle = hole ? point(1.5, 1.5, a.z) : f.centroid
+  sides[left.dotProduct(a.vectorTo(middle)) > 0 !== hole ? 0 : 1]++
+}
+const own = { sides, ends, issues: ma.issues().map((i) => i.name), bodies: root.bRepBodies.toArray().map((b) => r(b.volume)) }"#;
+
+/// A block with a square hole and a partial revolve, with a sketch on each of their flat faces, and a block whose
+/// ends are projected onto a plane above it. `spoke` is drawn from where a line begins, and `apart` follows single edges.
+const OUTLINES: &str = r#"
+const s = sketch(); rect(s, 0, 0, 4, 3); rect(s, 1, 1, 2, 2)
+const block = extrude(s.profiles.toArray().find((p) => p.profileLoops.count === 2), "5 mm"), flats = (f) => f.bodies.item(0).faces.toArray().filter(isPlane)
+const s2 = sketch(); rect(s2, 12, 1, 13, 2)
+const input = root.features.revolveFeatures.createInput(prof(s2), root.yConstructionAxis, NEW); input.setAngleExtent(false, value("130 deg"))
+const turn = root.features.revolveFeatures.add(input), above = root.constructionPlanes.createInput(); above.setByOffset(XY, value("30 mm"))
+const high = root.constructionPlanes.add(above), level = flats(block).filter((f) => Math.abs(f.centroid.z) < 1e-6 || Math.abs(f.centroid.z - 0.5) < 1e-6)
+for (const f of [...flats(block), ...flats(turn)]) sketch(f)
+for (const f of level) { const on = sketch(high); on.project(f); on.name = "cast" + root.sketches.count }
+for (const f of level) { const on = sketch(high); f.edges.toArray().forEach((e) => on.project(e)); on.name = "apart" + root.sketches.count }
+for (const on of root.sketches.toArray().slice(2)) {
+  if (on.name.startsWith("apart")) continue
+  const l = on.sketchCurves.sketchLines.item(0), m = on.modelToSketchSpace(point(0.5, 0.5, 0.2)), to = on.sketchPoints.add(point(m.x, m.y, 0)); to.isFixed = true
+  line(on, l.startSketchPoint, to)
+}"#;
+
+const TURN_ROUND: &str = r#"const both = [root.features.extrudeFeatures.item(0).extentOne.distance, root.features.revolveFeatures.item(0).extentDefinition.angle]
+const turn = (...to) => both.forEach((p, i) => (p.expression = to[i]))"#;
+
+#[test]
+fn an_outline_runs_round_its_face() {
+    let host = open();
+    built(&host, OUTLINES);
+    let now = |to: &str| run(&host, &format!("{TURN_ROUND}\n{to}\n{}\nreturn own", AROUND.trim_start()));
+    let first = now("");
+    // 32 on the walls, 16 on the ends and 16 of those above, and 12 on the revolve, which has 4 arcs as well.
+    assert_eq!((&first["sides"], &first["issues"]), (&json!([76, 0]), &json!([])));
+    let turned = now("turn('-5 mm', '-130 deg')");
+    assert_eq!((&turned["sides"], &turned["issues"]), (&json!([76, 0]), &json!([])));
+    let (was, is) = (first["ends"].as_object().unwrap(), turned["ends"].as_object().unwrap());
+    for (name, was) in was {
+        let is = is[name].as_array().unwrap();
+        for (was, is) in was.as_array().unwrap().iter().zip(is) {
+            if name.starts_with("cast") {
+                // The spoke goes along to the corner where its line begins now.
+                let spoke = was[1].is_null();
+                assert!(spoke || (&is[0], &is[1]) == (&was[1], &was[0]), "{name}: {was} {is}");
+                assert_ne!(is[0], was[0], "{name}");
+            } else if name.starts_with("apart") {
+                assert_eq!(is, was, "{name}");
+            }
+        }
+    }
+    assert_eq!(now("turn('5 mm', '130 deg')"), first);
+}
+
+/// The numbers are Fusion's.
+#[test]
+fn what_hangs_on_an_outline_goes_as_in_fusion_when_the_face_turns_over() {
+    let found = built(&open(), include_str!("hanging.js"));
+    let turned = json!({
+        "offset": [1, 1, 3], "offset on it": [1, -1, -0.5],
+        "parallel": [[1, 0.5, 3], [1, 2, 3]], "parallel on it": [[1, -0.5, -0.5], [1, -2, -0.5]],
+        "angle": [[1, 1, 3], [2, 1.5, 3]], "angle on it": [[1, -1, -0.5], [2, -1.5, -0.5]],
+        "ring": [13.308], "ring on it": [13.308],
+        // Half a circle on an edge is the other half after that, and next to the face on its own plane it is all of it.
+        "half": [[0.3142, 4.4244]], "half on it": [[0.6283, 4]],
+        "triangle": [[0.3, [0.3333, 1.4, 3.1]]], "triangle on it": [[0.3, [0.3333, 0.6, -0.6]]],
+    });
+    assert_eq!(found, json!([turned, true, []]));
+}
+
+/// The outline of a body that only turns in its own plane takes along what is measured from it, however far it turns.
+#[test]
+fn what_is_measured_from_an_outline_turns_along_with_it() {
+    // All lines of the outline are there, or only one of them.
+    for lost in ["[]", "[1, 2, 3]", "[0, 2, 3]"] {
+        measured(lost);
+    }
+}
+
+fn measured(lost: &str) {
+    let host = open();
+    built(
+        &host,
+        &r#"const s = sketch(), a = line(s, point(0, 0, 0), point(4, 0, 0)), b = line(s, a.endSketchPoint, point(4, 3, 0)), c = line(s, b.endSketchPoint, point(0, 3, 0)), d = line(s, c.endSketchPoint, a.startSketchPoint), base = line(s, a.startSketchPoint, point(0, -5, 0)), G = s.geometricConstraints
+        a.startSketchPoint.isFixed = base.endSketchPoint.isFixed = true; G.addPerpendicular(a, b); G.addPerpendicular(b, c); G.addPerpendicular(c, d)
+        const D = s.sketchDimensions, A = F.DimensionOrientations.AlignedDimensionOrientation; D.addDistanceDimension(a.startSketchPoint, a.endSketchPoint, A, point(2, -1, 0)); D.addDistanceDimension(b.startSketchPoint, b.endSketchPoint, A, point(5, 1, 0))
+        D.addAngularDimension(base, a, point(1, -1, 0)).parameter.expression = "150 deg"
+        const block = extrude(prof(s), "5 mm"), above = root.constructionPlanes.createInput(); above.setByOffset(XY, value("30 mm")); const on = sketch(root.constructionPlanes.add(above)); on.project(flat(block.bodies.item(0), "z", true)); const lines = on.sketchCurves.sketchLines.toArray(); LOST.forEach((i) => lines[i].deleteMe())
+        const l = on.sketchCurves.sketchLines.item(0), [p, q] = [l.startSketchPoint.geometry, l.endSketchPoint.geometry], [x, y] = [(q.x - p.x) / l.length, (q.y - p.y) / l.length], hung = on.sketchCurves.sketchCircles.addByCenterRadius(point(p.x + x - y, p.y + y + x, 0), 0.2)
+        on.sketchDimensions.addOffsetDimension(l, hung.centerSketchPoint, point(p.x, p.y, 0))"#
+            .replace("LOST", lost),
+    );
+    let left = |angle: &str, high: &str| {
+        let script = r#"const [s, on] = [root.sketches.item(0), root.sketches.item(1)]; s.sketchDimensions.item(2).parameter.expression = "ANGLE"; root.features.extrudeFeatures.item(0).extentOne.distance.expression = "HIGH"
+            const l = on.sketchCurves.sketchLines.item(0), [p, q] = [l.startSketchPoint.geometry, l.endSketchPoint.geometry], c = on.sketchCurves.sketchCircles.item(0).centerSketchPoint.geometry
+            return [ma.issues(), Math.round((((q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x)) / l.length) * 1e6) / 1e6]"#;
+        run(&host, &script.replace("ANGLE", angle).replace("HIGH", high))
+    };
+    for angle in ["150 deg", "30 deg", "150 deg"] {
+        assert_eq!(left(angle, "5 mm"), json!([[], 1]), "{lost} {angle}");
+    }
+    // When the face looks down the line runs the other way, and what is measured from it stays.
+    for (high, side) in [("-5 mm", -1), ("5 mm", 1)] {
+        assert_eq!(left("150 deg", high), json!([[], side]), "{lost} {high}");
+    }
+}
+
+/// A groove through a face, and that face the other way round, in every order. The outline goes on with the piece that
+/// its first line begins on, and what hangs on a corner that is gone goes to the groove.
+#[test]
+fn an_outline_goes_on_with_one_piece_of_its_face_when_a_groove_divides_it() {
+    let shapes = [
+        ("rect(s, 0, 0, 4, 3)", "1.5, -1, 2, 5", 4),
+        (
+            "const a = line(s, point(0, 0, 0), point(4, 0, 0)), e = turning(s, point(4, 1.5, 0), a.endSketchPoint, Math.PI), b = line(s, e.endSketchPoint, point(0, 3, 0)), l = turning(s, point(0, 1.5, 0), b.endSketchPoint, Math.PI); if (!l.endSketchPoint.equals(a.startSketchPoint)) l.endSketchPoint.merge(a.startSketchPoint)",
+            "-3, 1.4, 9, 1.6",
+            4,
+        ),
+        // Two of its lines are on the same side of the block.
+        (
+            "const p = [[0, 0], [1, 0], [1, 0.4], [1.4, 0.4], [1.4, 0], [4, 0], [4, 3], [0, 3]].map(([x, y]) => point(x, y, 0)), first = line(s, p[0], p[1]); let l = first; for (const q of p.slice(2)) l = line(s, l.endSketchPoint, q); line(s, l.endSketchPoint, first.startSketchPoint)",
+            "2, -1, 2.5, 5",
+            8,
+        ),
+    ];
+    for (shape, groove, corners) in shapes {
+        let script = r#"const r = (v) => Math.round(v * 1e6) / 1e6 + 0, s = sketch(); { SHAPE }
+            const f = extrude(prof(s), "5 mm"), w = sketch(); rect(w, GROOVE); const i = root.features.extrudeFeatures.createInput(prof(w), CUT); i.setSymmetricExtent(value("40 mm"), true); const cut = root.features.extrudeFeatures.add(i); cut.isSuppressed = true
+            const on = sketch(flat(f.bodies.item(0), "z", true)), curves = on.sketchCurves.toArray().filter((c) => c.startSketchPoint), m = on.modelToSketchSpace(point(1.1, 1.2, 0.5)), to = on.sketchPoints.add(point(m.x, m.y, 0)); to.isFixed = true
+            const spokes = curves.map((c) => line(on, on.sketchCurves.sketchArcs.toArray().some((a) => a.equals(c)) ? on.sketchCurves.sketchLines.toArray().find((l) => [c.startSketchPoint, c.endSketchPoint].some((p) => p.equals(l.endSketchPoint))).endSketchPoint : c.startSketchPoint, to))
+            const place = (p) => [p.worldGeometry.x, p.worldGeometry.y].map(r).join(), hung = () => spokes.map((l) => place(l.startSketchPoint)), look = () => JSON.stringify([hung(), curves.map((c) => [place(c.startSketchPoint), place(c.endSketchPoint)]), on.sketchPoints.count, ma.issues()])
+            const [turn, divide] = [(to) => (f.extentOne.distance.expression = to), (to) => (cut.isSuppressed = !to)], first = look(), was = hung(), points = on.sketchPoints.count, out = [new Set(was).size]
+            divide(true); out.push(hung().filter((p, i) => p !== was[i]).length, on.sketchPoints.count - points); const divided = look()
+            divide(false); out.push(look() === first); turn("-5 mm"); const turned = look(); out.push(turned !== first)
+            divide(true); divide(false); out.push(look() === turned); divide(true); turn("5 mm"); out.push(look() === divided)
+            turn("-5 mm"); divide(false); out.push(look() === turned); turn("5 mm"); out.push(look() === first); return out"#;
+        let found = built(&open(), &script.replace("SHAPE", shape).replace("GROOVE", groove));
+        assert_eq!(found, json!([corners, 2, 0, true, true, true, true, true, true]), "{shape}");
+    }
+}
+
+/// The numbers are Fusion's. Its sketch has the lines of the other piece as well.
+#[test]
+fn a_profile_goes_on_with_one_piece_of_a_divided_face_as_in_fusion() {
+    let found = built(
+        &open(),
+        r#"const r = (v) => Math.round(v * 1e4) / 1e4 + 0, spot = (p) => [p.worldGeometry.x, p.worldGeometry.y].map(r).join()
+        const seen = (list) => list.map((f) => f.bodies.toArray().map((b) => { const c = b.physicalProperties.centerOfMass; return [b.volume, c.x, c.y].map(r) })[0] ?? null)
+        const top = (f) => flat(f.bodies.item(0), "z", true), groove = (x) => { const s = sketch(); rect(s, x + 1.5, -1, x + 2, 5); const i = root.features.extrudeFeatures.createInput(prof(s), CUT); i.setSymmetricExtent(value("40 mm"), true); const g = root.features.extrudeFeatures.add(i); g.isSuppressed = true; return g }
+        const spokes = (f) => { const s = sketch(top(f)), m = s.modelToSketchSpace(point(f.bodies.item(0).boundingBox.minPoint.x + 1, 1.2, 0.5)), to = s.sketchPoints.add(point(m.x, m.y, 0)); to.isFixed = true; const all = s.sketchCurves.sketchLines.toArray().map((l) => line(s, l.startSketchPoint, to)); return [all, s.profiles.toArray().map((p) => extrude(p, "2 mm"))] }
+        const f = box(0, 0, 4, 3, "5 mm"), g = groove(0), whole = extrude(prof(sketch(top(f))), "2 mm"), f2 = box(20, 0, 24, 3, "5 mm"), g2 = groove(20), [lines, parts] = spokes(f2), f3 = box(40, 0, 44, 3, "5 mm"), [, turned] = spokes(f3)
+        const look = () => [seen([whole]), seen(parts), lines.map((l) => spot(l.startSketchPoint))], out = [look()]
+        for (const to of [false, true]) { g.isSuppressed = g2.isSuppressed = to; out.push(look()) }
+        const up = seen(turned); f3.extentOne.distance.expression = "-5 mm"; const over = [seen(turned), ma.issues().length]; f3.extentOne.distance.expression = "5 mm"
+        return { cut: out[1], back: JSON.stringify(out[2]) === JSON.stringify(out[0]), over, up: JSON.stringify(seen(turned)) === JSON.stringify(up), issues: ma.issues() }"#,
+    );
+    let parts = json!([[0.3, 20.3333, 1.4], [0.18, 20.8333, 0.4], [0.15, 21.3333, 1.4], [0.27, 20.8333, 2.4]]);
+    let cut = json!([[[0.9, 0.75, 1.5]], parts, ["20,3", "20,0", "21.5,0", "21.5,3"]]);
+    // Turned over, Fusion has the line from the start of the second one at another corner, so the other three have
+    // other shapes there. They are left out.
+    let over = json!([[[0.3, 40.3333, 0.6], null, null, null], 3]);
+    assert_eq!(found, json!({ "cut": cut, "back": true, "over": over, "up": true, "issues": [] }));
+}
+
+/// One to three outlines, which can have corners in common, with things hung on them, while their faces turn over, get
+/// other sizes and are divided. Whatever the order, the same blocks have the same sketch.
+#[test]
+fn outlines_go_the_same_way_whatever_happened_before() {
+    let next = std::sync::atomic::AtomicU32::new(1);
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let work = || {
+            let mut wrong = Vec::new();
+            loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed > 25 {
+                    return wrong;
+                }
+                let found = built(&open(), &include_str!("outlines.js").replace("SEED", &seed.to_string()));
+                if (&found["back"], &found["wrong"]) != (&json!(true), &json!([])) {
+                    wrong.push(format!("{seed}: {found}"));
+                }
+            }
+        };
+        let running: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        running.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What was picked is there again when it can be.
+#[test]
+fn what_hangs_on_an_outline_is_not_lost_for_good() {
+    let found = built(
+        &open(),
+        r#"const r = (v) => Math.round(v * 1e4) / 1e4 + 0, volumes = (list) => list.map((b) => r(b.volume)), top = (f) => flat(f.bodies.item(0), "z", true), out = {}
+        // A hole at a corner that a groove makes.
+        const f = box(0, 0, 6, 3, "5 mm"), g = box(4, -1, 4.4, 5, "5 mm", CUT); g.isSuppressed = true; const on = sketch(top(f)); g.isSuppressed = false
+        const corner = on.sketchPoints.toArray().find((p) => p.worldGeometry.x === 4), H = root.features.holeFeatures, i = H.createSimpleInput(value("3 mm")); i.setPositionBySketchPoint(corner); i.setDistanceExtent(value("2 mm")); H.add(i)
+        const all = () => r(volumes(root.bRepBodies.toArray()).reduce((s, v) => s + v, 0)); out.hole = [all()]; for (const to of [true, false]) { g.isSuppressed = to; out.hole.push(all()) }
+        // A body along a line of the outline that is deleted.
+        const b = box(20, 0, 24, 3, "5 mm"), s = sketch(top(b)), m = s.modelToSketchSpace(point(21, 1.2, 0.5)), to = s.sketchPoints.add(point(m.x, m.y, 0)); to.isFixed = true
+        const spokes = s.sketchCurves.sketchLines.toArray().map((l) => line(s, l.startSketchPoint, to)), parts = s.profiles.toArray().map((p) => extrude(p, "2 mm")), look = () => volumes(parts.flatMap((p) => p.bodies.toArray()))
+        spokes[1].deleteMe(); out.parts = [look()]; for (const high of ["-5 mm", "5 mm"]) { b.extentOne.distance.expression = high; if (high === "5 mm") out.parts.push(look()) }
+        return [out, ma.issues()]"#,
+    );
+    let parts = [0.78, 0.78, 0.9, 0.72];
+    assert_eq!(found, json!([{ "hole": [8.3959, 8.9959, 8.3959], "parts": [parts, parts] }, []]));
+}
+
+/// A side of two lines in one line is one edge of the outline, and a hole of two halves one circle. What Fusion makes of
+/// the outline when such lines come apart or together later was not looked at. So nothing is made with it until they are
+/// as they were, and then all of it is back.
+#[test]
+fn an_outline_has_one_line_along_a_side_of_several_lines() {
+    let found = built(
+        &open(),
+        r#"const R = (v) => Math.round(v * 1e4) / 1e4 + 0, say = (p) => [p.worldGeometry.x, p.worldGeometry.y].map(R).join()
+        const lines = (s) => s.sketchCurves.sketchLines.toArray(), seg = (l) => say(l.startSketchPoint) + ">" + say(l.endSketchPoint)
+        const by = (s, k) => s.profiles.toArray().sort((a, b) => area(a) - area(b)).at(k), vol = (f) => f.bodies.toArray().map((b) => R(b.volume))
+        const plate = (x, y) => {
+          const s = sketch(), at = [[0, 0], [2, y], [6, 0], [6, 4], [0, 4]].map(([a, b]) => s.sketchPoints.add(point(x + a, b, 0)))
+          at.forEach((p, i) => { if (i !== 1) p.isFixed = true; line(s, p, at[(i + 1) % 5]) })
+          const D = s.sketchDimensions, O = F.DimensionOrientations, arcs = s.sketchCurves.sketchArcs
+          D.addDistanceDimension(at[0], at[1], O.HorizontalDimensionOrientation, point(x + 1, -1, 0)); const deep = D.addDistanceDimension(at[1], at[3], O.VerticalDimensionOrientation, point(x + 7, 1, 0))
+          const half = arcs.addByThreePoints(point(x + 5, 3, 0), point(x + 4.5, 3.5, 0), point(x + 4, 3, 0)); arcs.addByThreePoints(half.endSketchPoint, point(x + 4.5, 2.5, 0), half.startSketchPoint)
+          const block = extrude(by(s, -1), "1 cm").bodies.item(0), top = flat(block, "z", true), on = sketch(top), own = lines(on)
+          const again = sketch(plane); again.project(top)
+          const free = sketch(top); circle(free, x + 3, 1, 0.5)
+          const hung = sketch(top), l = lines(hung)[0], hub = hung.sketchPoints.add(hung.modelToSketchSpace(point(x + 3, 2, 1))); hub.isFixed = true
+          line(hung, l.startSketchPoint, hub); line(hung, hub, l.endSketchPoint)
+          const made = [extrude(by(on, -1), "1 cm"), extrude(by(free, 0), "1 cm"), extrude(by(hung, 1), "1 cm")]
+          const look = () => [own.map(seg), made.map(vol), ma.issues().length > 0]
+          return { deep, look, counts: [on, again].map((s) => [lines(s).length, s.sketchCurves.sketchCircles.count, s.sketchCurves.sketchArcs.count]) }
+        }
+        const input = root.constructionPlanes.createInput(); input.setByOffset(XY, value(3)); const plane = root.constructionPlanes.add(input)
+        const whole = plate(0, 0), first = whole.look()
+        whole.deep.parameter.expression = "5 cm"; const apart = whole.look()
+        whole.deep.parameter.expression = "4 cm"; const back = whole.look()
+        const parted = plate(10, -1), was = parted.look()
+        parted.deep.parameter.expression = "4 cm"; const joined = parted.look()
+        parted.deep.parameter.expression = "5 cm"; const again = parted.look()
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+        return [whole.counts, first, apart.slice(1), same(first, back), parted.counts, was.slice(1), joined.slice(1), same(was, again)]"#,
+    );
+    let outline = json!(["0,4>0,0", "0,0>6,0", "6,0>6,4", "6,4>0,4"]);
+    let hole = std::f64::consts::PI / 4.0;
+    let [disc, whole, wide] = [hole, 24.0 - hole, 27.0 - hole].map(|v| (v * 1e4).round() / 1e4);
+    let expected = json!([
+        [[4, 1, 0], [4, 1, 0]],
+        [outline, [[whole], [disc], [6]], false],
+        [[[], [disc], []], true],
+        true,
+        [[5, 1, 0], [5, 1, 0]],
+        [[[wide], [disc], [6]], false],
+        [[[], [disc], []], true],
+        true
+    ]);
+    assert_eq!(found, expected);
+}
+
+/// Without an outline a profile is found by all that is round it, also when its outer loop has nothing left of that.
+#[test]
+fn a_profile_without_an_outline_is_found_as_before() {
+    let found = built(
+        &open(),
+        "const s = sketch(); rect(s, 0, 0, 4.45, 3.06); const cs = [[0.57, 1.97, 1.69], [3.13, 4.35, 2.18], [3.38, 1.17, 0.46], [1.99, 0.25, 2.83]].map((c) => circle(s, ...c))
+        const all = s.profiles.toArray().map((p) => extrude(p, '2 mm')); cs[0].radius = 3.85; return all.map((f) => Math.round(f.bodies.item(0).volume * 1e4) / 1e4)",
+    );
+    assert_eq!(
+        found,
+        json!([
+            1.9562, 1.038, 1.3599, 0.1497, 0.0457, 3.9204, 0.0932, 0.1375, 0.1375, 1.2079, 3.9134, 5.2226, 0.0011,
+            0.038, 3.9152, 0.133
+        ])
+    );
+}
+
+/// A document from before has no word of the faces, and its lines keep their ends as they did.
+#[test]
+fn an_older_outline_keeps_its_ends() {
+    let host = open();
+    built(&host, OUTLINES);
+    let mut doc: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+    let mut faces = 0;
+    for feature in doc["timeline"].as_array_mut().unwrap() {
+        for curve in feature["curves"].as_array_mut().into_iter().flatten() {
+            faces += usize::from(curve.as_object_mut().unwrap().remove("face").is_some());
+        }
+    }
+    assert_eq!(faces, 80);
+    let old = Document::from_json(&doc.to_string()).unwrap();
+    let host = Arc::new(Headless::new(Model::new(old).unwrap(), false));
+    let now = |to: &str| run(&host, &format!("{TURN_ROUND}\n{to}\n{}\nreturn own", AROUND.trim_start()));
+    let (first, turned) = (now(""), now("turn('-5 mm', '-130 deg')"));
+    for (name, was) in first["ends"].as_object().unwrap().iter().filter(|(name, _)| name.starts_with("cast")) {
+        assert_eq!(&turned["ends"][name], was, "{name}");
+    }
+    assert_eq!(now("turn('5 mm', '130 deg')"), first);
 }
 
 /// Mahito 0.1.4 had the edges round the start of a partial revolve run the other way. The document was made by it, with

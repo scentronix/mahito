@@ -574,6 +574,117 @@ fn a_push_says_why_it_leaves_constraints_out() {
     assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([said])));
 }
 
+/// What hangs on the points of an outline: there and back, and when the face looks the other way after that.
+#[test]
+fn outlines_go_there_and_back() {
+    let model = build(
+        r#"
+        const s = sketch(); rect(s, 0, 0, 4, 3); circle(s, 1, 1, 0.4); const block = extrude(s.profiles.toArray().find((p) => p.profileLoops.count === 2), "5 mm").bodies.item(0)
+        const half = sketch(), bow = turning(half, point(16, 0, 0), point(16, 1.5, 0), Math.PI); line(half, bow.endSketchPoint, bow.startSketchPoint)
+        const other = extrude(prof(half), "5 mm").bodies.item(0), above = root.constructionPlanes.createInput(); above.setByOffset(XY, value("30 mm"))
+        const high = root.constructionPlanes.add(above), O = F.DimensionOrientations
+        const hang = (on) => {
+          const l = on.sketchCurves.sketchLines.item(0), from = l.startSketchPoint, m = on.modelToSketchSpace(point(2, 2, 0.2)), n = line(on, from, point(m.x, m.y, 0))
+          const { x, y } = from.geometry
+          on.sketchDimensions.addDistanceDimension(from, n.endSketchPoint, O.HorizontalDimensionOrientation, point(x, y + 1, 0))
+          on.sketchDimensions.addDistanceDimension(from, n.endSketchPoint, O.VerticalDimensionOrientation, point(x + 1, y, 0))
+          const spot = on.sketchPoints.add(point(m.x, m.y + 0.1, 0)); on.geometricConstraints.addMidPoint(spot, l)
+        }
+        for (const f of [...block.faces.toArray().filter(isPlane), ...other.faces.toArray().filter(isPlane)]) hang(sketch(f))
+        for (const b of [block, other]) for (const last of [true, false]) { const on = sketch(high); on.project(flat(b, "z", last)); hang(on) }
+        // Its arcs are nearer to one another than they are long.
+        const oval = sketch(), low = line(oval, point(24, -1, 0), point(25, -1, 0)), right = turning(oval, point(25, 0, 0), low.endSketchPoint, Math.PI), up = line(oval, right.endSketchPoint, point(24, 1, 0))
+        const left = turning(oval, point(24, 0, 0), up.endSketchPoint, Math.PI); if (!left.endSketchPoint.equals(low.startSketchPoint)) left.endSketchPoint.merge(low.startSketchPoint)
+        const loop = extrude(prof(oval), "5 mm").bodies.item(0), over = sketch(high); over.project(flat(loop, "z", true))
+        const single = sketch(high); flat(block, "z", true).edges.toArray().forEach((e) => single.project(e)); hang(single)"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let (report, behind) = push(&from_behind(&model.outline()));
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])), "from behind");
+    let (back, notes) = there_and_back(&model, "");
+    assert_eq!(notes, json!([]));
+    let (back, behind) = (Model::new(back).unwrap(), behind.model());
+    let with_face = |model: &Model| {
+        let sketches =
+            model.doc.timeline.iter().filter_map(|f| if let What::Sketch(s) = &f.what { Some(s) } else { None });
+        sketches.map(|s| s.curves.iter().filter(|c| c.face.is_some()).count()).collect::<Vec<_>>()
+    };
+    let there = there.model();
+    assert_eq!((with_face(&there), with_face(&back)), (with_face(&model), with_face(&model)));
+    // Every line from its start to its end, and where each point is that something was drawn from or measured to.
+    let lies = |model: &Model, to: &str| {
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+        let script = format!(
+            "for (const f of root.features.extrudeFeatures.toArray()) f.extentOne.distance.expression = '{to}'
+            const at = (p) => {{ const {{ x, y, z }} = p.worldGeometry; return [x, y, z] }}, key = (list) => JSON.stringify(list.map((p) => p.map((v) => Math.round(v * 1e4) + 0)))
+            return [ma.issues().length, root.sketches.toArray().map((s) => [s.profiles.count, s.sketchCurves.sketchLines.toArray().map((l) => [at(l.startSketchPoint), at(l.endSketchPoint)]).sort((a, b) => (key(a) < key(b) ? -1 : 1)),
+              s.sketchDimensions.toArray().map((d) => [at(d.entityOne), at(d.entityTwo), d.parameter.value])])]"
+        );
+        let mut all = execute(&host, Job::Script(&script), &Options::default());
+        assert_eq!((&all["error"], &all["result"][0]), (&Value::Null, &json!(0)));
+        all["result"].take()
+    };
+    let mut wrong = String::new();
+    for to in ["5 mm", "-5 mm"] {
+        let own = lies(&model, to);
+        compare(&format!("there, {to}"), &lies(&there, to), &own, 1e-7, &mut wrong);
+        compare(&format!("back, {to}"), &lies(&back, to), &own, 1e-7, &mut wrong);
+        compare(&format!("from behind, {to}"), &lies(&behind, to), &own, 1e-7, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Outlines that are not all of a face: with a line deleted, with some of them there twice, of a face that is gone while
+/// its edge is not, and of one that a groove divided. Each curve is the same there, and comes with a face if that has it.
+#[test]
+fn parts_of_an_outline_go_there_and_back() {
+    let block = r#"const block = box(0, 0, 4, 3, "5 mm"), top = () => flat(block.bodies.item(0), "z", true), above = root.constructionPlanes.createInput(); above.setByOffset(XY, value("30 mm"))
+        const high = root.constructionPlanes.add(above), lines = (on) => on.sketchCurves.sketchLines, spoke = (on) => { const p = on.modelToSketchSpace(point(1, 1.2, 0.5)); line(on, lines(on).item(0).startSketchPoint, point(p.x, p.y, 0)) }"#;
+    let cases = [
+        ("short", "const on = sketch(top()); lines(on).item(2).deleteMe(); spoke(on)", 3),
+        (
+            "twice",
+            "const on = sketch(high); on.project(top()); lines(on).item(2).deleteMe(); on.project(top()); spoke(on)",
+            7,
+        ),
+        (
+            "gone",
+            r#"const w = sketch(XZ), c = (x, z) => w.modelToSketchSpace(point(x, 0, z)), first = line(w, c(0, 0.5), c(4, 0.2)), b = line(w, first.endSketchPoint, c(4, 1)), d = line(w, b.endSketchPoint, c(0, 1)); line(w, d.endSketchPoint, first.startSketchPoint)
+            const i = root.features.extrudeFeatures.createInput(prof(w), CUT); i.setSymmetricExtent(value("200 mm"), true); const slant = root.features.extrudeFeatures.add(i); slant.isSuppressed = true
+            const on = sketch(high); on.project(top()); const at = (l) => l.startSketchPoint.worldGeometry.x + l.endSketchPoint.worldGeometry.x
+            for (const l of lines(on).toArray()) if (at(l) > 1e-6) l.deleteMe(); slant.isSuppressed = false"#,
+            0,
+        ),
+        (
+            "divided",
+            r#"const groove = box(1.5, -1, 2, 5, "20 mm", CUT); groove.isSuppressed = true; const on = sketch(top()); spoke(on); groove.isSuppressed = false"#,
+            4,
+        ),
+    ];
+    for (name, script, with) in cases {
+        let model = build(&format!("{block}\n{script}"));
+        let told = |model: &Model| {
+            let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+            let script = "const r = (v) => Math.round(v * 1e6) / 1e6 + 0, at = (p) => { const { x, y, z } = p.worldGeometry; return [r(x), r(y), r(z)] }, s = root.sketches.item(root.sketches.count - 1)
+                // One that came with an edge runs as that does when it is pushed. Its points are what counts.
+                const ends = (l, of) => { const two = [at(l.startSketchPoint), at(l.endSketchPoint)]; return of?.endsWith('BRepEdge') ? two.sort() : two }
+                return s.sketchCurves.sketchLines.toArray().map((l) => [l, l.referencedEntity?.objectType]).map(([l, of]) => JSON.stringify([ends(l, of), of ?? null])).sort()";
+            let mut all = execute(&host, Job::Script(script), &Options::default());
+            assert_eq!(all["error"], Value::Null, "{name}");
+            all["result"].take()
+        };
+        let own = told(&model);
+        let faces = own.as_array().unwrap().iter().filter(|l| l.as_str().unwrap().contains("BRepFace")).count();
+        assert_eq!(faces, with, "{name}: {own:#}");
+        let (report, there) = pushed(&model);
+        assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])), "{name}");
+        assert_eq!(told(&there.model()), own, "{name}, there");
+        let (back, notes) = there_and_back(&model, "");
+        assert_eq!((told(&Model::new(back).unwrap()), notes), (own, json!([])), "{name}, back");
+    }
+}
+
 /// Construction in a part, with joints on its points: there and back.
 #[test]
 fn constructions_go_there_and_back() {
@@ -1490,12 +1601,9 @@ fn from_behind(outline: &Value) -> Value {
     for sketch in outline["timeline"].as_array_mut().expect("a timeline").iter_mut().filter(|f| f["type"] == "sketch") {
         sketch["frame"]["y"].as_array_mut().expect("a way").iter_mut().for_each(less);
         for (list, key) in [("points", "at"), ("dimensions", "text"), ("curves", "major")] {
-            sketch[list]
-                .as_array_mut()
-                .expect(list)
-                .iter_mut()
-                .filter(|it| it.get(key).is_some())
-                .for_each(|it| less(&mut it[key][1]));
+            // Without any it has no list.
+            let of = sketch.get_mut(list).and_then(Value::as_array_mut);
+            of.into_iter().flatten().filter(|it| it.get(key).is_some()).for_each(|it| less(&mut it[key][1]));
         }
         for curve in sketch["curves"].as_array_mut().expect("curves") {
             for p in curve.get_mut("control").and_then(Value::as_array_mut).into_iter().flatten() {
