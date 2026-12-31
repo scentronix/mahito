@@ -598,6 +598,29 @@ impl Brep {
             || crate::arrange::near_boundary(q, shape.iter().map(Vec::as_slice), 1e-7)
     }
 
+    /// The faces that hang together by their edges: the outside, and then every hollow in it.
+    pub fn shells(&self) -> Vec<Vec<u32>> {
+        let mut sets = Sets::new(self.faces.len());
+        for e in &self.edges {
+            sets.join(e.faces[0], e.faces[1]);
+        }
+        let mut found: Vec<(u32, Vec<u32>, Bounds)> = Vec::new();
+        for (f, face) in self.faces.iter().enumerate() {
+            let root = sets.find(f as u32);
+            let points = face.facets.iter().flat_map(|i| self.solid.facets[*i as usize].loops.iter().flatten());
+            let bounds = Bounds::of(points.map(|p| self.solid.points[*p as usize]));
+            match found.iter_mut().find(|s| s.0 == root) {
+                Some((_, list, b)) => {
+                    list.push(f as u32);
+                    *b = b.join(&bounds);
+                }
+                None => found.push((root, vec![f as u32], bounds)),
+            }
+        }
+        found.sort_by(|a, b| b.2.size().total_cmp(&a.2.size()));
+        found.into_iter().map(|(_, list, _)| list).collect()
+    }
+
     /// The face whose surface runs through `p`, or the nearest within `reach`.
     pub fn face_at(&self, p: V3, reach: f64) -> Option<usize> {
         let near = |f: usize| Some((self.off_face(f, p).filter(|d| *d <= reach)?, f));

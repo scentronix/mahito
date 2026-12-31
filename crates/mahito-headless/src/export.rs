@@ -322,27 +322,9 @@ impl Step {
             })
             .collect::<Result<_>>()?;
         let faces: Vec<usize> = (0..brep.faces.len()).map(|f| self.face(brep, f, &edges)).collect();
-        // Faces that hang together by their edges make a shell: the outside, or a hollow in it.
-        let mut shells = mahito_kernel::solid::Sets::new(faces.len());
-        for e in &brep.edges {
-            shells.join(e.faces[0], e.faces[1]);
-        }
-        let mut found: Vec<(u32, Vec<usize>, Bounds)> = Vec::new();
-        for (f, face) in brep.faces.iter().enumerate() {
-            let root = shells.find(f as u32);
-            let points = face.facets.iter().flat_map(|i| brep.solid.facets[*i as usize].loops.iter().flatten());
-            let bounds = Bounds::of(points.map(|p| brep.solid.points[*p as usize]));
-            match found.iter_mut().find(|s| s.0 == root) {
-                Some((_, list, b)) => {
-                    list.push(faces[f]);
-                    *b = b.join(&bounds);
-                }
-                None => found.push((root, vec![faces[f]], bounds)),
-            }
-        }
-        found.sort_by(|a, b| b.2.size().total_cmp(&a.2.size()));
+        let shells = brep.shells().into_iter().map(|shell| shell.iter().map(|f| faces[*f as usize]).collect());
         let mut closed: Vec<usize> =
-            found.iter().map(|(_, list, _)| self.add(format!("CLOSED_SHELL('',{})", refs(list)))).collect();
+            shells.map(|list: Vec<usize>| self.add(format!("CLOSED_SHELL('',{})", refs(&list)))).collect();
         let outer = closed.remove(0);
         let name = quoted(&part.name);
         if closed.is_empty() {
