@@ -8,7 +8,7 @@ use crate::boolean::ring;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
-use crate::surface::{Surface, circles_shared, settle};
+use crate::surface::{Place, Surface, circles_shared, places, settle, settle_near};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdgeCurve {
@@ -268,12 +268,34 @@ impl Brep {
         brep
     }
 
-    /// An error if its volume, or what else is worked out by halving, did not come to a number.
+    /// An error if its volume, or what else is worked out by halving, did not come to a number, or came to one that
+    /// the facets are too close to the surfaces for.
     pub fn check_measures(&self) -> Result<()> {
-        if self.volume.is_finite() && self.area.is_finite() {
+        let off = (self.volume - self.solid.facet_volume()).abs();
+        let room = 2.0 * self.beside_facets() + WELD * self.area;
+        if self.area.is_finite() && self.volume > 0.0 && off <= room {
             return Ok(());
         }
         Err(KernelError::Unsupported("A face too uneven to be measured".into()))
+    }
+
+    /// How much there is between the facets and the surfaces they are on, and up to a third more.
+    fn beside_facets(&self) -> f64 {
+        let points = &self.solid.points;
+        let one = |facet: &Facet| {
+            let surface = &self.solid.faces[facet.face as usize].surface;
+            let ring = &facet.loops[0];
+            let middle = ring.iter().fold(V3::ZERO, |sum, &v| sum + points[v as usize]) * (1.0 / ring.len() as f64);
+            let gap = match surface.free() {
+                Some(s) => facet.flat.dist(s.at(facet.at.x, facet.at.y).p),
+                None => surface.dist(middle),
+            };
+            let base = points[ring[0] as usize];
+            let across = edges_of(&facet.loops)
+                .fold(V3::ZERO, |sum, (a, b)| sum + (points[a as usize] - base).cross(points[b as usize] - base));
+            across.len() * 0.5 * gap.abs()
+        };
+        self.solid.facets.iter().map(one).sum()
     }
 
     /// The boundary without what it measures, which takes most of the time. With the face of every facet.
@@ -330,20 +352,21 @@ impl Brep {
         // Volumes are measured from a corner of the solid, so a far-off part loses no digits.
         let base = solid.points.first().copied().unwrap_or(V3::ZERO);
         let mut whole = Sums::default();
+        // Beside an edge that is not on both surfaces a face has no size.
+        let mut sure = true;
         // Where an edge of a free-form face runs, worked out once for both sides of it.
         let mut runs: FxMap<(u32, u32), Vec<[V3; NODES]>> = FxMap::default();
         for (f, face) in self.faces.iter_mut().enumerate() {
             let record = &solid.faces[face.source as usize];
             let mut sums = Sums::default();
             let mut best = (-1.0, V3::ZERO);
-            let mut feet: FxMap<u32, V2> = FxMap::default();
             for &i in &face.facets {
                 let facet = &solid.facets[i as usize];
                 let near = facet.loops[0].iter().fold(V3::ZERO, |s, &v| s + solid.points[v as usize])
                     * (1.0 / facet.loops[0].len() as f64);
                 let chart = record.surface.chart(near);
                 let mut part = Sums::default();
-                let sheet = record.surface.free().map(|s| (s, sheet(s, facet, &solid.points, &mut feet)));
+                let sheet = record.surface.free().map(|s| (s, sheet(s, facet, &solid.points)));
                 for (k, (a, b)) in edges_of(&facet.loops).enumerate() {
                     let across = other.get(&(a, b)).copied();
                     let neighbour = across.map(|j| (face_of[j as usize], solid.facets[j as usize].face));
@@ -367,7 +390,9 @@ impl Brep {
                             }
                             None => {
                                 let mut run = Vec::new();
-                                exact_run(rule, &on, p, q, 0, &mut run);
+                                let other = across.map_or(facet.at, |j| solid.facets[j as usize].at);
+                                let near = [facet.at, other].map(|q| Some((q.x, q.y)));
+                                sure &= exact_run(rule, &on, &near, [p, q], &mut run);
                                 runs.insert(edge_key(a, b), run.clone());
                                 run
                             }
@@ -413,6 +438,9 @@ impl Brep {
             for (s, p) in whole.0.iter_mut().zip(sums.0) {
                 *s += p;
             }
+        }
+        if !sure {
+            whole = Sums([f64::NAN; 8]);
         }
         self.area = whole.0[0];
         self.volume = whole.0[4];
@@ -654,7 +682,7 @@ impl Brep {
                 return false;
             }
             let centre = facet.at;
-            let sheet = sheet(s, facet, &self.solid.points, &mut FxMap::default());
+            let sheet = sheet(s, facet, &self.solid.points);
             let mut sheet = sheet.into_iter();
             let shape: Vec<Vec<V2>> = (facet.loops.iter())
                 .map(|l| sheet.by_ref().take(l.len()).flat_map(|side| [side.corner, side.from]).collect())
@@ -724,7 +752,7 @@ struct SideRun {
 
 /// The sides of a facet in the parameters of its surface, in the order of its edges. Where that
 /// closes, they are on the same side of the seam as the facet is.
-fn sheet(s: &Nurbs, facet: &Facet, points: &[V3], feet: &mut FxMap<u32, V2>) -> Vec<SideRun> {
+fn sheet(s: &Nurbs, facet: &Facet, points: &[V3]) -> Vec<SideRun> {
     let centre = facet.at;
     let mut out: Vec<SideRun> = Vec::new();
     for ring in &facet.loops {
@@ -732,11 +760,8 @@ fn sheet(s: &Nurbs, facet: &Facet, points: &[V3], feet: &mut FxMap<u32, V2>) -> 
         let at: Vec<V2> = ring
             .iter()
             .map(|&v| {
-                let foot = *feet.entry(v).or_insert_with(|| {
-                    let foot = s.foot(points[v as usize], None);
-                    v2(foot.u, foot.v)
-                });
-                v2(s.unwound(0, foot.x, centre.x), s.unwound(1, foot.y, centre.y))
+                let foot = s.place_of(points[v as usize], (centre.x, centre.y));
+                v2(s.unwound(0, foot.u, centre.x), s.unwound(1, foot.v, centre.y))
             })
             .collect();
         // At a border that is a point the other parameter means nothing: it is that of the neighbour.
@@ -756,25 +781,80 @@ fn sheet(s: &Nurbs, facet: &Facet, points: &[V3], feet: &mut FxMap<u32, V2>) -> 
 /// Exact nodes along the edge of a facet, in as many pieces as it takes for a polynomial through them
 /// to be as good as exact in between. Most take one; one that grazes the other surface bends more.
 /// False if that does not help: then the two ends are not on one line of the exact shape.
-fn exact_run(rule: &Rule, on: &[&Surface], a: V3, b: V3, depth: usize, out: &mut Vec<[V3; NODES]>) -> bool {
+/// `places` are those of the facets beside it.
+fn exact_run(rule: &Rule, on: &[&Surface], places: &[Place], [a, b]: [V3; 2], out: &mut Vec<[V3; NODES]>) -> bool {
+    let off = |i: usize, p: V3| off(on[i], places[i], p);
+    let border = (0..on.len()).find_map(|i| {
+        let run = Border::through(on[i].free()?, places[i]?, a, b)?;
+        let both = |t: f64| (0..on.len()).all(|j| j == i || off(j, run.nearest(a.lerp(b, t))) < WELD);
+        [0.1, 0.5, 0.9].into_iter().all(both).then_some(run)
+    });
+    let fits = match border {
+        Some(border) => run_through(rule, &|p| border.nearest(p), a, b, 0, out),
+        None => run_through(rule, &|p| settle_near(p, on, places), a, b, 0, out),
+    };
+    fits && out.iter().flatten().all(|p| (0..on.len()).all(|i| off(i, *p) < 1e-6))
+}
+
+/// How far a point is from a surface, if it is on that near a place that is known, and else about so far.
+fn off(surface: &Surface, place: Place, p: V3) -> f64 {
+    match (surface.free(), place) {
+        (Some(s), Some(near)) => s.place_of(p, near).p.dist(p),
+        _ => surface.dist(p).abs(),
+    }
+}
+
+/// A piece of a border of a surface. Two surfaces that meet there can be so level with one another that nothing
+/// else says where.
+struct Border<'a> {
+    s: &'a Nurbs,
+    side: Side,
+    from: (V3, f64),
+    to: (V3, f64),
+}
+
+impl Border<'_> {
+    /// The one that both points are on, if there is one.
+    fn through(s: &Nurbs, near: (f64, f64), a: V3, b: V3) -> Option<Border<'_>> {
+        let feet = [a, b].map(|p| s.place_of(p, near));
+        SIDES.into_iter().filter(|side| !s.is_pole(*side)).find_map(|side| {
+            let along = |i: usize| {
+                let (dir, near) = (1 - side.0, [near.0, near.1][1 - side.0]);
+                let (t, on) = s.foot_on(side, [a, b][i], [feet[i].u, feet[i].v][dir]);
+                (on.p.dist([a, b][i]) < 1e-9).then(|| s.unwound(dir, t, near))
+            };
+            Some(Border { s, side, from: (a, along(0)?), to: (b, along(1)?) })
+        })
+    }
+
+    /// The point of it that is nearest to one beside the chord.
+    fn nearest(&self, p: V3) -> V3 {
+        let ((a, from), (b, to)) = (self.from, self.to);
+        let part = (p - a).dot(b - a) / (b - a).dot(b - a);
+        self.s.foot_on(self.side, p, from + (to - from) * part).1.p
+    }
+}
+
+/// The nodes of a run whose points `onto` finds from beside them.
+fn run_through(rule: &Rule, onto: &dyn Fn(V3) -> V3, a: V3, b: V3, depth: usize, out: &mut Vec<[V3; NODES]>) -> bool {
     let nodes: [V3; NODES] = std::array::from_fn(|i| match i {
         0 => a,
         _ if i == NODES - 1 => b,
-        _ => settle(a.lerp(b, rule.t[i]), on),
+        _ => onto(a.lerp(b, rule.t[i])),
     });
     let t = (rule.t[1] + rule.t[2]) * 0.5;
     let through = (0..NODES).fold(V3::ZERO, |sum, i| {
         let others = (0..NODES).filter(|&k| k != i);
         sum + nodes[i] * others.map(|k| (t - rule.t[k]) / (rule.t[i] - rule.t[k])).product::<f64>()
     });
-    let off = settle(a.lerp(b, t), on).dist(through);
+    let off = onto(a.lerp(b, t)).dist(through);
     if depth < 6 && a.dist(b) > 1e-5 && off > 1e-9 {
         let middle = nodes[NODES / 2];
-        let first = exact_run(rule, on, a, middle, depth + 1, out);
-        exact_run(rule, on, middle, b, depth + 1, out) && first
+        let first = run_through(rule, onto, a, middle, depth + 1, out);
+        run_through(rule, onto, middle, b, depth + 1, out) && first
     } else {
         out.push(nodes);
-        off < 1e-6 && nodes.iter().all(|p| on.iter().all(|s| s.dist(*p).abs() < 1e-6))
+        off < 1e-6
     }
 }
 
@@ -868,26 +948,27 @@ pub(crate) fn closes(triangles: &[([u32; 3], u32)]) -> bool {
 /// Whether the edges of free-form faces are where the surfaces beside them meet. They are not where
 /// faces come so close to touching that the facets join up the wrong pieces.
 fn edges_run_true(solid: &Solid, points: &[V3]) -> bool {
-    let mut first: FxMap<(u32, u32), u32> = FxMap::default();
+    let mut first: FxMap<(u32, u32), &Facet> = FxMap::default();
     // How far each piece of an edge goes the way the surfaces say, and which pieces touch.
     let mut ends: FxMap<(u32, (u32, u32)), Vec<u32>> = FxMap::default();
     let mut steps = Vec::new();
     let mut run = Vec::new();
     for facet in &solid.facets {
         for (a, b) in edges_of(&facet.loops) {
-            let Some(other) = first.insert(edge_key(a, b), facet.face) else { continue };
-            let on = [facet.face, other].map(|f| &solid.faces[f as usize].surface);
-            if other == facet.face || on.iter().all(|s| s.free().is_none()) {
+            let Some(other) = first.insert(edge_key(a, b), facet) else { continue };
+            let on = [facet, other].map(|f| &solid.faces[f.face as usize].surface);
+            if other.face == facet.face || on.iter().all(|s| s.free().is_none()) {
                 continue;
             }
             let (p, q) = (points[a as usize], points[b as usize]);
             run.clear();
-            if !exact_run(rule(), &on, p, q, 0, &mut run) {
+            let near = [facet, other].map(|f| Some((f.at.x, f.at.y)));
+            if !exact_run(rule(), &on, &near, [p, q], &mut run) {
                 return false;
             }
             let [from, to] = [p, q].map(|p| on[0].normal(p).cross(on[1].normal(p)));
             for v in [a, b] {
-                ends.entry((v, edge_key(facet.face, other))).or_default().push(steps.len() as u32);
+                ends.entry((v, edge_key(facet.face, other.face))).or_default().push(steps.len() as u32);
             }
             // Faces that go on in one another say nothing. Nor does a straight step: the fold there can turn from
             // outward to inward. One that goes back folds the triangles beside it, too.
@@ -950,7 +1031,7 @@ impl SideRun {
             out.push(Path::Straight(self.corner, self.from));
         }
         let near = |p: V3, from: V2| {
-            let foot = s.foot(p, Some((from.x, from.y)));
+            let foot = s.place_of(p, (from.x, from.y));
             v2(s.unwound(0, foot.u, from.x), s.unwound(1, foot.v, from.y))
         };
         let Some(cut) = cut else {
@@ -1081,7 +1162,8 @@ fn bulge(edge: &Edge, on: &[&Surface; 2], axes: &[V3], mut take: impl FnMut(V3))
         for to in [*axis, -*axis] {
             let Some(i) = (0..n).max_by(|&i, &j| points[i].dot(to).total_cmp(&points[j].dot(to))) else { continue };
             for w in points[i.saturating_sub(1)..(i + 2).min(n)].windows(2) {
-                let at = |t: f64| settle(w[0].lerp(w[1], t), on);
+                let near = places(settled_between(w[0], w[1], 0.5, on), on);
+                let at = |t: f64| settle_near(w[0].lerp(w[1], t), on, &near);
                 let (mut low, mut high) = (0.0, 1.0);
                 for _ in 0..24 {
                     let third = (high - low) / 3.0;
@@ -1172,7 +1254,8 @@ fn fitted(points: &[V3], on: &[&Surface; 2]) -> Result<NurbsCurve> {
         for w in nodes.windows(2) {
             let (from, to, run) = span(&w[0], &w[1]);
             let middle = (w[0].0 + w[1].0) * 0.5 + (from - to) * (run / 8.0);
-            let p = settle(middle, on);
+            let near = places(settled_between(w[0].0, w[1].0, 0.5, on), on);
+            let p = settle_near(middle, on, &near);
             let off = p.dist(middle);
             same &= off <= 5e-8;
             // One that has to go far for it comes out on another piece of what the surfaces share.
@@ -1263,11 +1346,22 @@ fn edge_integral(
     }
 }
 
+/// A point of the chord between two points of a curve, moved onto that.
+fn settled_between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> V3 {
+    let from = a.lerp(b, t);
+    if on.iter().all(|s| s.free().is_none()) {
+        return settle(from, on);
+    }
+    // Where a surface ends at the point it begins at, one of them can be taken for the other end.
+    let [p, q] = [a, b].map(|end| settle_near(from, on, &places(end, on)));
+    if q.dist(from) < p.dist(from) { q } else { p }
+}
+
 /// The point of a curve between two surfaces that is `t` of the way from `a` to `b`. None where they do not
 /// quite meet: it would be anywhere.
 fn between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> Option<V3> {
     let (from, chord) = (a.lerp(b, t), a.dist(b));
-    let p = settle(from, on);
+    let p = settled_between(a, b, t, on);
     // Two patches that go on in one another are sewn where they are this near.
     let near = if on.iter().any(|s| s.free().is_some()) { WELD } else { 1e-9 };
     (p.dist(from) <= chord && on.iter().all(|s| s.dist(p).abs() < near)).then_some(p)
@@ -1466,30 +1560,34 @@ pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
 
 /// The same, with how far a point may move at most.
 pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
-    let mut at: Vec<Vec<u32>> = vec![Vec::new(); solid.points.len()];
+    let mut at: Vec<Vec<(u32, V2)>> = vec![Vec::new(); solid.points.len()];
     for facet in &solid.facets {
         for &v in facet.loops.iter().flatten() {
             let list = &mut at[v as usize];
-            if !list.contains(&facet.face) {
-                list.push(facet.face);
+            if !list.iter().any(|(face, _)| *face == facet.face) {
+                list.push((facet.face, facet.at));
             }
         }
     }
     // On a seam a point is on both ends of its surface.
-    let mut seamed: FxMap<u32, u32> = FxMap::default();
+    let mut seamed: FxMap<u32, (u32, V2)> = FxMap::default();
     let seams = seams(solid);
     for facet in solid.facets.iter().filter(|_| !seams.is_empty()) {
         for (a, b) in edges_of(&facet.loops).filter(|(a, b)| seams.contains_key(&edge_key(*a, *b))) {
-            seamed.extend([(a, facet.face), (b, facet.face)]);
+            seamed.extend([a, b].map(|v| (v, (facet.face, facet.at))));
         }
     }
-    let mut surfaces = Vec::new();
+    let (mut surfaces, mut near) = (Vec::new(), Vec::new());
     let mut out = solid.points.clone();
     for (v, (p, faces)) in out.iter_mut().zip(&at).enumerate() {
         surfaces.clear();
-        surfaces.extend(faces.iter().chain(seamed.get(&(v as u32))).map(|&f| &solid.faces[f as usize].surface));
-        if surfaces.iter().any(|s| s.dist(*p).abs() > 1e-12) {
-            let q = settle(*p, &surfaces);
+        near.clear();
+        for (f, at) in faces.iter().chain(seamed.get(&(v as u32))) {
+            surfaces.push(&solid.faces[*f as usize].surface);
+            near.push(Some((at.x, at.y)));
+        }
+        if surfaces.iter().zip(&near).any(|(s, near)| off(s, *near, *p) > 1e-12) {
+            let q = settle_near(*p, &surfaces, &near);
             if q.dist(*p) < far {
                 *p = q;
             }
@@ -1720,7 +1818,7 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
         (q - d * d.dot(q)).len()
     };
     if !closed && points.iter().all(|&p| off_line(p) < 1e-8) && {
-        let mid = settle(points[0].lerp(points[1], 0.5), &surfaces);
+        let mid = settled_between(points[0], points[1], 0.5, &surfaces);
         off_line(mid) < 1e-8
     } {
         return done(EdgeCurve::Line, first.dist(last), points);
