@@ -18,3 +18,4 @@ const pairs = [true, false].map((stays, i) => {
 })
 turn.jointMotion.rotationValue = 0.5
 return pairs.map(([a, b, j]) => [a.transform2.asArray(), b.transform2.asArray(), j.healthState, b.isGrounded])
+  .concat([[turn.jointMotion.rotationValue, arm.transform2.asArray()]])

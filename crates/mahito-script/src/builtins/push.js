@@ -5,7 +5,7 @@
 // `outline` is the document with every body, face, edge and profile told by where it is.
 ({ outline, stamp }) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
-  const notes = [], later = [], driven = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
+  const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
   // --- small mathematics ---------------------------------------------------------------------
 
@@ -460,6 +460,7 @@
       if (held) { made.timelineObject.rollTo(true); first.isGrounded = true; forward(); }
       const drive = () => { made.jointMotion[kind === "revolute" ? "rotationValue" : "slideValue"] = turned; };
       if (turned) drive();
+      if (kind === "revolute" && made.healthState === 0 && Math.abs(made.jointMotion.rotationValue - turned) > 1e-7) rounded.push(f.name);
       if (turned && !f.suppressed) driven.push(drive);
       return made;
     },
@@ -493,6 +494,7 @@
   }
   for (const [parameter, expression] of later) parameter.expression = expression;
   for (const [made, name] of waiting) call(made, name);
+  if (rounded.length > 0) notes.push(`${rounded.join(", ")}: turned a little otherwise there, as Fusion rounds the angle a joint is driven to`);
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.

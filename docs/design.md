@@ -222,6 +222,8 @@ of its features. Some of what all that settled:
   is square to X, and otherwise X laid into the plane and turned round.
 - A joint takes its steps in one order, from the frame of its second part: motion, offset, angle, flip. So the
   offset turns along with the motion.
+- The angle a joint is driven to (`rotationValue`) is rounded to a tenth of a degree, half away from zero: 0.5 becomes
+  28.6 degrees. How far it slides, its `offset` and its `angle` are not. An older document keeps the angle it has.
 - The first part of a joint goes to the second, with all that is joined to it. If it is grounded, the second comes
   to it. If neither can move, the joint is there with a warning, the one issue that a new feature may have, and
   driving it does nothing.

@@ -28,6 +28,16 @@ pub(crate) enum MotionOf {
     Joint(String),
 }
 
+/// Fusion turns a joint by as many decimals of a degree as it shows, which is one unless somebody set that otherwise.
+/// Half of one goes away from zero.
+fn driven_to(prop: &str, to: f64) -> f64 {
+    if prop != "rotationValue" {
+        return to;
+    }
+    let tenths = to.to_degrees() * 10.0;
+    ((tenths + 1e-7_f64.copysign(tenths)).round() / 10.0).to_radians()
+}
+
 impl State {
     fn motion(&self, of: &MotionOf) -> Motion {
         match of {
@@ -485,7 +495,7 @@ impl State {
                 self.change_joint(id, |j| j.flip = on)?;
             }
             (Obj::Motion(MotionOf::Joint(id)), "rotationValue" | "slideValue") => {
-                let to = args.num(0)?;
+                let to = driven_to(prop, args.num(0)?);
                 // Fusion does nothing then, without a word.
                 if self.model.issue(id).is_some_and(|issue| issue.warning) {
                     return Ok(true);
@@ -496,7 +506,7 @@ impl State {
                 })?;
             }
             (Obj::Motion(MotionOf::Input(handle)), "rotationValue" | "slideValue") => {
-                let to = args.num(0)?;
+                let to = driven_to(prop, args.num(0)?);
                 if let Some(Obj::Input(input)) = self.objects.get_mut(*handle as usize)
                     && let Motion::Revolute { value, .. } | Motion::Slider { value, .. } = &mut input.motion
                 {
