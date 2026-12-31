@@ -113,9 +113,9 @@ not.
   kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
   (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
 
-What this cannot do is refused: lofts and sweeps along curves other than lines and arcs, which have
-free-form faces but no feature yet; fillets, chamfers and shells on free-form faces; and fillets that meet
-in a free-form corner.
+What this cannot do is refused: sweeps along curves other than lines and arcs, and lofts along rails or
+along a centre line or tangent to a face, to which Fusion fits its faces in a way nobody has found; fillets,
+chamfers and shells on free-form faces; and fillets that meet in a free-form corner.
 
 ## Push and pull
 
@@ -256,6 +256,49 @@ of its features. Some of what all that settled:
   it. A `distanceTwo` is ignored without a word. Its parameter is an `AgainstDistance` if the path goes
   against the normal of the profile's plane. A distance above 1 goes on past the end of the path in
   Fusion; Mahito refuses that.
+- A loft goes from corner to corner, in as many sections as it has, and its sides are straight across at
+  each of them. The corners of a section belong to those of the one before it that make it turn the least. Of
+  a circle and a square, a quarter of the circle goes to each side. How far along a section is, is the sum of
+  the mean distances between it and those before, over 14 points of each edge with its corners. Between
+  sections every point goes along a cubic, with the speed that the parabola through the section and its two
+  neighbours has there. Two sections alone are joined by straight lines. A side that is a piece of a plane,
+  cylinder or cone is made one. From a circle to one beside it Fusion makes an
+  `EllipticalCone`; here that is a free-form face of the same shape, with a seam.
+- A direction at the end of a loft is `weight` times the distance between the sections, at the angle to the
+  normal, away from the section at both ends; its sign counts for nothing. That distance is between where the
+  outlines would balance if they were wires. Along a side with unlike corners the direction changes evenly
+  before it is made as long as that, so the side is bowed. The speed of the next section changes too, at each
+  corner by how far that one goes, by a rule with cases that was fitted to what Fusion made (`share` in
+  `loft.rs`). Between polygons all this is within 1e-13 cm of Fusion's, between circles within 1e-6. With three
+  sections it is known up to 80 degrees and at 90, for four not at all. Above 90 Fusion divides the edges of
+  polygons, nobody knows where.
+- A loft that is level at a point gets there with `weight` times the way it had to go sideways, twice that
+  from the corners of a polygon. From a circle only the way to its axis counts, not how far the point is
+  beside it. Such a dome is up to 1.5e-4 cm from round (2 cm wide each way, 4 high): the way to the axis is a
+  quintic for each quarter turn, with the value and two derivatives of a circle at the quarters, where it is
+  exact.
+- With a direction, the circle a loft starts from does not stay one on the way. The speeds are only worked
+  out at the quarters, from where it begins on, with a cubic between two: a direction has the slope of a
+  circle there, and what else a speed has that of the parabola through its neighbours.
+- A closed loft goes on from its last section to its first as between any others.
+- A circle begins at -x of its sketch. Those of a loft all begin where the last in its list does, and the
+  distances between them are taken from there.
+- A circle that goes to a triangle is in three even parts, but they begin 1.2 degrees beside its corners. With
+  only one of them measured, that is refused.
+- An end of a loft has its weight numbered before its angle. A free one has no numbers. A section between
+  others has no end condition, and to ask for it is an error, also for a loft that is closed.
+- The first circle of a loft runs the way it was drawn, or as the edge of its face does, and the others about
+  the way the loft goes, or against it, as that one does. On a cylinder or cone, or a part of one, which is
+  always between parallel planes, they run about the way the loft goes at the start and against it at the end,
+  however they were drawn, as with an extrusion that has a taper. Where a join makes all of an end of one body
+  meet all of an end of another, the edge there keeps its direction.
+- The axis of a cone between two sections points to its narrower end, and that of a cylinder from the first
+  section to the last, as do the straight edges between two sides. A circular pattern about one goes round that
+  way.
+- A curve that is cut inside a free-form face is a `NurbsCurve3D`, also where it is a circle. A straight
+  one stays a line.
+- Of a loft, the volume Fusion gives can be off as well: of five squares 56.30308 cm³, where its own surfaces
+  hold 56.29354. The area of a round one with a condition or a point is off by up to 1 in 5500.
 - A thread is not modelled, but the cylinder it is on gets the diameter it has: the middle of what the
   standard allows for the crests, so 9.85 mm for M10x1.5 6g on a shaft and 8.526 mm for 6H in a hole,
   whatever it was drawn as. A chamfer at its end keeps its size and moves along, as do the tip of a hole
@@ -343,8 +386,8 @@ of its features. Some of what all that settled:
   and opens one in which it turned a step on. Fusion's own STEP import makes a closed one.
 - The axes of a sketch on a face depend on how the face was made. The sides of an extrusion have y the way it
   was extruded, also where they are walls of a cut, and a face in the plane of a sketch has that sketch's y.
-  Most others have Y upwards, or X if they look within 30 degrees of Y. A mirrored or patterned face takes its
-  axes along. The kernel's `Face::up` holds that direction.
+  Most others have Y upwards, or X if they look within 30 degrees of Y, and so has all of a loft, its ends too.
+  A mirrored or patterned face takes its axes along. The kernel's `Face::up` holds that direction.
 - They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
   it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of

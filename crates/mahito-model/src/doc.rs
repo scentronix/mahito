@@ -156,6 +156,7 @@ pub enum What {
     Extrude(Extrude),
     Revolve(Revolve),
     Sweep(Sweep),
+    Loft(Loft),
     Hole(Hole),
     Thread(Threaded),
     Fillet(Fillet),
@@ -194,6 +195,7 @@ impl What {
             What::Extrude(e) if e.operation != Operation::New => e.bodies.as_ref(),
             What::Revolve(r) if r.operation != Operation::New => r.bodies.as_ref(),
             What::Sweep(s) if s.operation != Operation::New => s.bodies.as_ref(),
+            What::Loft(l) if l.operation != Operation::New => l.bodies.as_ref(),
             What::Hole(h) => h.bodies.as_ref(),
             _ => None,
         }
@@ -205,6 +207,7 @@ impl What {
             What::Extrude(e) if e.operation != Operation::New => Some(&mut e.bodies),
             What::Revolve(r) if r.operation != Operation::New => Some(&mut r.bodies),
             What::Sweep(s) if s.operation != Operation::New => Some(&mut s.bodies),
+            What::Loft(l) if l.operation != Operation::New => Some(&mut l.bodies),
             What::Hole(h) => Some(&mut h.bodies),
             _ => None,
         }
@@ -253,6 +256,7 @@ impl What {
             What::Extrude(_) => "Extrude",
             What::Revolve(_) => "Revolve",
             What::Sweep(_) => "Sweep",
+            What::Loft(_) => "Loft",
             What::Hole(_) => "Hole",
             What::Thread(_) => "Thread",
             What::Fillet(_) => "Fillet",
@@ -518,6 +522,45 @@ pub enum PathRef {
     /// A curve of a sketch: the sketch's feature and the curve.
     Curve([String; 2]),
     Edge(EdgeRef),
+}
+
+/// Sides that run from one section to the next, through all of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loft {
+    pub sections: Vec<Section>,
+    pub operation: Operation,
+    /// Whether it goes on from the last section to the first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub through: Through,
+    /// How the sides leave the first section, and come to the last. Missing: by themselves, and to a
+    /// point with a sharp tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<EndCondition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Through {
+    Profiles(Vec<ProfileRef>),
+    Face(FaceRef),
+    /// A point of a sketch: the sketch's feature and the point.
+    Point([String; 2]),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum EndCondition {
+    /// At an angle to the normal of the section.
+    Direction { angle: Quantity, weight: Quantity },
+    /// Level with the sketch of a point.
+    Tangent { weight: Quantity },
 }
 
 /// Holes at points of a sketch, going into the material behind it.
@@ -1250,6 +1293,20 @@ macro_rules! walk_quantities {
                 }
                 visit("TwistAngle", Kind::Angle, & $($m)? s.twist);
                 visit("TaperAngle", Kind::Angle, & $($m)? s.taper);
+            }
+            What::Loft(l) => {
+                for (i, section) in l.sections.$iter().enumerate() {
+                    let [heavy, takeoff] =
+                        if i == 0 { ["Start Weight", "Start TakeOff Angle"] } else { ["End Weight", "End TakeOff Angle"] };
+                    match & $($m)? section.end {
+                        Some(EndCondition::Direction { angle, weight }) => {
+                            visit(heavy, Kind::Scalar, weight);
+                            visit(takeoff, Kind::Angle, angle);
+                        }
+                        Some(EndCondition::Tangent { weight }) => visit(heavy, Kind::Scalar, weight),
+                        None => {}
+                    }
+                }
             }
             What::Hole(h) => {
                 if let Some(depth) = & $($m)? h.depth {

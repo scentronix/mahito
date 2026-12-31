@@ -400,6 +400,21 @@
       if (f.orientation === F.SweepOrientationTypes.ParallelOrientationType) it.parallel = true;
       return it;
     },
+    LoftFeature(component, f) {
+      if (read(f, "centerLineOrRails")?.count > 0) cannot("a loft with a rail or a centre line");
+      if (read(f, "isSolid") === false) cannot("a lofted surface");
+      if (["start", "end"].some((side) => (read(f, `${side}LoftEdgeAlignment`) ?? 0) !== 0)) cannot("a loft with aligned edges");
+      const sections = list(f.loftSections).map((section) => {
+        const from = section.entity, what = kind(from), end = read(section, "endCondition"), how = kind(end);
+        const through = what === "BRepFace" ? { face: face(from) } : what === "SketchPoint" ? { point: [idOf(native(from).parentSketch), drawn.get(idOf(native(from).parentSketch)).point(native(from))] }
+          : ["Profile", "ObjectCollection"].includes(what) || Array.isArray(from) ? { profiles: profiles({ profile: from }) } : cannot(`a loft through a ${words(what)}`);
+        if (["nothing", "LoftFreeEndCondition", "LoftPointSharpEndCondition"].includes(how)) return { through };
+        if (how === "LoftDirectionEndCondition") return { through, end: { kind: "direction", angle: quantity(end.angle), weight: quantity(end.weight) } };
+        return how === "LoftPointTangentEndCondition" ? { through, end: { kind: "tangent", weight: quantity(end.weight) } } : cannot(`a loft with a ${words(how).replace("loft ", "")}`);
+      });
+      const does = operation(f.operation);
+      return { type: "loft", sections, operation: does, ...(f.isClosed ? { closed: true } : {}), ...limited(f, does) };
+    },
     HoleFeature(component, f) {
       const where = f.holePositionDefinition, how = f.extentDefinition;
       const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);

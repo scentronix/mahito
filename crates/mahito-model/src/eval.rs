@@ -8,8 +8,9 @@ use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
-    Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile,
-    Registry, Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
+    self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
+    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, combine, prism, resize, revolve, sew,
+    shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -270,6 +271,10 @@ pub(crate) enum Recipe {
         at: f64,
         ends: Ends,
     },
+    Lofted {
+        patches: Vec<Patch>,
+        caps: Vec<Cap>,
+    },
 }
 
 impl Recipe {
@@ -288,6 +293,26 @@ impl Recipe {
                 solid
             }
             Recipe::Swept { plane, profile, path, at, ends } => sweep(registry, plane, profile, path, *at, ends)?,
+            Recipe::Lofted { patches, caps } => {
+                let mut solid = sew(registry, patches, caps).map_err(|e| match e {
+                    // Fusion makes some of these, and of others a part.
+                    KernelError::Impossible(_) => {
+                        KernelError::Unsupported("A loft whose sides turn back or run through each other".into())
+                    }
+                    e => e,
+                })?;
+                // The edges between its sides and the axis of a cylinder go from the first section to the last.
+                let run = caps.first().map_or(V3::ZERO, |cap| cap.plane.n);
+                for face in solid.faces.iter_mut().filter(|f| f.rank == 0) {
+                    face.run = run;
+                    if let Surface::Cylinder { axis, .. } = &mut face.surface
+                        && axis.dot(run) < 0.0
+                    {
+                        *axis = -*axis;
+                    }
+                }
+                solid
+            }
         })
     }
 
@@ -336,6 +361,12 @@ impl Recipe {
                 let ends = swapped(ends(e));
                 // The names in the path come last in the labels of the sides.
                 Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
+            }
+            Recipe::Lofted { patches, caps } => {
+                let sign = if mirrored { -1 } else { 1 };
+                let patch = |p: &Patch| Patch { label: mark(&p.label), ..p.moved(by) };
+                let cap = |c: &Cap| Cap { label: mark(&c.label), rank: sign * c.rank, ..c.moved(by) };
+                Recipe::Lofted { patches: patches.iter().map(patch).collect(), caps: caps.iter().map(cap).collect() }
             }
         }
     }
@@ -1580,6 +1611,52 @@ impl Work<'_> {
         }
     }
 
+    /// An axis to turn about, the way it points in Fusion.
+    fn turning(&self, r: &mut AxisRef) -> Result<(V3, V3)> {
+        let (o, d) = self.axis(r)?;
+        let Some(known) = self.lofted(r)? else { return Ok((o, d)) };
+        if !known {
+            return Err(sideways());
+        }
+        let AxisRef::Face(face) = r else { return Ok((o, d)) };
+        let (body, f) = self.face(face)?;
+        // That of a cone points to its narrower end there.
+        Ok((o, if matches!(body.brep().surface(f), Surface::Cone { .. }) { -d } else { d }))
+    }
+
+    /// Whether anybody has looked which way the axis of a side of a loft points, or a straight edge of one. None if
+    /// it is neither.
+    fn lofted(&self, r: &mut AxisRef) -> Result<Option<bool>> {
+        let (body, faces) = match r {
+            AxisRef::Face(face) => self.face(face).map(|(body, f)| (body, vec![f as u32]))?,
+            AxisRef::Edge(edge) => {
+                let (body, e) = self.edge(edge)?;
+                let edge = &body.brep().edges[e];
+                if !matches!(edge.curve, EdgeCurve::Line) {
+                    return Ok(None);
+                }
+                let faces = edge.faces.to_vec();
+                (body, faces)
+            }
+            _ => return Ok(None),
+        };
+        let brep = body.brep();
+        let labels = || faces.iter().map(|f| &brep.solid.faces[brep.faces[*f as usize].source as usize].label);
+        let maker = |label: &mahito_kernel::Label| match &self.model.doc.feature(label.split(':').next()?)?.what {
+            What::Loft(loft) => Some(loft),
+            _ => None,
+        };
+        let Some(loft) = labels().find_map(maker) else { return Ok(None) };
+        let bare = |s: &Section| s.end.is_none() && !matches!(s.through, Through::Point(_));
+        let plain = loft.operation == Operation::New && loft.sections.len() == 2 && loft.sections.iter().all(bare);
+        // Not of a copy, nor of the edges round an end or where a side closes.
+        let side = |label: &mahito_kernel::Label| {
+            maker(label) == Some(loft) && label.contains(":side:") && !label.contains('#')
+        };
+        let seam = matches!(faces[..], [one, two] if one == two);
+        Ok(Some(plain && !seam && labels().all(side)))
+    }
+
     /// An error if a body with a free-form face cannot be measured. The others always can.
     fn measured(&self) -> Result<()> {
         let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.free().is_some());
@@ -1606,6 +1683,7 @@ impl Work<'_> {
             What::Extrude(e) => self.extrude(e),
             What::Revolve(r) => self.revolve(r),
             What::Sweep(s) => self.sweep(s),
+            What::Loft(l) => self.loft(l),
             What::Hole(h) => self.hole(h),
             What::Thread(t) => self.thread(t),
             What::Fillet(f) => self.blends(&mut f.sets, true),
@@ -1618,7 +1696,7 @@ impl Work<'_> {
             }
             What::Rectangular(p) => self.rectangular(p),
             What::Circular(p) => {
-                let (o, d) = self.axis(&mut p.axis)?;
+                let (o, d) = self.turning(&mut p.axis)?;
                 let n = whole(self.value(&p.count))?;
                 let total = self.value(&p.angle);
                 let round = total.abs() > std::f64::consts::TAU - 1e-9;
@@ -1988,6 +2066,92 @@ impl Work<'_> {
             copy: None,
         });
         self.apply(tools.collect())
+    }
+
+    fn loft(&mut self, l: &mut Loft) -> Result<()> {
+        let last = l.sections.len().saturating_sub(1);
+        let mut leave = [Leave::Free; 2];
+        let mut sections = Vec::new();
+        for (i, section) in l.sections.iter_mut().enumerate() {
+            sections.push(match &mut section.through {
+                Through::Profiles(refs) => {
+                    let (plane, mut profiles) = self.profiles(refs)?;
+                    if profiles.len() > 1 {
+                        return Err(ModelError::needs_fusion("A loft of profiles that do not touch"));
+                    }
+                    let mut loops = self.owned(profiles.remove(0)).loops;
+                    if loops.len() > 1 {
+                        return Err(ModelError::needs_fusion("A loft of a profile with a hole in it"));
+                    }
+                    kernel::Section::Region { plane, outline: loops.remove(0) }
+                }
+                Through::Face(face) => self.outline_of(face)?,
+                Through::Point([sketch, point]) => {
+                    let frame = self.feature_frame(sketch)?;
+                    let drawn = self.model.doc.sketch(sketch).and_then(|s| s.point(point)).map(|p| p.at);
+                    let lost = || format!("The loft's point '{point}' is not in its sketch.");
+                    let [x, y] = drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))?;
+                    kernel::Section::Point { at: frame.at(v2(x, y)), normal: frame.z }
+                }
+            });
+            let Some(end) = &section.end else { continue };
+            if i != 0 && i != last {
+                return Err(ModelError::model("Only the first and the last section of a loft have an end condition."));
+            }
+            leave[usize::from(i != 0)] = match end {
+                EndCondition::Direction { angle, weight } => {
+                    Leave::Direction { angle: self.value(angle), weight: self.value(weight) }
+                }
+                EndCondition::Tangent { weight } => Leave::Level { weight: self.value(weight) },
+            };
+        }
+        let (patches, caps) = kernel::loft(&sections, leave, l.closed, &self.ends([-1, 1], V3::ZERO))?;
+        let shape = Recipe::Lofted { patches, caps };
+        self.apply(vec![Tool {
+            shape,
+            operation: l.operation,
+            bodies: l.bodies.clone(),
+            first: false,
+            own: Vec::new(),
+            copy: None,
+        }])
+    }
+
+    /// What is round a flat face, with the sides called after the faces beyond.
+    fn outline_of(&self, face: &mut FaceRef) -> Result<kernel::Section> {
+        let (body, f) = self.face(face)?;
+        let brep = body.brep();
+        if !brep.surface(f).is_plane() {
+            return Err(ModelError::needs_fusion("A loft of a face that is not flat"));
+        }
+        let [border] = &brep.faces[f].loops[..] else {
+            return Err(ModelError::needs_fusion("A loft of a face with a hole in it"));
+        };
+        let at = brep.faces[f].inside;
+        let out = brep.normal(f, at);
+        // A circle on it runs as the edge does.
+        let against = matches!(&border[..], [(e, _)] if brep.edges[*e as usize].heads().dot(out) < 0.0);
+        let plane = sketch_frame(at, if against { -out } else { out });
+        let flat = |p: V3| plane.flat(p);
+        let curve = |&(e, forward): &(u32, bool)| {
+            let edge = &brep.edges[e as usize];
+            let ends = [edge.points[0], edge.points[edge.points.len() - 1]].map(flat);
+            let [a, b] = if forward { ends } else { [ends[1], ends[0]] };
+            let drawn = match &edge.curve {
+                EdgeCurve::Line => Curve::Line { a, b },
+                EdgeCurve::Circle { frame, r, sweep, .. } if !edge.inside => {
+                    let c = flat(frame.o);
+                    let way = frame.z.dot(plane.z).signum() * if forward { 1.0 } else { -1.0 };
+                    Curve::Arc { c, r: *r, start: (a - c).angle(), sweep: way * sweep }
+                }
+                _ => return Err(ModelError::needs_fusion("A loft of a face with other edges than lines and arcs")),
+            };
+            let beyond = edge.faces[usize::from(edge.faces[0] == f as u32)];
+            // What comes after a `#` is what repeated a face, and nothing repeated these.
+            let name = brep.label(beyond as usize).replace('#', "~");
+            Ok((drawn, self.label(&format!("side:{name}"))))
+        };
+        Ok(kernel::Section::Region { plane, outline: border.iter().map(curve).collect::<Result<_>>()? })
     }
 
     fn hole(&mut self, h: &mut Hole) -> Result<()> {
@@ -2712,7 +2876,7 @@ impl Work<'_> {
             lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
         } else {
             ModelError::needs_fusion(&format!(
-                "Repeating '{name}', which is not an extrusion, revolution, sweep or hole,"
+                "Repeating '{name}', which is not an extrusion, revolution, sweep, loft or hole,"
             ))
         }
     }
@@ -2902,6 +3066,13 @@ fn middle(brep: &Brep, f: usize) -> V3 {
         return axes.point(Bounds::of(spots).centre());
     }
     face.centroid
+}
+
+/// For an axis along the side of a loft that nobody has looked at.
+fn sideways() -> ModelError {
+    let message = "Which way an axis along the side of this loft points is only known in Fusion. A sketch line says it \
+                   here too.";
+    ModelError::new("NEEDS_FUSION", message)
 }
 
 fn whole(n: f64) -> Result<u32> {

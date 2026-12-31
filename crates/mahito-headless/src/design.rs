@@ -1,7 +1,7 @@
 //! The document itself: the application round it, its parameters, timeline, view and exports.
 
 use mahito_kernel::{Frame, V3};
-use mahito_model::doc::{Parameter, PathRef, ROOT, What};
+use mahito_model::doc::{Parameter, PathRef, ROOT, Through, What};
 use mahito_model::units::{self, Kind, Units};
 use mahito_model::{Model, ModelError};
 use mahito_script::{Failure, Value};
@@ -706,6 +706,11 @@ impl State {
                     s.profiles.iter().any(|p| p.sketch == id)
                         || s.path.iter().any(|r| matches!(r, PathRef::Curve([sketch, _]) if sketch == id))
                 }
+                What::Loft(l) => l.sections.iter().any(|s| match &s.through {
+                    Through::Profiles(refs) => refs.iter().any(|p| p.sketch == id),
+                    Through::Point([sketch, _]) => sketch == id,
+                    Through::Face(_) => false,
+                }),
                 What::Hole(h) => h.sketch == id,
                 What::Sheet(s) => s.is_from(id),
                 _ => false,

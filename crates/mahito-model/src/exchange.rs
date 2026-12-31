@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::datum::VertexRef;
 use crate::doc::{
     AxisRef, Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef,
-    ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Way, What,
+    ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Through, Way, What,
 };
 use crate::eval::{
     Body, Course, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
@@ -218,6 +218,13 @@ impl Model {
                 && !sheet.profiles().is_empty()
             {
                 it["profiles"] = self.told(sheet.profiles());
+            }
+            if let What::Loft(l) = &feature.what {
+                for (i, section) in l.sections.iter().enumerate() {
+                    if let Through::Profiles(profiles) = &section.through {
+                        it["sections"][i]["through"]["profiles"] = self.told(profiles);
+                    }
+                }
             }
             // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and
             // then cuts on the right one. It has to be told which they are.

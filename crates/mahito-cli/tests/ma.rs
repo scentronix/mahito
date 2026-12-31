@@ -627,7 +627,7 @@ fn mistakes_are_explained() {
     here.ma(&["new", "part"]);
     for (script, code, says) in [
         ("return root.bodys", "NO_MEMBER", "bRepBodies"),
-        ("return root.features.loftFeatures", "NO_MEMBER", "ma fusion run"),
+        ("return root.features.ribFeatures", "NO_MEMBER", "ma fusion run"),
         ("return (1", "SYNTAX_ERROR", "ends before"),
         ("root.sketches.add('XY')", "TYPE_ERROR", "planarEntity"),
         ("for (;;) {}", "LIMIT", ""),
@@ -703,6 +703,25 @@ const extrudes = root.features.extrudeFeatures
 extrudes.addSimple(s.profiles.item(0), value('thick'), F.NewBodyFeatureOperation).bodies.item(0).name = 'plate'
 extrudes.addSimple(round('hole', 1, 2, 0.5), value('10 mm'), F.CutFeatureOperation).name = 'drill'
 extrudes.addSimple(round('pin', 9, 2, 1), value('10 mm'), F.NewBodyFeatureOperation).bodies.item(0).name = 'pin'";
+
+/// Where a free-form face lies is told by its surface, and one that stayed as it was is the same.
+#[test]
+fn a_diff_knows_a_free_form_face_again() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    here.ma(&["run", "-e", PLATE]);
+    let vase = "const planes = root.constructionPlanes, list = root.features.loftFeatures, input = list.createInput(3)
+        for (const [z, r] of [[0, 1], [2, 0.5], [4, 0.8]]) {
+          const at = planes.createInput(); at.setByOffset(root.xYConstructionPlane, value(z)); const s = root.sketches.add(planes.add(at))
+          s.sketchCurves.sketchCircles.addByCenterRadius(point(20, 0, 0), r); input.loftSections.add(s.profiles.item(0))
+        }
+        list.add(input)";
+    here.ma(&["run", "-e", vase]);
+    here.ma(&["run", "-e", "design.userParameters.itemByName('thick').expression = '12 mm'"]);
+    let thicker = here.ma(&["diff"]);
+    let changed = thicker["bodies"]["changed"].as_array().map(Vec::len);
+    assert_eq!((&thicker["bodies"]["same"], changed), (&json!(2), Some(1)), "{thicker:#}");
+}
 
 #[test]
 fn a_diff_says_what_happened() {

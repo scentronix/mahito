@@ -11,6 +11,7 @@ use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::Nurbs;
+use crate::sew::{Cap, Patch};
 use crate::solid::{Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
 use crate::sweep::{Leg, Path};
@@ -97,6 +98,8 @@ keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, up });
 keep!(struct Path { pieces, closed });
+keep!(struct Patch { surface, label });
+keep!(struct Cap { plane, label, rank, up });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
 
 /// The rest of it is worked out from these.

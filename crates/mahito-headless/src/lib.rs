@@ -15,6 +15,7 @@ mod dxf;
 mod export;
 mod features;
 mod geometry;
+mod loft;
 mod materials;
 mod measure;
 mod pack;
@@ -40,6 +41,7 @@ use serde_json::json;
 use api::api;
 use features::{ExtentIn, Input};
 use geometry::Curve3;
+use loft::LoftOf;
 
 pub(crate) type Got<T = Value> = Result<T, Failure>;
 /// The occurrences that lead to something, from the root. Empty: seen in its own component.
@@ -207,6 +209,11 @@ pub(crate) enum Obj {
     /// Curves of a component to sweep along, and whether they close.
     SweepPath(String, Arc<[PathRef]>, bool),
     PathEntity(String, PathRef),
+    LoftSections(LoftOf),
+    /// By the number it has there.
+    LoftSection(LoftOf, u32),
+    LoftEnd(LoftOf, u32),
+    LoftRails,
     ThreadInfo(threads::Info),
     /// The lists of threads there are.
     ThreadQuery,
@@ -623,6 +630,10 @@ impl State {
             Obj::HolePoints(_) => "fusion.SketchPointsHolePositionDefinition",
             Obj::SweepPath(..) => "fusion.Path",
             Obj::PathEntity(..) => "fusion.PathEntity",
+            Obj::LoftSections(_) => "fusion.LoftSections",
+            Obj::LoftSection(..) => "fusion.LoftSection",
+            Obj::LoftEnd(of, key) => self.end_class(of, *key),
+            Obj::LoftRails => "fusion.LoftCenterLineOrRails",
             Obj::ThreadInfo(_) => "fusion.ThreadInfo",
             Obj::ThreadQuery => "fusion.ThreadDataQuery",
             Obj::HoleThread(_) => "fusion.ThreadFeature",
@@ -722,6 +733,7 @@ impl State {
             | (Constraint(p, a), Constraint(q, b))
             | (Dimension(p, a), Dimension(q, b)) => p == q && a == b,
             (OpenProfile(p, a), OpenProfile(q, b)) => p == q && a == b,
+            (LoftSection(p, a), LoftSection(q, b)) => p == q && a == b,
             (Profile(p, a), Profile(q, b)) => p == q && a.curves == b.curves && a.inside.dist(b.inside) < 1e-6,
             (Face(p, a), Face(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_face(site, i)),
             (Edge(p, a), Edge(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_edge(site, i)),
@@ -845,6 +857,9 @@ impl State {
             | Obj::HolePoints(_)
             | Obj::SweepPath(..)
             | Obj::PathEntity(..) => self.get_feature(handle, &obj, prop),
+            Obj::LoftSections(_) | Obj::LoftSection(..) | Obj::LoftEnd(..) | Obj::LoftRails => {
+                self.get_loft(&obj, prop)
+            }
             Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::Measurer | Obj::List(_) => Ok(None),
         }
     }
@@ -889,6 +904,7 @@ impl State {
             | Obj::OriginPlane(..)
             | Obj::OriginAxis(..)
             | Obj::OriginPoint(..) => self.set_feature(handle, &obj, prop, args),
+            Obj::LoftSection(..) => self.set_loft(&obj, prop, args),
             Obj::ThreadInfo(_) | Obj::HoleThread(_) => self.set_thread(handle, &obj, prop, args),
             _ => Ok(false),
         }
@@ -971,6 +987,7 @@ impl State {
                 List::Sketches(_) | List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_),
             ) => self.call_sketch(&obj, name, args),
             Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.call_thread(handle, &obj, name, args),
+            Obj::LoftSections(_) | Obj::LoftSection(..) | Obj::LoftRails => self.call_loft(&obj, name, args),
             Obj::Plane(_)
             | Obj::Axis(_)
             | Obj::Place(..)
@@ -1027,6 +1044,7 @@ impl State {
             | Obj::Place(_, id)
             | Obj::TimelineItem(id) => doc.feature(id).is_some(),
             Obj::HoleThread(id) => self.hole_thread_name(id).is_some(),
+            Obj::LoftSection(of, key) | Obj::LoftEnd(of, key) => self.has_section(of, *key),
             Obj::Material(material) | Obj::Density(material) => self.has_material(material),
             Obj::SketchCurve(s, id) => doc.sketch(s).is_some_and(|s| s.curve(id).is_some()),
             Obj::SketchPoint(s, id) => doc.sketch(s).is_some_and(|s| s.point(id).is_some()),
