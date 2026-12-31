@@ -276,8 +276,11 @@ impl State {
                 // Seen from the root, Fusion has the two the wrong way round.
                 Obj::Matrix(Frame::from_matrix(&put).then(&self.frame_at(&path[..path.len() - 1])).matrix())
             }
+            // Seen from the root, a part inside another is not pinned. On its own, Fusion does not say.
             "isGrounded" => {
-                self.can_be_pinned(&id)?;
+                if path.len() < 2 {
+                    self.can_be_pinned(&id)?;
+                }
                 return Ok(Some(self.model.doc.pinned(&id, self.model.marker()).into()));
             }
             "isGroundToParent" => return Ok(Some(grounded.into())),

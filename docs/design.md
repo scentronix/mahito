@@ -466,8 +466,9 @@ of its features. Some of what all that settled:
   That goes by the history and not by the design, so Mahito leaves the part where a new build in order has it.
 - A pin (`isGrounded`) is a step in the timeline: only joints made after it heed it. So is letting go. In the timeline
   both show as the occurrence they are about. Only parts in the root can be pinned. `isGroundToParent` is no step, so
-  it counts for every joint. `design.snapshots.revertPendingSnapshot()` undoes what joints were driven to, and takes
-  off each pin that was set since. So `push` undoes the driving before it sets a pin, and drives again after it.
+  it counts for every joint. Seen from the root a part inside another reads as not pinned.
+  `design.snapshots.revertPendingSnapshot()` undoes what joints were driven to, and takes off each pin that was set
+  since. So `push` undoes the driving before it sets a pin, and drives again after it.
 - No joint is added whose first part is pinned. One that gets such a pin before it, with the timeline rolled back, is
   no different from others: the pinned part stays and the other one comes to it. The value it was driven to is gone.
 - The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that

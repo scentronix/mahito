@@ -883,6 +883,16 @@ fn a_pin_counts_from_where_it_is_in_the_timeline() {
     assert_eq!(seen, json!([false, true, true, true, true]));
 }
 
+#[test]
+fn a_part_inside_another_is_not_pinned_as_seen_from_the_root() {
+    let seen = jointed(
+        &open(),
+        "const a = part(put(0)); part(put(0), a.component); a.isGrounded = true
+         return root.allOccurrences.toArray().map((o) => [o.fullPathName.split('+').length, o.isGrounded])",
+    );
+    assert_eq!(seen, json!([[1, true], [2, false]]));
+}
+
 /// As Fusion 2707.1.38 has it.
 #[test]
 fn a_joint_does_not_move_a_pinned_part() {
