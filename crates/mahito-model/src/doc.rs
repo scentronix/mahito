@@ -15,13 +15,13 @@ use crate::units::{Kind, Units};
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
-/// with an ellipse, a spline or a curve that is held in place, for those before it to say that it needs a newer one, the fifth with
-/// materials, with where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes,
-/// which they leave out, or with what is there for construction but planes parallel to an origin plane or a face,
-/// and what is built on it, or a joint on a corner or on the origin of a part, which they do not know, or with a
-/// revolve or a curve from a file whose edges run as in Fusion, which they would turn round, or with a side of several curves that is one
-/// face, which they would cut up, and the sixth with sheet metal, which they cannot read. All others are of the
-/// first.
+/// with an ellipse, a spline or a curve that is held in place, for those before it to say that it needs a newer one,
+/// the fifth with materials, with where a sketch on a face or on a plane parallel to one lies, with which face a curve
+/// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
+/// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
+/// which they do not know, or with a revolve or a curve from a file whose edges run as in Fusion, which they would turn
+/// round, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet metal,
+/// which they cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -419,6 +419,10 @@ pub struct ProfileRef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loops: Vec<Vec<String>>,
     pub at: [f64; 2],
+    /// If curves round it hang on the corners of an outline: whether that had turned over when it was last found,
+    /// and its area then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hung: Option<(bool, f64)>,
 }
 
 // --- features ----------------------------------------------------------------------------------
@@ -971,7 +975,7 @@ impl Document {
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
         let newest = |what: &What| match what {
-            What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned),
+            What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),

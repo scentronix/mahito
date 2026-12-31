@@ -399,7 +399,9 @@ impl Work<'_> {
                 let frame = self.feature_frame(sketch)?;
                 let drawn = self.model.doc.sketch(sketch).filter(|s| s.point(point).is_some());
                 let lost = || ModelError::new("LOST_REFERENCE", format!("The point '{point}' is not in its sketch."));
-                Ok(frame.at(drawn.ok_or_else(lost)?.at(point)))
+                let drawn = drawn.ok_or_else(lost)?;
+                sure(drawn, point)?;
+                Ok(frame.at(drawn.at(point)))
             }
             PointRef::Vertex(vertex) => corner(self.own(), vertex),
             PointRef::Feature(id) => self.constructed(id, "Point").map(|frame| frame.o),

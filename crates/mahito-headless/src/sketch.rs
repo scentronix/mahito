@@ -6,7 +6,7 @@ use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
 use mahito_model::doc::{PlaneRef, Quantity, What};
-use mahito_model::eval::{Role, draw_face, project, shape_of};
+use mahito_model::eval::{Role, borders, draw_face, project, project_round, shape_of};
 use mahito_model::place::Axes;
 use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, Shape, Sketch, Unmet};
 use mahito_script::{Failure, Value};
@@ -298,9 +298,16 @@ impl State {
                         return Ok(Some(if prop == "area" { std::f64::consts::PI * r * r } else { r }.into()));
                     }
                     ("referencedEntity", _) => {
-                        let Some(edge) = entity.projected.clone() else { return Ok(Some(Value::Null)) };
+                        let (edge, face) = (entity.projected.clone(), entity.face.clone());
                         let component = self.component_of(s);
-                        return Ok(Some(self.edge_obj(&edge, &component).map_or(Value::Null, |e| self.put(e))));
+                        let Some(edge) = edge else { return Ok(Some(Value::Null)) };
+                        // Of one that came with a face Fusion only tells that, for as long as it has the edge.
+                        let bodies = self.model.bodies().iter().filter(|b| b.component == component);
+                        let made = match face.filter(|face| entity.stands_in || borders(bodies, face, &edge)) {
+                            Some(face) => self.face_obj(&face, &component),
+                            None => self.edge_obj(&edge, &component),
+                        };
+                        return Ok(Some(made.map_or(Value::Null, |of| self.put(of))));
                     }
                     _ => return self.get_entity(s, id, prop),
                 };
@@ -593,7 +600,7 @@ impl State {
                     let axes = Axes::new(&site.brep, i);
                     sketch.frame = Some(axes);
                     if name == "add" {
-                        draw_face(&mut sketch, &axes.frame(), &site.brep, i);
+                        draw_face(&mut sketch, &axes.frame(), &site.own, &site.brep, i);
                     }
                 }
                 if let PlaneRef::Feature(id) = &plane
@@ -1195,32 +1202,45 @@ impl State {
     fn project(&mut self, s: &str, args: &Args) -> Got<Value> {
         let component = self.component_of(s);
         let frame = self.frame_of(s)?;
+        // With an edge that comes with a face goes that face, and whether the way round it is along the edge.
         let mut edges = Vec::new();
         for obj in self.objs(args, 0, "an edge or a face")? {
             match obj {
-                Obj::Edge(site, e) => edges.push(self.current_edge(&site, e)?),
+                Obj::Edge(site, e) => {
+                    let (site, e) = self.current_edge(&site, e)?;
+                    edges.push((site, e, None));
+                }
                 Obj::Face(site, f) => {
                     let (site, f) = self.current_face(&site, f)?;
-                    let own = site.brep.faces[f].loops.iter().flatten().map(|(e, _)| (site.clone(), *e as usize));
+                    let own = site.brep.faces[f]
+                        .loops
+                        .iter()
+                        .flatten()
+                        .map(|(e, forward)| (site.clone(), *e as usize, Some((f, *forward))));
                     edges.extend(own);
                 }
                 _ => return Err(needs_fusion("Projecting anything but edges and faces")),
             }
         }
         let mut drawn = Vec::new();
-        for (site, e) in edges {
+        for (site, e, face) in edges {
             if self.home(&site.body) != component || !site.path.is_empty() {
                 return Err(needs_fusion("Projecting an edge of another component"));
             }
-            let curve = project(&frame, &site.brep.edges[e]).ok_or_else(|| {
+            let edge = &site.brep.edges[e];
+            let curve = match face {
+                Some((_, forward)) => project_round(&frame, edge, forward),
+                None => project(&frame, edge),
+            };
+            let curve = curve.ok_or_else(|| {
                 needs_fusion("Projecting an edge that does not land as a line, a circle or an ellipse of the same size")
             })?;
-            drawn.push((curve, self.edge_of(&site, e)));
+            drawn.push((curve, self.edge_of(&site, e), face.map(|(f, _)| self.face_of(&site, f))));
         }
         let ids = self.edit(s, false, |s| {
             drawn
                 .into_iter()
-                .filter_map(|(curve, edge)| {
+                .filter_map(|(curve, edge, face)| {
                     let shape = shape_of(&curve, |role, p| {
                         let near = |q: &&Point| s.at(&q.id).dist(p) < 1e-7 && q.id != "p0";
                         match s.points.iter().find(near) {
@@ -1230,7 +1250,7 @@ impl State {
                     })?;
                     let id = s.add_curve(shape);
                     if let Some(c) = s.curves.last_mut() {
-                        c.projected = Some(edge);
+                        (c.projected, c.face) = (Some(edge), face);
                     }
                     Some(id)
                 })

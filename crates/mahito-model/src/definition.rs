@@ -10,7 +10,7 @@ use crate::doc::{
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
-use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
+use crate::sketch::{Dimension, Entity, Meant, Point, Shape, Sketch};
 
 /// A feature without its dimensions, and without what only follows from others: where the things it
 /// refers to are now.
@@ -106,7 +106,7 @@ impl Reference<'_> {
             }
             Reference::Profiles(refs) => {
                 let found: Vec<_> = seen.iter().map(|(model, _)| model.meant(refs).unwrap_or_default()).collect();
-                let hit = |i: usize, all: &Vec<(Vec<Found>, bool)>| {
+                let hit = |i: usize, all: &Vec<Meant>| {
                     let region = all.get(i)?.0.first()?;
                     let named = usize::from(region.curves.iter().any(|curve| refs[i].curves.contains(curve)));
                     Some(Hit { named, which: format!("{} {}", region.inside.x, region.inside.y) })
@@ -138,7 +138,8 @@ impl Reference<'_> {
             }
             // Regions that all of the same curves bound are told apart by where they are.
             Reference::Profiles(refs) => {
-                for ProfileRef { sketch: _, curves: _, loops, at } in refs {
+                for ProfileRef { sketch: _, curves: _, loops, at, hung } in refs {
+                    *hung = None;
                     if let Some(which) = meant.next().flatten() {
                         (*loops, *at) = (vec![vec![which]], [0.0; 2]);
                     }
@@ -171,7 +172,19 @@ pub(crate) fn names_long_sides(what: &What) -> bool {
 /// has said whether it follows from something else.
 fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match what {
-        What::Sketch(Sketch { plane, frame, points, curves, constraints: _, dimensions, edges, lacks, next }) => {
+        What::Sketch(Sketch {
+            plane,
+            frame,
+            points,
+            curves,
+            constraints: _,
+            dimensions,
+            edges,
+            lacks,
+            turned,
+            regrouped,
+            next,
+        }) => {
             self::plane(plane, visit);
             *frame = None;
             let follows =
@@ -181,9 +194,10 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             for Point { id: _, at, fixed: _ } in points {
                 *at = [0.0; 2];
             }
-            for Entity { id: _, shape, construction: _, fixed: _, projected, turned } in curves {
+            for Entity { id: _, shape, construction: _, fixed: _, projected, turned, face, ahead, stands_in } in curves
+            {
                 // Which way it runs in Fusion is not what was drawn.
-                *turned = false;
+                (*turned, *ahead, *stands_in) = (false, None, false);
                 match shape {
                     Shape::Circle { centre: _, radius } => *radius = 0.0,
                     Shape::Ellipse { centre: _, ends: _, major, minor }
@@ -199,11 +213,12 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                     *shape = Shape::Spline { points: Vec::new(), closed: false };
                 }
                 projected.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
+                face.iter_mut().for_each(|face| visit(Reference::Face(face), None));
             }
             for Dimension { value: _, measure: _, on: _, text, way } in dimensions {
                 (*text, *way) = ([0.0; 2], None);
             }
-            (*edges, *lacks, *next) = (None, Vec::new(), 0);
+            (*edges, *lacks, *turned, *regrouped, *next) = (None, Vec::new(), false, false, 0);
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),

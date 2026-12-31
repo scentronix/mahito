@@ -228,7 +228,47 @@
       : c.shape === "controlspline" && c.fixed ? c.points.slice(1, -1) : []);
 
     // Fusion gives nothing back for a projection while it puts off computing the sketch.
-    const projected = new Map(f.curves.filter((c) => c.projected).map((c) => [c.id, sketch.project(edgeAt(c.projected)).item(0)]));
+    const projected = new Map(), faces = [], known = new Map();
+    for (const c of f.curves.filter((c) => c.face)) {
+      const key = JSON.stringify(c.face), face = known.get(key) ?? faceAt(c.face);
+      known.set(key, face);
+      (faces.find((one) => one.face.equals(face)) ?? faces[faces.push({ face, all: [] }) - 1]).all.push(c);
+    }
+    const KINDS = { line: "SketchLine", arc: "SketchArc", circle: "SketchCircle", ellipse: "SketchEllipse", ellipsearc: "SketchEllipticalArc" };
+    // How far a curve there is from being this one. Arcs turn left, seen from one side, and the others can run either way.
+    const misses = (c, made) => {
+      if (made.objectType.split("::").pop() !== KINDS[c.shape]) return Infinity;
+      const off = (id, p) => far(xyz(at(where.get(id))).slice(0, 2), flat(p)), ends = (p, q) => off(c.start, p) + off(c.end, q);
+      const middle = c.shape === "line" ? 0 : off(c.centre, made.centerSketchPoint);
+      if (c.shape === "circle") return middle + Math.abs(c.radius - made.radius);
+      if (c.shape === "ellipse") return middle + Math.abs(Math.hypot(...c.major) - made.majorAxisRadius) + Math.abs(Math.abs(c.minor) - made.minorAxisRadius);
+      const { startSketchPoint: a, endSketchPoint: b } = made;
+      return middle + (c.shape === "arc" ? (flipped ? ends(b, a) : ends(a, b)) : Math.min(ends(a, b), ends(b, a)));
+    };
+    let alone = 0;
+    for (const { face, all } of faces) {
+      // Brought by the face, lines run round it, and turn when it looks the other way. It brings all it has, once for
+      // each time it was projected, and what is not in the document goes again.
+      const times = [];
+      for (const c of all) {
+        const same = JSON.stringify(c.projected), batch = times.find((some) => !some.has(same)) ?? times[times.push(new Map()) - 1];
+        batch.set(same, c);
+      }
+      for (const batch of times) {
+        // Of the two halves of an ellipse nothing here tells which is which.
+        const wanted = [...batch.values()], pairs = wanted.filter((c) => c.shape === "ellipsearc").map((c) => [c.start, c.end].sort().join());
+        if (new Set(pairs).size !== pairs.length) { alone += wanted.length; continue; }
+        const made = sketch.project(face).toArray();
+        for (const c of wanted) {
+          const [miss, i] = made.map((m, i) => [misses(c, m), i]).sort((a, b) => a[0] - b[0])[0] ?? [Infinity];
+          if (miss < 1e-3) projected.set(c.id, made.splice(i, 1)[0]);
+          else alone += 1;
+        }
+        for (const m of made) if (!m.deleteMe()) notes.push(`${f.name}: a curve more is there, as it comes with a face and could not be deleted`);
+      }
+    }
+    if (alone > 0) notes.push(`${f.name}: ${alone} of the curves that come with a face could only be projected from their edges there, and will not turn round when it looks the other way`);
+    for (const c of f.curves) if (c.projected && !projected.has(c.id)) projected.set(c.id, sketch.project(edgeAt(c.projected)).item(0));
     sketch.isComputeDeferred = true;
     // The ends of splines that hold by themselves: Fusion lets nobody fix those.
     const tied = new Set();

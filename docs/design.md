@@ -425,6 +425,32 @@ of its features. Some of what all that settled:
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
   each sketch on a face. One from before that has none, on a face and on a plane parallel to one, and keeps
   the axes Mahito gave it then.
+- The lines that a face brings into a sketch, as the outline of a new one on it or with `project(face)`, run round it
+  with the face on their left, seen from outside. When it comes to look the other way they turn round, and what
+  was drawn from the start of one goes along to its other corner. So do a row, a turn and a plane that go by such a
+  line: they go the other way. A line that is projected from an edge runs as the edge does then, and keeps its ends
+  when the edge turns. A document says which face a curve came with (`face`). One from before does not, and all its
+  lines keep their ends. `push` projects the face as often as it was, and deletes what is not in the sketch. A curve
+  whose face is gone, or has its edge no more, goes on as one of the edge. The point where a line meets an arc goes by
+  the same rule, with the curve that begins there.
+- What is measured from such a line stays where it is in the sketch when the line turns round, though it is on its other
+  side then: an offset, and an angle. A profile with such a line goes by its outer loop first, so a ring round the
+  outline stays the ring. Half a circle on an edge has the circle round it on both sides, and becomes the other half. A
+  triangle that is drawn from the ends of such a line stays along it, closed by what is drawn from its ends then.
+- When the sketch itself turns over, Fusion has what was drawn from the start of the second line at another corner than
+  this says, and that changes the shapes next to it. Why is not known. So of the profiles between an outline and lines
+  from its corners only those are made then that have none of that line and are as large as before (`hung`).
+- When a groove leaves two pieces of a face, the outline goes on with the one that its first line begins on. Its lines
+  there end at the groove, a line whose edge is on the other piece goes along the groove between them (`stands_in`), and
+  what hangs on its corners goes along. Fusion has that line on its own edge still, with new lines for the other piece
+  and the groove. So what goes by the line itself is refused then, and so is a face that comes apart in any other way.
+- Mahito's own rule, not measured: outlines that have a corner in common do not turn round, as the corner would have to
+  be in two places, and neither does one with a line deleted. Where the corner comes apart, each has a point of its own
+  there until they meet again. All of this follows from the bodies alone, so that a sketch is the same whatever
+  happened in between. `outlines.js` tries that with random blocks.
+- An outline has one line along a side of several (`joined`). Its curves keep the names they came with. While those
+  have come apart or together since, nothing is made with the outline (`regrouped`), as what Fusion has then is not
+  known, and a sketch with something on it is refused.
 - A face that turns nearly right over can leave its sketch the other way round. That was seen at 167 and 170
   degrees, not up to 120, with nothing measured between those, and it depends on the turns on the way. So over
   160 degrees such a sketch is refused, unless its y stays as it was, as on an upright side that turns about Z.

@@ -510,6 +510,9 @@ impl Pen<'_> {
             construction: false,
             fixed: true,
             projected: None,
+            face: None,
+            ahead: None,
+            stands_in: false,
         });
         Ok(())
     }
