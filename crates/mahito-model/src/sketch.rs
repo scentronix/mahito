@@ -1039,7 +1039,10 @@ impl System {
                     && let Some(curve) = s.under(row)
                 {
                     let at = curve.at(curve.nearest(s.p(p)));
-                    (s.x[p], s.x[p + 1]) = (at.x, at.y);
+                    // One that is there already would only lose its last digit.
+                    if at.dist(s.p(p)) > 1e-12 {
+                        (s.x[p], s.x[p + 1]) = (at.x, at.y);
+                    }
                 }
             }
         };
