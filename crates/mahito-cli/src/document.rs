@@ -270,6 +270,9 @@ fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Resu
     let (here, there) = (&here["threads"], &there["threads"]);
     let mut differences = compare::bodies(&ours["bodies"], &theirs["bodies"], &compare::widths(here, there));
     differences.extend(compare::threads(here, there));
+    let (here, there) =
+        (context.builtin(model, "construction", json!({}), "")?, fusion::builtin(context, "construction", json!({}))?);
+    differences.extend(compare::construction(&here["construction"], &there["construction"]));
     out["bodies"] = json!(ours["bodies"].as_array().map_or(0, Vec::len));
     out["same"] = json!(differences.is_empty());
     if !differences.is_empty() {

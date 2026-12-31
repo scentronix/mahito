@@ -17,8 +17,9 @@ use crate::units::Kind;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sketch {
     pub plane: PlaneRef,
-    /// Where it lies, if it is on a face. Missing on any other plane, which alone says it, and in a document
-    /// of an older Mahito, which had rules of its own for the axes on a face. The sketch keeps to those.
+    /// Where it lies, if it is on a face or on a construction plane that can tilt. Missing on an origin plane,
+    /// those parallel to one and a plane across a curve, which alone say it, and in a document of an older
+    /// Mahito, which had rules of its own for a face and the planes parallel to it. The sketch keeps to those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Axes>,
     /// The first point is the origin, which never moves.
@@ -48,7 +49,7 @@ pub struct Point {
     pub fixed: bool,
 }
 
-fn is_false(b: &bool) -> bool {
+pub(crate) fn is_false(b: &bool) -> bool {
     !*b
 }
 

@@ -2,19 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::{Frame, Surface, V3, tangent_chain};
+use mahito_kernel::tangent_chain;
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
-    Hole, Mirror, Motion, Operation, PathRef, Plane, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
-    Revolve, Row, Shell, Side, Sweep, Threaded, What,
+    Hole, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated, Revolve,
+    Row, Shell, Side, Sweep, Threaded, What,
 };
-use mahito_model::eval::{find_edge, find_face, origin_plane};
+use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
 use crate::brep::no_path;
-use crate::geometry::Curve3;
 use crate::threads::Info;
 use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
@@ -81,7 +80,8 @@ pub(crate) struct Input {
     points: Option<(String, Vec<String>)>,
     second: Option<(Value, Value, Value)>,
     sets: Vec<EdgeSet>,
-    plane: Option<(PlaneRef, Quantity)>,
+    /// What a construction plane, axis or point is to be.
+    pub made: Option<What>,
     pub motion: Motion,
 }
 
@@ -97,7 +97,7 @@ impl Input {
             points: None,
             second: None,
             sets: Vec::new(),
-            plane: None,
+            made: None,
             motion: Motion::Rigid,
         }
     }
@@ -113,7 +113,7 @@ impl Input {
         read(&Args { what: format!("{}.{prop}", self.class), names: &names, list })
     }
 
-    fn missing(&self, what: &str) -> Failure {
+    pub fn missing(&self, what: &str) -> Failure {
         Failure::new("MODEL_ERROR", format!("The {} has no {what} yet.", self.class.trim_start_matches("fusion.")))
     }
 }
@@ -140,7 +140,7 @@ impl ExtentIn {
 
 const ZERO: &str = "0 deg";
 
-fn plain(expression: &str) -> Quantity {
+pub(crate) fn plain(expression: &str) -> Quantity {
     Quantity { name: String::new(), expression: expression.to_owned() }
 }
 
@@ -300,7 +300,8 @@ impl State {
                 let (site, f) = self.current_face(&site, f)?;
                 Ok(AxisRef::Face(self.face_of(&site, f)))
             }
-            Obj::OriginAxis(..) | Obj::SketchCurve(..) | Obj::Edge(..) | Obj::Face(..) => Err(other()),
+            Obj::Axis(id) if self.component_of(&id) == component => Ok(AxisRef::Feature(id)),
+            Obj::OriginAxis(..) | Obj::Axis(_) | Obj::SketchCurve(..) | Obj::Edge(..) | Obj::Face(..) => Err(other()),
             _ => Err(args.wrong(i, wanted)),
         }
     }
@@ -404,7 +405,7 @@ impl State {
         }
     }
 
-    fn plane_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PlaneRef> {
+    pub fn plane_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PlaneRef> {
         let wanted = "a flat face or a construction plane";
         let obj = self.obj(args, i, wanted)?;
         self.plane_ref(&obj, component).unwrap_or_else(|| Err(args.wrong(i, wanted)))
@@ -473,7 +474,7 @@ impl State {
         self.site(&no_path(), &id).ok().map(|site| Obj::Edge(site, e))
     }
 
-    fn axis_obj(&mut self, axis: &AxisRef, component: &str) -> Option<Obj> {
+    pub fn axis_obj(&mut self, axis: &AxisRef, component: &str) -> Option<Obj> {
         match axis {
             AxisRef::Origin(name) => {
                 let name = ["X", "Y", "Z"].into_iter().find(|n| n == name)?;
@@ -482,6 +483,7 @@ impl State {
             AxisRef::Line([s, id]) => Some(Obj::SketchCurve(s.clone(), id.clone())),
             AxisRef::Edge(r) => self.edge_obj(r, component),
             AxisRef::Face(r) => self.face_obj(r, component),
+            AxisRef::Feature(id) => Some(Obj::Axis(id.clone())),
         }
     }
 
@@ -514,52 +516,6 @@ impl State {
     }
 
     // --- reading ---------------------------------------------------------------------------
-
-    pub(crate) fn get_construction(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
-        let (component, frame) = match obj {
-            Obj::OriginPlane(c, name) => (c.clone(), origin_plane(name).unwrap_or(Frame::WORLD)),
-            Obj::OriginAxis(c, _) | Obj::OriginPoint(c) => (c.clone(), Frame::WORLD),
-            Obj::Plane(id) if prop == "geometry" => (self.component_of(id), self.frame_of(id)?),
-            Obj::Plane(id) | Obj::PlaneOffset(id) => (self.component_of(id), Frame::WORLD),
-            _ => return Ok(None),
-        };
-        let made = match (obj, prop) {
-            (Obj::OriginPoint(_), "name") => return Ok(Some("O".into())),
-            (_, "name") => return Ok(self.name_of(obj).map(Value::from)),
-            (_, "component") => Obj::Component(component),
-            (_, "isLightBulbOn") => return Ok(Some(true.into())),
-            (Obj::Plane(id), "healthState") => return Ok(Some(self.health(id).0.into())),
-            (Obj::Plane(id), "errorOrWarningMessage") => return Ok(Some(self.health(id).1.into())),
-            (_, "healthState") => return Ok(Some(0.0.into())),
-            (_, "errorOrWarningMessage") => return Ok(Some("".into())),
-            (Obj::OriginPlane(..) | Obj::Plane(_), "geometry") => {
-                Obj::Surface { surface: Surface::Plane { o: frame.o, n: frame.z }, frame, radius: 0.0 }
-            }
-            (Obj::OriginAxis(_, name), "geometry") => {
-                let d = match *name {
-                    "X" => V3::X,
-                    "Y" => V3::Y,
-                    _ => V3::Z,
-                };
-                Obj::Curve(Curve3::Infinite { o: V3::ZERO, d })
-            }
-            (Obj::OriginPoint(_), "geometry") => Obj::Point(V3::ZERO),
-            (Obj::OriginPlane(..), "definition" | "timelineObject") => return Ok(Some(Value::Null)),
-            (Obj::Plane(id), "definition") => Obj::PlaneOffset(id.clone()),
-            (Obj::Plane(id), "timelineObject") => Obj::TimelineItem(id.clone()),
-            (Obj::PlaneOffset(id), "offset" | "planarEntity") => {
-                let Some(What::Plane(plane)) = self.model.doc.feature(id).map(|f| f.what.clone()) else {
-                    return Ok(None);
-                };
-                if prop == "offset" {
-                    return Ok(Some(self.parameter(&plane.offset)));
-                }
-                return Ok(Some(self.plane_obj(&plane.from, &component).map_or(Value::Null, |p| self.put(p))));
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(self.put(made)))
-    }
 
     pub(crate) fn get_feature(&mut self, handle: u32, obj: &Obj, prop: &str) -> Got<Option<Value>> {
         match obj {
@@ -753,7 +709,7 @@ impl State {
             (What::Sweep(s), _) => match prop {
                 "profile" => Some(self.profile_obj(&s.profiles)?),
                 "path" => {
-                    let closed = self.model.sweep_closes(id, s).map_err(failure)?;
+                    let closed = self.model.path_closes(id, &s.path).map_err(failure)?;
                     Some(self.put(Obj::SweepPath(component, s.path.clone().into(), closed)))
                 }
                 "operation" => operation(s.operation),
@@ -869,8 +825,12 @@ impl State {
 
     pub(crate) fn set_feature(&mut self, handle: u32, obj: &Obj, prop: &str, args: &Args) -> Got<bool> {
         match (obj, prop) {
-            (Obj::Feature(id) | Obj::Plane(id), "name") => self.rename_feature(id, args),
-            (Obj::OriginPlane(..), "name") => Err(Failure::new("MODEL_ERROR", "An origin plane keeps its name.")),
+            (Obj::Feature(id) | Obj::Plane(id) | Obj::Axis(id) | Obj::Place(_, id), "name") => {
+                self.rename_feature(id, args)
+            }
+            (Obj::OriginPlane(..) | Obj::OriginAxis(..) | Obj::OriginPoint(..), "name") => {
+                Err(Failure::new("MODEL_ERROR", "What is at the origin keeps its name."))
+            }
             (Obj::Feature(id), "isSuppressed") => {
                 self.suppress(id, args.flag(0, false))?;
                 Ok(true)
@@ -944,18 +904,14 @@ impl State {
 
     pub(crate) fn call_feature(&mut self, handle: u32, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
         match (obj, name) {
-            (Obj::Feature(id) | Obj::Plane(id), "deleteMe") => self.delete_feature(&id.clone()),
-            (Obj::OriginPlane(..), "deleteMe") => {
-                Err(Failure::new("MODEL_ERROR", "An origin plane cannot be deleted."))
+            (Obj::Feature(id) | Obj::Plane(id) | Obj::Axis(id) | Obj::Place(_, id), "deleteMe") => {
+                self.delete_feature(&id.clone())
             }
-            (Obj::List(List::Planes(c)), "createInput") => {
-                Ok(Some(self.put(Obj::Input(Box::new(Input::new("fusion.ConstructionPlaneInput", c))))))
+            (Obj::OriginPlane(..) | Obj::OriginAxis(..) | Obj::OriginPoint(..), "deleteMe") => {
+                Err(Failure::new("MODEL_ERROR", "What is at the origin cannot be deleted."))
             }
-            (Obj::List(List::Planes(c)), "add") => {
-                let input = self.input(args, "fusion.ConstructionPlaneInput")?;
-                let (from, offset) = input.plane.clone().ok_or_else(|| input.missing("definition"))?;
-                let id = self.add_feature(c, What::Plane(Plane { from, offset }))?;
-                Ok(Some(self.put(Obj::Plane(id))))
+            (Obj::List(list @ (List::Planes(_) | List::Axes(_) | List::Places(_))), _) => {
+                self.call_construction(list, name, args)
             }
             (Obj::List(List::Features(c, None)), "createPath") => {
                 let path = self.new_path(args, c)?;
@@ -1119,8 +1075,10 @@ impl State {
         };
         let c = input.component.clone();
         match (input.class, name) {
-            ("fusion.ConstructionPlaneInput", "setByOffset") => {
-                input.plane = Some((self.plane_arg(args, 0, &c)?, self.quantity(args, 1, Kind::Length)?));
+            ("fusion.ConstructionPlaneInput" | "fusion.ConstructionAxisInput" | "fusion.ConstructionPointInput", _) => {
+                let made = self.construction(input, name, args)?;
+                input.made = made;
+                return Ok(input.made.is_some());
             }
             ("fusion.ExtrudeFeatureInput", _) => {
                 let mut taper = None;

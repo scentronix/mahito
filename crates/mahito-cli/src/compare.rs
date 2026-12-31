@@ -377,6 +377,31 @@ pub fn threads(ours: &Json, theirs: &Json) -> Vec<String> {
     out
 }
 
+/// What differs between the construction planes, axes and points of two designs, in words.
+pub fn construction(ours: &Json, theirs: &Json) -> Vec<String> {
+    let list = |json: &Json| json.as_array().cloned().unwrap_or_default();
+    let name = |it: &Json| it["name"].as_str().unwrap_or_default().to_owned();
+    let lies =
+        |a: &Json, b: &Json| ["at", "normal", "direction", "suppressed"].iter().all(|key| same(&a[key], &b[key]));
+    let mut theirs = list(theirs);
+    let mut out = Vec::new();
+    for it in list(ours) {
+        let called: Vec<usize> =
+            (0..theirs.len()).filter(|i| theirs[*i]["kind"] == it["kind"] && name(&theirs[*i]) == name(&it)).collect();
+        // Two components can have one by the same name, and the root is called otherwise there.
+        match called.iter().find(|i| lies(&it, &theirs[**i])).or(called.first()) {
+            None => out.push(format!("{} is not in Fusion's design.", name(&it))),
+            Some(i) => {
+                if !lies(&it, &theirs.remove(*i)) {
+                    out.push(format!("{} lies elsewhere in Fusion, or looks another way.", name(&it)));
+                }
+            }
+        }
+    }
+    out.extend(theirs.iter().map(|other| format!("{} is only in Fusion's design.", name(other))));
+    out
+}
+
 fn same(a: &Json, b: &Json) -> bool {
     near(a, b, 0.0)
 }

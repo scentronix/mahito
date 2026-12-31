@@ -558,6 +558,11 @@ impl State {
                         draw_face(&mut sketch, &axes.frame(), &site.brep, i);
                     }
                 }
+                if let PlaneRef::Feature(id) = &plane
+                    && self.model.doc.holds_axes(&plane)
+                {
+                    sketch.frame = Some(Axes::on_plane(&self.frame_of(id)?, self.model.doc.base(&plane)));
+                }
                 let id = self.add_feature(component, What::Sketch(sketch))?;
                 Ok(Some(self.put(Obj::Sketch(id))))
             }

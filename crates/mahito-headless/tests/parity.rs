@@ -492,6 +492,63 @@ fn a_push_says_why_it_leaves_constraints_out() {
     assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([said])));
 }
 
+/// Construction in a part: there and back.
+#[test]
+fn constructions_go_there_and_back() {
+    let model = build(
+        r#"
+        design.userParameters.add("lean", value("30 deg"), "deg", "")
+        const part = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 0, 0); const o = root.occurrences.addNewComponent(m), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          rect(s, 0, 0, 2, 1); own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW); return o }
+        const own = part(9).component, b = own.bRepBodies.item(0)
+        const make = (kind, way, ...from) => { const input = own[kind].createInput(); input[`setBy${way}`](...from); return own[kind].add(input) }
+        const corner = (o, x, y, z) => o.bRepBodies.item(0).vertices.toArray().find((v) => v.geometry.isEqualToByTolerance(point(x, y, z), 1e-6))
+        make("constructionPoints", "Point", corner(own, 2, 0, 1)); const up = make("constructionAxes", "PerpendicularAtPoint", flat(b, "z", true), corner(own, 2, 1, 1))
+        const above = own.sketches.add(make("constructionPlanes", "Offset", own.xYConstructionPlane, value("30 mm")))
+        make("constructionAxes", "PerpendicularAtPoint", flat(b, "z", true), above.sketchPoints.add(point(0.5, 0.5, 0)))
+        make("constructionPlanes", "Angle", b.edges.toArray().filter(along("x"))[0], value("lean"), own.xYConstructionPlane)
+        const s = own.sketches.add(own.xYConstructionPlane); circle(s, 5, 0, 0.5)
+        const wall = own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW).sideFaces.item(0), bend = turning(own.sketches.add(own.xYConstructionPlane), point(8, 0, 0), point(9, 0, 0), 2)
+        make("constructionPlanes", "Tangent", wall, value("2 * lean"), own.xZConstructionPlane).name = "slope"
+        make("constructionPlanes", "AngleOnCurvedFace", wall, value("lean"), own.xZConstructionPlane)
+        make("constructionPlanes", "DistanceOnPath", bend, value("lean / 1 rad")); make("constructionPoints", "DistanceOnPath", bend, value(0.25))
+        const row = own.features.rectangularPatternFeatures; row.add(row.createInput(collection([b]), up, value("2"), value("30 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let mut wrong = String::new();
+    let lies = |headless: Headless| {
+        let host: Arc<dyn Host> = Arc::new(headless);
+        let mut all = execute(&host, Job::Script("return ma.construction()"), &Options::default());
+        all["result"].take()
+    };
+    let there = there.model();
+    let mut agree = |what: &str, other: &Model, model: &Model| {
+        let both = |model: &Model| {
+            json!([lies(Headless::new(model.clone(), false)), facts(Headless::new(model.clone(), false))])
+        };
+        compare(what, &both(other), &both(model), 1e-9, &mut wrong);
+    };
+    agree("push", &there, &model);
+
+    let pull = builtins::find("pull").expect("pull is a built-in script");
+    let host: Arc<dyn Host> = Arc::new(Headless::new(there.clone(), false));
+    let mut report = execute(&host, Job::Builtin(pull), &Options::default());
+    let said = &report["result"];
+    assert_eq!((&report["error"], &said["beyond"], &said["notes"]), (&json!(null), &json!([]), &json!([])));
+    let (back, notes) = Model::from_outline(&report["result"]["outline"].take()).expect("the outline reads");
+    assert_eq!(notes, Vec::<String>::new());
+    agree("pull", &back, &there);
+
+    // Each component counts its own.
+    let host: Arc<dyn Host> = Arc::new(Headless::new(back, false));
+    let script = "return [root, root.occurrences.item(0).component].map((own) => { const i = own.constructionPoints.createInput()
+        i.setByPoint(own.sketches.add(own.xYConstructionPlane).originPoint); return own.constructionPoints.add(i).name })";
+    let mut report = execute(&host, Job::Script(script), &Options::default());
+    assert_eq!(report["result"].take(), json!(["Point1", "Point3"]), "{report}");
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// The origin of a sketch goes to the middle of a face that turns. A new sketch has it elsewhere, so what is
 /// drawn from the old one needs a point that stays there.
 #[test]

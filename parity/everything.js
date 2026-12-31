@@ -84,6 +84,19 @@ tapped.setToTappedHole(F.ThreadInfo.create(false, true, query.defaultMetricThrea
 tapped.setPositionBySketchPoint(foot.sketchPoints.add(foot.modelToSketchSpace(P(80, 0, 3)))); tapped.setDistanceExtent(V("12 mm"))
 features.holeFeatures.add(tapped).thread.threadInfo
 
+// construction planes, axes and points, one for each way to make them
+const drawing = root.sketches.add(root.xYConstructionPlane), one = drawing.sketchCurves.sketchLines.addByTwoPoints(P(81, 2, 0), P(83, 3, 0)), two = drawing.sketchCurves.sketchLines.addByTwoPoints(P(83, 3, 0), P(85, 1, 0))
+const spot = drawing.sketchPoints.add(P(82, 1, 0)), hoop = drawing.sketchCurves.sketchCircles.addByCenterRadius(P(84, 4, 0), 0.5), wall = shaft.sideFaces.item(0), corner = block.bodies.item(0).vertices.item(0)
+const { xYConstructionPlane: XY, xZConstructionPlane: XZ, yZConstructionPlane: YZ } = root
+const construct = (kind, ways) => { for (const [way, ...from] of ways) { const input = root[kind].createInput(); input[`setBy${way}`](...from); root[kind].add(input) } }
+construct("constructionPlanes", [
+  ["OffsetThroughPoint", XY, corner], ["Angle", one, V("30 deg"), XY], ["TwoPlanes", XY, XZ], ["Tangent", wall, V("15 deg"), XZ],
+  ["TangentAtPoint", wall, spot], ["ThreePoints", spot, hoop.centerSketchPoint, corner], ["TwoEdges", one, two], ["AngleOnCurvedFace", wall, V("30 deg"), XZ], ["DistanceOnPath", one, V("0.25")],
+])
+construct("constructionAxes", [["CircularFace", wall], ["Edge", one], ["TwoPoints", spot, corner], ["TwoPlanes", XY, XZ], ["NormalToFaceAtPoint", wall, spot], ["PerpendicularAtPoint", wall, spot]])
+construct("constructionPoints", [["Point", corner], ["Center", hoop], ["TwoEdges", one, two], ["EdgePlane", one, YZ], ["ThreePlanes", XY, XZ, YZ], ["DistanceOnPath", one, V("0.5")]])
+root.sketches.add(root.constructionPlanes.item(2))
+
 // an assembly with every joint
 const place = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 100, 0); return m }
 const part = (x) => {
@@ -107,5 +120,5 @@ F.ThroughAllExtentDefinition.create(); C.Point2D.create(1, 2); C.Plane.create(P(
 app.activeViewport.camera; app.documents.item(0).products.item(0); s.profiles.item(0).areaProperties()
 for (const c of [E, oval, curve, guided]) c.geometry
 ma.interference(); ma.clearance(rod.bodies.item(0), parts[0])
-ma.inspect({ what: "summary,bodies,sketches,parameters,threads,joints,timeline,components" })
+ma.inspect({ what: "summary,bodies,sketches,construction,parameters,threads,joints,timeline,components" })
 return ma.measure()

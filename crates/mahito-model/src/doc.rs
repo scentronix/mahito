@@ -4,6 +4,7 @@
 use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
+use crate::datum::{By, Datum};
 use crate::material::Material;
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
@@ -13,7 +14,9 @@ use crate::units::{Kind, Units};
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
 /// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
-/// materials or with where a sketch on a face lies, which they leave out. All others are of the first.
+/// materials or with where a sketch on a face or on a plane parallel to one lies, which they leave out, or with what
+/// is there for construction but planes parallel to an origin plane or a face, and what is built on it, or a joint on
+/// a corner or on the origin of a part, which they do not know. All others are of the first.
 pub const FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +142,8 @@ impl Feature {
 pub enum What {
     Sketch(Sketch),
     Plane(Plane),
+    /// Another construction plane, a construction axis or a construction point.
+    Datum(Datum),
     Extrude(Extrude),
     Revolve(Revolve),
     Sweep(Sweep),
@@ -158,12 +163,16 @@ pub enum What {
 
 impl What {
     /// How many numbers of dimensions Fusion uses up without showing them, after those it shows: a tapped
-    /// hole takes two for the offset and length of its thread, also when that goes all the way, an offset
-    /// plane one for its `ExtraOffset`, a pattern of one row one for the distance of the other, and a mirror two.
+    /// hole takes two for the offset and length of its thread, also when that goes all the way, a construction
+    /// plane with a dimension one for its `ExtraOffset`, a pattern of one row one for the distance of the other,
+    /// and a mirror two.
     pub fn unseen(&self) -> u32 {
         match self {
             What::Hole(Hole { thread: Some(Thread { reach: None, .. }), .. }) => 2,
             What::Plane(_) | What::Rectangular(Rectangular { two: None, .. }) => 1,
+            What::Datum(Datum { by: By::Angle { .. } | By::About { .. } | By::Tangent { .. } | By::Across { .. } }) => {
+                1
+            }
             What::Mirror(_) => 2,
             _ => 0,
         }
@@ -222,6 +231,7 @@ impl What {
         match self {
             What::Sketch(_) => "Sketch",
             What::Plane(_) => "Plane",
+            What::Datum(d) => d.by.word(),
             What::Extrude(_) => "Extrude",
             What::Revolve(_) => "Revolve",
             What::Sweep(_) => "Sweep",
@@ -240,6 +250,17 @@ impl What {
                 Motion::Revolute { .. } => "Revolute",
                 Motion::Slider { .. } => "Slider",
             },
+        }
+    }
+
+    /// What the number in that name counts. Fusion counts every kind in each component on its own. Here only
+    /// axes and points are, since a document of before they were there has to give its next feature the name
+    /// it always did. Joints of every kind are numbered together.
+    pub fn counter(&self, component: &str) -> String {
+        match (self, self.word()) {
+            (What::Joint(_), _) => "Joint".into(),
+            (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
+            (_, word) => word.into(),
         }
     }
 }
@@ -345,6 +366,8 @@ pub enum AxisRef {
     Edge(EdgeRef),
     /// The axis of a round face.
     Face(FaceRef),
+    /// A construction axis, by its feature.
+    Feature(String),
 }
 
 /// A profile, by the curves round it. A feature with several has one for each part of them that the
@@ -721,6 +744,21 @@ impl Along {
 /// At the end of the id of a body that was several copies which touch, in an older document.
 const PARTED: &str = "*";
 
+fn constructed(axis: &AxisRef) -> bool {
+    matches!(axis, AxisRef::Feature(_))
+}
+
+/// What the plane at the start of a row of parallel ones is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Origin,
+    Face,
+    /// A construction plane that is not parallel to what it is made from.
+    Datum,
+    /// The same, square to a curve. A sketch right on it has its origin on the curve.
+    Across,
+}
+
 /// The component every document has.
 pub const ROOT: &str = "root";
 
@@ -790,8 +828,16 @@ impl Document {
         if !self.materials.is_empty() {
             return 5; // Whatever is not of steel is of one of them.
         }
+        let newest = |what: &What| match what {
+            What::Sketch(s) => s.frame.is_some(),
+            What::Datum(_) => true,
+            What::Revolve(r) => constructed(&r.axis),
+            What::Circular(p) => constructed(&p.axis),
+            What::Rectangular(p) => std::iter::once(&p.one).chain(&p.two).any(|row| constructed(&row.axis)),
+            _ => false,
+        };
         let of = |f: &Feature| match &f.what {
-            What::Sketch(s) if s.frame.is_some() => 5,
+            what if newest(what) => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
@@ -868,11 +914,11 @@ impl Document {
     }
 
     /// What a feature that is to be called `name` ends up with. A sketch only makes way for sketches, a
-    /// plane for planes and a joint for joints, but any other feature for those as well.
+    /// plane for planes, and axes, points and joints likewise, but any other feature for those as well.
     pub fn free_name(&self, name: &str, id: &str, component: &str, what: &What) -> String {
         let avoids = |other: &What| match what {
             What::Sketch(_) => matches!(other, What::Sketch(_)),
-            What::Plane(_) => matches!(other, What::Plane(_)),
+            What::Plane(_) | What::Datum(_) => other.word() == what.word(),
             What::Joint(_) => matches!(other, What::Joint(_)),
             What::Occurrence(_) => false,
             _ => !matches!(other, What::Occurrence(_)),
@@ -906,6 +952,32 @@ impl Document {
 
     pub fn feature(&self, id: &str) -> Option<&Feature> {
         self.timeline.iter().find(|f| f.id == id)
+    }
+
+    /// Whether where a sketch on this plane lies depends on what was there before, so that it has to be held.
+    pub fn holds_axes(&self, plane: &PlaneRef) -> bool {
+        !matches!(self.base(plane), Base::Origin | Base::Across)
+    }
+
+    /// What a plane is parallel to in the end.
+    pub fn base(&self, plane: &PlaneRef) -> Base {
+        let across = |f: &Feature| matches!(&f.what, What::Datum(Datum { by: By::Across { .. } }));
+        if matches!(plane, PlaneRef::Feature(id) if self.feature(id).is_some_and(across)) {
+            return Base::Across;
+        }
+        let mut plane = plane;
+        // As many steps as there are features: a file could have two that are made from each other.
+        for _ in 0..=self.timeline.len() {
+            match plane {
+                PlaneRef::Origin(_) => return Base::Origin,
+                PlaneRef::Face(_) => return Base::Face,
+                PlaneRef::Feature(id) => match self.feature(id).map(|f| &f.what) {
+                    Some(What::Plane(p)) => plane = &p.from,
+                    _ => return Base::Datum,
+                },
+            }
+        }
+        Base::Datum
     }
 
     pub fn feature_mut(&mut self, id: &str) -> Option<&mut Feature> {
@@ -1083,6 +1155,11 @@ macro_rules! walk_quantities {
                 }
             }
             What::Plane(p) => visit("AlongDistance", Kind::Length, & $($m)? p.offset),
+            What::Datum(d) => match & $($m)? d.by {
+                By::Angle { angle, .. } | By::About { angle, .. } | By::Tangent { angle, .. } => visit("RotateAngle", Kind::Angle, angle),
+                By::Across { at, .. } | By::Part { at, .. } => visit("PathDistance", Kind::Scalar, at),
+                _ => {}
+            },
             What::Extrude(e) => match & $($m)? e.extent {
                 Extent::Distance { distance, taper } | Extent::Symmetric { distance, taper, .. } => {
                     visit("AlongDistance", Kind::Length, distance);

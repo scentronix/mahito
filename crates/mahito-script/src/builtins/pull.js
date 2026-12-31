@@ -11,7 +11,7 @@
   const xyz = (p) => [p.x, p.y, p.z];
   const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const native = (o) => read(o, "nativeObject") ?? o;
-  const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/ definition$/, "");
   const cannot = (what) => { throw new Error(`beyond:${what}`); };
   const quantity = (p) => ({ name: p.name, expression: p.expression, value: p.value });
 
@@ -54,8 +54,23 @@
     if (what === "BRepEdge") return { edge: edge(entity) };
     if (what === "BRepFace") return { face: face(entity) };
     if (what === "SketchLine") return { line: [idOf(entity.parentSketch), drawn.get(idOf(entity.parentSketch)).curve(entity)] };
-    const name = what === "ConstructionAxis" && origin(component, { X: "xConstructionAxis", Y: "yConstructionAxis", Z: "zConstructionAxis" })(entity);
-    return name ? { origin: name } : cannot(`an axis that is a ${words(what)}`);
+    if (what !== "ConstructionAxis") cannot(`an axis that is a ${words(what)}`);
+    const name = origin(component, { X: "xConstructionAxis", Y: "yConstructionAxis", Z: "zConstructionAxis" })(entity);
+    return name ? { origin: name } : { feature: idOf(entity) };
+  };
+  const pointOf = (entity) => {
+    const what = kind(entity), own = native(entity);
+    if (what === "BRepVertex") return { vertex: { corner: [], at: xyz(own.geometry), body: body(own.body) } };
+    if (what === "SketchPoint") return { sketch: [idOf(own.parentSketch), drawn.get(idOf(own.parentSketch)).point(own)] };
+    if (what !== "ConstructionPoint") cannot(`a point that is a ${words(what)}`);
+    return own.component.originConstructionPoint.equals(own) ? { origin: "O" } : { feature: idOf(own) };
+  };
+  const curveOf = (entity) => {
+    const what = kind(entity);
+    if (what === "BRepEdge") return { edge: edge(entity) };
+    if (!["SketchLine", "SketchArc", "SketchCircle"].includes(what)) cannot(`a curve that is a ${words(what)}`);
+    const own = native(entity), from = idOf(own.parentSketch);
+    return { curve: [from, drawn.get(from).curve(own)] };
   };
   const operation = (o) => {
     const all = F.FeatureOperations;
@@ -265,7 +280,7 @@
       if (told) dimensions.push({ value: quantity(d.parameter), measure, on, text });
       else left(`a ${words(what)} (${d.parameter.name})`);
     }
-    drawn.set(idOf(s), { point, curve, free: curves.some((c) => bent(c.id)) });
+    drawn.set(idOf(s), { point, curve, sketch: s, free: curves.some((c) => bent(c.id)) });
     const { origin: o, xDirection: xs, yDirection: ys } = s;
     return { type: "sketch", plane, points, curves, constraints, dimensions, next, frame: { o: xyz(o), x: xyz(xs), y: xyz(ys) } };
   }
@@ -300,13 +315,62 @@
     return f.isFullLength ? it : { ...it, reach: { offset: quantity(f.threadOffset), length: quantity(f.threadLength) } };
   };
 
+  // An axis square to a face only tells where it meets the face. It begins at its point, whatever that is.
+  const pointAt = (component, p, on) => {
+    const near = (q) => q.distanceTo(p) < 1e-6, inside = (s) => native(s).parentComponent.equals(component);
+    const drawings = [...drawn.values()].map(({ sketch }) => sketch).filter(inside);
+    return list(native(on).body.vertices).find((v) => near(v.geometry))
+      ?? drawings.flatMap((s) => list(s.sketchPoints)).find((q) => near(native(q.parentSketch).sketchToModelSpace(q.geometry)))
+      ?? list(component.constructionPoints).find((q) => near(q.geometry)) ?? cannot("an axis through a point that nothing marks");
+  };
+  // How far along a curve something is. It can be moved off that place there, or be told by a length.
+  const onPath = (d) => {
+    const path = list(d.path), off = read(d, "offset"), extra = typeof off === "number" ? off : off?.value ?? 0;
+    if (path.length !== 1) cannot("a place on a path of several curves");
+    if (d.distance.unit !== "" || (read(d, "toObject") ?? null) !== null) cannot("a place on a path that is not told by a part of its length");
+    if (Math.abs(extra) > 1e-9) cannot("a place on a path with an offset");
+    return { curve: curveOf(path[0].entity), at: quantity(d.distance) };
+  };
+  // By the class of a definition, which has the names Fusion gives what it was made from.
+  const CONSTRUCTED = {
+    PlaneOffsetThroughPoint: (d, { plane, point }) => ({ through: { plane: plane(d.planarEntity), point: point(d.point) } }),
+    PlaneAtAngle: (d, { plane, axis }) => ({ angle: { line: axis(d.linearEntity), angle: quantity(d.angle), plane: plane(d.planarEntity) } }),
+    PlaneAtAngleOnCurvedFace: (d) => ({ about: { face: face(d.curvedFace), angle: quantity(d.angle) } }),
+    PlanePath: (d) => ({ across: onPath(d) }),
+    PlaneMidplane: (d, { plane }) => ({ middle: { one: plane(d.planarEntityOne), two: plane(d.planarEntityTwo) } }),
+    PlaneTangent: (d, { plane }) => ({ tangent: { face: face(d.tangentFace), angle: quantity(d.angle), plane: plane(d.planarEntity) } }),
+    PlaneTangentAtPoint: (d, { point }) => ({ touching: { face: face(d.tangentFace), point: point(d.pointEntity) } }),
+    PlaneThreePoints: (d, { point }) => ({ points: { one: point(d.pointEntityOne), two: point(d.pointEntityTwo), three: point(d.pointEntityThree) } }),
+    PlaneTwoEdges: (d, { axis }) => ({ lines: { one: axis(d.linearEntityOne), two: axis(d.linearEntityTwo) } }),
+    AxisCircularFace: (d) => ({ round: { face: face(d.circularFace) } }),
+    AxisEdge: (d, { axis }) => ({ along: { line: axis(d.edgeEntity) } }),
+    AxisTwoPoint: (d, { point }) => ({ between: { one: point(d.pointEntityOne), two: point(d.pointEntityTwo) } }),
+    AxisTwoPlane: (d, { plane }) => ({ crossing: { one: plane(d.planarEntityOne), two: plane(d.planarEntityTwo) } }),
+    AxisNormalToFaceAtPoint: (d, { point }) => ({ normal: { face: face(d.face), point: point(d.pointEntity) } }),
+    AxisPerpendicularAtPoint: (d, { point }, component, f) => ({ normal: { face: face(d.face), point: point(pointAt(component, f.geometry.origin, d.face)), bare: true } }),
+    PointPoint: (d, { point }) => ({ at: { point: point(d.pointEntity) } }),
+    PointCenter: (d) => ({ centre: { curve: curveOf(d.circularEntity) } }),
+    PointTwoEdges: (d, { axis }) => ({ meeting: { one: axis(d.edgeOne), two: axis(d.edgeTwo) } }),
+    PointEdgePlane: (d, { plane, axis }) => ({ piercing: { line: axis(d.edge), plane: plane(d.plane) } }),
+    PointPath: (d) => ({ part: onPath(d) }),
+    PointThreePlanes: (d, { plane }) => ({ corner: { one: plane(d.planeOne), two: plane(d.planeTwo), three: plane(d.planeThree) } }),
+  };
+  const constructed = (component, f) => {
+    const from = f.definition, what = kind(from), how = CONSTRUCTED[/^Construction(.*)Definition$/.exec(what)?.[1]];
+    if (how === undefined) cannot(`a ${words(what)}`);
+    const by = { plane: (entity) => planeOf(component, entity), axis: (entity) => axisOf(component, entity), point: pointOf };
+    return { type: "datum", by: how(from, by, component, f) };
+  };
+
   const READ = {
     Sketch: sketch,
     ConstructionPlane(component, f) {
       const from = f.definition;
-      if (kind(from) !== "ConstructionPlaneOffsetDefinition") cannot(`a ${words(kind(from)).replace(" definition", "")}`);
+      if (kind(from) !== "ConstructionPlaneOffsetDefinition") return constructed(component, f);
       return { type: "plane", from: planeOf(component, from.planarEntity), offset: quantity(from.offset) };
     },
+    ConstructionAxis: constructed,
+    ConstructionPoint: constructed,
     ExtrudeFeature(component, f) {
       if (read(f, "isThinExtrude")) cannot("a thin extrusion");
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
@@ -327,13 +391,7 @@
       if (list(read(f, "guideSurfaces")).length > 0) cannot("a sweep with a guide surface");
       if (read(f, "isSolid") === false) cannot("a swept surface");
       for (const more of ["taper", "twist"]) if (Math.abs(read(f, `${more}Angle`)?.value ?? 0) > 1e-9) cannot(`a sweep with a ${more}`);
-      const path = list(f.path).map(({ entity }) => {
-        const what = kind(entity);
-        if (what === "BRepEdge") return { edge: edge(entity) };
-        if (!["SketchLine", "SketchArc", "SketchCircle"].includes(what)) cannot(`a sweep along a ${words(what)}`);
-        const own = native(entity), from = idOf(own.parentSketch);
-        return { curve: [from, drawn.get(from).curve(own)] };
-      });
+      const path = list(f.path).map(({ entity }) => curveOf(entity));
       const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), path, operation: does, ...limited(f, does) };
       // With the profile at an end of its path a sweep has one distance.
       const one = read(f, "distanceOne"), two = read(f, "distanceTwo");
@@ -493,7 +551,7 @@
       // What a feature is made from can only be seen from just before it.
       item.rollTo(what !== "Occurrence");
       if (what !== "Occurrence") pins();
-      const component = what === "Occurrence" ? entity.sourceComponent : what === "ConstructionPlane" ? entity.component : entity.parentComponent;
+      const component = what === "Occurrence" ? entity.sourceComponent : what.startsWith("Construction") ? entity.component : entity.parentComponent;
       const it = READ[what](component, entity);
       // `Pin1` and `Unpin2` show as the occurrence they are about, which is there already.
       const known = what === "Occurrence" && steps.some((step) => step.places === it.places && step.number === it.number);

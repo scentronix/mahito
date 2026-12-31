@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod curve_tests;
+pub mod datum;
 pub mod definition;
 pub mod doc;
 pub mod eval;

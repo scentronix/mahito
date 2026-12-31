@@ -57,6 +57,8 @@ pub struct Face {
     pub halves: Vec<V3>,
     /// The way y points in a sketch on it, as near as that can be in its plane, if it is flat. Zero
     /// where only the normal decides, see [`Face::sketch_y`]. A cut that turns the face round leaves it.
+    /// Of a cylinder it is where Fusion begins to count angles, seen from the axis, or zero if that is
+    /// not known.
     pub up: V3,
 }
 
@@ -350,7 +352,7 @@ impl Solid {
                     // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
                     let up = match f.surface {
                         Surface::Plane { n, .. } => by.dir(f.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
-                        _ => V3::ZERO,
+                        _ => by.dir(f.up),
                     };
                     Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), halves, up, ..f.clone() }
                 })

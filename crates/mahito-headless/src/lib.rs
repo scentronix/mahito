@@ -7,6 +7,7 @@
 mod api;
 mod assembly;
 mod brep;
+mod construction;
 #[cfg(test)]
 mod curve_tests;
 mod design;
@@ -78,6 +79,8 @@ pub(crate) enum List {
     Sketches(String),
     Bodies(Path, String),
     Planes(String),
+    Axes(String),
+    Places(String),
     Occurrences(String),
     Children(Path),
     AllOccurrences(String),
@@ -167,9 +170,13 @@ pub(crate) enum Obj {
     Vertex(Site, usize),
     OriginPlane(String, &'static str),
     OriginAxis(String, &'static str),
-    OriginPoint(String),
+    OriginPoint(Path, String),
     Plane(String),
-    PlaneOffset(String),
+    Axis(String),
+    /// A construction point, as the occurrences that lead to it have it.
+    Place(Path, String),
+    /// How a construction plane, axis or point is made.
+    Definition(String),
 
     Sketch(String),
     SketchPoint(String, String),
@@ -550,6 +557,8 @@ impl State {
                 List::Sketches(_) => "fusion.Sketches",
                 List::Bodies(..) => "fusion.BRepBodies",
                 List::Planes(_) => "fusion.ConstructionPlanes",
+                List::Axes(_) => "fusion.ConstructionAxes",
+                List::Places(_) => "fusion.ConstructionPoints",
                 List::Occurrences(_) => "fusion.Occurrences",
                 List::Children(_) | List::AllOccurrences(_) => "fusion.OccurrenceList",
                 List::Features(_, class) => class.unwrap_or("fusion.Features"),
@@ -575,9 +584,9 @@ impl State {
             Obj::Edge(..) => "fusion.BRepEdge",
             Obj::Vertex(..) => "fusion.BRepVertex",
             Obj::OriginPlane(..) | Obj::Plane(_) => "fusion.ConstructionPlane",
-            Obj::OriginAxis(..) => "fusion.ConstructionAxis",
-            Obj::OriginPoint(_) => "fusion.ConstructionPoint",
-            Obj::PlaneOffset(_) => "fusion.ConstructionPlaneOffsetDefinition",
+            Obj::OriginAxis(..) | Obj::Axis(_) => "fusion.ConstructionAxis",
+            Obj::OriginPoint(..) | Obj::Place(..) => "fusion.ConstructionPoint",
+            Obj::Definition(id) => self.definition_class(id),
             Obj::Sketch(_) => "fusion.Sketch",
             Obj::SketchPoint(..) => "fusion.SketchPoint",
             Obj::SketchCurve(sketch, curve) => self.curve_class(sketch, curve),
@@ -643,6 +652,10 @@ impl State {
             }
             List::Sketches(component) => self.features_of(component, &["Sketch"]).map(Obj::Sketch).collect(),
             List::Planes(component) => self.features_of(component, &["Plane"]).map(Obj::Plane).collect(),
+            List::Axes(component) => self.features_of(component, &["Axis"]).map(Obj::Axis).collect(),
+            List::Places(component) => {
+                self.features_of(component, &["Point"]).map(|id| Obj::Place(brep::no_path(), id)).collect()
+            }
             List::Features(component, Some("fusion.ThreadFeatures")) => self.threads(component),
             List::Features(component, class) => {
                 let words = features::words(*class);
@@ -676,13 +689,14 @@ impl State {
             | (Feature(a), Feature(b))
             | (HoleThread(a), HoleThread(b))
             | (Plane(a), Plane(b))
+            | (Axis(a), Axis(b))
             | (TimelineItem(a), TimelineItem(b))
-            | (OriginPoint(a), OriginPoint(b))
             | (UserParameter(a), UserParameter(b))
             | (ModelParameter(a), ModelParameter(b)) => a == b,
             (Occurrence(a), Occurrence(b)) => a == b,
             (Material(a), Material(b)) => a == b,
             (Body(p, a), Body(q, b)) => p == q && a == b,
+            (Place(p, a), Place(q, b)) | (OriginPoint(p, a), OriginPoint(q, b)) => p == q && a == b,
             (OriginPlane(p, a), OriginPlane(q, b)) | (OriginAxis(p, a), OriginAxis(q, b)) => p == q && a == b,
             (SketchPoint(p, a), SketchPoint(q, b))
             | (SketchCurve(p, a), SketchCurve(q, b))
@@ -788,9 +802,13 @@ impl State {
             | Obj::ProfileLoop(..)
             | Obj::ProfileCurve(..)
             | Obj::List(List::Curves(..)) => self.get_sketch(&obj, prop),
-            Obj::OriginPlane(..) | Obj::OriginAxis(..) | Obj::OriginPoint(_) | Obj::Plane(_) | Obj::PlaneOffset(_) => {
-                self.get_construction(&obj, prop)
-            }
+            Obj::OriginPlane(..)
+            | Obj::OriginAxis(..)
+            | Obj::OriginPoint(..)
+            | Obj::Plane(_)
+            | Obj::Axis(_)
+            | Obj::Place(..)
+            | Obj::Definition(_) => self.get_construction(&obj, prop),
             Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.get_thread(&obj, prop),
             Obj::List(List::Features(_, Some("fusion.ThreadFeatures"))) if prop == "threadDataQuery" => {
                 Ok(Some(self.put(Obj::ThreadQuery)))
@@ -838,9 +856,14 @@ impl State {
                     Ok(true)
                 }
             }
-            Obj::Feature(_) | Obj::Input(_) | Obj::Plane(_) | Obj::OriginPlane(..) => {
-                self.set_feature(handle, &obj, prop, args)
-            }
+            Obj::Feature(_)
+            | Obj::Input(_)
+            | Obj::Plane(_)
+            | Obj::Axis(_)
+            | Obj::Place(..)
+            | Obj::OriginPlane(..)
+            | Obj::OriginAxis(..)
+            | Obj::OriginPoint(..) => self.set_feature(handle, &obj, prop, args),
             Obj::ThreadInfo(_) | Obj::HoleThread(_) => self.set_thread(handle, &obj, prop, args),
             _ => Ok(false),
         }
@@ -917,12 +940,18 @@ impl State {
             ) => self.call_sketch(&obj, name, args),
             Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.call_thread(handle, &obj, name, args),
             Obj::Plane(_)
+            | Obj::Axis(_)
+            | Obj::Place(..)
             | Obj::OriginPlane(..)
+            | Obj::OriginAxis(..)
+            | Obj::OriginPoint(..)
             | Obj::Feature(_)
             | Obj::Input(_)
             | Obj::EdgeSets(_)
             | Obj::SweepPath(..)
-            | Obj::List(List::Features(..) | List::Planes(_)) => self.call_feature(handle, &obj, name, args),
+            | Obj::List(List::Features(..) | List::Planes(_) | List::Axes(_) | List::Places(_)) => {
+                self.call_feature(handle, &obj, name, args)
+            }
             _ => Ok(None),
         }
     }
@@ -934,9 +963,12 @@ impl State {
             Obj::Component(id) => doc.component(id).map(|c| c.name.clone()),
             Obj::Occurrence(path) => doc.feature(path.last()?).map(|f| doc.feature_name(f)),
             Obj::Body(_, id) => doc.bodies.get(&**id).cloned(),
-            Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => {
-                doc.feature(id).map(|f| doc.feature_name(f))
-            }
+            Obj::Sketch(id)
+            | Obj::Feature(id)
+            | Obj::Plane(id)
+            | Obj::Axis(id)
+            | Obj::Place(_, id)
+            | Obj::TimelineItem(id) => doc.feature(id).map(|f| doc.feature_name(f)),
             Obj::HoleThread(id) => self.hole_thread_name(id),
             Obj::Material(_) | Obj::Density(_) | Obj::Library => self.material_name(obj),
             Obj::UserParameter(name) | Obj::ModelParameter(name) => Some(name.clone()),
@@ -955,7 +987,12 @@ impl State {
             Obj::Face(site, i) => self.current_face(site, *i).is_ok(),
             Obj::Edge(site, i) => self.current_edge(site, *i).is_ok(),
             Obj::Vertex(site, v) => self.current_vertex(site, *v).is_ok(),
-            Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => doc.feature(id).is_some(),
+            Obj::Sketch(id)
+            | Obj::Feature(id)
+            | Obj::Plane(id)
+            | Obj::Axis(id)
+            | Obj::Place(_, id)
+            | Obj::TimelineItem(id) => doc.feature(id).is_some(),
             Obj::HoleThread(id) => self.hole_thread_name(id).is_some(),
             Obj::Material(material) | Obj::Density(material) => self.has_material(material),
             Obj::SketchCurve(s, id) => doc.sketch(s).is_some_and(|s| s.curve(id).is_some()),

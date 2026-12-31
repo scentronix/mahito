@@ -10,11 +10,14 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
 
+use crate::datum::VertexRef;
 use crate::doc::{
     Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
     ROOT, Revolve, Sweep, Threaded, What,
 };
-use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, made_by};
+use crate::eval::{
+    Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
+};
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
@@ -188,6 +191,9 @@ impl Model {
                 if let Ok(edge) = serde_json::from_value::<EdgeRef>(json.clone()) {
                     return Ok(on(find_edge(before.iter(), &edge).map(|(b, _)| b)));
                 }
+                if let Ok(vertex) = serde_json::from_value::<VertexRef>(json.clone()) {
+                    return Ok(on(find_vertex(before.iter(), &vertex).map(|(b, _, _)| b)));
+                }
                 Ok(None)
             });
             // Of the bodies a feature keeps to one can be away, as what made it is suppressed. It is told by its
@@ -224,6 +230,9 @@ impl Model {
             {
                 it["axes"] =
                     t.faces.iter().filter_map(|r| axis_of(before.iter(), r)).map(|d| json!(d.array())).collect();
+            }
+            if let What::Datum(_) = feature.what {
+                it["makes"] = json!(feature.what.word());
             }
             it["name"] = json!(self.doc.feature_name(feature));
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
@@ -418,6 +427,11 @@ impl Model {
                             .map(|(b, f)| json!(face_ref([].into_iter(), b.brep(), f, &Frame::WORLD))),
                         "face",
                     )
+                } else if map.contains_key("corner") {
+                    let r: VertexRef = serde_json::from_value(json!({ "corner": [], "at": at })).map_err(bad)?;
+                    let found = find_vertex([body].into_iter(), &r);
+                    let told = found.and_then(|(b, v, _)| vertex_ref([].into_iter(), b.brep(), v, &Frame::WORLD));
+                    (told.map(|r| json!(r)), "corner")
                 } else {
                     let r: EdgeRef = serde_json::from_value(json!({ "between": ["", ""], "at": at })).map_err(bad)?;
                     (
@@ -437,6 +451,7 @@ impl Model {
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
         let (frame, axes, unlisted) = (take("frame"), take("axes"), take("unlisted"));
         take("along");
+        take("makes");
         let curves = given["curves"].clone();
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
         if let What::Occurrence(_) = feature.what {
@@ -449,8 +464,9 @@ impl Model {
             let theirs: Axes = serde_json::from_value(frame).map_err(bad)?;
             let theirs = theirs.frame();
             let mut ours = self.plane_of(&component, &mut sketch.plane)?;
-            if let PlaneRef::Face(_) = sketch.plane {
-                // It has the axes it has there, and only looks out of the body for sure.
+            if self.doc.holds_axes(&sketch.plane) {
+                // It has the axes it has there. Only which way it looks is ours: out of a face, or along the normal
+                // of its plane.
                 let turned = theirs.z.dot(ours.z) < 0.0;
                 sketch.frame = Some(Axes::of(&if turned { Frame { y: -theirs.y, ..theirs } } else { theirs }));
                 ours = if turned { Frame::new(theirs.o, ours.z, theirs.x) } else { ours };
@@ -638,8 +654,8 @@ impl Document {
             let joint = matches!(f.what, What::Joint(_));
             // An older document has joints that are called by a motion they no longer have.
             let own = |word: &str| word == f.what.word() || joint && ["Rigid", "Revolute", "Slider"].contains(&word);
-            if let Some((word, n)) = tail(&f.name).filter(|(word, _)| own(word)) {
-                seen.push((if joint { "Joint".into() } else { word }, n));
+            if let Some((_, n)) = tail(&f.name).filter(|(word, _)| own(word)) {
+                seen.push((f.what.counter(&f.component), n));
             }
             if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
                 seen.push(("Thread".into(), thread.number));
