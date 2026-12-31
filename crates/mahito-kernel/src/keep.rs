@@ -8,11 +8,11 @@
 use std::sync::Arc;
 
 use crate::boolean::Op;
-use crate::build::{Curve, Ends, Profile};
+use crate::build::{Curve, Ends, Profile, Ways};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::Nurbs;
 use crate::sew::{Cap, Patch};
-use crate::solid::{Face, Facet, Solid};
+use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
 use crate::sweep::{Leg, Path};
 
@@ -93,10 +93,12 @@ keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
 keep!(struct Flat { n, d });
-keep!(struct Face { surface, flip, label, rank, run, halves, up, against });
+keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, up });
+keep!(struct Back { start, end, left });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
-keep!(struct Ends { start, end, ranks, up, against });
+keep!(struct Ends { start, end, ranks, ways, up });
+keep!(enum Ways { 0 Old {}, 1 Settled(sides) });
 keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
@@ -372,7 +374,7 @@ mod tests {
     /// A ball with a square hole through it.
     fn drilled() -> Solid {
         let mut registry = Registry::default();
-        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
+        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
         let half = vec![
             (
                 Curve::Arc {

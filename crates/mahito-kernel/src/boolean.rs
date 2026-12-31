@@ -174,6 +174,12 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     for face in second.iter_mut().filter(|_| turned) {
         (face.flip, face.rank) = (!face.flip, -face.rank);
     }
+    // The way the edges of the second solid run in the plane it was swept from does not count for what it cuts out,
+    // nor for what the two have in common if the first ends in that plane too: Fusion goes by the first there.
+    let first_ends = |flat: &Flat| a.facets.iter().any(|f| f.flat.is_level(flat));
+    for face in second.iter_mut() {
+        face.settled.take_if(|(flat, _)| turned || (op == Op::Intersection && first_ends(flat)));
+    }
     let range = |faces: &[Face]| faces.iter().fold((0, 0), |(low, high), f| (low.min(f.rank), high.max(f.rank)));
     let ((low, high), (least, most)) = (range(first), range(second));
     // Where an end of one solid is all of an end of the other, the edge round it is the one both had.

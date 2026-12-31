@@ -386,7 +386,14 @@ pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
             failed.get_or_insert(e);
             Vec::new()
         }) {
-            let out = combine(&brep.solid, &way.solid, Op::Difference)?;
+            let mut out = combine(&brep.solid, &way.solid, Op::Difference)?;
+            // The edges inside run as those outside that they are the wall's thickness from.
+            for face in &mut out.faces {
+                if let Some(outside) = brep.solid.faces.iter().find(|own| face.label == hidden(&own.label)) {
+                    let inside = |(flat, left): (Flat, bool)| (Flat { n: -flat.n, d: thickness - flat.d }, !left);
+                    face.settled = outside.settled.map(inside);
+                }
+            }
             if !way.tangled || hollow(brep, open, &out) {
                 return Ok(out);
             }

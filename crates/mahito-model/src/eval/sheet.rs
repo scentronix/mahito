@@ -44,13 +44,17 @@ impl Work<'_> {
         let (plane, profiles) = self.profiles(&mut b.profiles)?;
         let [profile] = <[_; 1]>::try_from(profiles)
             .map_err(|_| ModelError::needs_fusion("One base flange from profiles that do not touch each other"))?;
-        let (profile, ends) = (self.owned(profile, true), self.ends([-1, 1], plane.y));
-        let mut sheet = prism(&mut self.model.registry, &plane, &profile, from, to, 0.0, &ends)?;
-        if b.side == Side::Two {
-            // Down its sides, and not the way the sketch looks.
-            let sides = sheet.faces.iter_mut().filter(|f| f.label != ends.start && f.label != ends.end);
-            sides.for_each(|f| f.up = -plane.z);
-        }
+        let profile = self.owned(profile, true);
+        let settled = |up| Ways::Settled(self.settled(&b.profiles, &plane, &profile, up));
+        let sheet = if b.side == Side::Two {
+            // Down from the sketch, as an extrusion.
+            let ends = self.ends([1, 1], settled(false), plane.y);
+            let (behind, profile) = backwards(&plane, &profile);
+            prism(&mut self.model.registry, &behind, &profile, 0.0, to - from, 0.0, &ends)?
+        } else {
+            let ends = self.ends([-1, 1], if b.side == Side::One { settled(true) } else { Ways::RANKS }, plane.y);
+            prism(&mut self.model.registry, &plane, &profile, from, to, 0.0, &ends)?
+        };
         self.operate(&Arc::new(sheet), Operation::New, None).map(|_| ())
     }
 }

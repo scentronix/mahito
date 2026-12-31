@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use mahito_kernel::{Brep, Curve, Ends, Face, Frame, Label, Op, Profile, Solid, V2, prism, v2, v3};
+use mahito_kernel::{Brep, Curve, Ends, Face, Frame, Label, Op, Profile, Solid, V2, Ways, prism, v2, v3};
 
 use super::{Body, EdgeCurve, Job, ModelError, Result, Surface, V3, Work};
 
@@ -346,8 +346,8 @@ impl Work<'_> {
             start: self.label(&names(n)),
             end: self.label(&names(n + 1)),
             ranks: [-1, 1],
+            ways: Ways::RANKS,
             up: V3::ZERO,
-            against: Vec::new(),
         };
         Ok(Arc::new(prism(&mut self.model.registry, plane, &profile, from, to, 0.0, &ends)?))
     }

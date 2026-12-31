@@ -142,7 +142,9 @@ fn spread(brep: &Brep, f: usize, seen: &Frame) -> Bounds {
 #[cfg(test)]
 mod tests {
     use mahito_kernel::surface::Flat;
-    use mahito_kernel::{Cap, Curve, Ends, Nurbs, NurbsCurve, Op, Patch, Profile, Registry, combine, prism, sew, v2};
+    use mahito_kernel::{
+        Cap, Curve, Ends, Nurbs, NurbsCurve, Op, Patch, Profile, Registry, Ways, combine, prism, sew, v2,
+    };
 
     use super::*;
 
@@ -173,7 +175,7 @@ mod tests {
         let bar = sew(&mut registry, &[0, 1, 2].map(side), &[cap(0.0, -1, -V3::Z), cap(3.0, 1, V3::ZERO)]).unwrap();
         let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)].map(|(x, y)| v2(x, y));
         let round = (0..4).map(|i| (Curve::Line { a: square[i], b: square[(i + 1) % 4] }, "cut".into())).collect();
-        let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::X, against: Vec::new() };
+        let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::X };
         let plane = Frame::new(v3(0.0, 2.0, 0.0), V3::Y, V3::Z);
         let block = prism(&mut registry, &plane, &Profile::new(vec![round]), 0.0, 5.0, 0.0, &ends).unwrap();
         let cut = combine(&bar, &block, Op::Difference).unwrap();

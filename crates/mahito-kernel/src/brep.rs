@@ -8,7 +8,7 @@ use crate::boolean::ring;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
-use crate::surface::{Place, Surface, circles_shared, places, settle, settle_near};
+use crate::surface::{Flat, Place, Surface, circles_shared, places, settle, settle_near};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdgeCurve {
@@ -1635,6 +1635,30 @@ fn connected_faces(solid: &Solid, seams: &Seams) -> (Vec<u32>, usize) {
 /// Each directed side of a facet that is part of an edge: which, and whether it goes along it.
 type Parts = FxMap<(u32, u32), (u32, bool)>;
 
+/// Whether the edge through `at` of a side with an end runs counter-clockwise round that, if the side says so.
+fn turns_left(side: &Face, end: &Face, at: V3) -> Option<bool> {
+    let ((flat, left), &Surface::Plane { o, .. }) = (side.settled?, &end.surface) else { return None };
+    let back = side.back.as_ref().filter(|back| back.is_end(at));
+    flat.is_level(&Flat::through(o, end.normal(o))).then(|| back.map_or(left, |back| back.left))
+}
+
+impl Solid {
+    /// Whether an edge runs another way than the ranks say because that is settled.
+    pub fn runs_otherwise(&self) -> bool {
+        let face = |facet: &Facet| &self.faces[facet.face as usize];
+        let mut sides: FxMap<(u32, u32), &Face> = FxMap::default();
+        for facet in self.facets.iter().filter(|f| face(f).settled.is_some()) {
+            sides.extend(edges_of(&facet.loops).map(|(a, b)| ((b, a), face(facet))));
+        }
+        let otherwise = |end: &Face, (a, b): (u32, u32)| {
+            let Some(side) = sides.get(&(a, b)) else { return false };
+            let at = (self.points[a as usize] + self.points[b as usize]) * 0.5;
+            turns_left(side, end, at).is_some_and(|left| (end.rank < side.rank) == left || end.rank == side.rank)
+        };
+        self.facets.iter().any(|end| edges_of(&end.loops).any(|edge| otherwise(face(end), edge)))
+    }
+}
+
 /// The edges, the vertices, and if there are seams what the edges are made of.
 fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams) -> (Vec<Edge>, Vec<V3>, Parts) {
     // Border segments, each directed with its face on the left and the other face noted.
@@ -1649,8 +1673,13 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         .filter_map(|(&(a, b), &f)| {
             let g = *left.get(&(b, a))?;
             let [one, two] = [f, g].map(|f| &solid.faces[faces[f as usize].source as usize]);
-            let against = |a: &Face, b: &Face| a.against.as_ref() == Some(&b.label);
-            let runs = ((two.rank, f) < (one.rank, g)) != (against(one, two) || against(two, one));
+            // The way it is settled for, or else by the ranks.
+            let at = (solid.points[a as usize] + solid.points[b as usize]) * 0.5;
+            let runs = match (turns_left(one, two, at), turns_left(two, one, at)) {
+                (Some(left), _) => !left,
+                (_, Some(left)) => left,
+                _ => (two.rank, f) < (one.rank, g),
+            };
             (f != g && runs && !seams.contains_key(&edge_key(a, b))).then_some((a, b, [f, g]))
         })
         .collect();

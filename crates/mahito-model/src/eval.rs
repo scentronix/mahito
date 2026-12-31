@@ -1,6 +1,6 @@
 //! Works a document out: from parameters to values, sketches to profiles, features to bodies.
 
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -9,8 +9,8 @@ use mahito_kernel::build::Curve;
 use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, combine, prism, resize, revolve, sew,
-    shell, sweep, tangent_chain, v2, v3,
+    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize, revolve,
+    sew, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -243,6 +243,23 @@ pub(crate) struct Tool {
     pub copy: Option<(String, usize)>,
 }
 
+impl Tool {
+    /// Whether an edge can run another way than up to 0.1.4, as far as that can be told without making it. Of what is
+    /// joined or is in common with a body it is taken for granted, as it depends on the faces that meet.
+    fn may_run_otherwise(&self) -> bool {
+        let (Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. }) = &self.shape
+        else {
+            return false;
+        };
+        let Ways::Settled(sides) = &ends.ways else { return false };
+        match self.operation {
+            Operation::New => sides.iter().any(|(_, left)| *left != (ends.ranks[0] > 0)),
+            Operation::Cut => false,
+            Operation::Join | Operation::Intersect => !sides.is_empty(),
+        }
+    }
+}
+
 /// A body as it was when it was made, or cut off another.
 #[derive(Clone, Debug)]
 pub(crate) struct Own {
@@ -286,7 +303,7 @@ pub(crate) enum Recipe {
 
 impl Recipe {
     fn build(&self, registry: &mut Registry) -> Result<Solid> {
-        let mut solid = match self {
+        Ok(match self {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
                 prism(registry, plane, profile, *from, *to, *taper, ends)?
             }
@@ -320,11 +337,7 @@ impl Recipe {
                 }
                 solid
             }
-        };
-        if let Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. } = self {
-            ends.note(&mut solid);
-        }
-        Ok(solid)
+        })
     }
 
     /// The same solid moved, or reflected, with `suffix` on its face labels.
@@ -337,8 +350,11 @@ impl Recipe {
             start: mark(&e.start),
             end: mark(&e.end),
             ranks: e.ranks,
+            ways: match &e.ways {
+                Ways::Old => Ways::Old,
+                Ways::Settled(all) => Ways::Settled(all.iter().map(|(l, left)| (mark(l), *left != mirrored)).collect()),
+            },
             up: up(e.up),
-            against: e.against.iter().map(mark).collect(),
         };
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
@@ -696,6 +712,7 @@ impl Model {
                 name,
                 component: component.to_owned(),
                 suppressed: false,
+                otherwise: false,
                 what,
             });
             Ok(id)
@@ -970,6 +987,9 @@ impl Model {
             fresh: BTreeSet::new(),
             places: Vec::new(),
             copied: BTreeMap::new(),
+            otherwise: false,
+            unsure: false,
+            asleep: false,
         }
     }
 
@@ -999,8 +1019,18 @@ impl Model {
         let before = i.checked_sub(1).map_or_else(Step::default, |j| self.steps[j].clone());
         let before = Step { output: Output::default(), issue: None, made: Vec::new(), ..before };
         let mut feature = self.doc.timeline[i].clone();
+        // What is not there for now has to be asked for too, for when it is there again.
+        let asked = feature.what.is_forward();
         if feature.suppressed {
             let mut step = before.clone();
+            if asked {
+                let id = feature.id.clone();
+                let mut work =
+                    Work { step: before.clone(), feature: id, asleep: true, ..self.work(&feature.component) };
+                // One that lacks its profile could not be made by an older Mahito either.
+                let _ = work.run(&mut feature.what);
+                self.doc.timeline[i].otherwise = work.otherwise || work.unsure;
+            }
             if let What::Rectangular(p) = &mut feature.what {
                 let work = Work { step: before, feature: feature.id.clone(), ..self.work(&feature.component) };
                 // Nobody can tell while what it goes along is not there.
@@ -1013,18 +1043,27 @@ impl Model {
             Work { step: before.clone(), feature: feature.id.clone(), known, ..self.work(&feature.component) };
         let mut step = match work.run(&mut feature.what).and_then(|()| work.measured()) {
             Ok(()) => {
+                feature.otherwise = work.otherwise || work.changed().any(|b| b.solid.runs_otherwise());
                 let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
                 self.doc.timeline[i] = feature;
                 step
             }
-            Err(e) => Step { issue: Some(e), lines: self.registry.count(), ..before },
+            Err(e) => {
+                self.doc.timeline[i].otherwise = asked && (work.otherwise || work.unsure);
+                Step { issue: Some(e), lines: self.registry.count(), ..before }
+            }
         };
         if let Some(issue) = &mut step.issue {
             issue.feature.get_or_insert_with(|| self.doc.feature_name(&self.doc.timeline[i]));
         }
         step
     }
+}
+
+/// A plane from its other side, and a profile there: backwards is forwards on that.
+fn backwards(plane: &Frame, profile: &Profile) -> (Frame, Profile) {
+    (Frame { y: -plane.y, z: -plane.z, ..*plane }, profile.mapped(|q| v2(q.x, -q.y), true))
 }
 
 /// Whether a path goes on at both sides of a profile that is this far along it.
@@ -1572,6 +1611,12 @@ pub(crate) struct Work<'a> {
     /// For each body that is a copy, what it is one of and the how manieth copy that is in. What came to more
     /// than there is in the original goes by the feature or the body it is from: `f2/0`, `f1:0/0`.
     copied: BTreeMap<String, (String, usize)>,
+    /// Whether edges run another way than up to 0.1.4 because their faces rank otherwise.
+    otherwise: bool,
+    /// Whether that may be so by what the feature sweeps, for one that is not made.
+    unsure: bool,
+    /// It is suppressed: nothing comes of it but that.
+    asleep: bool,
 }
 
 impl Work<'_> {
@@ -1818,11 +1863,15 @@ impl Work<'_> {
         Ok(Some(plain && !seam && labels().all(side)))
     }
 
+    /// The bodies it made or changed.
+    fn changed(&self) -> impl Iterator<Item = &Arc<Body>> {
+        self.step.bodies.iter().filter(|b| self.step.output.bodies.contains(&b.id))
+    }
+
     /// An error if a body with a free-form face cannot be measured. The others always can.
     fn measured(&mut self) -> Result<()> {
         let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.free().is_some());
-        let made = self.step.bodies.iter().filter(|b| self.step.output.bodies.contains(&b.id));
-        for body in made.filter(free).cloned().collect::<Vec<_>>() {
+        for body in self.changed().filter(free).cloned().collect::<Vec<_>>() {
             if body.brep.get().is_none() {
                 // A change works the feature out again, and mostly it comes to the same.
                 let same = self.made(Job::Measured(body.solid.clone()))?;
@@ -2248,22 +2297,58 @@ impl Work<'_> {
 
     /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
     /// from what it makes: see `Face::rank`.
-    fn ends(&self, ranks: [i32; 2], up: V3) -> Ends {
-        Ends { start: self.label("start"), end: self.label("end"), ranks, up, against: Vec::new() }
+    fn ends(&self, ranks: [i32; 2], ways: Ways, up: V3) -> Ends {
+        Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up }
     }
 
-    /// The sides whose edge with the start runs the other way there. In the plane of the sketch those of the
-    /// outline run as its curves do, and round ones that are from a file look away: see [`Entity::turned`].
-    fn against(&self, profile: &Profile) -> Vec<mahito_kernel::Label> {
-        let turned = |label: &str| {
-            parts(label).1.split('+').all(|name| {
-                let drawn = |(sketch, curve)| self.model.doc.sketch(sketch)?.curve(curve);
-                name.split_once('.').and_then(drawn).is_some_and(|curve| curve.turned)
-            })
+    /// How the edges run that a sweep has with its start: those of the outline as their curves were drawn, and those
+    /// of a hole round it. `up` says whether it goes from there the way the sketch looks. A curve that was in a hole
+    /// when the feature was made and is in the outline now, or the reverse, goes on as it did. A side of curves that
+    /// were drawn against each other is left out, as no rule was found for it.
+    fn settled(
+        &self,
+        refs: &[ProfileRef],
+        plane: &Frame,
+        profile: &Profile,
+        up: bool,
+    ) -> Vec<(mahito_kernel::Label, bool)> {
+        let along = |name: &str, curve: &Curve| {
+            let (id, of) = name.split_once('.')?;
+            let sketch = self.model.doc.sketch(id)?;
+            let of = sketch.curve(of)?;
+            match (*curve, sketch.geometry(of).plain()?) {
+                // An arc goes round to the left, however it was drawn, unless it was told to look down.
+                (Curve::Arc { sweep, .. }, _) => Some((sweep > 0.0) != of.turned),
+                (Curve::Line { a, b }, Curve::Line { a: p, b: q }) => {
+                    let frame = self.feature_frame(id).ok()?;
+                    Some((frame.at(q) - frame.at(p)).dot(plane.at(b) - plane.at(a)) > 0.0)
+                }
+                _ => None,
+            }
         };
-        let round = profile.loops.first().into_iter().flatten();
-        let left = round.filter(|(c, _)| matches!(c, Curve::Arc { sweep, .. } if *sweep > 0.0));
-        left.filter(|(_, label)| turned(label)).map(|(_, label)| label.clone()).collect()
+        // A reference to a profile keeps the loops it had then, but does not say what several make together.
+        let kept =
+            LazyCell::new(|| self.model.meant(refs).is_ok_and(|all| all.iter().all(|(_, whole)| *whole == Some(true))));
+        let hole = |now: bool, name: &str| {
+            let mut then = Vec::new();
+            for r in refs {
+                let curve = name.strip_prefix(&r.sketch).and_then(|curve| curve.strip_prefix('.'));
+                let has = |l: &[String]| l.iter().any(|c| Some(c.strip_prefix('-').unwrap_or(c)) == curve);
+                then.extend(r.loops.iter().enumerate().filter(|(_, l)| has(l)).map(|(i, _)| i > 0));
+            }
+            let then = if let [one] = then[..] { one } else { now || then.contains(&true) };
+            if then != now && *kept { now } else { then }
+        };
+        let mut settled = Vec::new();
+        for (i, (curve, label)) in profile.loops.iter().enumerate().flat_map(|(i, l)| l.iter().map(move |c| (i, c))) {
+            let mut ways =
+                parts(label).1.split('+').map(|name| if hole(i > 0, name) { Some(true) } else { along(name, curve) });
+            let first = ways.next().flatten();
+            if let Some(way) = first.filter(|_| ways.all(|way| way == first)) {
+                settled.push((label.clone(), way != up));
+            }
+        }
+        settled
     }
 
     /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`. Curves that go on in each other make
@@ -2277,13 +2362,19 @@ impl Work<'_> {
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
         let (plane, profiles) = self.profiles(&mut e.profiles)?;
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
+        // Up or down from the sketch. To both sides it has no edges in the plane of that.
+        let up = match &e.extent {
+            Extent::Distance { distance, .. } => self.value(distance) >= 0.0,
+            Extent::All { direction } => *direction != Direction::Negative,
+            _ => true,
+        };
         let mut tools = Vec::new();
         for profile in profiles {
             let profile = self.owned(profile, e.joined);
-            let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, plane.y);
-            let against = self.against(&profile);
-            // From the plane of the sketch.
-            let from_here = |ranks| Ends { against: against.clone(), ..ends(ranks) };
+            self.otherwise |= e.forward && tapered && profile.loops.len() > 1;
+            let ways =
+                if e.forward { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
+            let ends = |ranks, ways| self.ends(if tapered { [-1, -1] } else { ranks }, ways, plane.y);
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
                 tools.push(Tool {
                     shape: Recipe::Prism { plane, profile, from, to, taper, ends },
@@ -2294,24 +2385,21 @@ impl Work<'_> {
                     copy: None,
                 });
             };
-            // Backwards is forwards on the plane's other side.
-            let behind = Frame { y: -plane.y, z: -plane.z, ..plane };
-            let flipped = |p: &Profile| p.mapped(|q| v2(q.x, -q.y), true);
+            let (behind, flipped) = backwards(&plane, &profile);
             match &e.extent {
                 Extent::Distance { distance, taper } => {
                     let (d, t) = (self.value(distance), self.value(taper));
-                    if d >= 0.0 {
-                        add(plane, profile, 0.0, d, t, from_here([-1, 1]));
+                    if up {
+                        add(plane, profile, 0.0, d, t, ends([-1, 1], ways));
                     } else {
-                        let ends = if tapered { ends([1, 1]) } else { from_here([1, 1]) };
-                        add(behind, flipped(&profile), 0.0, -d, t, ends);
+                        add(behind, flipped, 0.0, -d, t, ends([1, 1], ways));
                     }
                 }
                 Extent::Symmetric { distance, taper, full } => {
                     let d = self.value(distance) * if *full { 0.5 } else { 1.0 };
                     let t = self.value(taper);
                     if t.abs() < 1e-12 {
-                        add(plane, profile, -d, d, 0.0, ends([1, 1]));
+                        add(plane, profile, -d, d, 0.0, ends([1, 1], Ways::RANKS));
                     } else {
                         return Err(ModelError::needs_fusion("A symmetric extrusion with a taper"));
                     }
@@ -2321,7 +2409,7 @@ impl Work<'_> {
                     if self.value(&one.taper).abs() + self.value(&two.taper).abs() > 1e-12 {
                         return Err(ModelError::needs_fusion("A two-sided extrusion with a taper"));
                     }
-                    add(plane, profile, -b, a, 0.0, ends([1, 1]));
+                    add(plane, profile, -b, a, 0.0, ends([1, 1], Ways::RANKS));
                 }
                 Extent::All { direction } => {
                     let bounds = Bounds::of(self.own().flat_map(|b| {
@@ -2333,9 +2421,9 @@ impl Work<'_> {
                     }
                     let reach = bounds.size() + (bounds.centre() - plane.o).len() + 1.0;
                     match direction {
-                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, from_here([-1, 1])),
-                        Direction::Negative => add(behind, flipped(&profile), 0.0, reach, 0.0, from_here([1, 1])),
-                        Direction::Both => add(plane, profile, -reach, reach, 0.0, ends([1, 1])),
+                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, ends([-1, 1], ways)),
+                        Direction::Negative => add(behind, flipped, 0.0, reach, 0.0, ends([1, 1], ways)),
+                        Direction::Both => add(plane, profile, -reach, reach, 0.0, ends([1, 1], Ways::RANKS)),
                     }
                 }
             }
@@ -2352,6 +2440,7 @@ impl Work<'_> {
         let angle = self.value(&r.angle);
         let full = angle.abs() > std::f64::consts::TAU - 1e-9;
         let (start, sweep) = if r.symmetric && !full { (-angle, 2.0 * angle) } else { (0.0, angle) };
+        self.otherwise |= r.forward && !r.symmetric && !full;
         let mut tools = Vec::new();
         for profile in profiles {
             // The side of the axis the profile is on becomes its outward direction.
@@ -2370,12 +2459,40 @@ impl Work<'_> {
                 let q = plane.at(p) - o;
                 v2(q.dot(x), q.dot(d))
             };
-            let profile = self.owned(profile.mapped(map, mirrored), r.joined);
-            // As for an extrusion: the edges on the profile run round the way it goes from there.
-            let ends = self.ends([if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1], plane.y);
-            let against = if r.symmetric { Vec::new() } else { self.against(&profile) };
+            let profile = self.owned(profile, r.joined);
+            let on_axis = |label: &mahito_kernel::Label| {
+                let own = |(_, name): &&(Curve, mahito_kernel::Label)| name == label;
+                profile.curves().find(own).is_some_and(|(c, _)| {
+                    [0.0, 0.5, 1.0].iter().all(|t| (plane.at(c.at(*t)) - o).cross(d).len() < 1e-6)
+                })
+            };
+            let ways = if r.forward && full {
+                Ways::RANKS
+            } else if r.forward {
+                let (axis, mut sides): (Vec<_>, Vec<_>) =
+                    self.settled(&r.profiles, &plane, &profile, angle > 0.0).into_iter().partition(|(l, _)| on_axis(l));
+                if r.symmetric {
+                    sides.clear();
+                }
+                // On the axis the two ends meet, and that edge goes by its line however far it turns.
+                if let Some((_, left)) = axis.first().filter(|(_, left)| axis.iter().all(|(_, l)| l == left)) {
+                    sides.push((self.label("end"), *left));
+                }
+                Ways::Settled(sides)
+            } else {
+                Ways::Old
+            };
+            // What is not settled runs as in an extrusion: round the way it goes from the profile.
+            let ranks = [if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1];
             tools.push(Tool {
-                shape: Recipe::Turned { axis, profile, start, sweep, ends: Ends { against, ..ends }, up: V3::ZERO },
+                shape: Recipe::Turned {
+                    axis,
+                    profile: profile.mapped(map, mirrored),
+                    start,
+                    sweep,
+                    ends: self.ends(ranks, ways, plane.y),
+                    up: V3::ZERO,
+                },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
                 first: false,
@@ -2477,12 +2594,18 @@ impl Work<'_> {
         } else {
             (path.part(at * (1.0 - two), at + (len - at) * one), at * two)
         };
-        let from_here = !path.closed && at < 1e-6;
-        let rank = if from_here && path.sets_off().dot(plane.z) > 0.0 { -1 } else { 1 };
+        let begins = !path.closed && at < 1e-6;
+        let up = path.sets_off().dot(plane.z) > 0.0;
+        let hole = |p: &Profile| p.loops.len() > 1 && path.is_simple(p);
+        self.otherwise |= s.forward && begins && up && profiles.iter().any(hole);
         let tools = profiles.into_iter().map(|profile| {
             let profile = self.owned(profile, s.joined);
-            let against = if from_here { self.against(&profile) } else { Vec::new() };
-            let ends = Ends { against, ..self.ends([rank, 1], plane.y) };
+            let ways = match (s.forward, begins) {
+                (false, _) => Ways::Old,
+                (_, false) => Ways::RANKS,
+                _ => Ways::Settled(self.settled(&s.profiles, &plane, &profile, up)),
+            };
+            let ends = self.ends([if begins && up { -1 } else { 1 }, 1], ways, plane.y);
             Tool {
                 shape: Recipe::Swept { plane, profile, path: path.clone(), at, ends },
                 operation: s.operation,
@@ -2534,7 +2657,7 @@ impl Work<'_> {
                 EndCondition::Tangent { weight } => Leave::Level { weight: self.value(weight) },
             };
         }
-        let (patches, caps) = kernel::loft(&sections, leave, l.closed, &self.ends([-1, 1], V3::ZERO))?;
+        let (patches, caps) = kernel::loft(&sections, leave, l.closed, &self.ends([-1, 1], Ways::RANKS, V3::ZERO))?;
         let shape = Recipe::Lofted { patches, caps };
         self.apply(vec![Tool {
             shape,
@@ -2665,7 +2788,7 @@ impl Work<'_> {
                     profile: Profile::new(vec![curves]),
                     start: 0.0,
                     sweep: std::f64::consts::TAU,
-                    ends: self.ends([1, 1], V3::ZERO),
+                    ends: self.ends([1, 1], Ways::RANKS, V3::ZERO),
                     up,
                 },
                 operation: Operation::Cut,
@@ -2738,6 +2861,10 @@ impl Work<'_> {
 
     /// Puts the tools to work on the component's bodies.
     fn apply(&mut self, mut tools: Vec<Tool>) -> Result<()> {
+        self.unsure = tools.iter().any(Tool::may_run_otherwise);
+        if self.asleep {
+            return Ok(());
+        }
         if !self.model.doc.touching.is_empty() {
             let mut listed = tools.iter().filter_map(|tool| tool.bodies.as_ref()).flatten();
             listed.try_for_each(|id| self.parted(id).map_or(Ok(()), Err))?;
@@ -3253,9 +3380,8 @@ impl Work<'_> {
                         let copy = self.body(id)?.solid.moved(by);
                         let k = self.step.bodies.len();
                         let mut copy = copy;
-                        let named = |label: &mahito_kernel::Label| format!("{label}#{}.{k}", self.feature).into();
                         for face in &mut copy.faces {
-                            (face.label, face.against) = (named(&face.label), face.against.as_ref().map(named));
+                            face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
                         let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
                         self.copied.insert(copy, (id.clone(), nth));
@@ -4047,7 +4173,7 @@ mod tests {
             let mut registry = Registry::default();
             let solid = sew(&mut registry, &sides, &[cap(0.0, "start", -1), cap(high, "end", 1)]).unwrap();
             let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, rod), 0.3), "hole".into())]]);
-            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
+            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
             let along = Frame::new(V3::ZERO, V3::X, V3::Y);
             let mut tool = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
             if k == 1 {

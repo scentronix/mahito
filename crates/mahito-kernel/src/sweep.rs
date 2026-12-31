@@ -6,8 +6,8 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::boolean::{Op, combine};
-use crate::build::{Curve, Dial, Ends, Profile, Registry, check_profile, crosses_axis, outline, push_facet};
-use crate::build::{side, turned};
+use crate::build::{Curve, Dial, Ends, Profile, Registry, Ways, check_profile, crosses_axis, outline, push_facet};
+use crate::build::{note_back, side, turned};
 use crate::math::{Frame, V2, V3, WELD, v2};
 use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
@@ -283,6 +283,16 @@ impl Path {
     /// Whether it is one straight line.
     pub fn is_straight(&self) -> bool {
         matches!(self.pieces[..], [(Leg::Line { .. }, _)])
+    }
+
+    /// Whether the holes of a profile that sets off along its plane's normal have their edges run as those of an
+    /// extrusion. If not, Fusion has them run the way the edge round the outside does.
+    pub fn is_simple(&self, profile: &Profile) -> bool {
+        let square =
+            |(i, j): (usize, usize)| self.pieces[i].0.heading(1.0).dot(self.pieces[j].0.heading(0.0)).abs() < SMOOTH;
+        let straight = self.pieces.iter().all(|(p, _)| matches!(p, Leg::Line { .. }));
+        let angular = profile.curves().all(|(c, _)| matches!(c, Curve::Line { .. }));
+        self.pieces.len() == 1 || straight && (angular || self.joints().all(square))
     }
 
     /// The direction it begins in.
@@ -591,10 +601,12 @@ pub fn sweep(
         }
     }
 
+    let simple = path.is_simple(&profile);
     let mut faces: Vec<Face> = Vec::new();
     for (i, (_, name)) in path.pieces.iter().enumerate() {
         let holes = profile.loops.iter().enumerate().flat_map(|(k, l)| l.iter().map(move |_| k > 0));
         for ((curve, label), hole) in profile.curves().zip(holes) {
+            let settled = ends.ways.settled().iter().find(|(side, _)| side == label);
             let label: Label = format!("{label}:{name}").into();
             // Where a corner is before the piece, it begins in the plane half way round that.
             let before = (i + n - 1) % n;
@@ -607,6 +619,9 @@ pub fn sweep(
                 }
             };
             face.up = from + pieces[i].heading(0.0);
+            if let (0, true, Some((_, left))) = (i, simple || !hole, settled) {
+                face.settled = Some((rings[spans[0].0].flat.flipped(), *left));
+            }
             if let Curve::Arc { c, r, .. } = *curve
                 && curve.is_circle()
             {
@@ -618,13 +633,16 @@ pub fn sweep(
                     face.halves.extend([centre + over * r, centre - over * r]);
                 }
             }
-            // Where a sweep leaves along the plane's normal, Fusion has the edge of a hole run the way
-            // the edge round it does. The ranks of the ends differ there, also in a reflection.
-            if hole && ends.ranks[0] != ends.ranks[1] {
+            // Up to 0.1.4 no path was simple.
+            if hole && !(simple && matches!(ends.ways, Ways::Settled(_))) && ends.ranks[0] != ends.ranks[1] {
                 face.rank = 2 * ends.ranks[0];
             }
             faces.push(face);
         }
+    }
+
+    if !path.closed {
+        note_back(&mut faces, &outline, [&rings[0].points, &rings[rings.len() - 1].points]);
     }
 
     // Flat sides that go on in the same plane are one face.
@@ -760,7 +778,7 @@ impl Tube<'_> {
         let mut parts = Vec::new();
         for w in cuts.windows(2) {
             let mut own =
-                Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], up: V3::ZERO, against: Vec::new() };
+                Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], ways: Ways::RANKS, up: V3::ZERO };
             if let Some(ends) = ends {
                 if w[0] == 0 {
                     (own.start, own.ranks[0]) = (ends.start.clone(), ends.ranks[0]);
@@ -791,7 +809,7 @@ fn into_itself() -> KernelError {
 fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube) -> Result<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     let n = pieces.len();
-    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], up: V3::ZERO, against: Vec::new() };
+    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], ways: Ways::RANKS, up: V3::ZERO };
     let bounds: Vec<Bounds> =
         spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();
     let wide = |i: usize| matches!(pieces[i], Leg::Arc { sweep, .. } if sweep > PI + SMOOTH);
