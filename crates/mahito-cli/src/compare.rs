@@ -1,4 +1,4 @@
-//! Whether two programs came to the same shapes and threads.
+//! Whether two programs came to the same shapes, threads and densities.
 
 use mahito_kernel::{Surface, V3};
 use serde_json::Value as Json;
@@ -37,9 +37,18 @@ fn kg_per_m3(body: &Json) -> Option<f64> {
     Some(body["mass"].as_f64()? / body["volume"].as_f64()? * 1e6)
 }
 
+/// A density in as many digits as show that two are not the same.
+fn shown(density: f64) -> f64 {
+    format!("{density:.7e}").parse().unwrap_or(density)
+}
+
+pub fn near_density(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.max(b)
+}
+
 fn same_density(a: &Json, b: &Json) -> bool {
     match (kg_per_m3(a), kg_per_m3(b)) {
-        (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.max(b),
+        (Some(a), Some(b)) => near_density(a, b),
         (a, b) => a.is_none() && b.is_none(),
     }
 }
@@ -76,6 +85,14 @@ pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
                     if !near(&body[key], &other[key], room) {
                         out.push(format!("{name}: its {key} is {} here and {} in Fusion.", body[key], other[key]));
                     }
+                }
+                // Two names for what weighs the same make no difference.
+                if !same_density(body, &other) {
+                    let of = |body: &Json| match kg_per_m3(body).map(shown) {
+                        Some(d) => format!("{} of {d} kg/m³", body["material"].as_str().unwrap_or("something")),
+                        None => "nothing known".into(),
+                    };
+                    out.push(format!("{name}: it is made of {} here and of {} in Fusion.", of(body), of(&other)));
                 }
                 for (faces, place) in [(&here, "here"), (&there, "in Fusion")] {
                     if faces.is_empty() {

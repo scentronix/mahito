@@ -102,8 +102,18 @@ Then both sides are measured and compared, body by body: volume, area, centre an
 face by its surface (the axis and radius of a cylinder), area and centre, each paired with one of the
 other side. Totals alone miss a small hole in the wrong place. Edges are not compared, because Fusion
 divides some where they cross the seam of a cylinder or a torus. Threads are, one by one, as a shape does
-not show them. The answer says `same`, or what differs. A pull that finds something the document cannot
-hold changes nothing and lists it.
+not show them. So is the density of every body, its mass by its volume. The answer says `same`, or what
+differs. A pull that finds something the document cannot hold changes nothing and lists it.
+
+Of a material only the name and the density count, and they have to be the same everywhere. So Mahito has
+a list of its own, from standards and handbooks, and nothing out of Autodesk's libraries, which also
+differ from one installation to the next. A push takes a material that is in the design already if both
+fit, and otherwise makes one by copying another and setting its density. A pull keeps both of whatever it
+finds, also of what nothing is made of. What a component gives to new bodies cannot be read in Fusion, so
+a push notes it on the component, and a pull takes it from there. If somebody gives a component another
+material in Fusion, the note stays as it was, and the pull says so if none of its bodies is of it. A body
+that a feature joins into another or cuts away whole is told along with that feature, as it is of its own
+material again once that is suppressed.
 
 A push leaves the document's name and a digest of its text in the design, and beside the document, where
 a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
@@ -219,9 +229,10 @@ of its features. Some of what all that settled:
   Fusion knows a copy by its source and its place in the pattern, counted from the original, so it keeps its
   material when a count changes. One that went is new when it comes back. A join that only meets nothing as a
   copy makes a body of what the component was given.
-  What is joined or combined stays what the older body or the target was. `component.material` goes to every
-  body in it, all the way down, also to those with one of their own, but reading it only tells of the first
-  body. It does not reach bodies that are suppressed or come after the marker.
+  What is joined or combined stays what the older body or the target was, and what went into it is what it
+  was once that is suppressed. `component.material` goes to every body in it, all the way down, also to
+  those with one of their own, but reading it only tells of the first body. It does not reach bodies that
+  are suppressed or come after the marker.
 - Two materials of one design can have the same name, one from a library and one made there, and a density
   can be zero or less. Mahito has every name once, and refuses such a density.
 - `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped

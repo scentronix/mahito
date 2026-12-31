@@ -44,10 +44,15 @@ def quantity(name, expression, value):
     return make("ModelParameter", name=name, expression=expression, value=value)
 
 
-def design():
+def design(bare=False):
+    """With `bare` the peg is made of nothing."""
     marker = [0]  # how many features of the timeline are worked out
 
-    def body(name, z, material, id):
+    def material(name, density):
+        found = density and make("FloatProperty", value=density)
+        return make("Material", name=name, materialProperties=make("Properties", methods={"itemById": lambda self, id: found}))
+
+    def body(name, z, material):
         props = make("PhysicalProperties", centerOfMass=point(2, 2, z), volume=16.0)
         return make(
             "BRepBody",
@@ -56,15 +61,21 @@ def design():
             isSolid=True,
             faces=many(*[None] * 6),
             parentComponent=None,  # filled in below
-            material=make("Material", name=material, id=id),
+            material=material,
         )
 
-    aluminium, plastic = ("Aluminum AlSi10Mg", "PrismMaterial-452"), ("ABS Plastic", "PrismMaterial-017")
-    low, high = body("low", 0.5, *aluminium), body("high", 1.5, "Stahl", "PrismMaterial-018")  # as a German Fusion calls it
-    peg, other = body("peg", 2.5, *plastic), body("low", 3.5, *plastic)
+    # Steel as a German Fusion calls it, one that nothing is made of, and one without a density.
+    materials = [material("Aluminum AlSi10Mg", 2670.0), material("ABS Plastic", 1060.0), material("Stahl", 7850.0), material("Resin", 1180.5), material("Gel", None)]
+    aluminium, plastic, steel, *_ = materials
+    low, high, peg, other = body("low", 0.5, aluminium), body("high", 1.5, steel), body("peg", 2.5, None if bare else plastic), body("low", 3.5, plastic)
     planes = {f"{name}ConstructionPlane": make("ConstructionPlane") for name in ("xY", "xZ", "yZ")}
-    root = make("Component", id="root", name="two plates", bRepBodies=many(low, high, peg), **planes)
-    lid = make("Component", id="lid", name="lid", bRepBodies=many(other))
+
+    def given(name):
+        """As a push left it: what comes next in the component is of this material."""
+        return make("Attributes", methods={"itemByName": lambda self, group, key: make("Attribute", value=name)})
+
+    root = make("Component", id="root", name="two plates", bRepBodies=many(low, high, peg), attributes=given("Gel"), **planes)
+    lid = make("Component", id="lid", name="lid", bRepBodies=many(other), attributes=given("ABS Plastic"))
     low._values["parentComponent"] = high._values["parentComponent"] = peg._values["parentComponent"] = root
     other._values["parentComponent"] = lid
     placed = make(
@@ -192,6 +203,7 @@ def design():
         designType=1,
         rootComponent=root,
         allComponents=many(root, lid),
+        materials=many(*materials),
         userParameters=many(),
         timeline=Timeline(),
         fusionUnitsManager=make("FusionUnitsManager", defaultLengthUnits="mm"),

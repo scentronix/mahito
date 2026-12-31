@@ -364,7 +364,7 @@ impl Model {
         let mut touching = self.doc.touching.clone();
         let (mut all, mut suppressed) = (doc.clone(), false);
         all.timeline.iter_mut().for_each(|f| suppressed |= std::mem::take(&mut f.suppressed));
-        if suppressed && doc.timeline.iter().any(|f| f.what.repeats() && !touching.contains(&f.id)) {
+        if suppressed && doc.timeline.iter().any(|f| !f.what.repeated().is_empty() && !touching.contains(&f.id)) {
             touching.extend(self.like(all).map(|model| model.doc.touching).unwrap_or_default());
         }
         touching.retain(|id| !doc.touching.contains(id));
@@ -912,7 +912,7 @@ fn both_ways(path: &Path, at: f64) -> bool {
 }
 
 /// Whether a body got its id from this feature.
-fn made_by(feature: &str, body: &str) -> bool {
+pub(crate) fn made_by(feature: &str, body: &str) -> bool {
     body.strip_prefix(feature).is_some_and(|rest| rest.starts_with(':'))
 }
 

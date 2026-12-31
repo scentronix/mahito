@@ -369,7 +369,7 @@ pub const COMMANDS: &[Command] = &[
         summary: "Rebuild the document in Fusion as a native design, with its timeline.",
         details: "Opens a new design in Fusion and makes every parameter, sketch, feature, component and joint there \
                   with the names and expressions they have here, so that a person can go on editing it. Then it \
-                  measures both and says whether the shapes and threads are the same. The new design belongs to a session with \
+                  measures both and says whether the shapes, threads and densities are the same. The new design belongs to a session with \
                   the document's name (or --session).",
         params: &[],
         examples: &["push", "push -d plate.mahito"],
@@ -390,8 +390,8 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "verify",
         places: &[Document],
-        summary: "Compare the document's shapes and threads with those of the design in Fusion.",
-        details: "Measures every body and every face in both, reads every thread, and lists what differs.",
+        summary: "Compare the document's shapes, threads and densities with those of the design in Fusion.",
+        details: "Measures every body and every face in both, reads every thread and the density of each body, and lists what differs.",
         params: &[],
         examples: &["verify"],
     },
