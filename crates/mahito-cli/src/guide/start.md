@@ -18,6 +18,7 @@ ma interference                    # do any parts overlap
 ma undo                            # that was wrong
 ma export out/plate.step           # step, stl or 3mf
 ma export out/plate.dxf            # a flat face or a sketch, for cutting
+ma export out/tray.dxf --flat-pattern   # sheet metal rolled out, with its bend lines
 ma push                            # the same design in Fusion, timeline and all
 ```
 

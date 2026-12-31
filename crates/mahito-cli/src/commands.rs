@@ -305,12 +305,13 @@ pub const COMMANDS: &[Command] = &[
                 .one_of(&["f3d", "step", "iges", "sat", "smt", "stl", "3mf", "obj", "usdz"])
                 .and_ours("dxf", "a flat face as seen from outside the body, or a sketch without its construction curves. For cutting, at 1:1 in millimetres."),
             param("component", Kind::Text, "The component to export, if it is not the whole design."),
-            param("body", Kind::Text, "For dxf: the body it is of, if the design or the component has several.").only(&[Document]),
-            param("view", Kind::Text, "For dxf: the side the face looks to, in the body's own component. Left out, it is the largest.")
+            param("flat_pattern", Kind::Flag, "For dxf and step: sheet metal rolled out flat. `bends` lists the line in the middle of each bend, which a dxf has on BEND_UP or BEND_DOWN, beside the outline on layer 0. A step has the solid only.").only(&[Document]),
+            param("body", Kind::Text, "For a dxf or a flat pattern: the body it is of, if the design or the component has several.").only(&[Document]),
+            param("view", Kind::Text, "For a dxf or a flat pattern: the side the face looks to, in the body's own component. Left out, it is the largest. A flat pattern has it on top.")
                 .one_of(&["front", "back", "left", "right", "top", "bottom"]).only(&[Document]),
             param("sketch", Kind::Text, "For dxf: write this sketch.").only(&[Document]),
         ],
-        examples: &["export out/plate.step", "export out/lid.stl --component lid", "export out/plate.dxf --view top"],
+        examples: &["export out/plate.step", "export out/lid.stl --component lid", "export out/plate.dxf --view top", "export out/tray.dxf --flat-pattern"],
     },
     Command {
         name: "describe",

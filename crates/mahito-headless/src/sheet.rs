@@ -9,6 +9,7 @@ use mahito_script::{Failure, Value};
 use crate::{Args, Got, List, Obj, State, failure, needs_fusion};
 
 mod flanges;
+mod flat;
 mod hems;
 mod unfold;
 
@@ -63,6 +64,9 @@ pub(crate) fn way(way: Way) -> &'static str {
         Way::HemPosition => "Use StartEdge or TangentToSide of adsk.fusion.BendPositionTypes.",
         Way::RefoldFirst => {
             "Refold it first: `refolds.add(refolds.createInput(unfold))`, with `component.features.refoldFeatures`."
+        }
+        Way::PlainSheet => {
+            "Suppress what makes it for this file, or draw the outline in a sketch and export that `sketch`."
         }
         Way::OtherSheet => {
             "Change its measures, or make the part in Fusion with `ma fusion run`: `ma push` does not send sheet \

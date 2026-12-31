@@ -149,7 +149,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
 - **Materials**, from a list or your own by name and density, for the mass and its centre.
-- **Pictures**, and exports to STEP (exact), STL and 3MF, and of a flat face or a sketch to DXF, for laser cutters, routers and water jets.
+- **Pictures**, and exports to STEP (exact), STL and 3MF, and of a flat face, a sketch or the flat pattern of sheet metal to DXF, for laser cutters, routers and water jets.
 
 **With Fusion open:**
 
@@ -191,6 +191,7 @@ The add-in has not been tried in a Fusion on Windows.
 | `ma describe ExtrudeFeatures.createInput` | Look something up in the API |
 | `ma export out/plate.step` | Write a STEP, STL or 3MF file |
 | `ma export out/plate.dxf` | Write a flat face for cutting, at 1:1 |
+| `ma export out/tray.dxf --flat-pattern` | Write sheet metal rolled out flat, with its bend lines |
 
 | With Fusion | What it does |
 | --- | --- |

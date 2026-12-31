@@ -9,9 +9,11 @@ use bends::NEAR;
 mod bends;
 mod contour;
 mod edge_flange;
+mod flat;
 mod hem;
 mod unfold;
 
+pub use flat::{BendLine, FlatPattern};
 pub(crate) use unfold::Unrolled;
 pub use unfold::bends;
 

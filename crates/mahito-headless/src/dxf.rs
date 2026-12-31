@@ -13,13 +13,14 @@ use crate::export::MM;
 use crate::{Got, Obj, State};
 
 /// Curves that follow one another, each from where the one before it ends.
-type Path = Vec<Drawn>;
+pub(crate) type Path = Vec<Drawn>;
 
 /// The sides a face can look to, by their numbers in `ViewOrientations`.
-const SIDES: [(&str, usize); 6] = [("top", 10), ("front", 3), ("right", 9), ("left", 8), ("back", 1), ("bottom", 2)];
+pub(crate) const SIDES: [(&str, usize); 6] =
+    [("top", 10), ("front", 3), ("right", 9), ("left", 8), ("back", 1), ("bottom", 2)];
 
 /// Faces are as large as each other up to this part of their area.
-const SAME: f64 = 1e-6;
+pub(crate) const SAME: f64 = 1e-6;
 
 impl State {
     /// Writes a sketch, or a flat face of a body, and says what it was.
@@ -50,25 +51,33 @@ impl State {
             }
             _ => return Err(Failure::new("TYPE_ERROR", "Only a sketch or a body can be written as DXF.")),
         };
-        let ends: Vec<V2> = paths.iter().flatten().flat_map(Drawn::spread).collect();
-        let far = |pick: fn(f64, f64) -> f64, from: f64| {
-            ends.iter().fold(v2(from, from), |m, p| v2(pick(m.x, p.x), pick(m.y, p.y))) * MM
-        };
-        let (low, high) = (far(f64::min, f64::INFINITY), far(f64::max, f64::NEG_INFINITY));
-        let rounded = |x: f64| (x * 1e6).round() / 1e6;
-        about["size_mm"] = json!([rounded(high.x - low.x), rounded(high.y - low.y)]);
-        Ok((write(&paths, low, high).into_bytes(), about))
+        Ok((file(&[("0", "7", paths)], &mut about), about))
     }
+}
+
+/// What is drawn on a layer, after its name and its colour.
+pub(crate) type Layer = (&'static str, &'static str, Vec<Path>);
+
+/// The file of a drawing. How large that is, by its first layer, goes into `about`.
+pub(crate) fn file(layers: &[Layer], about: &mut Json) -> Vec<u8> {
+    let ends: Vec<V2> = layers[0].2.iter().flatten().flat_map(Drawn::spread).collect();
+    let far = |pick: fn(f64, f64) -> f64, from: f64| {
+        ends.iter().fold(v2(from, from), |m, p| v2(pick(m.x, p.x), pick(m.y, p.y))) * MM
+    };
+    let (low, high) = (far(f64::min, f64::INFINITY), far(f64::max, f64::NEG_INFINITY));
+    let rounded = |x: f64| (x * 1e6).round() / 1e6;
+    about["size_mm"] = json!([rounded(high.x - low.x), rounded(high.y - low.y)]);
+    write(layers, low, high).into_bytes()
 }
 
 // --- what is drawn -----------------------------------------------------------------------------
 
 /// The way out of the body on a flat face.
-fn outward(brep: &Brep, f: usize) -> V3 {
+pub(crate) fn outward(brep: &Brep, f: usize) -> V3 {
     brep.normal(f, brep.faces[f].inside)
 }
 
-fn side(out: V3) -> Option<(&'static str, V3)> {
+pub(crate) fn side(out: V3) -> Option<(&'static str, V3)> {
     let sides = SIDES.iter().filter_map(|(name, i)| Some((*name, orientation(*i)?)));
     sides
         .into_iter()
@@ -78,7 +87,7 @@ fn side(out: V3) -> Option<(&'static str, V3)> {
 
 /// The plane of a face as a picture from outside shows it: x to the right, and z towards the eye. The
 /// model's origin is at 0, 0, so a face seen from the top has the model's own x and y.
-fn seen(out: V3) -> Frame {
+pub(crate) fn seen(out: V3) -> Frame {
     let up = side(out).map_or(V3::Z, |(_, up)| up);
     Frame::new(V3::ZERO, out, up.cross(out))
 }
@@ -178,7 +187,7 @@ fn twins(brep: &Brep, a: usize, b: usize) -> bool {
 }
 
 /// What bounds a flat face, loop by loop, in a plane that is parallel to it.
-fn outline(brep: &Brep, f: usize, plane: &Frame) -> Got<Vec<Path>> {
+pub(crate) fn outline(brep: &Brep, f: usize, plane: &Frame) -> Got<Vec<Path>> {
     let curve = |&(e, forward): &(u32, bool)| {
         let edge = &brep.edges[e as usize];
         let ends = [edge.points[0], edge.points[edge.points.len() - 1]].map(|p| plane.flat(p));
@@ -340,6 +349,7 @@ struct Dxf {
     out: String,
     /// The last number given out: everything in the file has one.
     count: u32,
+    layer: &'static str,
 }
 
 impl Dxf {
@@ -406,7 +416,7 @@ impl Dxf {
 
     fn entity(&mut self, kind: &str, class: &str, space: u32) {
         self.object(kind, space);
-        self.all(&[(100, "AcDbEntity"), (8, "0"), (100, class)]);
+        self.all(&[(100, "AcDbEntity"), (8, self.layer), (100, class)]);
     }
 
     fn path(&mut self, path: &[Drawn], space: u32) {
@@ -502,7 +512,7 @@ impl Dxf {
 }
 
 /// The file, in the format of AutoCAD 2000. Fusion reads it, also with splines and ellipses in it.
-fn write(paths: &[Path], low: V2, high: V2) -> String {
+fn write(layers: &[Layer], low: V2, high: V2) -> String {
     let mut dxf = Dxf { count: Dxf::NORMAL, ..Dxf::default() };
     let (middle, size) = ((low + high) * 0.5, high - low);
     let (x, y) = (real(middle.x), real(middle.y));
@@ -541,8 +551,10 @@ fn write(paths: &[Path], low: V2, high: V2) -> String {
             "AcDbLinetypeTableRecord",
             &[&line("ByBlock"), &line("ByLayer"), &line("Continuous")],
         );
-        let layer = [(2, "0"), (70, "0"), (62, "7"), (6, "Continuous"), (390, &normal)];
-        dxf.table("LAYER", "AcDbLayerTableRecord", &[&layer]);
+        let layer = |(name, colour, _): &Layer| [(2, *name), (70, "0"), (62, *colour), (6, "Continuous"), (390, &normal)];
+        let records: Vec<[(u32, &str); 5]> = layers.iter().map(layer).collect();
+        let records: Vec<&[(u32, &str)]> = records.iter().map(|record| &record[..]).collect();
+        dxf.table("LAYER", "AcDbLayerTableRecord", &records);
         #[rustfmt::skip]
         dxf.table("STYLE", "AcDbTextStyleTableRecord", &[&[
             (2, "Standard"), (70, "0"), (40, "0.0"), (41, "1.0"), (50, "0.0"), (71, "0"), (42, "2.5"), (3, "txt"), (4, ""),
@@ -570,7 +582,12 @@ fn write(paths: &[Path], low: V2, high: V2) -> String {
             }
         }
     });
-    dxf.section("ENTITIES", |dxf| paths.iter().for_each(|path| dxf.path(path, spaces[0])));
+    dxf.section("ENTITIES", |dxf| {
+        for (name, _, paths) in layers {
+            dxf.layer = name;
+            paths.iter().for_each(|path| dxf.path(path, spaces[0]));
+        }
+    });
     dxf.section("OBJECTS", |dxf| {
         let [groups, styles, normal] = [Dxf::GROUPS, Dxf::STYLES, Dxf::NORMAL].map(|n| format!("{n:X}"));
         dxf.numbered(Dxf::ROOT, "DICTIONARY", 0);
@@ -866,7 +883,7 @@ mod tests {
 
     /// What a file with these in it draws.
     fn drawn(paths: &[Path]) -> Vec<Part> {
-        read(write(paths, v2(0.0, 0.0), v2(1.0, 1.0)).as_bytes()).1
+        read(write(&[("0", "7", paths.to_vec())], v2(0.0, 0.0), v2(1.0, 1.0)).as_bytes()).1
     }
 
     #[test]

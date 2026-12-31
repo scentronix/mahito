@@ -11,7 +11,7 @@ use crate::doc::What;
 use crate::sheet::{Hem, HemShape, Refold, Sheet, Unfold};
 
 /// How far beside a border a point is that tells what is there.
-const BESIDE: f64 = 1e-4;
+pub(super) const BESIDE: f64 = 1e-4;
 
 /// What an unfold leaves for the refold that belongs to it.
 #[derive(Clone, Debug)]
@@ -28,31 +28,31 @@ pub(crate) struct Unrolled {
 }
 
 /// A bend that can be rolled out. `frame` has z along its axis and x to where it begins.
-struct Bend {
+pub(super) struct Bend {
     frame: Frame,
-    radii: [f64; 2],
-    angle: f64,
+    pub(super) radii: [f64; 2],
+    pub(super) angle: f64,
     /// The border of its outer side: the angle and how far along the axis, with the name of the face beyond.
-    outline: Vec<Border>,
+    pub(super) outline: Vec<Border>,
     /// The names of its two sides.
     inner: Label,
     outer: Label,
     /// How long a radian of it is in the flat.
-    flat: f64,
+    pub(super) flat: f64,
 }
 
-type Border = Vec<(V2, Label)>;
+pub(super) type Border = Vec<(V2, Label)>;
 
 /// A sheet between bends, or a bend: folded, flat and how it gets from the one to the other.
-struct Part {
+pub(super) struct Part {
     folded: Arc<Solid>,
-    flat: Arc<Solid>,
-    to_flat: Frame,
-    bend: Option<Bend>,
+    pub(super) flat: Arc<Solid>,
+    pub(super) to_flat: Frame,
+    pub(super) bend: Option<Bend>,
 }
 
 /// The bend that a face belongs to: its name, without that of the side.
-fn bend_of(label: &str) -> Option<String> {
+pub(super) fn bend_of(label: &str) -> Option<String> {
     let at = label.find(":bend.").or_else(|| label.find(":arc."))?;
     let side = at + 1 + label[at + 1..].find(':')?;
     let end = label[side..].find('#').map_or(label.len(), |i| side + i);
@@ -99,7 +99,7 @@ fn within(borders: &[Border], p: V2) -> bool {
 }
 
 /// The names of the bends of a body, in the order their faces come in.
-fn names(brep: &Brep) -> Vec<String> {
+pub(super) fn names(brep: &Brep) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for f in (0..brep.faces.len()).filter(|&f| matches!(brep.surface(f), Surface::Cylinder { .. })) {
         if let Some(name) = bend_of(brep.label(f)).filter(|name| !out.contains(name)) {
@@ -204,7 +204,7 @@ impl Bend {
     }
 
     /// Where it lies rolled out from its start: x round it, y along the axis, z outwards from the inner side.
-    fn plan(&self) -> Frame {
+    pub(super) fn plan(&self) -> Frame {
         let Frame { o, x, y, z } = self.frame;
         Frame { o: o + x * self.radii[0], x: y, y: z, z: x }
     }
@@ -351,7 +351,7 @@ impl Work<'_> {
     }
 
     /// Whether it is known what a bend becomes in the flat.
-    fn can_unroll(&self, name: &str) -> Result<()> {
+    pub(super) fn can_unroll(&self, name: &str) -> Result<()> {
         match name.split(':').next().and_then(|id| self.model.doc.feature(id)).map(|f| &f.what) {
             Some(What::Sheet(Sheet::Hem(Hem { shape: HemShape::Rope { .. } | HemShape::Double { .. }, .. }))) => {
                 Err(ModelError::needs_fusion("Unfolding a rope or double hem"))
@@ -361,7 +361,7 @@ impl Work<'_> {
     }
 
     /// The sheets and bends of a body, from the sheet that stays on, each after the one it goes on from.
-    fn roll_out(&mut self, made: &Unrolled) -> Result<Vec<Part>> {
+    pub(super) fn roll_out(&mut self, made: &Unrolled) -> Result<Vec<Part>> {
         let brep = self.boundary(&made.folded);
         let bends = made.bends.iter().map(|name| Bend::of(&brep, name, made.k)).collect::<Result<Vec<_>>>()?;
         let nobody: Label = "".into();

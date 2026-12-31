@@ -7,6 +7,7 @@ use serde_json::{Value as Json, json};
 
 use crate::tests::{open, run};
 
+mod flat;
 mod unfold;
 
 /// The short builders that the parity cases use.
