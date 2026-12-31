@@ -1778,3 +1778,20 @@ fn a_thread_says_what_there_is() {
     }
     assert_eq!(says[wanted.len()], 0);
 }
+
+/// `ma pull` gives ids to components by their order, whatever they are called.
+#[test]
+fn a_new_component_after_a_pull_is_one_of_its_own() {
+    let add = |name: &str| {
+        format!(
+            "const own = root.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component; own.name = '{name}'
+            return root.occurrences.toArray().map((o) => o.component.name)"
+        )
+    };
+    let host = open();
+    for name in ["lid", "cup"] {
+        built(&host, &add(name));
+    }
+    let back = Arc::new(Headless::new(Model::from_outline(&host.model().outline()).unwrap().0, false));
+    assert_eq!(built(&back, &add("foot")), json!(["lid", "cup", "foot"]));
+}
