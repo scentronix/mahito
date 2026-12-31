@@ -505,7 +505,12 @@ impl State {
             (Obj::Feature(id), "deleteMe") => self.delete_feature(id),
             (Obj::Feature(id), _) => {
                 let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };
-                self.change_joint(id, |j| j.motion = motion)?;
+                self.change_of(id, |doc| {
+                    if let Some(f) = doc.feature_mut(id) {
+                        f.set_motion(motion);
+                    }
+                    Ok(())
+                })?;
                 Ok(Some(true.into()))
             }
             (Obj::List(List::Occurrences(parent)), "addNewComponent" | "addExistingComponent") => {

@@ -493,8 +493,11 @@ impl Document {
         };
         for f in &self.timeline {
             seen.extend(tail(&f.id).map(|(_, n)| ("feature".into(), n)));
-            if let Some((word, n)) = tail(&f.name).filter(|(word, _)| word == f.what.word()) {
-                seen.push((if matches!(f.what, What::Joint(_)) { "Joint".into() } else { word }, n));
+            let joint = matches!(f.what, What::Joint(_));
+            // An older document has joints that are called by a motion they no longer have.
+            let own = |word: &str| word == f.what.word() || joint && ["Rigid", "Revolute", "Slider"].contains(&word);
+            if let Some((word, n)) = tail(&f.name).filter(|(word, _)| own(word)) {
+                seen.push((if joint { "Joint".into() } else { word }, n));
             }
             if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
                 seen.push(("Thread".into(), thread.number));

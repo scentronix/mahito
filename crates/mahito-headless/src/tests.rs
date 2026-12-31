@@ -1795,3 +1795,43 @@ fn a_new_component_after_a_pull_is_one_of_its_own() {
     let back = Arc::new(Headless::new(Model::from_outline(&host.model().outline()).unwrap().0, false));
     assert_eq!(built(&back, &add("foot")), json!(["lid", "cup", "foot"]));
 }
+
+/// Joints of every kind are numbered together, and are named after what they do until they get a name, as in Fusion.
+#[test]
+fn a_joint_is_named_by_its_motion_unless_it_has_a_name() {
+    let host = open();
+    let said = built(
+        &host,
+        r#"const part = (x) => {
+          const place = C.Matrix3D.create(); place.translation = vector(x, 0, 0)
+          const o = root.occurrences.addNewComponent(place), s = o.component.sketches.add(o.component.xYConstructionPlane)
+          circle(s, 0, 0, 1); o.component.features.extrudeFeatures.addSimple(prof(s), value(1), NEW)
+          return o
+        }
+        const rim = (o) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.item(0), F.JointKeyPointTypes.CenterKeyPoint)
+        const post = part(0), turn = (x) => {
+          const input = root.joints.createInput(rim(part(x)), rim(post))
+          input.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection)
+          return root.joints.add(input)
+        }
+        const one = turn(5), hinge = turn(10); hinge.name = "hinge"
+        for (const joint of [one, hinge]) { joint.timelineObject.rollTo(true); joint.setAsRigidJointMotion(); design.timeline.moveToEnd() }
+        return root.joints.toArray().map((joint) => joint.name)"#,
+    );
+    assert_eq!(said, json!(["Rigid 1", "hinge"]));
+
+    // One that an older version left with the name of what it did before counts too.
+    let old = host.model().doc.to_json().replace("Rigid 1", "Revolute 2");
+    let old = Model::new(Document::from_json(&old).unwrap()).unwrap();
+    let back = Arc::new(Headless::new(Model::from_outline(&old.outline()).unwrap().0, false));
+    let said = built(
+        &back,
+        r#"const rim = (o) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.item(0), F.JointKeyPointTypes.CenterKeyPoint)
+        const [post, other] = root.occurrences.toArray(), copy = root.occurrences.addExistingComponent(other.component, C.Matrix3D.create())
+        copy.isGroundToParent = false
+        const input = root.joints.createInput(rim(copy), rim(post))
+        input.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection)
+        return root.joints.add(input).name"#,
+    );
+    assert_eq!(said, json!("Revolute 3"));
+}

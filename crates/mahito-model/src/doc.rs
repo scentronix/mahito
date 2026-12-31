@@ -103,6 +103,20 @@ pub struct Feature {
     pub what: What,
 }
 
+impl Feature {
+    /// Gives a joint another motion. As in Fusion its name goes along, unless it was given one.
+    pub fn set_motion(&mut self, motion: Motion) {
+        let number = self.name.strip_prefix(self.what.word()).and_then(|rest| rest.strip_prefix(' '));
+        let number = number.filter(|n| n.parse::<u32>().is_ok()).map(str::to_owned);
+        if let What::Joint(joint) = &mut self.what {
+            joint.motion = motion;
+        }
+        if let Some(number) = number {
+            self.name = format!("{} {number}", self.what.word());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum What {
