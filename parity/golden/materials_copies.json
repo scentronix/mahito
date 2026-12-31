@@ -1,0 +1,119 @@
+[
+ {
+  "material": "Case light",
+  "mass": 0.0785398163397465,
+  "centre": [
+   15.000000000104553,
+   -25.980762113533157,
+   0.5
+  ]
+ },
+ {
+  "material": "Case light",
+  "mass": 0.07853981633974313,
+  "centre": [
+   25.980762113533142,
+   -14.999999999947718,
+   0.5
+  ]
+ },
+ {
+  "material": "Case heavy",
+  "mass": 7.06858347057673,
+  "centre": [
+   29.999999999895433,
+   0,
+   0.5
+  ]
+ },
+ {
+  "material": "Case heavy",
+  "mass": 9,
+  "centre": [
+   0.5,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case light",
+  "mass": 0.09999999999999999,
+  "centre": [
+   2.5000000000000004,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case heavy",
+  "mass": 9,
+  "centre": [
+   4.5,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case heavy",
+  "mass": 9,
+  "centre": [
+   6.5,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case middle",
+  "mass": 1,
+  "centre": [
+   0.5,
+   2.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case middle",
+  "mass": 1,
+  "centre": [
+   2.5,
+   2.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case middle",
+  "mass": 1,
+  "centre": [
+   4.5,
+   2.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case middle",
+  "mass": 1,
+  "centre": [
+   6.5,
+   2.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case light",
+  "mass": 0.07853981633974316,
+  "centre": [
+   25.980762113533178,
+   14.999999999947718,
+   0.5
+  ]
+ },
+ {
+  "material": "Case heavy",
+  "mass": 7.068583470577194,
+  "centre": [
+   15.00000000010459,
+   25.980762113533164,
+   0.5000000000000001
+  ]
+ }
+]
