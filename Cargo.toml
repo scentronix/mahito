@@ -23,6 +23,13 @@ lto = "thin"
 codegen-units = 4
 strip = "debuginfo"
 
+# Enough for the lines in a backtrace. All of it makes `target` half as large again.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The kernel is all arithmetic: unoptimised, its tests take minutes.
 [profile.dev.package.mahito-kernel]
 opt-level = 2
