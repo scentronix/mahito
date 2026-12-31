@@ -1136,6 +1136,45 @@ fn a_cut_keeps_to_the_bodies_it_was_made_on() {
         assert_eq!(back.doc.to_json(), host.model().doc.to_json());
     }
 
+    // Copies cut what the list holds. One that meets none of it is refused, as by Fusion.
+    let row = r#"
+        box(6, 0, 10, 4, "20 mm")
+        const rows = root.features.rectangularPatternFeatures
+        rows.add(rows.createInput(collection([made]), root.xConstructionAxis, value("2"), value("60 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#;
+    refused(&format!("{plates}{hole}{row}"), "MODEL_ERROR", "None of the bodies it keeps to is there");
+
+    // Without a list the copies still take no body that was added after the original.
+    let later = r#"
+        box(0, 0, 6, 4, "10 mm")
+        const s = sketch(); circle(s, 1, 2, 0.5)
+        const cut = extrude(prof(s), "10 mm", CUT), rows = root.features.rectangularPatternFeatures
+        box(7, 0, 11, 4, "10 mm")
+        const row = (count) => rows.add(rows.createInput(collection([cut]), root.xConstructionAxis, value(count), value("40 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#;
+    let host = open();
+    let said = built(
+        &host,
+        &format!("{later}\nrow(\"3\"); return root.bRepBodies.toArray().map((b) => Number(b.volume.toFixed(6)))"),
+    );
+    assert_eq!(said, json!([22.429204, 16]));
+    let onto_it = later.replace("box(7, 0, 11, 4,", "box(0, 6, 4, 10,").replace(
+        "root.xConstructionAxis, value(count), value(\"40 mm\")",
+        "root.yConstructionAxis, value(count), value(\"60 mm\")",
+    );
+    refused(&format!("{onto_it}\nrow(\"2\")"), "MODEL_ERROR", "None of the bodies it keeps to is there");
+
+    // A piece cut off a body of the list is still that body, for the copies too.
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        box(0, 10, 1, 11, "10 mm"); box(0, 0, 10, 2, "10 mm")
+        const s = sketch(); rect(s, 4, -1, 4.5, 3)
+        const slot = extrude(prof(s), "10 mm", CUT), rows = root.features.rectangularPatternFeatures
+        rows.add(rows.createInput(collection([slot]), root.xConstructionAxis, value("2"), value("-25 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        return root.bRepBodies.toArray().map((b) => Number(b.volume.toFixed(6))).sort((a, b) => a - b)"#,
+    );
+    assert_eq!(said, json!([1, 3, 4, 11]));
+
     // A join takes its list too: what it reaches when it gets longer stays apart.
     let host = open();
     let said = built(
@@ -1407,13 +1446,20 @@ fn a_list_of_bodies_stands() {
         assert_eq!(said, json!([[[16, 15.6073], both], [[15.6073, 15.2146], both]]));
     }
 
-    // A join that met nothing keeps to nothing, and stays a body of its own.
+    // A join that met nothing keeps to nothing, and stays a body of its own. So do its copies.
     let pin = r#"
         box(0, 0, 4, 4, "10 mm"); box(8, 0, 9, 1, "10 mm")
         const s = level("30 mm"); circle(s, 2, 2, 1)
         const made = extrude(prof(s), "-10 mm", JOIN)"#;
     let said = told(&format!("{pin}\nmade.extentOne.distance.expression = '-25 mm'\nreturn [volumes(), list(made)]"));
     assert_eq!(said, json!([[16, 1, 7.854], []]));
+    let said = told(&format!(
+        r#"{pin}
+        const rows = root.features.rectangularPatternFeatures
+        rows.add(rows.createInput(collection([made]), root.zConstructionAxis, value("2"), value("-15 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        return volumes().map((v) => Number((v / 0.8).toFixed(3)))"#
+    ));
+    assert_eq!(said, json!([20, 1.25, 3.927, 3.927]));
 
     // An empty list is the same as none: the join takes what it touches.
     let said = told(
@@ -1446,6 +1492,62 @@ fn a_list_of_bodies_stands() {
     // Only what is above holds what Fusion measured.
     let (once, apart) = (json!([1, 8.59, 11]), json!([1, 3.21, 5.08, 11]));
     assert_eq!(told(&slots("0")), json!([once, apart, once]));
+}
+
+/// Measured in Fusion 2707.1.38, but for the halves: where a body is copied along with what was done to it, that
+/// is done to its copy. Other bodies on the list are taken by every copy.
+#[test]
+fn a_copy_takes_the_copies_of_the_bodies_on_the_list() {
+    let copies = r#"
+        const row = (features, distance, count = "2") => {
+            const rows = root.features.rectangularPatternFeatures
+            return rows.add(rows.createInput(collection(features), root.xConstructionAxis, value(count), value(distance), F.PatternDistanceType.SpacingPatternDistanceType))
+        }
+        const mirror = (features) => { const all = root.features.mirrorFeatures; return all.add(all.createInput(collection(features), YZ)) }
+        const aside = () => box(0, 20, 4, 24, "10 mm"), plate = () => box(0, 0, 4, 4, "10 mm"), hole = () => box(1, 1, 2, 2, "10 mm", CUT)
+        // A plate that a slot cuts in two, and a groove in one half.
+        const halves = (x) => {
+            const all = [box(1, 0, 11, 2, "10 mm"), box(5, -1, 5.5, 3, "10 mm", CUT)], s = sketch()
+            rect(s, 1, 1.6, 11, 1.8)
+            return [...all, cut(s, "3 mm", [at(x)])]
+        }
+    "#;
+    for (script, volumes) in [
+        (r#"aside(); row([plate(), hole()], "60 mm")"#, json!([16, 15, 15])),
+        // The copy of the hole is over the first plate too, and does not cut it.
+        (r#"aside(); row([plate(), hole()], "20 mm")"#, json!([16, 15, 15])),
+        (r#"aside(); row([plate(), box(1, 1, 2, 2, "20 mm", JOIN)], "60 mm")"#, json!([16, 17, 17])),
+        (r#"aside(); row([plate(), box(1, 1, 2, 2, "20 mm", JOIN)], "20 mm")"#, json!([16, 17, 17])),
+        (
+            r#"const it = [box(1, 0, 4, 4, "10 mm"), box(2, 1, 3, 2, "10 mm", CUT)]; aside(); mirror(it)"#,
+            json!([11, 16, 11]),
+        ),
+        (r#"aside(); mirror([row([plate(), hole()], "60 mm")])"#, json!([16, 15, 15, 15])),
+        // A bar beside the plates, which the first and the copy cut.
+        (
+            r#"box(0, 4.5, 20, 6, "10 mm"); row([plate(), box(1, 1, 2, 5.5, "10 mm", CUT)], "60 mm")"#,
+            json!([28, 13, 13]),
+        ),
+        // A block where the copy lands that was not there yet.
+        (
+            r#"aside(); const it = [plate(), hole()]; box(6, 0, 10, 4, "10 mm"); row(it, "60 mm")"#,
+            json!([16, 15, 16, 15]),
+        ),
+        (r#"row([box(0, 0, 2, 2, "10 mm"), box(2, 0, 4, 2, "10 mm")], "60 mm")"#, json!([4, 4, 4, 4])),
+        // Whatever order they are picked in.
+        (r#"aside(); row([plate(), hole()].reverse(), "20 mm")"#, json!([16, 15, 15])),
+        (r#"aside(); row(halves(1), "200 mm", "3")"#, json!([16, 11, 7.76, 11, 11, 7.76, 7.76])),
+        (r#"aside(); row(halves(5.5), "200 mm")"#, json!([16, 10.67, 8, 10.67, 8])),
+        (r#"aside(); const it = halves(5.5); mirror([row(it, "200 mm")])"#, json!([16, 10.67, 8, 10.67, 8, 10.67, 8])),
+    ] {
+        let host = open();
+        assert_eq!(built(&host, &format!("{TOLD}{copies}{script}; return volumes()")), volumes, "{script}");
+        let was = host.model().doc.to_json();
+        let read = Model::new(Document::from_json(&was).unwrap()).unwrap();
+        for again in [read, Model::from_outline(&host.model().outline()).unwrap().0] {
+            assert_eq!(again.doc.to_json().lines().zip(was.lines()).find(|(a, b)| a != b), None, "{script}");
+        }
+    }
 }
 
 /// A body on a list can be away while it is suppressed. The list has it again with the body.
@@ -1510,6 +1612,57 @@ fn an_older_document_keeps_its_shape() {
     );
     assert_eq!(said, json!([15.6073, 15.2146, 30.8219, 16]));
     assert!(host.model().doc.timeline.iter().all(|f| f.what.participants().is_none()));
+}
+
+/// Measured in Fusion 2707.1.38: copies of one new body that touch each other stay bodies of their own. Up to
+/// 0.1.3 they were one, and what names that body must not take one of the copies for it.
+#[test]
+fn an_older_document_says_what_named_copies_that_touch() {
+    let row = r#"
+        const rows = root.features.rectangularPatternFeatures
+        const row = (features) => rows.add(rows.createInput(collection(features), root.xConstructionAxis, value("3"), value("20 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        const block = box(0, 0, 2, 2, "10 mm"); row([block]); box(10, 0, 11, 1, "10 mm")
+        const s = sketch(); rect(s, 0, 0.5, 12, 0.7)"#;
+    let combine = r#"
+        const all = root.features.combineFeatures, input = all.createInput(at(2), collection([at(10)])); input.operation = CUT; all.add(input)"#;
+    let copy = r#"
+        rows.add(rows.createInput(collection([at(2)]), root.yConstructionAxis, value("2"), value("50 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#;
+    let shell = r#"
+        const input = root.features.shellFeatures.createInput(collection([at(2)])); input.insideThickness = value("1 mm")
+        root.features.shellFeatures.add(input)"#;
+    for named in ["cut(s, '10 mm', [at(2)])", "cut(s, '10 mm', [at(2), at(10)])", combine, copy, shell] {
+        let host = open();
+        built(&host, &format!("{TOLD}{row}\n{named}"));
+        assert!(host.model().first_issue().is_none());
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with("{\n  \"mahito\": 3,"));
+        // What this Mahito wrote reads back as it is.
+        let read = Model::new(Document::from_json(&text).unwrap()).unwrap();
+        assert_eq!((read.first_issue(), read.doc.to_json()), (None, text));
+
+        // The first that touches had the id of the one that they were.
+        let mut doc = host.model().doc;
+        doc.touching.clear();
+        let mut asleep = doc.clone();
+        let read = Model::new(doc).unwrap();
+        let issue = read.first_issue().expect(named);
+        assert!(issue.message.starts_with("'Body2' was several copies that touch each other"), "{named}: {issue}");
+        assert_eq!(read.bodies().iter().filter(|b| b.brep().volume > 3.9999).count(), 3, "{named}");
+        assert_eq!(read.bodies().len(), 4, "{named}");
+        // And it still says so when it is read again.
+        let again = Model::new(Document::from_json(&read.doc.to_json()).unwrap()).unwrap();
+        assert_eq!((again.first_issue(), again.doc.to_json()), (Some(issue), read.doc.to_json()));
+
+        // Also if the pattern was suppressed, and is not any more.
+        asleep.timeline[2].suppressed = true;
+        let mut woken = Model::new(asleep).unwrap();
+        let wake = |doc: &mut Document| {
+            doc.timeline[2].suppressed = false;
+            Ok(())
+        };
+        woken.change(2, wake).unwrap();
+        assert_eq!(woken.first_issue(), Some(issue), "{named}");
+    }
 }
 
 /// A document can be edited by hand, and then two pieces can each say that they were cut from the other.

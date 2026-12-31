@@ -183,6 +183,66 @@ fn a_kept_design_changes_no_answer() {
     assert_eq!(files().len(), 1, "nothing half written is left");
 }
 
+/// Reading an older document can change it: copies that touch were one body, and what names that has lost it.
+/// Its file stays as it is until something is changed, and what is kept for it says the same every time.
+#[test]
+fn a_kept_older_design_changes_no_answer() {
+    let row = "const all = root.features, F = adsk.fusion
+        const box = (x0, x1, y1, op) => { const s = root.sketches.add(root.xYConstructionPlane)
+          s.sketchCurves.sketchLines.addTwoPointRectangle(point(x0, 0, 0), point(x1, y1, 0))
+          const input = all.extrudeFeatures.createInput(s.profiles.item(0), op); input.setDistanceExtent(false, value(1)); return input }
+        const block = all.extrudeFeatures.add(box(0, 2, 2, 3)), rows = all.rectangularPatternFeatures
+        const row = rows.add(rows.createInput(adsk.core.ObjectCollection.createWithArray([block]), root.xConstructionAxis, value(3), value(2), F.PatternDistanceType.SpacingPatternDistanceType))
+        const cut = box(0, 6, 0.5, 1); cut.participantBodies = [root.bRepBodies.item(1)]; all.extrudeFeatures.add(cut)";
+    for suppressed in [false, true] {
+        let (here, bare) = (Folder::new(), Folder::new());
+        here.ma(&["new", "row"]);
+        here.ma(&["run", "-e", row]);
+        let file = |folder: &Folder| folder.0.join("row.mahito");
+        let mut doc: Json = serde_json::from_str(&std::fs::read_to_string(file(&here)).unwrap()).unwrap();
+        assert_eq!(doc.as_object_mut().unwrap().remove("touching"), Some(json!(["f3"])));
+        doc["mahito"] = json!(1);
+        doc["timeline"][2]["suppressed"] = json!(suppressed);
+        let older = format!("{doc:#}\n");
+        std::fs::remove_dir_all(here.0.join(".mahito")).unwrap();
+        [&here, &bare].iter().for_each(|folder| std::fs::write(file(folder), &older).unwrap());
+
+        let same = |args: &[&str]| {
+            let out =
+                bare.command().env("MAHITO_HOME", "").env_remove("HOME").args(args).arg("--json").output().unwrap();
+            let mut wanted: Json = serde_json::from_slice(&out.stdout).unwrap();
+            let mut told = here.ask(args);
+            // How long it took is in there as well.
+            [&mut wanted, &mut told].into_iter().for_each(|answer| drop(answer["result"]["stats"].take()));
+            assert_eq!(told, wanted, "{args:?}");
+            let text = std::fs::read_to_string(file(&here)).unwrap();
+            assert_eq!(text, std::fs::read_to_string(file(&bare)).unwrap(), "{args:?}");
+            (told["result"]["issues"].to_string(), text)
+        };
+        let looks = || {
+            for args in
+                [&["inspect", "bodies,timeline,parameters,issues"][..], &["measure"], &["run", "-e", "return 1"]]
+            {
+                assert_eq!(same(args), same(args), "{args:?}");
+            }
+            same(&["inspect", "issues"])
+        };
+        let (issues, text) = looks();
+        assert_eq!(text, older, "looking at it does not write it");
+        assert!(suppressed || issues.contains("was several copies that touch each other"), "{issues}");
+        same(&["run", "-e", "design.allParameters.item(0).expression = '12 mm'"]);
+        let changed = looks();
+        same(&["undo"]);
+        assert_eq!(looks(), (issues, text));
+        same(&["redo"]);
+        assert_eq!(looks(), changed);
+        same(&["run", "-e", "root.features.rectangularPatternFeatures.item(0).isSuppressed = false"]);
+        let (issues, _) = looks();
+        assert!(issues.contains("was several copies that touch each other"), "{issues}");
+        assert!(here.0.join("home/worked-out").exists() && !bare.0.join("home").exists());
+    }
+}
+
 /// A project can come from somebody else, and what is in it may not go for a design that was worked out.
 #[cfg(unix)]
 #[test]

@@ -8,7 +8,8 @@ use crate::units::{Kind, Units};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
 /// the second with a tapped hole, which the first Mahitos read as a plain one, the third with a list of the
-/// bodies a feature keeps to, which they leave out or read otherwise. All others are of the first.
+/// bodies a feature keeps to, which they leave out or read otherwise, or with copies that touch, which they
+/// make one body. All others are of the first.
 pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,10 @@ pub struct Document {
     /// another becomes the largest: by the feature, the body and the how manieth time.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub splits: std::collections::BTreeMap<String, Vec<Piece>>,
+    /// The patterns and mirrors with copies of new bodies that touch each other. Up to 0.1.3 those were one
+    /// body, so in a document of then they are missing here.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub touching: std::collections::BTreeSet<String>,
     /// Counters for the names Fusion-style numbering hands out.
     #[serde(default)]
     pub counters: std::collections::BTreeMap<String, u32>,
@@ -149,6 +154,29 @@ impl What {
             What::Sweep(s) if s.operation != Operation::New => Some(&mut s.bodies),
             What::Hole(h) => Some(&mut h.bodies),
             _ => None,
+        }
+    }
+
+    /// Whether it repeats what other features did.
+    pub(crate) fn repeats(&self) -> bool {
+        let (What::Mirror(Mirror { what, .. })
+        | What::Rectangular(Rectangular { what, .. })
+        | What::Circular(Circular { what, .. })) = self
+        else {
+            return false;
+        };
+        matches!(what, Repeated::Features(_))
+    }
+
+    /// Everything that names a body.
+    fn bodies_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            What::Shell(s) => s.bodies.iter_mut().collect(),
+            What::Combine(c) => std::iter::once(&mut c.target).chain(&mut c.tools).collect(),
+            What::Mirror(Mirror { what: Repeated::Bodies(ids), .. })
+            | What::Rectangular(Rectangular { what: Repeated::Bodies(ids), .. })
+            | What::Circular(Circular { what: Repeated::Bodies(ids), .. }) => ids.iter_mut().collect(),
+            _ => self.participants_mut().into_iter().flatten().flatten().collect(),
         }
     }
 
@@ -630,6 +658,9 @@ pub enum Along {
 
 // --- reading and changing ----------------------------------------------------------------------
 
+/// At the end of the id of a body that was several copies which touch, in an older document.
+const PARTED: &str = "*";
+
 /// The component every document has.
 pub const ROOT: &str = "root";
 
@@ -650,6 +681,7 @@ impl Document {
             timeline: Vec::new(),
             bodies: Default::default(),
             splits: Default::default(),
+            touching: Default::default(),
             counters: Default::default(),
         }
     }
@@ -673,7 +705,8 @@ impl Document {
             What::Hole(h) if h.thread.is_some() => 2,
             _ => 1,
         };
-        self.timeline.iter().map(of).max().unwrap_or(1)
+        let touching = if self.touching.is_empty() { 1 } else { 3 };
+        self.timeline.iter().map(of).max().unwrap_or(1).max(touching)
     }
 
     pub fn to_json(&self) -> String {
@@ -792,6 +825,40 @@ impl Document {
     /// What every piece was cut from.
     pub(crate) fn origins(&self) -> Origins<'_> {
         Origins(self.apart().flat_map(|split| split.off()).collect())
+    }
+
+    /// Takes the copies that a pattern of an older document made one body as bodies of their own. What names a
+    /// body of that pattern could then mean another, so it gets an id that no body has.
+    pub(crate) fn part(&mut self, pattern: &str) {
+        let made = format!("{pattern}:");
+        let pieces: Vec<&str> =
+            self.apart().filter(|s| s.by == pattern).flat_map(|s| s.off().map(|(piece, _)| piece)).collect();
+        let whole = |id: &&String| id.starts_with(&made) && !id.ends_with(PARTED) && !pieces.contains(&id.as_str());
+        let gone: Vec<String> = self.bodies.keys().filter(whole).cloned().collect();
+        let part = |id: &mut String| {
+            if gone.contains(id) {
+                id.push_str(PARTED);
+            }
+        };
+        let splits = std::mem::take(&mut self.splits).into_iter().map(|(key, mut pieces)| {
+            let mut words: Vec<String> = key.split(' ').map(str::to_owned).collect();
+            words.iter_mut().for_each(part);
+            pieces.iter_mut().for_each(|p| std::iter::once(&mut p.body).chain(&mut p.from).for_each(part));
+            (words.join(" "), pieces)
+        });
+        self.splits = splits.collect();
+        self.timeline.iter_mut().flat_map(|f| f.what.bodies_mut()).for_each(part);
+        for id in &gone {
+            let name = self.bodies[id].clone();
+            self.bodies.insert(format!("{id}{PARTED}"), name);
+        }
+        self.touching.insert(pattern.to_owned());
+    }
+
+    /// The name of the body that a body was, or was cut from, if that was several copies that touch.
+    pub(crate) fn parted(&self, id: &str) -> Option<&String> {
+        let id = if id.ends_with(PARTED) { id } else { self.origins().of(id).find(|at| at.ends_with(PARTED))? };
+        self.bodies.get(id)
     }
 
     pub fn position(&self, id: &str) -> Option<usize> {

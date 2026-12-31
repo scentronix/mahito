@@ -82,7 +82,8 @@ surface: a plane, cylinder, cone, sphere or torus.
   blend, shell and thread taken over whose input is the same to the last bit, and with the features
   before the first change. The bodies after every feature would take 35 MB for a design with 111
   features, 50 times what is there at the end, so only those 1, 3, 7, 15 … features before the end are
-  kept, which take 4 MB. A change goes on from the nearest of them.
+  kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
+  (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
 
 What this cannot represent is refused: free-form surfaces, so also lofts, sweeps along curves
 other than lines and arcs, and fillets that meet in a free-form corner.
@@ -206,6 +207,11 @@ of its features. Some of what all that settled:
   hand. Its list then reads empty. Turned on it brings the others back, and they stay when it is turned off
   again, so `pull` suppresses them again before it reads on. The document cannot name what is not there now, so
   such a cut loses its list, a fillet is left out, and `pull` says so.
+- The copies of a pattern or mirror keep to the list of the original, and take no body that was added after it.
+  A listed body that is copied along has its copy in its place.
+- Copies of new bodies that touch each other stay bodies of their own. Up to 0.1.3 they were one, so a document
+  says which patterns have such copies (`touching`). In one that does not, what names a body of that pattern has
+  lost it, and is listed in `issues`: it could mean another now.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
