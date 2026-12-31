@@ -701,6 +701,21 @@ fn a_copy_is_grounded_as_its_source() {
     assert_eq!(seen, json!([false, true]));
 }
 
+/// As Fusion 2707.1.38 has it.
+#[test]
+fn where_a_part_was_put_can_be_changed_from_just_after_it() {
+    let seen = jointed(
+        &open(),
+        "const a = part(put(3)), b = root.occurrences.addExistingComponent(a.component, put(1, 1, 1)), out = []
+         const now = () => [at(b), at({ transform2: b.initialTransform })]
+         for (const to of [put(0), put(2, 2, 2)]) { b.timelineObject.rollTo(false); b.initialTransform = to; design.timeline.moveToEnd(); out.push(now()) }
+         part(put(9)); try { b.initialTransform = put(5) } catch (e) { out.push(e.code) }
+         return [...out, now()]",
+    );
+    let there = json!([[2, 2, 2], [2, 2, 2]]);
+    assert_eq!(seen, json!([[[0, 0, 0], [0, 0, 0]], there, "MODEL_ERROR", there]));
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

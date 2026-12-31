@@ -239,7 +239,9 @@ impl State {
             "boundingBox" | "preciseBoundingBox" | "physicalProperties" => return self.whole(&component, path, prop),
             "transform" | "transform2" => Obj::Matrix(self.frame_at(path).matrix()),
             "initialTransform" => {
-                Obj::Matrix(self.occurrence(&id).map(|o| o.placed.unwrap_or(o.transform)).ok_or_else(gone)?)
+                let put = self.occurrence(&id).map(|o| o.placed.unwrap_or(o.transform)).ok_or_else(gone)?;
+                // Seen from the root, Fusion has the two the wrong way round.
+                Obj::Matrix(Frame::from_matrix(&put).then(&self.frame_at(&path[..path.len() - 1])).matrix())
             }
             "isGrounded" => {
                 self.can_be_pinned(&id)?;
@@ -394,6 +396,31 @@ impl State {
                     Ok(())
                 })?;
             }
+            (Obj::Occurrence(path), "initialTransform") => {
+                let Some(id) = path.last() else { return Ok(false) };
+                let place = self.rigid(args, 0)?;
+                let at = self.model.doc.position(id).unwrap_or(end);
+                if self.model.marker() != at + 1 {
+                    return Err(Failure::new("MODEL_ERROR", "Where a part was put can only be changed from just after it.")
+                        .hint("Call `timelineObject.rollTo(false)` on the occurrence first, and `design.timeline.moveToEnd()` afterwards."));
+                }
+                // It counts from the root, also for one that is not seen from there.
+                let mut all = Vec::new();
+                self.descendants(ROOT, &no_path(), &mut all);
+                all.retain(|seen| seen.ends_with(path));
+                let [seen] = &all[..] else {
+                    return Err(Failure::new("MODEL_ERROR", "Failed to find the occurrence path to edit.").hint(
+                        "Its component is used more than once: `createForAssemblyContext(occurrence)` tells which is meant.",
+                    ));
+                };
+                let place = self.frame_at(&seen[..seen.len() - 1]).inverse().then(&place).matrix();
+                self.change(at, |doc| {
+                    if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
+                        (o.transform, o.placed) = (place, None);
+                    }
+                    Ok(())
+                })?;
+            }
             (Obj::Occurrence(path), "transform" | "transform2" | "isGrounded" | "isGroundToParent") => {
                 let Some(id) = path.last() else { return Ok(false) };
                 if prop == "isGrounded" {
@@ -539,6 +566,16 @@ impl State {
                 Some(id) => self.delete_feature(id),
                 None => Ok(None),
             },
+            (Obj::Occurrence(path), "createForAssemblyContext") => {
+                let Obj::Occurrence(within) = self.obj(args, 0, "an Occurrence")? else {
+                    return Err(args.wrong(0, "an Occurrence"));
+                };
+                let Some(id) = path.last().filter(|id| self.component_of(id) == self.component_at(&within)) else {
+                    return Err(args.wrong(0, "an occurrence of the component it belongs to"));
+                };
+                let seen = within.iter().chain([id]).cloned().collect();
+                Ok(Some(self.put(Obj::Occurrence(seen))))
+            }
             (Obj::Feature(id), "deleteMe") => self.delete_feature(id),
             (Obj::Feature(id), _) => {
                 let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };

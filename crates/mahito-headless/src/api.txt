@@ -114,8 +114,8 @@ fusion.OccurrenceList < Base
   count item(index) itemByName(name)
 fusion.Occurrence < Base
   name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox preciseBoundingBox physicalProperties
-  transform= transform2= initialTransform isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
-  deleteMe()
+  transform= transform2= initialTransform= isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
+  deleteMe() createForAssemblyContext(occurrence)
 
 fusion.BRepBodies < Base
   count item(index) itemByName(name)
