@@ -12,11 +12,11 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::datum::VertexRef;
 use crate::doc::{
-    Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
-    ROOT, Revolve, Sweep, Threaded, What,
+    AxisRef, Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef,
+    ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Way, What,
 };
 use crate::eval::{
-    Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
+    Body, Course, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
 };
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
@@ -239,6 +239,12 @@ impl Model {
             if let What::Datum(_) = feature.what {
                 it["makes"] = json!(feature.what.word());
             }
+            if let What::Rectangular(p) = &feature.what {
+                let courses = self.output(&feature.id).map_or(&[][..], |output| &output.courses);
+                for i in 0..p.rows().count() {
+                    it[["one", "two"][i]]["course"] = course(p, i, courses.get(i));
+                }
+            }
             it["name"] = json!(self.doc.feature_name(feature));
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
                 it["frame"] = json!(Axes::of(&frame));
@@ -377,6 +383,7 @@ impl Model {
                 doc.timeline.push(feature);
                 Ok(())
             })?;
+            model.keep_to_rules(&id, &name, &mut notes)?;
         }
         for p in read("parameters").as_array().into_iter().flatten() {
             if let Some(gone) = left.iter().find(|gone| gone.is_in(p)) {
@@ -410,6 +417,35 @@ impl Model {
         }
         model.doc.number();
         Ok((model, notes))
+    }
+
+    /// What a pull has read of an edge counts for a row along it. Only where the rules say the same they go on from
+    /// there, so that the row follows a later change as it would in Fusion.
+    fn keep_to_rules(&mut self, id: &str, name: &str, notes: &mut Vec<String>) -> Result<()> {
+        let Some(What::Rectangular(p)) = self.doc.feature(id).map(|f| &f.what) else { return Ok(()) };
+        let courses = self.output(id).map_or(&[][..], |output| &output.courses);
+        let mut ways: Vec<Way> = p.rows().map(|row| row.way.clone()).collect();
+        // While another direction crosses it, no rule for edges was asked.
+        for (way, course) in ways.iter_mut().zip(courses).filter(|(way, c)| matches!(way, Way::Read(_)) && c.runs) {
+            let Some((goes, there)) = course.goes.zip(course.there) else { continue };
+            if goes.dot(there) > 0.0 {
+                *way = Way::Fusion;
+            } else {
+                notes.push(format!(
+                    "{name}: along its edge Fusion goes the other way than Mahito would, and the pattern keeps to that"
+                ));
+            }
+        }
+        if p.rows().zip(&ways).all(|(row, way)| row.way == *way) {
+            return Ok(());
+        }
+        self.edit(id, |doc| {
+            if let Some(What::Rectangular(p)) = doc.feature_mut(id).map(|f| &mut f.what) {
+                p.rows_mut().zip(ways).for_each(|(row, way)| row.way = way);
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Reads a feature of an outline, with what it refers to found in the model so far.
@@ -462,7 +498,19 @@ impl Model {
             take("makes");
         }
         let curves = given["curves"].clone();
+        // The way that was read along an edge is a direction there.
+        let read = ["one", "two"].map(|row| {
+            let way = given.get_mut(row)?.get_mut("way").filter(|way| way["read"][0].is_number())?;
+            Some(std::mem::replace(way, json!("fusion"))["read"].take())
+        });
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
+        if let What::Rectangular(p) = &mut feature.what {
+            for (row, read) in p.rows_mut().zip(read) {
+                if let (AxisRef::Edge(edge), Some(read)) = (&row.axis, read) {
+                    row.way = self.way_along(&component, edge, serde_json::from_value(read).map_err(bad)?)?;
+                }
+            }
+        }
         if let What::Occurrence(_) = feature.what {
             feature.name.clear(); // It goes by its component's.
         }
@@ -705,5 +753,22 @@ impl Model {
     /// The plane a reference means at the end of the timeline, as a sketch would lie in it.
     fn plane_of(&self, component: &str, plane: &mut PlaneRef) -> Result<Frame> {
         self.clone().work(component).plane(plane)
+    }
+}
+
+/// The way a row of a pattern goes, whether that is against the way it goes in Fusion, which nobody may know, and
+/// whether an edge says it there itself. Of one that could not be looked at there is only that.
+fn course(p: &Rectangular, i: usize, course: Option<&Course>) -> Json {
+    let row = p.rows().nth(i).unwrap_or(&p.one);
+    match course {
+        Some(Course { goes: Some(goes), there, runs, .. }) => {
+            let there = if row.way == Way::Drawn { *there } else { Some(*goes) };
+            json!({ "goes": goes.array(), "against": there.map(|d| goes.dot(d) < 0.0), "runs": runs })
+        }
+        _ => {
+            let turns =
+                matches!(row.axis, AxisRef::Edge(_)) || (p.two.is_some() && matches!(row.axis, AxisRef::Line(_)));
+            json!({ "unseen": row.way == Way::Drawn && turns })
+        }
     }
 }

@@ -3,12 +3,10 @@
 // from, so whoever runs it throws the changes away afterwards.
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
-() => {
+(params, S, { read, xyz, heading }) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
-  const read = (target, name) => { try { return target[name] ?? undefined; } catch { return undefined; } };
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
-  const xyz = (p) => [p.x, p.y, p.z];
   const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const native = (o) => read(o, "nativeObject") ?? o;
   const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/ definition$/, "");
@@ -459,10 +457,15 @@
     RectangularPatternFeature(component, f) {
       if (read(f, "isSymmetricInDirectionOne") || read(f, "isSymmetricInDirectionTwo")) cannot("a pattern to both sides");
       if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
-      const row = (axis, count, distance) => ({ axis: axisOf(component, axis), count: quantity(count), distance: quantity(distance) });
+      const row = (axis, count, distance) => {
+        const runs = heading(native(axis));
+        return { axis: axisOf(component, axis), count: quantity(count), distance: quantity(distance), way: runs ? { read: runs } : "fusion" };
+      };
       const it = { type: "rectangular", what: repeated(f), one: row(f.directionOneEntity, f.quantityOne, f.distanceOne) };
       const other = read(f, "directionTwoEntity");
-      if (other !== undefined && f.quantityTwo.value > 1) it.two = row(other, f.quantityTwo, f.distanceTwo);
+      // Also of one: which way the first goes depends on it.
+      if (other !== undefined) it.two = row(other, f.quantityTwo, f.distanceTwo);
+      else if (read(f, "quantityTwo")?.value >= 1.5) cannot("a pattern with a second direction that has no axis");
       it.whole = f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType;
       return it;
     },

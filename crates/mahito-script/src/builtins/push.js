@@ -3,7 +3,7 @@
 // with their expressions, and the parameters by the names they have in the document.
 //
 // `outline` is the document with every body, face, edge and profile told by where it is.
-({ outline, stamp }) => {
+({ outline, stamp }, { read, xyz, heading }) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
   const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
@@ -13,7 +13,6 @@
   const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
   const size = (a) => Math.sqrt(dot(a, a));
   const unit = (a) => a.map((v) => v / size(a));
-  const xyz = (p) => [p.x, p.y, p.z];
   const far = (a, b) => size(add(a, b, -1));
 
   // --- parameters ------------------------------------------------------------------------------
@@ -24,18 +23,22 @@
     return v;
   });
   const every = new Set([...(outline.parameters ?? []), ...quantities].map((q) => q.name)), known = new Set();
+  const words = (text) => text.match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? [];
   // Whether everything an expression names is there already.
-  const ready = (text) => (text.match(/[\p{L}_][\p{L}\p{N}_]*/gu) ?? []).every((word) => !every.has(word) || known.has(word));
+  const ready = (text) => words(text).every((word) => !every.has(word) || known.has(word));
   const amount = (q) => (ready(q.expression) ? C.ValueInput.createByString(q.expression) : C.ValueInput.createByReal(q.value));
   let spare = Math.max(0, ...[...every].map((n) => Number(/^d(\d+)$/.exec(n)?.[1] ?? 0)));
+  const vacate = (name) => {
+    const holder = design.allParameters.itemByName(name);
+    if (holder === null) return;
+    do spare += 1; while (design.allParameters.itemByName(`d${spare}`) !== null);
+    holder.name = `d${spare}`;
+  };
   // Gives a dimension the name it has in the document, and its expression if it could not have that yet.
   const christen = (parameter, q, exact = true) => {
+    if (q.name === undefined) return;
     if (parameter.name !== q.name) {
-      const holder = design.allParameters.itemByName(q.name);
-      if (holder !== null) {
-        do spare += 1; while (design.allParameters.itemByName(`d${spare}`) !== null);
-        holder.name = `d${spare}`;
-      }
+      vacate(q.name);
       parameter.name = q.name;
     }
     known.add(q.name);
@@ -49,6 +52,22 @@
     if (!ready(p.expression)) later.push([made, p.expression]);
     known.add(p.name);
   }
+
+  // A distance along a line or an edge that goes the other way there. What else uses its name still means the same:
+  // then a parameter has the name, and the distance is less that.
+  const reversed = (pattern, which, q) => {
+    const told = `${pattern}: along the same line or edge Fusion goes the other way, so its distance in direction ${which} is turned round there`;
+    if (![...(outline.parameters ?? []), ...quantities].some((other) => words(other.expression).includes(q.name))) {
+      notes.push(told);
+      return { ...q, expression: `-(${q.expression})`, value: -q.value };
+    }
+    notes.push(`${told}. '${q.name}' is a parameter there, as more is made with it`);
+    vacate(q.name);
+    const made = design.userParameters.add(q.name, amount(q), outline.units, "");
+    if (!ready(q.expression)) later.push([made, q.expression]);
+    known.add(q.name);
+    return { expression: `-${q.name}`, value: -q.value };
+  };
 
   // --- finding things by where they are ----------------------------------------------------------
 
@@ -65,10 +84,13 @@
     return found[1];
   };
   const spot = (kind) => ({ body, at }) => {
+    const none = `there is no ${kind.toLowerCase()} at (${at.map((v) => (v * 10).toFixed(3))}) mm`;
+    // Of something suppressed it can be gone here as well.
+    if (body === undefined) throw new Error(none);
     const owner = bodyAt(body), near = components.get(body.component);
     const hits = near.findBRepUsingPoint(point(...at), F.BRepEntityTypes[`BRep${kind}EntityType`], 1e-4, false);
     const own = hits.toArray().filter((e) => e.body.equals(owner));
-    if (own.length === 0) throw new Error(`there is no ${kind.toLowerCase()} at (${at.map((v) => (v * 10).toFixed(3))}) mm`);
+    if (own.length === 0) throw new Error(none);
     if (kind === "Face" || own.length === 1) return own[0];
     return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
   };
@@ -503,14 +525,22 @@
     mirror: (component, f) => feature(component, "mirror", [repeated(f.what), planeOf(component, f.plane)], () => {}),
     rectangular(component, f) {
       const spacing = F.PatternDistanceType[f.whole ? "ExtentPatternDistanceType" : "SpacingPatternDistanceType"];
-      const args = [repeated(f.what), axisOf(component, f.one.axis), amount(f.one.count), amount(f.one.distance), spacing];
+      const rows = [f.one, f.two].filter(Boolean), axes = rows.map((row) => axisOf(component, row.axis));
+      const against = rows.map(({ course }, i) => {
+        const runs = course.runs ? heading(axes[i]) : undefined;
+        return runs ? dot(runs, course.goes) < 0 : course.against;
+      });
+      const [one, two] = rows.map((row, i) => (against[i] ? reversed(f.name, ["one", "two"][i], row.distance) : row.distance));
+      if (against.includes(null)) notes.push(`${f.name}: Mahito does not know which way Fusion goes along its edge, so its copies can be on the other side there. Look where they are.`);
+      if (rows.some(({ course }) => course.unseen)) notes.push(`${f.name}: what it goes along is not there while it is suppressed, so nobody looked which way Fusion goes. Once it is not, look where its copies are.`);
+      const args = [repeated(f.what), axes[0], amount(f.one.count), amount(one), spacing];
       const made = feature(component, "rectangularPattern", args, (input) => {
-        if (f.two) input.setDirectionTwo(axisOf(component, f.two.axis), amount(f.two.count), amount(f.two.distance));
+        if (f.two) input.setDirectionTwo(axes[1], amount(f.two.count), amount(two));
         // Left to itself, Fusion makes three rows of one, on top of each other.
         else if ("quantityTwo" in input) input.quantityTwo = C.ValueInput.createByReal(1);
       });
-      christen(made.quantityOne, f.one.count); christen(made.distanceOne, f.one.distance);
-      if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, f.two.distance); }
+      christen(made.quantityOne, f.one.count); christen(made.distanceOne, one);
+      if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, two); }
       return made;
     },
     circular(component, f) {

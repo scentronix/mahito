@@ -6,7 +6,7 @@ use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
     Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, Thread,
-    Threaded, What,
+    Threaded, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
@@ -231,7 +231,8 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Combine(Combine { target: _, tools: _, operation: _, keep: _ }) => {}
         What::Mirror(Mirror { what: _, plane }) => self::plane(plane, visit),
         What::Rectangular(Rectangular { what: _, one, two, whole: _ }) => {
-            for Row { axis, count: _, distance: _ } in [Some(one), two.as_mut()].into_iter().flatten() {
+            for Row { axis, count: _, distance: _, way } in [Some(one), two.as_mut()].into_iter().flatten() {
+                *way = Way::Drawn;
                 self::axis(axis, visit);
             }
         }

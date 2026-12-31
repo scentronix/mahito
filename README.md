@@ -166,6 +166,7 @@ Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves
 - moving, splitting, scaling and offsetting bodies or faces, and STEP import;
 - bodies from a profile with an ellipse or a spline in it, text and offsets in sketches, and construction axes, points and tilted planes;
 - cylindrical, pin-slot, planar and ball joints, and as-built joints;
+- rows of a pattern along some edges, where a line or an axis does;
 - some fillets and shells where many faces meet, reported as `NEEDS_FUSION`;
 - toolpaths, drawings, simulation, and writing a `.f3d`.
 

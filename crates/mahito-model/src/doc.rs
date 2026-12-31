@@ -15,11 +15,11 @@ use crate::units::{Kind, Units};
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
 /// with an ellipse or a spline, for those before it to say that it needs a newer one, the fifth with
-/// materials or with where a sketch on a face or on a plane parallel to one lies, which they leave out, or with what
-/// is there for construction but planes parallel to an origin plane or a face, and what is built on it, or a joint on
-/// a corner or on the origin of a part, which they do not know, or with a revolve whose edges run as in Fusion,
-/// which they would turn round, and the sixth with sheet metal, which they cannot read. All others are of the
-/// first.
+/// materials, with where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes,
+/// which they leave out, or with what is there for construction but planes parallel to an origin plane or a face,
+/// and what is built on it, or a joint on a corner or on the origin of a part, which they do not know, or with a
+/// revolve whose edges run as in Fusion, which they would turn round, and the sixth with sheet metal, which they
+/// cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -658,6 +658,9 @@ pub struct Row {
     pub axis: AxisRef,
     pub count: Quantity,
     pub distance: Quantity,
+    /// Which way it goes along a line or an edge, if there is more than one it could be.
+    #[serde(default, skip_serializing_if = "Way::is_drawn")]
+    pub way: Way,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -669,6 +672,37 @@ pub struct Rectangular {
     /// Whether the distances are the whole length of a row and not the gap between two.
     #[serde(default)]
     pub whole: bool,
+}
+
+impl Rectangular {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &Row> {
+        std::iter::once(&self.one).chain(&self.two)
+    }
+
+    pub(crate) fn rows_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        std::iter::once(&mut self.one).chain(&mut self.two)
+    }
+}
+
+/// How it is told which way a row goes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    /// As its line or edge is drawn. So it is in an older document, and where that is the way in Fusion too.
+    #[default]
+    Drawn,
+    /// As in Fusion, by the rules that are known of it.
+    Fusion,
+    /// With the first of these faces on the left of its edge and the second on the right, seen from outside, unless
+    /// another direction crosses it. A pull has read that, and the rules say otherwise or nothing. A direction would
+    /// not do: once a body has turned, nobody can say which of the two ways it was.
+    Read([String; 2]),
+}
+
+impl Way {
+    fn is_drawn(&self) -> bool {
+        *self == Way::Drawn
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -856,7 +890,7 @@ impl Document {
             What::Datum(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
-            What::Rectangular(p) => std::iter::once(&p.one).chain(&p.two).any(|row| constructed(&row.axis)),
+            What::Rectangular(p) => p.rows().any(|row| row.way != Way::Drawn || constructed(&row.axis)),
             What::Joint(j) => [&j.one, &j.two].iter().any(|end| matches!(end.on, Spot::Point(_))),
             _ => false,
         };
