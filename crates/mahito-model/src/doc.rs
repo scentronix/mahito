@@ -933,6 +933,12 @@ impl Document {
         there.filter(|(at, _)| *at < count).max().is_some_and(|(_, on)| on)
     }
 
+    /// Whether a feature is a joint, and its first part is pinned by then.
+    pub fn first_is_pinned(&self, i: usize) -> bool {
+        let What::Joint(Joint { one, .. }) = &self.timeline[i].what else { return false };
+        one.occurrence.as_ref().is_some_and(|first| self.pinned(first, i))
+    }
+
     /// Pins an occurrence or lets it go when there are so many features, until that changes again.
     pub fn pin(&mut self, occurrence: &str, count: usize, on: bool) {
         let Some(at) = self.position(occurrence).map(|own| own.max(count.saturating_sub(1))) else { return };

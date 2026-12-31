@@ -527,6 +527,30 @@ fn a_pin_counts_from_where_it_is_in_the_timeline() {
 
 /// As Fusion 2707.1.38 has it.
 #[test]
+fn a_joint_does_not_move_a_pinned_part() {
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); const a = part(put(0)), b = part(put(5)); b.isGrounded = true
+         try { onto(b, a) } catch (e) { return [e.message, root.joints.count, at(a), at(b)] }",
+    );
+    assert!(seen[0].as_str().unwrap().contains("Component3:1 is pinned"), "{seen}");
+    assert_eq!((&seen[1], &seen[2], &seen[3]), (&json!(0), &json!([0, 0, 0]), &json!([5, 0, 0])));
+    // With the timeline rolled back, one can come before a joint that is there. Then the other part comes to it, and
+    // both stay when it is let go. For a next joint they are tied as any others.
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); const a = part(put(0, 30)), b = part(put(5, 30)), c = part(put(9, 30)), out = []
+         const j = joined(side(b, [0, 0, -1]), side(a, [0, 0, 1]), (i) => i.setAsRevoluteJointMotion(2)), now = () => out.push([at(a), at(b), j.healthState, b.isGrounded])
+         j.jointMotion.rotationValue = 28.6 * Math.PI / 180; now(); j.timelineObject.rollTo(true); b.isGrounded = true; design.timeline.moveToEnd(); now()
+         out.push(j.jointMotion.rotationValue); b.isGrounded = false; now(); onto(b, c); now(); b.isGrounded = true; j.jointMotion.rotationValue = 28.6 * Math.PI / 180
+         return [...out.slice(1), Math.abs(rows(a)[1]), at(b)]",
+    );
+    let stay = |pinned: bool| json!([[5, 32, 1], [5, 30, 0], 0, pinned]);
+    assert_eq!(seen, json!([stay(true), 0, stay(false), [[9, 30, 0], [9, 32, 1], 0, false], 0.4786919, [9, 32, 1]]));
+}
+
+/// As Fusion 2707.1.38 has it.
+#[test]
 fn parts_are_grounded_without_being_asked() {
     let seen = jointed(
         &open(),

@@ -5,7 +5,7 @@
 // `outline` is the document with every body, face, edge and profile told by where it is.
 ({ outline, stamp }) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
-  const notes = [], later = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
+  const notes = [], later = [], driven = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
   // --- small mathematics ---------------------------------------------------------------------
 
@@ -73,6 +73,8 @@
     return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
   };
   const faceAt = spot("Face"), edgeAt = spot("Edge");
+  // Rolling the timeline back undoes what joints were driven to.
+  const forward = () => { design.timeline.moveToEnd(); for (const drive of driven) drive(); };
   const profileAt = ({ sketch, centre, area }) => {
     const { sketch: drawing } = sketches.get(sketch);
     const miss = (p) => {
@@ -420,9 +422,15 @@
       if (kind === "revolute") input.setAsRevoluteJointMotion(along);
       else if (kind === "slider") input.setAsSliderJointMotion(along);
       else input.setAsRigidJointMotion();
+      // Fusion adds no joint whose first part is pinned, but takes it well when that is pinned before it afterwards.
+      const first = f.one.occurrence ? done.get(f.one.occurrence) : undefined, held = first?.isGrounded;
+      if (held) first.isGrounded = false;
       const made = component.joints.add(input);
       christen(made.offset, f.offset); christen(made.angle, f.angle);
-      if (turned) made.jointMotion[kind === "revolute" ? "rotationValue" : "slideValue"] = turned;
+      if (held) { made.timelineObject.rollTo(true); first.isGrounded = true; forward(); }
+      const drive = () => { made.jointMotion[kind === "revolute" ? "rotationValue" : "slideValue"] = turned; };
+      if (turned) drive();
+      if (turned && !f.suppressed) driven.push(drive);
       return made;
     },
   };
@@ -446,7 +454,7 @@
         made.name = `Mahito ${waiting.length}`;
         waiting.push([made, f.name]);
       } else if (f.type !== "occurrence") call(made, f.name);
-      // A pin counts for the joints after it only.
+      // A pin counts for the joints after it only, and Fusion does not add one whose first part is pinned.
       for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) done.get(it.id).isGrounded = pin.on;
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {

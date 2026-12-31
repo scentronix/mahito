@@ -433,6 +433,51 @@ fn pins_are_pushed_to_where_they_changed() {
     assert_eq!(wrong, "");
 }
 
+/// Fusion adds no joint whose first part is pinned. It has one when the part is pinned before it afterwards.
+#[test]
+fn a_joint_with_its_first_part_pinned_is_pushed_and_pulled() {
+    for (let_go, more) in [("", 1), ("b.isGrounded = false;", 0)] {
+        let model = build(&format!(
+            r#"const shift = (x) => {{ const m = C.Matrix3D.create(); m.translation = vector(x, 0, 0); return m }}
+            const part = (x) => {{
+              const o = root.occurrences.addNewComponent(shift(x)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+              rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return o }}
+            const side = (o, high) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", high), null, F.JointKeyPointTypes.CenterKeyPoint)
+            const join = (one, two) => {{
+              const input = root.joints.createInput(side(one, false), side(two, true))
+              input.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection); return root.joints.add(input) }}
+            const [, a, b, c, d] = [-5, 0, 5, 10, 15].map(part)
+            join(d, c).jointMotion.rotationValue = 0.5
+            const j = join(b, a); j.jointMotion.rotationValue = 0.3; j.timelineObject.rollTo(true); b.isGrounded = true; design.timeline.moveToEnd(); {let_go}"#
+        ));
+        let pinned = |model: &Model| {
+            let parts = model.doc.timeline.iter().filter(|f| matches!(f.what, What::Occurrence(_)));
+            let joints = || model.doc.timeline.iter().enumerate().filter(|(_, f)| matches!(f.what, What::Joint(_)));
+            let ends = || joints().map(|(i, _)| i).chain([model.doc.timeline.len()]);
+            parts.map(|f| ends().map(|i| model.doc.pinned(&f.id, i)).collect()).collect::<Vec<Vec<bool>>>()
+        };
+        assert_eq!(pinned(&model)[2], [false, true, more == 1]);
+        let (report, there) = pushed(&model);
+        assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+        let host: Arc<dyn Host> = Arc::new(Headless::new(there.model(), false));
+        let pull = builtins::find("pull").expect("pull is a built-in script");
+        let report = execute(&host, Job::Builtin(pull), &Options::default());
+        let (back, _) = Model::from_outline(&report["result"]["outline"]).expect("it is pulled");
+        assert_eq!((pinned(&there.model()), pinned(&back)), (pinned(&model), pinned(&model)));
+        for other in [there.model(), back] {
+            let mut wrong = String::new();
+            compare(
+                "joint",
+                &facts(Headless::new(other, false)),
+                &facts(Headless::new(model.clone(), false)),
+                1e-9,
+                &mut wrong,
+            );
+            assert_eq!(wrong, "");
+        }
+    }
+}
+
 /// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.
 #[test]
 fn documents_can_be_read_back_feature_by_feature() {
