@@ -532,6 +532,18 @@ impl State {
         if straight { Ok(frame) } else { Err(args.wrong(i, "a Matrix3D that only turns and moves")) }
     }
 
+    /// Where a component is, seen from the root: the first time that it is met there, from the top down. None if that
+    /// is suppressed.
+    fn stands(&self, component: &str) -> Option<Frame> {
+        let mut all = Vec::new();
+        self.descendants(ROOT, &no_path(), &mut all);
+        let Some(first) = all.iter().find(|path| self.component_at(path) == component) else {
+            return Some(Frame::WORLD);
+        };
+        let there = first.iter().all(|id| self.model.doc.feature(id).is_some_and(|f| !f.suppressed));
+        there.then(|| self.frame_at(first))
+    }
+
     fn motion_named(&self, name: &str, args: &Args) -> Got<Option<Motion>> {
         let axis = |what: &str| match args.index(0)? {
             0 => Ok(Along::X),
@@ -627,6 +639,20 @@ impl State {
                 // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
                 let source = others.clone().next();
                 let grounded = source.map_or(first, |(_, o)| o.grounded);
+                // To Fusion an identity matrix says nothing, and the copy goes to where the first one is.
+                let place = if source.is_some() && place.near(&Frame::WORLD, 1e-12) {
+                    let to = self.stands(parent).ok_or_else(|| {
+                        Failure::new("MODEL_ERROR", "Component is not in this design.")
+                            .hint("The component that the copy goes into is suppressed.")
+                    })?;
+                    let first = self.stands(&places).ok_or_else(|| {
+                        let why = "Where this copy goes depends on where the first one is, and that is suppressed.";
+                        Failure::new("MODEL_ERROR", why).hint("Unsuppress that one first.")
+                    })?;
+                    to.inverse().then(&first)
+                } else {
+                    place
+                };
                 let what = What::Occurrence(Occurrence {
                     places,
                     number,

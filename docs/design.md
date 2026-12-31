@@ -235,6 +235,8 @@ of its features. Some of what all that settled:
   no different from others: the pinned part stays and the other one comes to it. The value it was driven to is gone.
 - The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that
   moment. Grounding a part that was moved puts it back to where it was placed.
+- `addExistingComponent` with an identity matrix puts the copy where the first one is, seen from the root, and not in
+  the origin.
 - `initialTransform` is set as seen from the root.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
