@@ -380,7 +380,7 @@ pub const COMMANDS: &[Command] = &[
                   with the names and expressions they have here, so that a person can go on editing it. Then it \
                   measures both and says whether the shapes, threads, densities, planes, axes and points are the same. The new design belongs to a session with \
                   the document's name (or --session).",
-        params: &[],
+        params: &[param("sheet_metal", Kind::Flag, "Send sheet metal too, with calls that Fusion's API marks as a preview. If one fails or anything comes out otherwise, nothing is kept.")],
         examples: &["push", "push -d plate.mahito"],
     },
     Command {

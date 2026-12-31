@@ -68,7 +68,22 @@ const ALL: &[Builtin] = &[
     builtin(
         "push",
         Mode::Edit,
-        concat!("(params) => (", include_str!("push.js"), ")(params, ", include_str!("headings.js"), ")"),
+        concat!(
+            "(params, S) => (",
+            include_str!("push.js"),
+            ")(params, S, ",
+            include_str!("headings.js"),
+            ", ",
+            include_str!("sheet.js"),
+            ")"
+        ),
+        &[],
+    ),
+    // Which of the calls that `sheet.js` lists as a preview this program lacks.
+    builtin(
+        "push.check",
+        Mode::Read,
+        concat!("() => ({ version: app.version, lacks: (", include_str!("sheet.js"), ")({}).check() })"),
         &[],
     ),
     builtin(

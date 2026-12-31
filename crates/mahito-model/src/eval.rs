@@ -60,7 +60,7 @@ pub enum Way {
     RefoldFirst,
     /// Take the flat pattern without what stands in its way.
     PlainSheet,
-    /// Nothing that is known, and `push` does not send sheet metal.
+    /// Change its measures, or make the part in Fusion.
     OtherSheet,
 }
 

@@ -2,8 +2,8 @@
 // arrives is a timeline a person can go on editing: sketches with their constraints, features
 // with their expressions, and the parameters by the names they have in the document.
 //
-// `outline` is the document with every body, face, edge and profile told by where it is.
-({ outline, stamp }, { read, xyz, heading }) => {
+// `outline` is the document with every body, face, edge and profile told by where it is. `sheet.js` makes sheet metal.
+({ outline, stamp }, S, { read, xyz, heading }, sheets) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
   const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
@@ -71,6 +71,12 @@
 
   // --- finding things by where they are ----------------------------------------------------------
 
+  const missing = (component, what) => Object.assign(new Error(`there is no ${what}`), { component });
+  // Where something is missing among sheet metal, Fusion made that otherwise.
+  const blame = ({ component, message }, what) => {
+    if (!outline.timeline.some((f) => f.type === "sheet" && f.component === component && done.has(f.id))) return;
+    S("fail", "FUSION_ERROR", `Fusion ${app.version} makes another shape of this sheet metal than Mahito does.`, `${what}: ${message}.`);
+  };
   // A cut that takes all of a body away leaves an empty one.
   const standing = (component) => components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
   const bodyAt = ({ component, centre, volume }) => {
@@ -80,24 +86,24 @@
       return far(xyz(props.centerOfMass), centre) + Math.cbrt(Math.abs(props.volume - volume)) * 1e-3;
     };
     const found = standing(component).map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
-    if (found === undefined || found[0] > 1e-2) throw new Error(`there is no body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
+    if (found === undefined || found[0] > 1e-2) throw missing(component, `body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
     return found[1];
   };
   const spot = (kind) => ({ body, at }) => {
-    const none = `there is no ${kind.toLowerCase()} at (${at.map((v) => (v * 10).toFixed(3))}) mm`;
+    const what = `${kind.toLowerCase()} at (${at.map((v) => (v * 10).toFixed(3))}) mm`;
     // Of something suppressed it can be gone here as well.
-    if (body === undefined) throw new Error(none);
+    if (body === undefined) throw new Error(`there is no ${what}`);
     const owner = bodyAt(body), near = components.get(body.component);
     const hits = near.findBRepUsingPoint(point(...at), F.BRepEntityTypes[`BRep${kind}EntityType`], 1e-4, false);
     const own = hits.toArray().filter((e) => e.body.equals(owner));
-    if (own.length === 0) throw new Error(none);
+    if (own.length === 0) throw missing(body.component, what);
     if (kind === "Face" || own.length === 1) return own[0];
     return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
   };
   const faceAt = spot("Face"), edgeAt = spot("Edge");
   const cornerAt = ({ body, at }) => {
     const found = bodyAt(body).vertices.toArray().find((v) => far(xyz(v.geometry), at) < 1e-4);
-    if (found === undefined) throw new Error(`there is no corner at (${at.map((v) => (v * 10).toFixed(3))}) mm`);
+    if (found === undefined) throw missing(body.component, `corner at (${at.map((v) => (v * 10).toFixed(3))}) mm`);
     return found;
   };
   // The first occurrence of a component that is met from the root down, seen from there. The root itself has none.
@@ -144,7 +150,7 @@
       return far(xyz(drawing.sketchToModelSpace(props.centroid)), centre) + Math.sqrt(Math.abs(props.area - area));
     };
     const found = drawing.profiles.toArray().map((p) => [miss(p), p]).sort((a, b) => a[0] - b[0])[0];
-    if (found === undefined || found[0] > 0.05 * Math.sqrt(area)) throw new Error(`there is no profile of ${(area * 100).toFixed(3)} mm²`);
+    if (found === undefined || found[0] > 0.05 * Math.sqrt(area)) throw missing(outline.timeline.find((f) => f.id === sketch).component, `profile of ${(area * 100).toFixed(3)} mm²`);
     return found[1];
   };
   const planeOf = (component, ref) => {
@@ -456,8 +462,11 @@
     if (reach) { christen(made.threadOffset, reach.offset); christen(made.threadLength, reach.length); }
   };
 
+  const sheet = sheets({ outline, components, sketches, done, amount, ready, later, christen, profileAt, edgeAt, faceAt, firstOf, forward });
+
   const MAKE = {
     sketch: draw,
+    sheet: sheet.make,
     plane(component, f) {
       const input = component.constructionPlanes.createInput();
       input.setByOffset(planeOf(component, f.from), amount(f.offset));
@@ -683,10 +692,11 @@
         const W = stands(f.component), S = stands(f.places);
         given = product(S, inverse(W), inverse(S), W, matrix);
       }
-      const made = known ? component.occurrences.addExistingComponent(known, given) : component.occurrences.addNewComponent(matrix);
+      const made = known ? component.occurrences.addExistingComponent(known, given) : component.occurrences[outline.components.find((c) => c.id === f.places).rule ? "addNewSheetMetalComponent" : "addNewComponent"](matrix);
       if (!known) {
         components.set(f.places, made.component);
         call(made.component, outline.components.find((c) => c.id === f.places).name);
+        sheet.rule(f.places);
       }
       // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. It can be put elsewhere
       // from just after it, seen from the root, with the timeline rolled back.
@@ -772,6 +782,7 @@
   const yields = (f) => ["sketch", "plane", "datum", "joint"].includes(f.type), waiting = [];
   const taken = new Set(outline.timeline.filter((f) => !yields(f)).map((f) => `${f.component} ${f.name}`));
 
+  const bent = outline.timeline.some((f) => f.type === "sheet");
   for (const f of outline.timeline) {
     try {
       for (const body of f.ends ?? []) leave(body, f);
@@ -785,17 +796,22 @@
       for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) done.get(it.id).isGrounded = pin.on;
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
+      blame(e, `${f.name} could not be rebuilt`);
       const older = outline.timeline.filter((p) => p.in_pieces).map((p) => p.name).join(", ");
-      throw new Error(`${f.name} could not be rebuilt: ${e.message}${older && ` (${older} can be why: ${inPieces})`}`);
+      throw new Error(`${f.name} could not be rebuilt${bent ? ` in Fusion ${app.version}` : ""}: ${e.message}${older && ` (${older} can be why: ${inPieces})`}`);
     }
   }
+  if (bent) design.activateRootComponent();
+  for (const c of sheet.unruled()) notes.push(`${c.name}: it goes by a sheet metal rule, which Fusion only gives it with its first flange, so that was left out`);
   for (const [parameter, expression] of later) parameter.expression = expression;
   for (const [made, name] of waiting) call(made, name);
   if (rounded.length > 0) notes.push(`${rounded.join(", ")}: turned a little otherwise there, as Fusion rounds the angle a joint is driven to`);
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
-  const arrived = outline.bodies.map((body) => [bodyAt(body), body]);
+  const arrived = outline.bodies.map((body) => {
+    try { return [bodyAt(body), body]; } catch (e) { blame(e, `${body.name} was not found`); throw e; }
+  });
   const misnamed = arrived.map(([made, { name }]) => [made, name]).filter(([made, name]) => made.name !== name);
   misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
   for (const [made, name] of misnamed) call(made, name);
@@ -825,5 +841,7 @@
   for (const c of stamp ? outline.components.filter((c) => (c.material || otherSteel) && components.has(c.id)) : []) {
     components.get(c.id).attributes.add("Mahito", "material", material(c.material ?? steel).name);
   }
-  return { features: outline.timeline.length, notes };
+  // Nor does Fusion know the rule of one without a flange.
+  if (stamp) for (const c of sheet.unruled()) components.get(c.id).attributes.add("Mahito", "rule", JSON.stringify(outline.rules.find((r) => r.id === c.rule)));
+  return { version: app.version, features: outline.timeline.length, notes };
 }

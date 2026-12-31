@@ -23,7 +23,7 @@ const COMMAND: &str = "MahitoStep";
 /// What `ui.activeCommand` says when the person is not in the middle of anything.
 const IDLE: [&str; 3] = ["SelectCommand", COMMAND, ""];
 /// Mahito's own scripts that need no open document: they look at the API, or open one.
-const ALONE: [&str; 2] = ["describe", "restore"];
+const ALONE: [&str; 3] = ["describe", "push.check", "restore"];
 /// The attribute a document keeps the names of its sessions in, by its group and its name. It goes
 /// where the document goes, also into an archive, and an undo leaves it alone.
 const NAMES: (&str, &str) = ("Mahito", "sessions");

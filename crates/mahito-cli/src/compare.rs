@@ -62,12 +62,20 @@ pub fn alone(a: &Json, b: &Json) -> [Option<String>; 2] {
     [here, there].map(|faces| (!faces.is_empty()).then(|| told(faces)))
 }
 
-/// What differs between two lists of bodies measured with `each_face`, in words. Nothing if they
-/// are the same.
+/// One thing that differs between two lists of bodies.
+pub struct Difference {
+    pub body: String,
+    /// Whether a body of ours has another shape in Fusion, or is not there.
+    pub shape: bool,
+    /// The difference in words, with the name of the body.
+    pub told: String,
+}
+
+/// What differs between two lists of bodies measured with `each_face`. Nothing if they are the same.
 ///
 /// Edges are left out: Fusion divides some where they cross the seam of a cylinder or a torus, so
 /// their number can differ for the same shape.
-pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
+pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<Difference> {
     // A cut that takes all of a body away leaves an empty one in Fusion.
     let empty = |body: &Json| body["volume"].as_f64() == Some(0.0) && body["each_face"] == Json::Array(Vec::new());
     let list = |json: &Json| -> Vec<Json> {
@@ -75,17 +83,22 @@ pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
     };
     let (ours, mut theirs) = (list(ours), list(theirs));
     let mut out = Vec::new();
+    let mut say = |body: &str, shape: bool, told: String| out.push(Difference { body: body.into(), shape, told });
     for body in &ours {
         let name = body["body"].as_str().unwrap_or_default();
         match theirs.iter().position(|other| other["body"] == body["body"]) {
-            None => out.push(format!("{name} is not in Fusion's design.")),
+            None => say(name, true, format!("{name} is not in Fusion's design.")),
             Some(i) => {
                 let other = theirs.remove(i);
                 let (here, there) = (faces(body), faces(&other));
                 let room = room(body, &here, widths);
                 for (key, room) in MEASURES.into_iter().zip(room) {
                     if !near(&body[key], &other[key], room) {
-                        out.push(format!("{name}: its {key} is {} here and {} in Fusion.", body[key], other[key]));
+                        say(
+                            name,
+                            true,
+                            format!("{name}: its {key} is {} here and {} in Fusion.", body[key], other[key]),
+                        );
                     }
                 }
                 // Two names for what weighs the same make no difference.
@@ -94,11 +107,19 @@ pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
                         Some(d) => format!("{} of {d} kg/m³", body["material"].as_str().unwrap_or("something")),
                         None => "nothing known".into(),
                     };
-                    out.push(format!("{name}: it is made of {} here and of {} in Fusion.", of(body), of(&other)));
+                    say(
+                        name,
+                        false,
+                        format!("{name}: it is made of {} here and of {} in Fusion.", of(body), of(&other)),
+                    );
                 }
                 for (faces, place) in [(&here, "here"), (&there, "in Fusion")] {
                     if faces.is_empty() {
-                        out.push(format!("{name}: its faces are not known {place}, so they were not compared."));
+                        say(
+                            name,
+                            false,
+                            format!("{name}: its faces are not known {place}, so they were not compared."),
+                        );
                     }
                 }
                 if here.is_empty() || there.is_empty() {
@@ -107,15 +128,16 @@ pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
                 let (here, there) = unmatched(&here, &there, widths);
                 for (alone, place) in [(here, "here"), (there, "in Fusion")] {
                     if !alone.is_empty() {
-                        out.push(format!("{name}: only {place} it has {}.", told(alone)));
+                        say(name, true, format!("{name}: only {place} it has {}.", told(alone)));
                     }
                 }
             }
         }
     }
-    out.extend(
-        theirs.iter().map(|b| format!("{} is only in Fusion's design.", b["body"].as_str().unwrap_or_default())),
-    );
+    for body in &theirs {
+        let name = body["body"].as_str().unwrap_or_default();
+        say(name, false, format!("{name} is only in Fusion's design."));
+    }
     out
 }
 
@@ -427,8 +449,12 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
+    fn said(all: Vec<Difference>) -> Vec<String> {
+        all.into_iter().map(|difference| difference.told).collect()
+    }
+
     fn bodies(ours: &Json, theirs: &Json) -> Vec<String> {
-        super::bodies(ours, theirs, &Widths::new())
+        said(super::bodies(ours, theirs, &Widths::new()))
     }
 
     fn flat(area: f64, centre: [f64; 3]) -> Json {
@@ -515,7 +541,7 @@ mod tests {
     fn a_thread_may_be_rounded_otherwise() {
         let ours = screws(None);
         let found = |theirs: &Json| {
-            super::bodies(&ours["bodies"], &theirs["bodies"], &widths(&ours["threads"], &theirs["threads"]))
+            said(super::bodies(&ours["bodies"], &theirs["bodies"], &widths(&ours["threads"], &theirs["threads"])))
         };
         let theirs = screws_there(&ours, [18.83872, 19.34164]);
         assert_eq!(found(&theirs), [""; 0]);

@@ -144,6 +144,11 @@ material in Fusion, the note stays as it was, and the pull says so if none of it
 that a feature joins into another or cuts away whole is told along with that feature, as it is of its own
 material again once that is suppressed.
 
+Flanges, unfolds and refolds are made by calls that Fusion's API marks as a preview, which Autodesk may
+change. So they are all in one file, `sheet.js`, and a push makes them only with `--sheet-metal`. Before it
+opens a design it looks each call up in Fusion's API, by its name only. If one fails later, or if the two are
+not the same, everything is taken back.
+
 A push leaves the document's name and a digest of its text in the design, and beside the document, where
 a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
 and stops instead of replacing it. A pull leaves the design as it is, also this note in it. Which design
