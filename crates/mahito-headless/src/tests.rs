@@ -369,6 +369,77 @@ fn a_joint_on_a_slope_lies_as_in_fusion() {
     assert!(near(&wedge, &there), "{wedge}");
 }
 
+/// Where Fusion 2707.1.38 has the part, with the joint driven to 28.6 degrees or 7 mm.
+#[test]
+fn the_offset_of_a_joint_goes_along_with_its_motion() {
+    let revolve = |axis: &str| {
+        format!(
+            "(i) => i.setAsRevoluteJointMotion(F.JointDirections.{axis}AxisJointDirection), 'rotationValue', 28.6 * Math.PI / 180"
+        )
+    };
+    let slide = "(i) => i.setAsSliderJointMotion(F.JointDirections.XAxisJointDirection), 'slideValue', 0.7".to_owned();
+    let rows = |x: [f64; 4], y: [f64; 4], z: [f64; 4]| [x, y, z].concat();
+    for (how, turned, want) in [
+        (
+            revolve("X"),
+            true,
+            rows(
+                [0.3717595, 0.6381564, 0.6742042, 0.0480286],
+                [-0.5105697, -0.4659957, 0.7226109, 2.3743865],
+                [0.775315, -0.6128657, 0.152585, -0.0080923],
+            ),
+        ),
+        (
+            revolve("Y"),
+            true,
+            rows(
+                [0.6530083, 0.6454094, 0.3962661, -0.3379247],
+                [0.1046977, -0.5951332, 0.7967778, 1.46827],
+                [0.750079, -0.4788144, -0.4561998, 0.083943],
+            ),
+        ),
+        (
+            revolve("Z"),
+            true,
+            rows(
+                [0.2459759, 0.9579177, 0.1479511, 0.1410247],
+                [-0.0727957, -0.1339527, 0.9883104, 1.3584909],
+                [0.9665385, -0.2538707, 0.0367831, -0.5543457],
+            ),
+        ),
+        (
+            slide.clone(),
+            true,
+            rows(
+                [0.2459759, 0.7702124, 0.588446, 0.81078],
+                [-0.0727957, -0.5907043, 0.8035976, 1.9937959],
+                [0.9665385, -0.2405019, -0.0892309, -0.6769442],
+            ),
+        ),
+        (
+            slide,
+            false,
+            rows(
+                [-0.2459759, -0.3254638, 0.9130001, 2.4369118],
+                [0.0727957, 0.933077, 0.352233, 0.7017367],
+                [-0.9665385, 0.1531033, -0.2058221, 2.5365383],
+            ),
+        ),
+    ] {
+        let more = if turned { "i.offset = value('4 mm'); i.angle = value('33 deg')" } else { "i.isFlipped = true" };
+        let got = jointed(
+            &open(),
+            &format!(
+                "const two = part(put(0, 0, 0, [1, 2, 3], 25)), one = part(put(8, 3, 0, [3, 1, 1], 70), root, [2, 1.5, 0.5])
+                 const [set, name, to] = [{how}]
+                 const j = joined(side(one, [1, 0, 0]), side(two, [0, 0, 1]), (i) => {{ set(i); {more} }})
+                 j.jointMotion[name] = to; return rows(one)"
+            ),
+        );
+        assert!(near(&got, &want), "{how}: {got}");
+    }
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

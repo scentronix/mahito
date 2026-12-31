@@ -1,6 +1,7 @@
 //! The document: what a project file holds. Everything in it is text meant to be read, compared
 //! and kept in version control; all geometry is worked out from it.
 
+use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
 use crate::sketch::Sketch;
@@ -668,6 +669,17 @@ pub enum Along {
     X,
     Y,
     Z,
+}
+
+impl Along {
+    /// This axis of a frame.
+    pub fn of(self, frame: &Frame) -> V3 {
+        match self {
+            Along::X => frame.x,
+            Along::Y => frame.y,
+            Along::Z => frame.z,
+        }
+    }
 }
 
 // --- reading and changing ----------------------------------------------------------------------
