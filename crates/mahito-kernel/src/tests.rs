@@ -1284,6 +1284,23 @@ fn a_shaft_with_a_flat_gets_another_radius() {
     }
 }
 
+/// Where all of the start of one is put on all of the end of another, the circle runs as it did on both.
+#[test]
+fn a_whole_end_that_is_joined_keeps_the_way_of_its_edge() {
+    let mut registry = Registry::default();
+    let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, 0.0), 2.0), "side".into())]]);
+    let mut part =
+        |from: f64, to: f64, taper: f64| prism(&mut registry, &Frame::WORLD, &round, from, to, taper, &ends()).unwrap();
+    let (low, high) = (part(0.0, 1.0, 0.0), part(1.0, 3.0, -0.2));
+    let between = |solid: &Solid| {
+        let edges = Brep::of(solid).edges;
+        edges.into_iter().find(|e| e.points.iter().all(|p| (p.z - 1.0).abs() < 1e-9)).unwrap().heads().z
+    };
+    assert_eq!(between(&low), between(&high));
+    assert_eq!(between(&combine(&low, &high, Op::Union).unwrap()), between(&low));
+    assert_eq!(between(&combine(&high, &low, Op::Union).unwrap()), between(&high));
+}
+
 #[test]
 fn solids_unite_as_they_do_one_at_a_time() {
     let mut registry = Registry::default();

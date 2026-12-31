@@ -49,7 +49,7 @@ impl Edge {
     }
 
     /// The direction of a line, and of the axis an arc turns about.
-    fn heads(&self) -> V3 {
+    pub fn heads(&self) -> V3 {
         match &self.curve {
             EdgeCurve::Line => self.points[self.points.len() - 1] - self.points[0],
             EdgeCurve::Circle { frame, .. } | EdgeCurve::Ellipse { frame, .. } => frame.z,
