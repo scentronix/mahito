@@ -337,6 +337,23 @@ fn a_pull_reads_what_is_suppressed_along_with_something_else() {
             assert_eq!((slot.suppressed, slot.what.participants().map(Vec::len)), (true, Some(1)));
         }
     }
+    // A pin that comes after what is left out comes after what was before that, and so does letting go.
+    let part = "const o = root.occurrences.addNewComponent(C.Matrix3D.create()), own = o.component, s = own.sketches.add(own.xYConstructionPlane); rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW)";
+    for (steps, wanted) in [
+        ("{}; o.isGrounded = true", vec![("f7", true)]),
+        ("o.isGrounded = true; {}; o.isGrounded = false", vec![]),
+        (
+            "{}; o.isGrounded = true; box(12, 0, 14, 2, '10 mm'); o.isGrounded = false",
+            vec![("f7", true), ("f10", false)],
+        ),
+    ] {
+        let script = format!("{plates}; {part}; {}", steps.replace("{}", &corner(0)));
+        let (back, notes) = pulled(&script, "{ 7: [1] }", "[1]").0.expect("it is pulled");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let What::Occurrence(o) = &back.doc.feature("f5").unwrap().what else { panic!("the part") };
+        let pins: Vec<_> = o.pins.iter().map(|pin| (&*pin.after, pin.on)).collect();
+        assert_eq!(pins, wanted, "{steps}");
+    }
     // What stays cannot use a size of what is left out.
     for (more, who) in [
         ("box(12, 0, 14, 2, '2 * ' + size)", "Extrude4"),
