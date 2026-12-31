@@ -308,11 +308,18 @@ fn push(context: &Context) -> Result<Json, Failure> {
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
     }
     sendable(&model)?;
+    let outline = model.outline();
+    if let Some(name) = model.adrift(&outline).first() {
+        let message = format!("{name} is suppressed, and where it goes cannot be told now.");
+        return Err(Failure::new("LOST_REFERENCE", message).hint(
+            "Turn it on with what it is made on, or delete it. `ma export part.step` writes the shape as it is.",
+        ));
+    }
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
     let there = Context { session: Some(session.clone()), ..context.clone() };
     let stamp = json!({ "document": name_of(&path), "content": store::digest(&text) });
-    let params = json!({ "outline": model.outline(), "stamp": stamp });
+    let params = json!({ "outline": outline, "stamp": stamp });
     let pushed = fusion::builtin(&there, "push", params).map_err(|e| {
         let hint = format!("Nothing was kept: the design opened for it in Fusion ({}) is empty.", made["document"]);
         Failure { hint: Some(e.hint.as_ref().map_or(hint.clone(), |h| format!("{h} {hint}"))), ..e }

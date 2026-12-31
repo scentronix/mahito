@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mahito_headless::Headless;
-use mahito_model::doc::{Motion, Operation, Way, What};
+use mahito_model::doc::{Feature, Motion, Operation, Way, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -233,7 +233,9 @@ fn documents_can_be_rebuilt_feature_by_feature() {
         if name == "svg_imported" {
             return String::new();
         }
-        let (report, there) = pushed(&host.model());
+        let model = host.model();
+        assert_eq!(model.adrift(&model.outline()), Vec::<&str>::new(), "{name}");
+        let (report, there) = pushed(&model);
         if has_sheet_metal(&host.model()) {
             let refused = report["ok"] != true && report["error"].to_string().contains("could not be rebuilt");
             return if refused { String::new() } else { format!("{name}: {report}\n") };
@@ -280,16 +282,49 @@ fn push(outline: &Value) -> (Value, Headless) {
 }
 
 fn build(script: &str) -> Model {
-    run(Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates"), script)
+    run(empty(), script)
 }
 
+fn empty() -> Model {
+    Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates")
+}
+
+/// With the names that the cases of parity use.
 fn run(model: Model, script: &str) -> Model {
+    made(model, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
+}
+
+fn made(model: Model, script: &str) -> Model {
     let headless = Arc::new(Headless::new(model, false));
     let host: Arc<dyn Host> = headless.clone();
-    let shared = include_str!("../../../parity/lib.js");
-    let report = execute(&host, Job::Script(&format!("{shared}\n{script}")), &Options::default());
+    let report =
+        execute(&host, Job::Script(script), &Options { project: Some(std::env::temp_dir()), ..Options::default() });
     assert!(report["ok"] == true, "{}", report["error"]);
     headless.model()
+}
+
+/// Every kind of feature is in those documents. With all of them suppressed, none that names another can be
+/// made again in an empty design.
+#[test]
+fn a_push_misses_no_suppressed_feature_that_names_another() {
+    for model in [
+        made(empty(), include_str!("../../../parity/everything.js")),
+        made(empty(), include_str!("../src/sheet/everything.js")),
+        build(include_str!("../../../parity/cases/loft_point.js")),
+    ] {
+        let mut doc = model.doc;
+        doc.timeline.iter_mut().for_each(|f| f.suppressed = true);
+        let model = Model::new(doc).expect("it evaluates");
+        let (outline, timeline) = (model.outline(), &model.doc.timeline);
+        let adrift = model.adrift(&outline);
+        let names_another = |f: &Feature| {
+            let text = serde_json::to_string(&f.what).expect("it is written");
+            timeline.iter().any(|g| text.contains(&format!("\"{}\"", g.id)) || text.contains(&format!("\"{}:", g.id)))
+        };
+        let naming = timeline.iter().filter(|f| names_another(f)).map(|f| model.doc.feature_name(f));
+        let missed: Vec<_> = naming.filter(|name| !adrift.contains(&&**name)).collect();
+        assert!(adrift.len() > 10 && missed.is_empty(), "{missed:?}");
+    }
 }
 
 /// A profile that is several by the time it is pushed goes there as all of them.
@@ -741,7 +776,8 @@ fn constructions_go_there_and_back() {
     let host: Arc<dyn Host> = Arc::new(Headless::new(back, false));
     let script = "return [root, root.occurrences.item(1).component].map((own) => { const i = own.constructionPoints.createInput()
         i.setByPoint(own.sketches.add(own.xYConstructionPlane).originPoint); return own.constructionPoints.add(i).name })";
-    let mut report = execute(&host, Job::Script(script), &Options::default());
+    let mut report =
+        execute(&host, Job::Script(script), &Options { project: Some(std::env::temp_dir()), ..Options::default() });
     assert_eq!(report["result"].take(), json!(["Point1", "Point3"]), "{report}");
     assert!(wrong.is_empty(), "{wrong}");
 }
@@ -1589,7 +1625,8 @@ fn run_of_curves(model: Model) -> Value {
           dimensions: s.sketchDimensions.toArray().map((d) => [d.objectType, d.parameter.name, d.parameter.value]), curves: c.count, profiles: s.profiles.count,
         }"#;
     let host: Arc<dyn Host> = Arc::new(Headless::new(model, false));
-    let report = execute(&host, Job::Script(script), &Options::default());
+    let report =
+        execute(&host, Job::Script(script), &Options { project: Some(std::env::temp_dir()), ..Options::default() });
     assert!(report["ok"] == true, "{}", report["error"]);
     report["result"].clone()
 }
@@ -1673,7 +1710,8 @@ fn ellipses_and_splines_go_there_and_back() {
         let host: Arc<dyn Host> = headless.clone();
         let script = "design.allParameters.itemByName('narrow').value = 1.2; const c = design.rootComponent.sketches.item(0).sketchCurves
             c.sketchFittedSplines.item(0).fitPoints.item(1).move(vector(0.4, 0.3, 0)); c.sketchFittedSplines.item(2).fitPoints.item(1).move(vector(0.4, 0.3, 0))";
-        let report = execute(&host, Job::Script(script), &Options::default());
+        let report =
+            execute(&host, Job::Script(script), &Options { project: Some(std::env::temp_dir()), ..Options::default() });
         assert!(report["ok"] == true, "{}", report["error"]);
         headless.model()
     };

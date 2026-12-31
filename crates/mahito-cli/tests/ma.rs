@@ -1554,6 +1554,23 @@ impl Drop for Fusion {
     }
 }
 
+/// Fusion cannot be told where that was, whatever is suppressed. One whose edge is still there goes along.
+#[test]
+fn a_push_says_which_suppressed_feature_has_nothing_to_be_made_on() {
+    let here = Folder::new();
+    let _fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    let round = "const f = root.features.filletFeatures, i = f.createInput()
+        i.addConstantRadiusEdgeSet(collection([root.bRepBodies.item(0).edges.item(0)]), value('1 mm'), true); f.add(i).timelineObject.isSuppressed = true";
+    here.ma(&["run", "-e", round]);
+    assert_eq!(here.ma(&["push"])["same"], true);
+    here.ma(&["run", "-e", "root.features.extrudeFeatures.item(0).timelineObject.isSuppressed = true"]);
+    let error = here.fails(&["push"]);
+    assert_eq!(error["code"], "LOST_REFERENCE");
+    assert!(error["message"].as_str().unwrap().starts_with("Fillet1 is suppressed, and where it goes"), "{error}");
+}
+
 /// A hole that skips a body comes back as one, and the body it skips under its name.
 #[test]
 fn a_hole_skips_the_same_bodies_after_a_push_and_a_pull() {
