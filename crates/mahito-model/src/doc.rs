@@ -617,23 +617,6 @@ pub enum Extent {
     },
 }
 
-impl Extent {
-    /// What its ends go up to.
-    pub(crate) fn untils(&self) -> Vec<&Until> {
-        match self {
-            Extent::To { until, .. } => vec![until],
-            Extent::Sides { one, two } => [one, two].into_iter().filter_map(Side::until).collect(),
-            Extent::Distance { .. } | Extent::Symmetric { .. } | Extent::All { .. } => Vec::new(),
-        }
-    }
-
-    /// Whether it goes through everything, on one side at least.
-    pub(crate) fn is_endless(&self) -> bool {
-        let all = |side: &Side| side.end == Far::All {};
-        matches!(self, Extent::All { .. }) || matches!(self, Extent::Sides { one, two } if all(one) || all(two))
-    }
-}
-
 impl Extrude {
     /// Whether it has something that only the fifth format knows.
     pub(crate) fn is_late(&self) -> bool {
@@ -654,6 +637,34 @@ impl Extrude {
         matches!(self.start, Some(Start::On(_)))
             || matches!(self.extent, Extent::To { .. })
             || matches!(&self.extent, Extent::Sides { one, two } if one.until().or(two.until()).is_some())
+    }
+}
+
+impl Extent {
+    /// What its ends go up to.
+    pub(crate) fn untils(&self) -> Vec<&Until> {
+        match self {
+            Extent::To { until, .. } => vec![until],
+            Extent::Sides { one, two } => [one, two].into_iter().filter_map(Side::until).collect(),
+            Extent::Distance { .. } | Extent::Symmetric { .. } | Extent::All { .. } => Vec::new(),
+        }
+    }
+
+    pub(crate) fn untils_mut(&mut self) -> Vec<&mut Until> {
+        fn to(side: &mut Side) -> Option<&mut Until> {
+            if let Far::To(until) = &mut side.end { Some(until) } else { None }
+        }
+        match self {
+            Extent::To { until, .. } => vec![until],
+            Extent::Sides { one, two } => [one, two].into_iter().filter_map(to).collect(),
+            Extent::Distance { .. } | Extent::Symmetric { .. } | Extent::All { .. } => Vec::new(),
+        }
+    }
+
+    /// Whether it goes through everything, on one side at least.
+    pub(crate) fn is_endless(&self) -> bool {
+        let all = |side: &Side| side.end == Far::All {};
+        matches!(self, Extent::All { .. }) || matches!(self, Extent::Sides { one, two } if all(one) || all(two))
     }
 }
 

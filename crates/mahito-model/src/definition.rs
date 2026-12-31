@@ -395,11 +395,15 @@ fn areas(faces: &mut [Area], visit: &mut dyn FnMut(Reference, Option<&str>)) {
     }
 }
 
-fn until(Until { what, offset: _ }: &mut Until, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+fn until(
+    Until { what, offset: _, chained: _, last: _, hint: _ }: &mut Until,
+    visit: &mut dyn FnMut(Reference, Option<&str>),
+) {
     match what {
         Target::Plane(r) => plane(r, visit),
         Target::Face(face) => visit(Reference::Face(face), None),
         Target::Vertex(vertex) => visit(Reference::Vertex(vertex), None),
+        Target::Body(_) => {}
     }
 }
 

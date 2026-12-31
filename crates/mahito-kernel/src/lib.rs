@@ -29,6 +29,7 @@ pub mod surface;
 pub mod sweep;
 mod taper;
 mod tree;
+pub mod upto;
 pub mod wall;
 
 pub use between::between;
@@ -49,6 +50,7 @@ pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid, UNKNOWN};
 pub use surface::{Flat, Surface};
 pub use sweep::{Leg, Path, sweep};
+pub use upto::{Stop, Upto, upto};
 
 #[cfg(test)]
 mod drawn_tests;

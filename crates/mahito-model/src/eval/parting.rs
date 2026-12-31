@@ -63,6 +63,8 @@ pub(super) fn lean(
     let (taper, flip) = match swept {
         Recipe::Prism { taper, plane: own, .. } => (*taper, own.z.dot(plane.z) < 0.0),
         Recipe::Between { taper, .. } => (*taper, false),
+        // It is cut off somewhere below its end.
+        Recipe::Upto { whole, .. } => return if lean(plane, whole, by, edge)?.is_some() { refuse() } else { Ok(None) },
         _ => return Ok(None),
     };
     let slope = taper.tan();

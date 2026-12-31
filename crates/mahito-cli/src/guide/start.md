@@ -47,10 +47,10 @@ ma push                            # the same design in Fusion, timeline and all
   and along a path; sheet metal rules, base, edge and contour flanges, hems, unfold and refold;
   construction planes, axes and points; components, joints that are rigid, revolute or slide;
   materials, for the mass. Profiles with an ellipse or a spline are only extruded and revolved,
-  neither tapered nor thin, nor up to something that slants, and their sides take no shell, fillet,
-  chamfer, construction plane or axis, or sheet metal. Asked for more, it changes nothing and says
-  so: `NO_MEMBER` for a part of the API it does not have, `NEEDS_FUSION` for a shape it cannot make.
-  It never gives an approximation and calls it the real thing.
+  neither tapered nor thin, nor up to what slants or is round, and their sides take no shell,
+  fillet, chamfer, construction plane or axis, or sheet metal. Asked for more, it changes nothing
+  and says so: `NO_MEMBER` for a part of the API it does not have, `NEEDS_FUSION` for a shape it
+  cannot make. It never gives an approximation and calls it the real thing.
 - **The document is plain JSON**, so it can be compared, reviewed and kept in version control. Undo
   history is beside it in `.mahito/`, which ignores itself there.
 - **Files stay in the project folder**, the one `ma` was started in. `ma guide confinement` says

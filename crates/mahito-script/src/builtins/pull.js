@@ -357,17 +357,18 @@
   // What something goes up to or starts from.
   const until = (component, { entity, offset }) => {
     const what = kind(entity);
-    if (what === "BRepFace" && kind(entity.geometry) !== "Plane") cannot("an extrusion up to a round face, or from one");
-    if (!["BRepFace", "BRepVertex", "ConstructionPlane"].includes(what)) cannot(`an extrusion up to a ${words(what)}`);
-    return { what: what === "BRepFace" ? { face: face(entity) } : what === "BRepVertex" ? { vertex: vertex(entity) } : { plane: planeOf(component, entity) }, offset: quantity(offset) };
+    const on = { BRepFace: () => ({ face: face(entity) }), BRepVertex: () => ({ vertex: vertex(entity) }), BRepBody: () => ({ body: body(entity) }), ConstructionPlane: () => ({ plane: planeOf(component, entity) }) }[what];
+    if (on === undefined) cannot(`an extrusion up to a ${words(what)}`);
+    return { what: on(), offset: quantity(offset) };
   };
   const extent = (component, f) => {
     const [one, two] = [read(f, "extentOne"), read(f, "extentTwo")].map((e) => [kind(e), e]);
     const known = (what) => ["DistanceExtentDefinition", "ThroughAllExtentDefinition", "ToEntityExtentDefinition"].includes(what);
     const to = ([what, e]) => {
       if (what !== "ToEntityExtentDefinition") return undefined;
-      if (e.isChained && kind(e.entity) === "BRepFace") cannot("an extrusion up to a chain of faces");
-      return until(component, e);
+      // Where no direction was given this is the way it went. Mahito finds out which it is.
+      const hint = e.directionHint && xyz(e.directionHint);
+      return { ...until(component, e), ...(e.isChained && kind(e.entity) === "BRepFace" ? { chained: true } : {}), ...(e.isMinimumSolution ? {} : { last: true }), ...(hint ? { hint } : {}) };
     };
     if (f.extentType === F.FeatureExtentTypes.SymmetricFeatureExtentType) {
       const { distance, taperAngle, isFullLength } = f.symmetricExtent;
@@ -808,7 +809,7 @@
   const units = design.fusionUnitsManager.defaultLengthUnits;
   const stamp = noted(design, "document") && { document: noted(design, "document"), content: noted(design, "content") };
   return {
-    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, rules: sheet.rules, timeline: steps, materials, bodies },
+    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, rules: sheet.rules, timeline: steps, materials, bodies, hinted: true },
     design: root.id, notes, beyond, ...(stamp ? { stamp } : {}),
   };
 }

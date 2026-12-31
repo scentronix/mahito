@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::{EdgeCurve, tangent_chain};
+use mahito_kernel::{EdgeCurve, V3, tangent_chain};
 use mahito_model::doc::{
     Area, AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet,
     Head, Hole, Line, Loft, Mirror, Motion, Operation, PathPattern, PathRef, Place, PlaneRef, ProfileRef, Quantity,
@@ -174,6 +174,11 @@ pub(crate) enum ExtentIn {
     To {
         entity: Value,
         offset: Value,
+        chained: bool,
+        last: bool,
+        hint: Option<V3>,
+        /// For one that was read from an extrusion: the way that goes, which Fusion then says for the hint.
+        went: Option<V3>,
     },
 }
 
@@ -568,11 +573,8 @@ impl State {
         let made = match class.name.as_str() {
             "ToEntityExtentDefinition" => {
                 self.target(args, 0, None)?;
-                if args.flag(1, false) {
-                    return Err(needs_fusion("An extrusion up to a chain of faces")
-                        .hint("With `isChained` false it goes up to the whole plane of the face."));
-                }
-                ExtentIn::To { entity: given(0), offset: given(2) }
+                let chained = args.flag(1, false);
+                ExtentIn::To { entity: given(0), offset: given(2), chained, last: false, hint: None, went: None }
             }
             "FromEntityStartDefinition" => {
                 self.target(args, 0, None)?;
@@ -588,19 +590,30 @@ impl State {
 
     /// What something goes up to or starts from. It has to be of the component, if one is given.
     fn target(&mut self, args: &Args, i: usize, component: Option<&str>) -> Got<Target> {
-        let wanted = "a ConstructionPlane, a flat BRepFace or a BRepVertex";
+        let wanted = "a ConstructionPlane, a BRepFace, a BRepBody or a BRepVertex";
         let obj = self.obj(args, i, wanted)?;
         let home = match &obj {
             Obj::Vertex(site, _) | Obj::Face(site, _) => self.home(&site.body),
+            Obj::Body(_, id) => self.home(id),
             Obj::OriginPlane(c, _) => c.clone(),
             Obj::Plane(id) => self.component_of(id),
-            Obj::Body(..) => return Err(needs_fusion("An extrusion up to a body")),
             _ => return Err(args.wrong(i, wanted)),
         };
+        let away = component.is_some_and(|c| c != home);
+        if away && matches!(obj, Obj::Vertex(..) | Obj::Body(..)) {
+            return Err(needs_fusion("Building on something that belongs to another component"));
+        }
+        if let Obj::Body(_, id) = &obj {
+            return Ok(Target::Body(id.to_string()));
+        }
+        if let Obj::Face(site, f) = &obj
+            && !away
+        {
+            // A round one as well.
+            let (site, f) = self.current_face(site, *f)?;
+            return Ok(Target::Face(self.face_of(&site, f)));
+        }
         if let Obj::Vertex(site, v) = &obj {
-            if component.is_some_and(|c| c != home) {
-                return Err(needs_fusion("Building on something that belongs to another component"));
-            }
             let (site, v) = self.current_vertex(site, *v)?;
             return Ok(Target::Vertex(self.vertex_of(&site, v)?));
         }
@@ -613,13 +626,15 @@ impl State {
         let list = vec![entity.clone(), offset.clone()];
         let args = Args { what: "ToEntityExtentDefinition.create".into(), names: &names, list };
         let offset = if args.get(1).is_some() { self.quantity(&args, 1, Kind::Length)? } else { plain("0.00 mm") };
-        Ok(Box::new(Until { what: self.target(&args, 0, Some(component))?, offset }))
+        let what = self.target(&args, 0, Some(component))?;
+        Ok(Box::new(Until { what, offset, chained: false, last: false, hint: None }))
     }
 
     fn target_obj(&mut self, what: &Target, component: &str) -> Value {
         let found = match what {
             Target::Plane(plane) => self.plane_obj(plane, component),
             Target::Face(face) => self.face_obj(face, component),
+            Target::Body(id) => self.model.body(id).map(|_| Obj::Body(no_path(), id.as_str().into())),
             Target::Vertex(vertex) => {
                 let bodies = self.model.bodies().iter().filter(|b| b.component == component);
                 let found = find_vertex(bodies, vertex).map(|(body, v, _)| (body.id.clone(), v));
@@ -641,16 +656,30 @@ impl State {
             }
             Obj::Extent(ExtentIn::At { entity, offset }) => {
                 let until = self.until(&entity, &offset, component)?;
-                if matches!(until.what, Target::Vertex(_)) {
-                    return Err(Failure::new(
-                        "MODEL_ERROR",
-                        "An extrusion starts from a plane or a face, not a vertex.",
-                    ));
+                if matches!(until.what, Target::Vertex(_) | Target::Body(_)) {
+                    let why = "An extrusion starts from a plane or a face, not a vertex or a body.";
+                    return Err(Failure::new("MODEL_ERROR", why));
                 }
                 Ok(Some(Start::On(until)))
             }
             _ => Err(args.wrong(i, wanted)),
         }
+    }
+
+    pub(crate) fn set_extent(&mut self, handle: u32, obj: Obj, prop: &str, args: &Args) -> Got<bool> {
+        let Obj::Extent(ExtentIn::To { entity, offset, chained, mut last, mut hint, went }) = obj else {
+            return Ok(false);
+        };
+        if went.is_some() {
+            return Err(needs_fusion("Changing which surface an extrusion goes up to, once it is made,"));
+        }
+        match prop {
+            "isMinimumSolution" => last = !args.flag(0, true),
+            "directionHint" => hint = if args.get(0).is_some() { Some(self.vector(args, 0)?.unit()) } else { None },
+            _ => return Ok(false),
+        }
+        self.replace(handle, Obj::Extent(ExtentIn::To { entity, offset, chained, last, hint, went }));
+        Ok(true)
     }
 
     fn wall(&self, args: &Args, i: usize) -> Got<Wall> {
@@ -666,7 +695,13 @@ impl State {
     fn far(&mut self, args: &Args, i: usize, component: &str) -> Got<Far> {
         match self.obj(args, i, "an ExtentDefinition")? {
             Obj::Extent(ExtentIn::All { .. }) => Ok(Far::All {}),
-            Obj::Extent(ExtentIn::To { entity, offset }) => Ok(Far::To(self.until(&entity, &offset, component)?)),
+            Obj::Extent(ExtentIn::To { entity, offset, chained, last, hint, went: _ }) => {
+                let hint = hint.map(V3::array);
+                // Only a face is a part of something more.
+                let until = self.until(&entity, &offset, component)?;
+                let chained = chained && matches!(until.what, Target::Face(_));
+                Ok(Far::To(Box::new(Until { chained, last, hint, ..*until })))
+            }
             Obj::Extent(ExtentIn::Distance(value)) => {
                 let names = ["distance".to_owned()];
                 let args = Args { what: "DistanceExtentDefinition.create".into(), names: &names, list: vec![value] };
@@ -820,7 +855,12 @@ impl State {
                 | (ExtentIn::Angles { two: v, .. }, "angleTwo")
                 | (ExtentIn::From(v) | ExtentIn::At { offset: v, .. } | ExtentIn::To { offset: v, .. }, "offset")
                 | (ExtentIn::At { entity: v, .. } | ExtentIn::To { entity: v, .. }, "entity") => Some(v.clone()),
-                (ExtentIn::To { .. }, "isChained") => Some(false.into()),
+                (ExtentIn::To { chained, .. }, "isChained") => Some((*chained).into()),
+                (ExtentIn::To { last, .. }, "isMinimumSolution") => Some((!last).into()),
+                (ExtentIn::To { hint, went, .. }, "directionHint") => {
+                    let hint = went.or(*hint);
+                    Some(hint.map_or(Value::Null, |hint| self.put(Obj::Vector(hint))))
+                }
                 (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
                 (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
                 (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
@@ -969,12 +1009,16 @@ impl State {
                         }
                     };
                     let back = matches!(e.extent, Extent::All { direction: Direction::Negative });
-                    let extent = |state: &mut State, end: Option<Far>| {
+                    let extent = |state: &mut State, end: Option<Far>, second: bool| {
                         let Some(end) = end else { return Some(Value::Null) };
                         let extent = match end {
                             Far::To(until) => ExtentIn::To {
                                 entity: state.target_obj(&until.what, &component),
                                 offset: state.parameter(&until.offset),
+                                chained: until.chained,
+                                last: until.last,
+                                hint: until.hint.map(V3::from),
+                                went: state.model.way(id, second),
                             },
                             Far::Distance(q) => ExtentIn::Distance(state.parameter(&q)),
                             Far::All {} => ExtentIn::All { back },
@@ -982,8 +1026,8 @@ impl State {
                         Some(state.put(Obj::Extent(extent)))
                     };
                     match prop {
-                        "extentOne" => extent(self, one),
-                        "extentTwo" => extent(self, two),
+                        "extentOne" => extent(self, one, false),
+                        "extentTwo" => extent(self, two, true),
                         "taperAngleOne" => Some(tapers[0].map_or(Value::Null, |q| self.parameter(q))),
                         "taperAngleTwo" => Some(tapers[1].map_or(Value::Null, |q| self.parameter(q))),
                         "symmetricExtent" => match &e.extent {

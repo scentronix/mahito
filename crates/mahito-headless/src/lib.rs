@@ -942,6 +942,7 @@ impl State {
             | Obj::OriginPoint(..) => self.set_feature(handle, &obj, prop, args),
             Obj::LoftSection(..) => self.set_loft(&obj, prop, args),
             Obj::ThreadInfo(_) | Obj::HoleThread(_) => self.set_thread(handle, &obj, prop, args),
+            Obj::Extent(_) => self.set_extent(handle, obj, prop, args),
             _ => Ok(false),
         }
     }

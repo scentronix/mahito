@@ -17,6 +17,7 @@ use crate::sew::{Cap, Patch};
 use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
 use crate::sweep::{Leg, Path};
+use crate::upto::{Stop, Upto};
 
 pub trait Keep: Sized {
     fn put(&self, out: &mut Vec<u8>);
@@ -109,6 +110,8 @@ keep!(struct Slab { from, to, areas });
 keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
+keep!(enum Stop { 0 Round { surface }, 1 Skin { solid } });
+keep!(struct Upto { run, lean, last, inside, start, far, end, rank });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
 
 impl Keep for NurbsCurve {

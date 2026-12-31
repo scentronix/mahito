@@ -110,6 +110,11 @@ impl Work<'_> {
             add(&above, &|profile| self.spans(plane, reach, profile))?;
             return Ok(out);
         };
+        if reach.stop.is_some() || reach.round.is_some() {
+            return Err(ModelError::needs_fusion(
+                "A thin extrusion with two different walls, one at something not flat,",
+            ));
+        }
         let passed = || ModelError::needs_fusion("A thin extrusion with two different walls that pass its profile");
         let Some([a, b]) = reach.heights().map(|[a, b]| [a, -b]) else {
             for (hollow, end, up, t) in [(&above, ends[0], true, tapers[0]), (&below, ends[1], false, tapers[1])] {

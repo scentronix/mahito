@@ -1048,6 +1048,277 @@ fn profiles_on_both_sides_of_an_end_are_refused() {
     ends(&[("both under it", &format!("{start}\nreturn both(5)"), [1.35 + 0.1485, 9.91065824], 12)]);
 }
 
+/// The same for ends and starts that are not flat.
+const ROUND: &str = r#"
+const kindOf = (body, kind) => body.faces.toArray().find((f) => f.geometry.objectType.endsWith(kind)), wide = () => square(-0.5, 1)
+const on = (x, y, z) => { const s = root.sketches.addWithoutEdges(XZ), p = s.modelToSketchSpace(point(x, y, z)); return [s, p] }
+const rod = (r, z, long = 80, x = 0, op = NEW) => { const [s, p] = on(x, 0, z); circle(s, p.x, p.y, r); return make(prof(s), (i) => i.setSymmetricExtent(mm(long), true), op).bodies.item(0) }
+const tube = (r, z) => kindOf(rod(r, z), "Cylinder")
+const spun = (points) => { const i = revolves.createInput(outline(points, XZ), root.zConstructionAxis, NEW); i.setAngleExtent(false, deg(360)); return revolves.add(i).bodies.item(0) }
+const upTo = (e, p = square(), { d = 0, chain = false, last = false, hint, angle = 0, way = UP } = {}) => make(p, (i) => {
+  const t = F.ToEntityExtentDefinition.create(e, chain, mm(d)); if (last) t.isMinimumSolution = false; if (hint) t.directionHint = vector(...hint)
+  i.setOneSideExtent(t, way, deg(angle))
+})
+const block = (x0, x1, z0, z1, y0 = -1, y1 = 2) => box(x0, y0, x1, y1, z1 - z0, z0)
+const dig = (x0, x1, deep, op = CUT) => { const s = root.sketches.addWithoutEdges(plane(20)); rect(s, x0, x0, x1, x1); return extrudes.addSimple(prof(s), mm(deep), op) }
+const stepped = () => { const b = block(-1, 0.5, 20, 50); const s = root.sketches.addWithoutEdges(plane(30)); rect(s, 0.5, -1, 2, 2); extrudes.addSimple(prof(s), mm(20), JOIN); return b }
+const pocket = () => { const b = block(-1, 2, 20, 50); dig(0.25, 0.75, 10); return b }
+const floorOf = (b, z) => b.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - z) < 1e-6)
+"#;
+
+/// A body that is over one profile and under the other, and walls that lean, or differ.
+#[test]
+fn walls_that_find_their_end_are_refused_as_others_are() {
+    let start = "const c = make(outline([[-1, 0, -4], [2, 0, -4], [2, 0, 3], [5, 0, 3], [5, 0, 5], [1.5, 0, 5], [1.5, 0, -2], [-1, 0, -2]], XZ), (i) => i.setSymmetricExtent(mm(80), true)).bodies.item(0)
+        const L = F.ThinExtrudeWallLocation, s = root.sketches.addWithoutEdges(XY); rect(s, 0, 0, 1, 1); rect(s, 3, 0, 4, 1)";
+    let thin = |set: &str| {
+        format!("{BOX}{ENDS}{start}\nreturn make(collection([prof(s, 0), prof(s, 1)]), (i) => {{ {set} }})")
+    };
+    let sides = "An extrusion of profiles on both sides";
+    refused(&[
+        (sides, &thin("i.setOneSideExtent(to(c), UP); i.setThinExtrude(L.Side1, mm(1))")),
+        (sides, &thin("i.setOneSideExtent(to(c), UP, deg(-2)); i.setThinExtrude(L.Side1, mm(1))")),
+        (
+            "two different walls",
+            &thin("i.setTwoSidesExtent(to(c), dist(5)); i.setThinExtrude(L.Side1, mm(1), L.Side1, mm(2))"),
+        ),
+    ]);
+}
+
+/// While it is suppressed nobody can tell which way it goes, so the hint says it.
+#[test]
+fn a_suppressed_extrusion_keeps_its_hint() {
+    let script = format!(
+        "return (() => {{ {BOX}{ENDS}{ROUND}
+        const f = upTo(tube(2, 0.5), square(), {{ hint: [0, 0, -1] }}), was = f.bodies.item(0).volume
+        f.timelineObject.isSuppressed = true; return was }})()"
+    );
+    let (model, was) = ask(&script).expect("it is made");
+    let (report, _) = builtin(model, "pull", Value::Null);
+    let (back, notes) = Model::from_outline(&report["result"]["outline"]).expect("it reads");
+    assert_eq!(notes, [""; 0]);
+    let host: Arc<dyn Host> = Arc::new(Headless::new(back, false));
+    let on = "const f = app.activeProduct.rootComponent.features.extrudeFeatures.item(1); f.timelineObject.isSuppressed = false; return f.bodies.item(0).volume";
+    let is = execute(&host, Job::Script(on), &Options::default());
+    let near = |a: &Value, b: f64| (a.as_f64().unwrap_or(f64::NAN) - b).abs() < 1e-7;
+    assert!(near(&was, 1.41322295) && near(&is["result"], 1.41322295), "{was} {is}");
+}
+
+#[test]
+fn an_extrusion_goes_up_to_a_round_face_or_a_body() {
+    let of = |script: &str| format!("{ROUND} {script}");
+    ends(&[
+        ("a cylinder", &of("return upTo(tube(2, 5), wide())"), [6.89594042, 23.2706106], 6),
+        ("its far side", &of("return upTo(tube(2, 5), wide(), { last: true })"), [15.60405958, 45.88706358], 6),
+        ("off it", &of("return upTo(tube(2, 5), wide(), { d: 5 })"), [5.74012499, 20.09061398], 6),
+        ("into it", &of("return upTo(tube(2, 5), wide(), { d: -5 })"), [8.07625422, 26.6264879], 6),
+        (
+            "off its far side",
+            &of("return upTo(tube(2, 5), wide(), { d: 5, last: true })"),
+            [16.75987501, 49.00594677],
+            6,
+        ),
+        ("leaning to it", &of("return upTo(tube(2, 5), wide(), { angle: 5 })"), [9.85401985, 29.80431612], 6),
+        // It is lengthened, but does not go further round than the face.
+        ("a short one", &of("return upTo(kindOf(rod(2, 5, 8), 'Cylinder'), wide())"), [6.89594042, 23.2706106], 6),
+        ("from inside", &of("return upTo(tube(2, 0.5))"), [2.41322295, 11.60569427], 6),
+        (
+            "from inside, down",
+            &of("return upTo(tube(2, 0.5), square(), { hint: [0, 0, -1] })"),
+            [1.41322295, 7.60569427],
+            6,
+        ),
+        (
+            "the wall of a bore",
+            &of(
+                "const b = box(-3, -3, 4, 3, 60, -30); rod(2, 0, 100, 0, CUT); return upTo(kindOf(b, 'Cylinder'), wide())",
+            ),
+            [4.35405958, 15.88706358],
+            6,
+        ),
+        (
+            "off the wall of a bore",
+            &of(
+                "const b = box(-3, -3, 4, 3, 60, -30); rod(2, 0, 100, 0, CUT); return upTo(kindOf(b, 'Cylinder'), wide(), { d: 3 })",
+            ),
+            [3.65053736, 13.9816419],
+            6,
+        ),
+        (
+            "a cone",
+            &of("return upTo(kindOf(spun([[0, 0, 3], [3, 0, 6], [0, 0, 6]]), 'Cone'))"),
+            [3.76519572, 17.70980071],
+            6,
+        ),
+        // Fusion measures these two 1e-5 and 2e-4 smaller, as it does with edges that are no line, circle or ellipse.
+        ("round to round", &of("return upTo(tube(2, 5), dot())"), [1.5454649311, 8.780614256], 3),
+        ("a body", &of("return upTo(slab())"), [3.5, 16.0198039], 6),
+        ("past a body", &of("return upTo(slab(), square(), { last: true })"), [6.0, 26.0], 6),
+        // A hint to where there is nothing is as none.
+        (
+            "a body, hinted the other way",
+            &of("return upTo(slab(), square(), { hint: [0, 0, -1] })"),
+            [3.5, 16.0198039],
+            6,
+        ),
+        (
+            "a cylinder, hinted the other way",
+            &of("return upTo(tube(2, 5), square(), { hint: [0, 0, -1] })"),
+            [3.08677705, 14.48870083],
+            6,
+        ),
+        ("a body from inside", &of("return upTo(rod(2, 0.5))"), [2.41322295, 11.60569427], 6),
+        ("leaning to a body", &of("return upTo(slab(), square(), { angle: -5 })"), [1.79402868, 10.9023884], 6),
+        (
+            "joined to a body",
+            &of("const e = to(slab()); return make(square(), (i) => i.setOneSideExtent(e, UP), JOIN)"),
+            [66.0, 114.47529367],
+            11,
+        ),
+        ("a body with a step", &of("return upTo(stepped())"), [2.5, 13.0], 8),
+        ("past a body with a step", &of("return upTo(stepped(), square(), { last: true })"), [5.0, 22.0], 6),
+        ("a body with a pocket", &of("return upTo(pocket())"), [2.25, 12.0], 11),
+        ("a chain", &of("return upTo(floorOf(pocket(), 3), square(), { chain: true })"), [2.25, 12.0], 11),
+        (
+            "the last of a chain is the first",
+            &of("return upTo(floorOf(pocket(), 2), square(), { chain: true, last: true })"),
+            [2.25, 12.0],
+            11,
+        ),
+        (
+            "a chain with a boss",
+            &of(
+                "const b = block(-1, 2, 20, 50); dig(0.25, 0.75, -10, JOIN); return upTo(floorOf(b, 2), square(), { chain: true })",
+            ),
+            [1.75, 12.0],
+            11,
+        ),
+        // 1 cm³ below its profile, and the same above it as without that.
+        (
+            "to a cylinder and 10 mm down",
+            &of("const e = to(tube(2, 5)); return make(wide(), (i) => i.setTwoSidesExtent(e, dist(10)))"),
+            [9.14594042, 29.2706106],
+            6,
+        ),
+    ]);
+}
+
+/// What a sphere bounds is over the profile also where it is a hole in a body.
+#[test]
+fn an_extrusion_goes_into_a_void() {
+    let void = "const b = box(-2.5, -2.5, 3.5, 3.5, 60, 20), c = root.sketches.addWithoutEdges(XZ), [p, q, m] = [[0.5, 0, 3.5], [0.5, 0, 6.5], [0.5, 0, 5]].map((p) => c.modelToSketchSpace(point(...p)))
+        const l = line(c, p, q); c.sketchCurves.sketchArcs.addByCenterStartSweep(m, l.startSketchPoint, Math.PI)
+        const i = revolves.createInput(prof(c), l, CUT); i.setAngleExtent(false, deg(360)); revolves.add(i)
+        const ball = b.faces.toArray().find((f) => f.geometry.objectType.endsWith('Sphere'))";
+    let up = |how: &str| {
+        format!("{void}; return make(square(), (i) => {{ const t = to(ball{how}; i.setOneSideExtent(t, UP) }})")
+    };
+    ends(&[
+        ("a void", &up(")"), [3.65109949, 16.99906691], 6),
+        ("its far side", &up("); t.isMinimumSolution = false"), [6.34890051, 27.24325824], 6),
+        ("just off it", &up(", -0.001)"), [3.65098737, 16.99856848], 6),
+    ]);
+}
+
+#[test]
+fn an_extrusion_starts_from_a_round_face() {
+    let of = |script: &str| format!("{ROUND} {script}");
+    ends(&[
+        ("20 mm", &of("return from(at(tube(2, -3)), one(20))"), [2.0, 10.0943951], 6),
+        (
+            "up to a plane",
+            &of("const q = plane(20), a = at(tube(2, -3)); return from(a, (i) => i.setOneSideExtent(to(q), UP))"),
+            [3.08677705, 14.48870083],
+            6,
+        ),
+        (
+            "up to a round face",
+            &of("const a = at(tube(2, -3)), b = to(tube(2, 5)); return from(a, (i) => i.setOneSideExtent(b, UP))"),
+            [4.17355409, 18.97740167],
+            6,
+        ),
+        ("1 mm off it", &of("return from(at(tube(2, -3), 1), one(20))"), [2.0, 10.08453292], 6),
+        ("5 mm into it", &of("return from(at(tube(2, -3), -5), one(20))"), [2.0, 10.18918297], 6),
+        (
+            "both ways",
+            &of("return from(at(tube(2, -3)), (i) => i.setTwoSidesExtent(dist(15), dist(5)))"),
+            [2.0, 10.0943951],
+            6,
+        ),
+        ("from above it", &of("return from(at(tube(2, 5)), one(20, 0, DOWN))"), [2.0, 10.0943951], 6),
+    ]);
+}
+
+#[test]
+fn what_is_only_partly_there_is_no_end() {
+    let of = |script: &str| format!("{ROUND} {script}");
+    no_end(&[
+        ("does not cover all of its profile", &of("return upTo(tube(0.8, 5), wide())")),
+        ("does not cover all of its profile", &of("return upTo(block(0.5, 2, 20, 50))")),
+        (
+            "does not cover all of its profile",
+            &of("const b = block(-1, 2, 20, 50); dig(0.25, 0.75, 30); return upTo(b)"),
+        ),
+        ("NEEDS_FUSION", &of("return upTo(slab(), square(), { d: 5 })")),
+        // Fusion goes to the top of the block here, past its underside.
+        ("NEEDS_FUSION", &of("return upTo(top(block(-1, 2, 20, 50)), square(), { chain: true })")),
+        // A roof over the profile that is reached from the side.
+        (
+            "NEEDS_FUSION",
+            &of(
+                "const b = block(-1, 2, 20, 60); make(outline([[0.5, 2], [0.8, 2], [0.8, 3.5], [-0.5, 3.5], [-0.5, 3], [0.5, 3]].map(([x, z]) => [x, 0, z]), XZ), (i) => i.setSymmetricExtent(mm(100), true), CUT); return upTo(b)",
+            ),
+        ),
+        ("cannot lean", &of("return from(at(tube(2, -3)), one(20, 5))")),
+        (
+            "NEEDS_FUSION",
+            &of(
+                "const a = to(tube(2, 5)), b = to(tube(2, -5)); return make(square(), (i) => i.setTwoSidesExtent(a, b))",
+            ),
+        ),
+    ]);
+}
+
+/// Which surface it goes up to can only be said before, and then nothing has changed.
+#[test]
+fn what_a_made_extrusion_goes_up_to_stays() {
+    let changing = |change: &str| format!("{BOX}{ENDS} const f = until(roof()); f.extentOne.{change}; return f");
+    refused(&[
+        ("once it is made", &changing("isMinimumSolution = false")),
+        ("once it is made", &changing("directionHint = vector(0, 0, -1)")),
+    ]);
+}
+
+/// The way that an extrusion went by itself is told, and comes back without a hint of its own.
+#[test]
+fn a_hint_that_follows_from_the_rest_is_not_kept() {
+    let on = "const under_it = under(box(-1, -1, 1, 1, 6, 8)), bar = (() => { const s = sketch(XZ), c = s.modelToSketchSpace(point(0, 0, 0.5)); circle(s, c.x, c.y, 2); return make(prof(s), (i) => i.setSymmetricExtent(mm(80), true)).bodies.item(0) })()
+      const rod = bar.faces.toArray().find((f) => f.geometry.objectType.endsWith('Cylinder'))
+      const go = (hint) => make(under_it, (i) => { const t = to(rod); if (hint) t.directionHint = vector(0, 0, hint); i.setOneSideExtent(t, UP) })";
+    let told = |hint: &str| {
+        let (model, told) = ask(&format!(
+            "return (() => {{ {BOX}{ENDS}{on}\nconst f = go({hint}); return [f.extentOne.directionHint.z, f.bodies.item(0).volume] }})()"
+        ))
+        .expect("it is made");
+        assert_eq!(carried(hint, &model), "");
+        let (report, _) = builtin(model, "pull", Value::Null);
+        let (back, _) = Model::from_outline(&report["result"]["outline"]).expect("it reads");
+        (told, back.doc.to_json().contains("\"hint\""))
+    };
+    let (up, down, none) = (told("1"), told("-1"), told("0"));
+    assert_eq!((&up.0[0], &down.0[0], &none.0[0]), (&json!(1), &json!(-1), &json!(-1)));
+    for (told, volume) in [(&up, 6.45289182), (&down, 8.85289182), (&none, 8.85289182)] {
+        assert!((told.0[1].as_f64().unwrap_or_default() - volume).abs() < 1e-8, "{told:?}");
+    }
+    assert_eq!([up.1, down.1, none.1], [true, false, false]);
+    // With nothing that way it goes the other way, and reads so.
+    let (_, told) = ask(&format!(
+        "return (() => {{ {BOX}{ENDS} const f = make(square(), (i) => {{ const t = to(box(-1, -1, 2, 2, 10, 30)); t.directionHint = vector(0, 0, -1); i.setOneSideExtent(t, UP) }}); return f.extentOne.directionHint.z }})()"
+    ))
+    .expect("it is made");
+    assert_eq!(told, json!(1));
+}
+
 /// A picture has the sketches in it that nothing was made from.
 #[test]
 fn a_sketch_with_a_wall_along_it_is_used() {

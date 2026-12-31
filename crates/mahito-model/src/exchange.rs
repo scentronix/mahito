@@ -442,6 +442,32 @@ impl Model {
         out.into()
     }
 
+    /// Fusion tells the way an extrusion went also where it was given none. That stays only if it would go another
+    /// way without, or if that is not known, as of one that is suppressed.
+    fn unhint(&mut self, id: &str) {
+        let hints = |doc: &mut Document| {
+            let Some(What::Extrude(e)) = doc.feature_mut(id).map(|f| &mut f.what) else { return false };
+            let untils = e.extent.untils_mut();
+            untils.into_iter().filter_map(|until| until.hint.take()).count() > 0
+        };
+        let mut without = self.clone();
+        if !hints(&mut without.doc.clone()) {
+            return;
+        }
+        let edited = without.edit(id, |doc| {
+            hints(doc);
+            Ok(())
+        });
+        let ways = |model: &Model| [false, true].map(|second| model.way(id, second));
+        let same = |(a, b): (Option<V3>, Option<V3>)| match (a, b) {
+            (Some(a), Some(b)) => a.dot(b) > 0.0,
+            _ => false,
+        };
+        if edited.is_ok() && without.issue(id).is_none() && ways(self).into_iter().zip(ways(&without)).all(same) {
+            *self = without;
+        }
+    }
+
     /// Builds the document an outline describes. Also says what had to be left out of it.
     pub fn from_outline(outline: &Json) -> Result<(Model, Vec<String>)> {
         let read = |key: &str| outline.get(key).cloned().unwrap_or(json!([]));
@@ -512,6 +538,9 @@ impl Model {
                 let why =
                     "A pattern that begins elsewhere on a closed path than where that is nearest to what it repeats";
                 return Err(named(ModelError::needs_fusion(why)));
+            }
+            if outline["hinted"] == true {
+                model.unhint(&id);
             }
         }
         for p in read("parameters").as_array().into_iter().flatten() {

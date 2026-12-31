@@ -34,6 +34,10 @@ fn gap(plane: &Frame, profile: &Profile, low: &Flat, high: &Flat) -> Result<[f64
     Ok(extremes(&loops, v2(height(v2(1.0, 0.0)) - c, height(v2(0.0, 1.0)) - c), c))
 }
 
+pub(super) fn on_both_sides() -> ModelError {
+    ModelError::needs_fusion("An extrusion of profiles on both sides of what it goes up to")
+}
+
 fn moved(flat: &Flat, by: V3) -> Flat {
     Flat { d: flat.d + flat.n.dot(by), ..*flat }
 }
@@ -52,9 +56,12 @@ impl Work<'_> {
                 let (body, f) = self.face(face)?;
                 let brep = body.brep();
                 if !brep.surface(f).is_plane() {
-                    return Err(ModelError::needs_fusion("An extrusion up to a round face, or from one,"));
+                    return Err(ModelError::needs_fusion("An extrusion from a round face"));
                 }
                 Flat::through(brep.faces[f].inside, brep.normal(f, brep.faces[f].inside))
+            }
+            Target::Body(_) => {
+                return Err(ModelError::model("An extrusion starts from a plane or a face, not a body."));
             }
         };
         if flat.n.dot(home.z).abs() < 1e-9 {
@@ -91,6 +98,9 @@ impl Work<'_> {
     /// them, with a warning.
     pub(super) fn beside(&self, extent: &Extent, swept: &[(Frame, Option<Flat>, &Profile)]) -> Result<()> {
         for until in extent.untils() {
+            if self.stop(&mut until.clone())?.is_some() {
+                continue;
+            }
             let mut ways = Vec::new();
             for (plane, from, profile) in swept {
                 let [end, _] = self.flat_of(&mut until.clone(), plane)?;
@@ -99,7 +109,7 @@ impl Work<'_> {
                 ways.push(low + high > 0.0);
             }
             if ways.iter().any(|up| *up != ways[0]) {
-                return Err(ModelError::needs_fusion("An extrusion of profiles on both sides of what it goes up to"));
+                return Err(on_both_sides());
             }
         }
         Ok(())
@@ -109,9 +119,12 @@ impl Work<'_> {
     /// the profile. It takes some of those, and nobody knows by what.
     pub(super) fn unbroken(&self, extent: &Extent, plane: &Frame, profile: &Profile) -> Result<()> {
         for until in extent.untils() {
-            let Target::Face(face) = &until.what else { continue };
+            let (Target::Face(face), false) = (&until.what, until.chained) else { continue };
             let (body, f) = self.face(&mut face.clone())?;
             let brep = body.brep();
+            if !brep.surface(f).is_plane() {
+                continue;
+            }
             for inner in brep.faces[f].loops.iter().skip(1) {
                 let edges = || inner.iter().map(|(e, _)| &brep.edges[*e as usize]);
                 if edges().all(|edge| !matches!(edge.curve, EdgeCurve::Line)) {
@@ -142,6 +155,7 @@ impl Work<'_> {
     fn flat_at(&self, plane: &Frame, reach: &Reach, limit: Limit) -> Flat {
         match limit {
             Limit::Flat(flat) => flat,
+            Limit::Stop => unreachable!("what is not flat is gone up to by `up_to`"),
             Limit::Level(d) => moved(&reach.from.unwrap_or_else(|| Flat::through(plane.o, plane.z)), plane.z * d),
         }
     }
@@ -195,6 +209,12 @@ impl Work<'_> {
 
     /// What a profile sweeps where an end or the start slants.
     pub(super) fn slanting(&self, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
+        if let Some(start) = &reach.round {
+            return Ok(vec![self.off_round(plane, reach, profile, start)?]);
+        }
+        if let Some(stop) = &reach.stop {
+            return Ok(vec![self.up_to(plane, reach, profile, stop)?]);
+        }
         let start = self.flat_at(&plane, reach, Limit::Level(0.0));
         let (run, y) = (plane.z, plane.y);
         // Whether something is over the start, or under it.

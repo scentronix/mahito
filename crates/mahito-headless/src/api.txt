@@ -405,7 +405,7 @@ fusion.ThroughAllExtentDefinition < ExtentDefinition
   isPositiveDirection
   !create()
 fusion.ToEntityExtentDefinition < ExtentDefinition
-  entity isChained offset
+  entity isChained offset isMinimumSolution= directionHint=
   !create(entity,isChained,offset)
 fusion.SymmetricExtentDefinition < ExtentDefinition
   distance isFullLength taperAngle

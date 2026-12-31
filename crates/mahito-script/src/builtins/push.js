@@ -474,8 +474,13 @@
     const all = kept.length > 0 ? standing(f.component) : [];
     return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
   };
-  const target = (f, component, { plane, face, vertex }) => inFirst(f.component, plane ? planeOf(component, plane) : face ? faceAt(face) : cornerAt(vertex));
-  const upTo = (f, component, { what, offset }) => F.ToEntityExtentDefinition.create(target(f, component, what), false, amount(offset));
+  const target = (f, component, { plane, face, vertex, body }) => inFirst(f.component, plane ? planeOf(component, plane) : face ? faceAt(face) : body ? bodyAt(body) : cornerAt(vertex));
+  const upTo = (f, component, { what, offset, chained, last, hint }) => {
+    const to = F.ToEntityExtentDefinition.create(target(f, component, what), chained ?? false, amount(offset));
+    if (last) to.isMinimumSolution = false;
+    if (hint) to.directionHint = vector(...hint);
+    return to;
+  };
   const reach = (f, component, { distance, to }) => (to ? upTo(f, component, to) : distance ? F.DistanceExtentDefinition.create(amount(distance)) : F.ThroughAllExtentDefinition.create());
   const threadOf = (t, inside) => F.ThreadInfo.create(false, inside, t.of, t.designation, t.class, !t.left);
   const reaching = (made, { reach }) => {

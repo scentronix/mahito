@@ -129,10 +129,10 @@ impl Work<'_> {
                         }
                         // With lines of its own, as nothing else is made of this one.
                         let bounds = Brep::of(&Arc::new(tool.shape.build(&mut Registry::default())?)).bounds;
-                        if self.goes_through(id)
-                            && let Recipe::Prism { plane: along, .. } | Recipe::Turned { axis: along, .. } = &tool.shape
-                        {
-                            let far = along.z * bounds.min.dist(bounds.max);
+                        if self.goes_through(id) {
+                            let way =
+                                if let Recipe::Turned { axis, .. } = &tool.shape { axis.z } else { tool.shape.way() };
+                            let far = way * bounds.min.dist(bounds.max);
                             loose.extend([far, -far]);
                         }
                         boxes.push(bounds);

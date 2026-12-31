@@ -2,15 +2,19 @@
 
 use mahito_kernel::{Bounds, Ends, Flat, Frame, Profile, Ways};
 use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
+use super::stops::Stopping;
 use super::{ModelError, Recipe, Result, Work, backwards};
-use crate::doc::{Direction, Extent, Extrude, Far, Side, Start, Until};
+use crate::doc::{Direction, Extent, Extrude, Far, Side, Start, Target, Until};
 
 /// Where a side of an extrusion ends: at a height over where it starts, or at a plane that slants.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Limit {
     Level(f64),
     Flat(Flat),
+    /// See [`Reach::stop`].
+    Stop,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,11 +32,15 @@ pub(super) enum Sides {
 }
 
 /// What of the way over a profile an extrusion takes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Reach {
     /// The plane it starts from, if that slants. Heights are over it.
     pub from: Option<Flat>,
+    /// The round surface it starts from instead.
+    pub round: Option<Arc<Stopping>>,
     pub sides: Sides,
+    /// What the end is up to that is not a plane.
+    pub stop: Option<Arc<Stopping>>,
 }
 
 impl Reach {
@@ -40,7 +48,7 @@ impl Reach {
     pub fn heights(&self) -> Option<[f64; 2]> {
         let level = |limit: &Limit| if let Limit::Level(height) = limit { Some(*height) } else { None };
         match &self.sides {
-            _ if self.from.is_some() => None,
+            _ if self.from.is_some() || self.round.is_some() => None,
             Sides::One { end, .. } => Some([level(end)?, 0.0]),
             Sides::Both { ends: [one, two], .. } => Some([level(one)?, level(two)?]),
         }
@@ -56,8 +64,8 @@ impl Reach {
 
 /// Marks the ends in the plane of a sketch or where the extrusion starts, where those are two, where it is of a
 /// face, or where only a wall goes along the profile. In which of them Fusion gives an end the axes of the sketch
-/// is not known, and neither are the axes on the sides of such a wall.
-pub(super) fn unsure(shape: &mut Recipe, e: &Extrude, [sketch, plane]: [&Frame; 2], from: Option<Flat>) {
+/// is not known, and neither are the axes on the sides of such a wall, or of what starts from a round face.
+pub(super) fn unsure(shape: &mut Recipe, e: &Extrude, [sketch, plane]: [&Frame; 2], reach: &Reach) {
     let flat = |frame: &Frame, height: f64| Flat::through(frame.o + frame.z * height, frame.z);
     let (caps, ends) = match shape {
         Recipe::Prism { plane, from, to, ends, .. } => ([flat(plane, *from), flat(plane, *to)], ends),
@@ -66,13 +74,14 @@ pub(super) fn unsure(shape: &mut Recipe, e: &Extrude, [sketch, plane]: [&Frame; 
             ([flat(plane, slabs[0].from), flat(plane, slabs[slabs.len() - 1].to)], ends)
         }
         Recipe::Without { whole, less } => {
-            unsure(whole, e, [sketch, plane], from);
-            return less.iter_mut().for_each(|part| unsure(part, e, [sketch, plane], from));
+            unsure(whole, e, [sketch, plane], reach);
+            return less.iter_mut().for_each(|part| unsure(part, e, [sketch, plane], reach));
         }
+        Recipe::Upto { whole, .. } => return unsure(whole, e, [sketch, plane], reach),
         Recipe::Turned { .. } | Recipe::Swept { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => return,
     };
-    ends.unknown[0] |= e.thin.is_some();
-    let starts = [flat(sketch, 0.0), from.unwrap_or(flat(plane, 0.0))];
+    ends.unknown[0] |= e.thin.is_some() || reach.round.is_some();
+    let starts = [flat(sketch, 0.0), reach.from.unwrap_or(flat(plane, 0.0))];
     if e.faces.is_empty() && e.thin.is_none() && starts[0].same(&starts[1]) {
         return;
     }
@@ -85,13 +94,32 @@ impl Work<'_> {
     /// Where an extrusion starts and how far it goes from there. The profile counts as if it were in the plane
     /// that is answered.
     pub(super) fn reach(&self, e: &mut Extrude, home: Frame) -> Result<(Frame, Reach)> {
+        let mut round = None;
         let (plane, from) = match &mut e.start {
             None => (home, None),
             Some(Start::Offset(offset)) => (Frame { o: home.o + home.z * self.value(offset), ..home }, None),
-            Some(Start::On(until)) => self.start_on(until, home)?,
+            Some(Start::On(until)) => match self.stop(until)? {
+                Some(start) if matches!(until.what, Target::Face(_)) => {
+                    if matches!(&e.extent, Extent::Sides { one, two } if one.until().or(two.until()).is_some()) {
+                        return Err(ModelError::needs_fusion(
+                            "An extrusion both ways from a round face up to something",
+                        ));
+                    }
+                    round = Some(Arc::new(start));
+                    (home, None)
+                }
+                _ => self.start_on(until, home)?,
+            },
         };
         let level = |height: f64| Limit::Level(height);
-        let to = |until: &mut Until| self.limit(until, &home, &plane, from.is_some());
+        let mut stop = None;
+        let mut to = |until: &mut Until| match self.stop(until)? {
+            Some(stopping) => {
+                stop = Some(Arc::new(stopping));
+                Ok(Limit::Stop)
+            }
+            None => self.limit(until, &home, &plane, from.is_some()),
+        };
         let sides = match &mut e.extent {
             Extent::Distance { distance, taper } => {
                 Sides::One { end: level(self.value(distance)), to: false, taper: self.value(taper) }
@@ -102,7 +130,7 @@ impl Work<'_> {
             }
             Extent::To { until, taper } => Sides::One { end: to(until)?, to: true, taper: self.value(taper) },
             Extent::Sides { one, two } => {
-                let end = |side: &mut Side, way: f64| match &mut side.end {
+                let mut end = |side: &mut Side, way: f64| match &mut side.end {
                     Far::To(until) => to(until),
                     Far::Distance(distance) => Ok(level(way * self.value(distance))),
                     Far::All {} => Ok(level(way * self.through(&plane)?)),
@@ -119,7 +147,7 @@ impl Work<'_> {
                 }
             }
         };
-        Ok((plane, Reach { from, sides }))
+        Ok((plane, Reach { from, round, sides, stop }))
     }
 
     /// What a profile sweeps, where the edges in the plane of its sketch run as in Fusion. Those of a face or in any

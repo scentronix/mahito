@@ -9,8 +9,8 @@ use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Flat, Frame, Keep, KernelError, Leave,
-    Leg, Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Surface, UNKNOWN, United, V2, V3, Ways, between,
-    combine, opening, prism, resize, revolve, sew, shell, sweep, tangent_chain, v2, v3,
+    Leg, Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Stop, Surface, UNKNOWN, United, Upto, V2, V3, Ways,
+    between, combine, opening, prism, resize, revolve, sew, shell, sweep, tangent_chain, upto, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -32,6 +32,7 @@ mod parts;
 mod pattern;
 mod sheet;
 mod spans;
+mod stops;
 mod until;
 mod walls;
 pub(crate) use sheet::Unrolled;
@@ -408,6 +409,12 @@ pub(crate) enum Recipe {
         top: Flat,
         ends: Ends,
     },
+    /// A sweep that goes past something, cut off there. See [`upto`].
+    Upto {
+        whole: Box<Recipe>,
+        stop: Stop,
+        how: Upto,
+    },
     /// Walls that lean and come apart on the way. See [`opening`].
     Opening {
         plane: Frame,
@@ -474,6 +481,11 @@ impl Recipe {
                 }
                 solid
             }
+            Recipe::Upto { whole, stop, how } => {
+                let whole = whole.build(registry)?;
+                let nothing = || ModelError::model("What it goes up to is not over its profile.");
+                upto(registry, &whole, stop, how)?.ok_or_else(nothing)?
+            }
             Recipe::Opening { plane, slabs, slope, ends } => opening(plane, slabs, *slope, ends)?,
             Recipe::Without { whole, less } => {
                 let mut solid = whole.build(registry)?;
@@ -484,7 +496,9 @@ impl Recipe {
             }
         };
         let ends = match self {
-            Recipe::Without { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => return Ok(solid),
+            Recipe::Without { .. } | Recipe::Upto { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => {
+                return Ok(solid);
+            }
             Recipe::Prism { ends, .. }
             | Recipe::Turned { ends, .. }
             | Recipe::Swept { ends, .. }
@@ -500,6 +514,28 @@ impl Recipe {
             }
         }
         Ok(solid)
+    }
+
+    /// Whether it goes up to something that is not flat, on whichever side of it that is.
+    fn finds_its_end(&self) -> bool {
+        match self {
+            Recipe::Upto { .. } => true,
+            Recipe::Without { whole, .. } => whole.finds_its_end(),
+            _ => false,
+        }
+    }
+
+    /// The way an extrusion goes, or the first side of one that goes both ways.
+    fn way(&self) -> V3 {
+        match self {
+            Recipe::Prism { plane, .. } | Recipe::Opening { plane, .. } => plane.z,
+            Recipe::Between { run, ends, .. } if ends.start.ends_with(":end") => -*run,
+            Recipe::Between { run, .. } => *run,
+            Recipe::Upto { how, .. } if how.inside => how.run,
+            Recipe::Upto { how, .. } => -how.run,
+            Recipe::Without { whole, .. } => whole.way(),
+            Recipe::Turned { .. } | Recipe::Swept { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => V3::ZERO,
+        }
     }
 
     /// The same solid moved, or reflected, with `suffix` on its face labels.
@@ -580,6 +616,20 @@ impl Recipe {
                     ends: ends(e),
                 }
             }
+            Recipe::Upto { whole, stop, how } => Recipe::Upto {
+                whole: Box::new(whole.moved(by, suffix)),
+                stop: match stop {
+                    Stop::Round { surface } => Stop::Round { surface: surface.moved(by) },
+                    Stop::Skin { solid } => Stop::Skin { solid: Arc::new(solid.moved(by)) },
+                },
+                how: Upto {
+                    run: by.dir(how.run),
+                    start: mark(&how.start),
+                    far: mark(&how.far),
+                    end: mark(&how.end),
+                    ..how.clone()
+                },
+            },
             Recipe::Opening { plane, slabs, slope, ends: e } => {
                 let area = |area: &Profile| relabel(drawn(plane, area).1);
                 let slab = |slab: &Slab| Slab { areas: slab.areas.iter().map(area).collect(), ..*slab };
@@ -875,15 +925,15 @@ impl Model {
 
     /// Adds a feature at the end of the timeline. Returns its id.
     pub fn add(&mut self, component: &str, mut what: What) -> Result<String> {
-        if self.marker.is_some() {
-            return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
-        }
         // There Fusion stops at the end of whatever is visible. An older document can have one, and keeps it.
         if let What::Extrude(e) = &what
             && e.extent.is_endless()
             && matches!(e.operation, Operation::New | Operation::Join)
         {
             return Err(ModelError::needs_fusion("Going through everything with a new body or a join"));
+        }
+        if self.marker.is_some() {
+            return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
         }
         let add = |doc: &mut Document| {
             let id = format!("f{}", doc.count("feature"));
@@ -1064,6 +1114,12 @@ impl Model {
         let bodies = self.referable(i, component, occurrence);
         let several = Faces::called(&r.face, bodies.clone()).0.len();
         find_face(bodies, r).map(|(body, f)| (several, format!("{} {f}", body.id)))
+    }
+
+    /// The way one side of an extrusion goes, if it was worked out.
+    pub fn way(&self, id: &str, second: bool) -> Option<V3> {
+        let shape = &self.output(id)?.tools.first()?.shape;
+        Some(if second && !shape.finds_its_end() { -shape.way() } else { shape.way() })
     }
 
     pub(crate) fn which_edge(
@@ -2696,19 +2752,23 @@ impl Work<'_> {
             let (plane, reach) = self.reach(e, home)?;
             // A wall goes along the outline of them all, also if they are of several sketches.
             let profiles = if e.thin.is_some() && profiles.len() > 1 { areas::together(&profiles)? } else { profiles };
-            swept.extend(profiles.into_iter().map(|profile| (home, plane, reach, profile)));
+            swept.extend(profiles.into_iter().map(|profile| (home, plane, reach.clone(), profile)));
         }
         let from = swept.iter().map(|(_, plane, reach, profile)| (*plane, reach.from, profile));
         self.beside(&e.extent, &from.collect::<Vec<_>>())?;
-        let mut shapes = Vec::new();
+        let mut shapes: Vec<Recipe> = Vec::new();
         for (home, plane, reach, profile) in swept {
             self.unbroken(&e.extent, &plane, &profile)?;
             let mut parts = match &e.thin {
                 Some(thin) => self.walled(e, thin, plane, &reach, &profile)?,
                 None => self.drawn(e, plane, &reach, &self.owned(profile, e.joined))?,
             };
-            parts.iter_mut().for_each(|part| spans::unsure(part, e, [&home, &plane], reach.from));
+            parts.iter_mut().for_each(|part| spans::unsure(part, e, [&home, &plane], &reach));
             shapes.append(&mut parts);
+        }
+        // Each looks for something round, or a body, where it is itself.
+        if shapes.iter().any(|shape| shape.finds_its_end() && shape.way().dot(shapes[0].way()) < 0.0) {
+            return Err(until::on_both_sides());
         }
         let tool = |shape| Tool {
             shape,

@@ -314,10 +314,17 @@ of its features. Some of what all that settled:
 - An extrusion that starts at an offset does as if its profile were there: distances and tapers count from it.
   The offset is along the sketch's normal, also when the extrusion goes the other way.
 - An extrusion up to a flat face, or from one, goes to all of the plane the face is in, however small the face
-  and on whichever side it is. The offset goes out of the face, along the normal of a plane, or along that of
-  the profile for a vertex. Only a slanted plane that cuts through the profile stops where the two meet, and
-  Mahito refuses that and one with profiles on both sides of it, as it does a face with straight sides open over
-  the profile, where Fusion fails.
+  and on whichever side it is. The offset goes out of the face, along the normal of a plane, or along that of the
+  profile for a vertex. Only a slanted plane that cuts through the profile stops where the two meet, and
+  Mahito refuses that and one with profiles on both sides of it, as it does a face with straight sides open
+  over the profile, where Fusion fails.
+- A round face is lengthened too, but goes no further round than it is. Of a body, or a face that is chained, it
+  is the first surface over each point of the profile, or with `isMinimumSolution` false the last. All of the
+  profile has to be covered. With something on both sides of the profile it goes along the normal, unless
+  `directionHint` says otherwise; the direction of the extent never counts, and for a flat face neither does the
+  hint. A made one reads its hint as the way it went, so `pull` keeps only what changes that. A distance from a
+  round face moves that face, so both ends are alike. Mahito goes up to a body by cutting a longer extrusion
+  with it.
 - A flat face that is extruded or revolved counts from its normal, out of its body. Faces and profiles that
   touch become one outline, in which sides that are in line are one. Faces at several heights each start at
   their own. If they look different ways, which one counts goes by the order they were picked in without a rule
@@ -521,6 +528,10 @@ of its features. Some of what all that settled:
   was extruded, also where they are walls of a cut, and a face in the plane of a sketch has that sketch's y.
   Most others have Y upwards, or X if they look within 30 degrees of Y, and so has all of a loft, its ends too.
   A mirrored or patterned face takes its axes along. The kernel's `Face::up` holds that direction.
+- How a sketch lies on some faces of an extrusion or a revolution was never asked of Fusion: leaning walls that go
+  against the normal, an end in the plane of the sketch or of the start where those are two, an end where a face is
+  that was the profile, all sides of a wall, and what goes up to something round, to a body, or by a turn to anything.
+  These are marked (`Ends::unknown`), and a sketch on one is refused.
 - They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
   it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
