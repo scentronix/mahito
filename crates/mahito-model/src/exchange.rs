@@ -230,7 +230,13 @@ impl Model {
                     return Ok(on(find_face(before.iter(), &face).map(|(b, _)| b)));
                 }
                 if let Ok(edge) = serde_json::from_value::<EdgeRef>(json.clone()) {
-                    return Ok(on(find_edge(before.iter(), &edge).map(|(b, _)| b)));
+                    let found = find_edge(before.iter(), &edge);
+                    let mut with = on(found.map(|(b, _)| b));
+                    // The way it runs here. In Fusion it can be the other.
+                    if let (Some(with), Some((body, e))) = (&mut with, found) {
+                        with["runs"] = json!(body.brep().edges[e].heads().array());
+                    }
+                    return Ok(with);
                 }
                 if let Ok(vertex) = serde_json::from_value::<VertexRef>(json.clone()) {
                     return Ok(on(find_vertex(before.iter(), &vertex).map(|(b, _, _)| b)));

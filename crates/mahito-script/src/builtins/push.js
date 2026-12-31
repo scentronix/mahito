@@ -68,6 +68,8 @@
     return { expression: `-${q.name}`, value: -q.value };
   };
 
+  const isZero = (q) => Number(q.expression.replace(/ \w+$/, "")) === 0;
+
   // --- finding things by where they are ----------------------------------------------------------
 
   const missing = (component, what) => Object.assign(new Error(`there is no ${what}`), { component });
@@ -161,6 +163,13 @@
     if (ref.line) return sketches.get(ref.line[0]).lines.get(ref.line[1]);
     if (ref.feature) return done.get(ref.feature);
     return ref.edge ? edgeAt(ref.edge) : faceAt(ref.face);
+  };
+  // Whether an edge runs the other way here than in the document, of which `ref` is told. In one of up to 0.1.4 many
+  // do, and in any the few that Mahito has no rule for.
+  const straight = (edge) => edge.geometry.curveType === C.Curve3DTypes.Line3DCurveType;
+  const otherwise = (edge, ref) => {
+    const [from, to] = straight(edge) ? [edge.startVertex, edge.endVertex].map((v) => xyz(v.geometry)) : [[0, 0, 0], xyz(edge.geometry.normal)];
+    return dot(to.map((v, i) => v - from[i]), ref.runs) < 0;
   };
   const pointOf = (component, ref) => {
     if (ref.origin) return component.originConstructionPoint;
@@ -657,7 +666,8 @@
       const spacing = F.PatternDistanceType[f.whole ? "ExtentPatternDistanceType" : "SpacingPatternDistanceType"];
       const rows = [f.one, f.two].filter(Boolean), axes = rows.map((row) => axisOf(component, row.axis));
       const against = rows.map(({ course }, i) => {
-        const runs = course.runs ? heading(axes[i]) : undefined;
+        const { edge } = rows[i].axis, runs = course.runs ? heading(axes[i]) : undefined;
+        if (edge && !straight(axes[i])) return otherwise(axes[i], edge);
         return runs ? dot(runs, course.goes) < 0 : course.against;
       });
       const [one, two] = rows.map((row, i) => (against[i] ? reversed(`${f.name}: along the same line or edge Fusion goes the other way, so its distance in direction ${["one", "two"][i]} is turned round there`, row.distance, outline.units) : row.distance));
@@ -675,10 +685,11 @@
     },
     circular(component, f) {
       // All the way round it comes to the same.
-      const { against } = f.course ?? {}, part = Math.abs(f.angle.value) < 2 * Math.PI - 1e-9;
-      const angle = part && against ? reversed(`${f.name}: about the same face Fusion turns the other way, so its angle is turned round there`, f.angle, "deg") : f.angle;
+      const axis = axisOf(component, f.axis), part = Math.abs(f.angle.value) < 2 * Math.PI - 1e-9;
+      const against = f.axis.edge ? otherwise(axis, f.axis.edge) : f.course?.against;
+      const angle = part && against ? reversed(`${f.name}: about the same face or edge Fusion turns the other way, so its angle is turned round there`, f.angle, "deg") : f.angle;
       if (part && against === null) notes.push(`${f.name}: Mahito does not know which way Fusion turns about its face, so its copies can be on the other side there. Look where they are.`);
-      const made = feature(component, "circularPattern", [repeated(f.what), axisOf(component, f.axis)], (input) => {
+      const made = feature(component, "circularPattern", [repeated(f.what), axis], (input) => {
         input.quantity = amount(f.count);
         input.totalAngle = amount(angle);
         input.isSymmetric = f.symmetric;
@@ -719,21 +730,30 @@
       const side = ({ occurrence, on }) => {
         const native = on.point ? pointOf(occurrence ? done.get(occurrence).component : component, on.point) : on.face ? faceAt(on.face) : edgeAt(on.edge);
         const seen = occurrence ? native.createForAssemblyContext(done.get(occurrence)) : native, centre = F.JointKeyPointTypes.CenterKeyPoint;
-        if (on.point) return F.JointGeometry.createByPoint(seen);
-        return on.face ? F.JointGeometry.createByPlanarFace(seen, null, centre) : F.JointGeometry.createByCurve(seen, centre);
+        if (on.point) return [F.JointGeometry.createByPoint(seen), false];
+        return on.face ? [F.JointGeometry.createByPlanarFace(seen, null, centre), false] : [F.JointGeometry.createByCurve(seen, centre), otherwise(native, on.edge)];
       };
-      const input = component.joints.createInput(side(f.one), side(f.two)), { kind, axis, value: turned } = f.motion;
+      // Seen from an edge that runs the other way there, the first part comes the other way round. Seen from one of the
+      // second part all that follows does.
+      const [[one, first], [two, second]] = [side(f.one), side(f.two)], told = `${f.name}: an edge it is on runs the other way in Fusion, so`;
+      const other = (q, what, units) => (second && !isZero(q) ? reversed(`${told} its ${what} is turned round there`, q, units) : q);
+      const offset = other(f.offset, "offset", outline.units), angle = other(f.angle, "angle", "deg"), flip = f.flip !== (first !== second);
+      if (first !== second) notes.push(`${told} it is ${flip ? "" : "not "}flipped there`);
+      const input = component.joints.createInput(one, two), { kind, axis } = f.motion;
+      const moves = kind !== "rigid" && axis !== "X", turned = second && moves ? -f.motion.value : f.motion.value;
+      if (second && moves && turned) notes.push(`${told} its motion is turned round there`);
+      if (second && (isZero(f.offset) || isZero(f.angle) || (moves && !turned))) notes.push(`${told} a motion, an offset or an angle of 0 that is changed there later goes the other way`);
       const along = axis && F.JointDirections[`${axis}AxisJointDirection`];
-      input.offset = amount(f.offset); input.angle = amount(f.angle); input.isFlipped = f.flip;
+      input.offset = amount(offset); input.angle = amount(angle); input.isFlipped = flip;
       if (kind === "revolute") input.setAsRevoluteJointMotion(along);
       else if (kind === "slider") input.setAsSliderJointMotion(along);
       else input.setAsRigidJointMotion();
       // Fusion adds no joint whose first part is pinned, but takes it well when that is pinned before it afterwards.
-      const first = f.one.occurrence ? done.get(f.one.occurrence) : undefined, held = first?.isGrounded;
-      if (held) first.isGrounded = false;
+      const part = f.one.occurrence ? done.get(f.one.occurrence) : undefined, held = part?.isGrounded;
+      if (held) part.isGrounded = false;
       const made = component.joints.add(input);
-      christen(made.offset, f.offset); christen(made.angle, f.angle);
-      if (held) { made.timelineObject.rollTo(true); first.isGrounded = true; forward(); }
+      christen(made.offset, offset); christen(made.angle, angle);
+      if (held) { made.timelineObject.rollTo(true); part.isGrounded = true; forward(); }
       const drive = () => { made.jointMotion[kind === "revolute" ? "rotationValue" : "slideValue"] = turned; };
       if (turned) drive();
       if (kind === "revolute" && made.healthState === 0 && Math.abs(made.jointMotion.rotationValue - turned) > 1e-7) rounded.push(f.name);
