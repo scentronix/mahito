@@ -146,6 +146,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 - **Features**: extrude, revolve, sweep along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
+- **Materials**, from a list or your own by name and density, for the mass and its centre.
 - **Pictures**, and exports to STEP (exact), STL and 3MF.
 
 **With Fusion open:**

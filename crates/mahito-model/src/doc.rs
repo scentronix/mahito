@@ -4,16 +4,17 @@
 use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
+use crate::material::Material;
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
-/// to, which they leave out or read otherwise, or with copies that touch, which they make one body, and the
-/// fourth with an ellipse or a spline, for those before it to say that it needs a newer one. All others are of
-/// the first.
-pub const FORMAT: u32 = 4;
+/// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
+/// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
+/// materials, which they leave out. All others are of the first.
+pub const FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -38,6 +39,16 @@ pub struct Document {
     /// body, so in a document of then they are missing here.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub touching: std::collections::BTreeSet<String>,
+    /// What there is besides the steel that everything is made of when nothing is said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<Material>,
+    /// What bodies are made of, where that is not steel.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub made_of: std::collections::BTreeMap<String, String>,
+    /// Which copy of a pattern or mirror a body is, by what it is a copy of and its place there: `f1:0 f3@2,0`.
+    /// What it is made of goes by that, as its id shifts when there come more. Empty for one that is gone.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub copies: std::collections::BTreeMap<String, String>,
     /// Counters for the names Fusion-style numbering hands out.
     #[serde(default)]
     pub counters: std::collections::BTreeMap<String, u32>,
@@ -92,6 +103,9 @@ pub struct Quantity {
 pub struct Component {
     pub id: String,
     pub name: String,
+    /// What new bodies in it will be made of, where that is not steel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -717,11 +731,14 @@ impl Document {
             name: name.to_owned(),
             units,
             parameters: Vec::new(),
-            components: vec![Component { id: ROOT.into(), name: name.to_owned() }],
+            components: vec![Component { id: ROOT.into(), name: name.to_owned(), material: None }],
             timeline: Vec::new(),
             bodies: Default::default(),
             splits: Default::default(),
             touching: Default::default(),
+            materials: Vec::new(),
+            made_of: Default::default(),
+            copies: Default::default(),
             counters: Default::default(),
         }
     }
@@ -742,7 +759,10 @@ impl Document {
                 doc.pin_as_before(i);
             }
         }
-        Ok(doc)
+        match doc.unknown_material() {
+            Some(name) => Err(format!("Something in it is made of '{name}', which is not in its materials.")),
+            None => Ok(doc),
+        }
     }
 
     /// The first format only says that a part is pinned, and not since when. Fusion refuses a joint whose first
@@ -760,7 +780,10 @@ impl Document {
     }
 
     /// The oldest format that says all there is in it.
-    fn format(&self) -> u32 {
+    pub(crate) fn format(&self) -> u32 {
+        if !self.materials.is_empty() {
+            return 5; // Whatever is not of steel is of one of them.
+        }
         let of = |f: &Feature| match &f.what {
             What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
@@ -785,6 +808,9 @@ impl Document {
         let mut json = serde_json::to_value(self).unwrap_or_default();
         tidy(&mut json);
         json["mahito"] = self.format().into();
+        if self.materials.is_empty() {
+            json.as_object_mut().and_then(|map| map.remove("copies")); // They are all of steel.
+        }
         let mut text = serde_json::to_string_pretty(&json).unwrap_or_default();
         text.push('\n');
         text

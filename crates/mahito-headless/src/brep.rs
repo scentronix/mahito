@@ -3,18 +3,13 @@
 use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
-use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain, v3};
+use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
 use mahito_model::eval::{edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
 use crate::{Args, Got, List, Obj, Path, Site, State};
-
-/// The material Fusion gives a new design unless its owner chose another, and its kg/cm³.
-pub(crate) const MATERIAL: &str = "Steel";
-pub(crate) const MATERIAL_ID: &str = "PrismMaterial-018";
-pub(crate) const DENSITY: f64 = 0.00785;
 
 pub(crate) fn no_path() -> Path {
     Arc::from([])
@@ -196,8 +191,10 @@ impl State {
                 return Ok(Some(self.fixed("fusion.BRepVertices", vertices)));
             }
             "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
-            "physicalProperties" => Obj::Mass { volume: brep.volume, area: brep.area, centre: brep.centre },
-            "material" => Obj::Material,
+            "physicalProperties" => {
+                Obj::Mass { density: self.kg_per_cm3(id), volume: brep.volume, area: brep.area, centre: brep.centre }
+            }
+            "material" => self.body_material(id),
             "parentComponent" => Obj::Component(self.home(id)),
             "assemblyContext" if path.is_empty() => return Ok(Some(Value::Null)),
             "assemblyContext" => Obj::Occurrence(path.clone()),
@@ -346,6 +343,7 @@ impl State {
         Ok(match (obj, name) {
             // However accurate it is asked to be, it is exact.
             (Obj::Body(path, id), "getPhysicalProperties") => self.get_body(path, id, "physicalProperties")?,
+            (Obj::Component(id), "getPhysicalProperties") => self.whole(id, &no_path(), "physicalProperties")?,
             (Obj::Body(path, id), "pointContainment") => {
                 let p = self.point(args, 0)?;
                 let brep = self.site(path, id)?.brep;
@@ -495,12 +493,4 @@ pub(crate) fn surface_of(brep: &Brep, i: usize) -> Obj {
         Surface::Sphere { o, .. } => Frame { o, ..Frame::WORLD },
     };
     Obj::Surface { surface, frame, radius }
-}
-
-/// The bounds and mass of several bodies together.
-pub(crate) fn sum(parts: &[Arc<Brep>]) -> (f64, f64, V3) {
-    let volume: f64 = parts.iter().map(|b| b.volume).sum();
-    let area = parts.iter().map(|b| b.area).sum();
-    let centre = parts.iter().fold(v3(0.0, 0.0, 0.0), |c, b| c + b.centre * b.volume);
-    (volume, area, if volume > 0.0 { centre * (1.0 / volume) } else { centre })
 }

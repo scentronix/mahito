@@ -13,6 +13,7 @@ mod design;
 mod export;
 mod features;
 mod geometry;
+mod materials;
 mod measure;
 mod pack;
 mod render;
@@ -85,6 +86,11 @@ pub(crate) enum List {
     UserParameters,
     AllParameters,
     ModelParameters(String),
+    Materials,
+    Libraries,
+    /// The materials of the library.
+    Listed,
+    Properties(materials::Material),
     Curves(String, &'static str),
     Points(String),
     Constraints(String),
@@ -131,6 +137,8 @@ pub(crate) enum Obj {
     },
     Evaluator(Site, usize),
     Mass {
+        /// In kg/cm³.
+        density: f64,
         volume: f64,
         area: f64,
         centre: V3,
@@ -141,7 +149,10 @@ pub(crate) enum Obj {
         perimeter: Option<f64>,
         centre: V3,
     },
-    Material,
+    Material(materials::Material),
+    /// Of a material, as one of its properties.
+    Density(materials::Material),
+    Library,
 
     List(List),
     Component(String),
@@ -524,7 +535,9 @@ impl State {
             Obj::Evaluator(..) => "core.SurfaceEvaluator",
             Obj::Mass { .. } => "fusion.PhysicalProperties",
             Obj::Region { .. } => "fusion.AreaProperties",
-            Obj::Material => "core.Material",
+            Obj::Material(_) => "core.Material",
+            Obj::Density(_) => "core.FloatProperty",
+            Obj::Library => "core.MaterialLibrary",
             Obj::List(list) => match list {
                 List::Documents => "core.Documents",
                 List::Products => "core.Products",
@@ -539,6 +552,9 @@ impl State {
                 List::UserParameters => "fusion.UserParameters",
                 List::AllParameters => "fusion.ParameterList",
                 List::ModelParameters(_) => "fusion.ModelParameters",
+                List::Materials | List::Listed => "core.Materials",
+                List::Libraries => "core.MaterialLibraries",
+                List::Properties(_) => "core.Properties",
                 List::Curves(_, class) => class,
                 List::Points(_) => "fusion.SketchPoints",
                 List::Constraints(_) => "fusion.GeometricConstraints",
@@ -612,6 +628,7 @@ impl State {
                 let mine = all.iter().filter(|(f, _, _, _)| f.component == *component);
                 mine.map(|(_, _, _, q)| Obj::ModelParameter(q.name.clone())).collect()
             }
+            List::Materials | List::Libraries | List::Listed | List::Properties(_) => self.material_items(list),
             List::Bodies(path, component) => {
                 let mine = self.model.bodies().iter().filter(|b| b.component == *component);
                 mine.map(|b| Obj::Body(path.clone(), b.id.as_str().into())).collect()
@@ -659,6 +676,7 @@ impl State {
             | (UserParameter(a), UserParameter(b))
             | (ModelParameter(a), ModelParameter(b)) => a == b,
             (Occurrence(a), Occurrence(b)) => a == b,
+            (Material(a), Material(b)) => a == b,
             (Body(p, a), Body(q, b)) => p == q && a == b,
             (OriginPlane(p, a), OriginPlane(q, b)) | (OriginAxis(p, a), OriginAxis(q, b)) => p == q && a == b,
             (SketchPoint(p, a), SketchPoint(q, b))
@@ -747,11 +765,7 @@ impl State {
                 }
             }
             Obj::Measured(_) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => self.get_measured(&obj, prop),
-            Obj::Material => Ok(match prop {
-                "name" => Some(brep::MATERIAL.into()),
-                "id" => Some(brep::MATERIAL_ID.into()),
-                _ => None,
-            }),
+            Obj::Material(_) | Obj::Density(_) | Obj::Library => self.get_material(&obj, prop),
             Obj::Body(..) | Obj::Face(..) | Obj::Loop(..) | Obj::Edge(..) | Obj::Vertex(..) | Obj::Evaluator(..) => {
                 self.get_brep(&obj, prop)
             }
@@ -811,6 +825,7 @@ impl State {
             Obj::Sketch(_) | Obj::SketchPoint(..) | Obj::SketchCurve(..) | Obj::Dimension(..) => {
                 self.set_sketch(&obj, prop, args)
             }
+            Obj::Material(_) | Obj::Density(_) => self.set_material(&obj, prop, args),
             Obj::Loose(_) => Err(needs_fusion("Changing a body that is in no component")),
             Obj::Suspects(_) if prop == "areCoincidentFacesIncluded" => {
                 if args.flag(0, false) {
@@ -848,6 +863,7 @@ impl State {
                     let items = self.items(list)?;
                     let hit = items.into_iter().find(|item| match (name, item) {
                         ("itemById", Obj::Component(id)) => *id == wanted,
+                        ("itemById", Obj::Density(_)) => wanted == materials::DENSITY,
                         _ => self.name_of(item).is_some_and(|n| n == wanted),
                     });
                     return Ok(Some(hit.map_or(Value::Null, |item| self.put(item))));
@@ -857,6 +873,7 @@ impl State {
         }
         match &obj {
             Obj::Measurer | Obj::Loose(_) => self.call_measure(&obj, name, args),
+            Obj::Material(_) | Obj::List(List::Materials | List::Listed) => self.call_material(&obj, name, args),
             Obj::Design if name.ends_with("nterference") || name.ends_with("InterferenceInput") => {
                 self.call_measure(&obj, name, args)
             }
@@ -917,6 +934,7 @@ impl State {
                 doc.feature(id).map(|f| doc.feature_name(f))
             }
             Obj::HoleThread(id) => self.hole_thread_name(id),
+            Obj::Material(_) | Obj::Density(_) | Obj::Library => self.material_name(obj),
             Obj::UserParameter(name) | Obj::ModelParameter(name) => Some(name.clone()),
             Obj::Document => Some(doc.name.clone()),
             Obj::OriginPlane(_, name) | Obj::OriginAxis(_, name) => Some((*name).to_owned()),
@@ -935,6 +953,7 @@ impl State {
             Obj::Vertex(site, v) => self.current_vertex(site, *v).is_ok(),
             Obj::Sketch(id) | Obj::Feature(id) | Obj::Plane(id) | Obj::TimelineItem(id) => doc.feature(id).is_some(),
             Obj::HoleThread(id) => self.hole_thread_name(id).is_some(),
+            Obj::Material(material) | Obj::Density(material) => self.has_material(material),
             Obj::SketchCurve(s, id) => doc.sketch(s).is_some_and(|s| s.curve(id).is_some()),
             Obj::SketchPoint(s, id) => doc.sketch(s).is_some_and(|s| s.point(id).is_some()),
             Obj::UserParameter(name) => doc.parameters.iter().any(|p| p.name == *name),

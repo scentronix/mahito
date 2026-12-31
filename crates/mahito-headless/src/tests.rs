@@ -2492,3 +2492,266 @@ fn a_mesh_is_not_written_in_another_place() {
         return written('jointed', [pin, pin.bRepBodies.item(0), pin.component])";
     written("jointed", script, &[Err("Extrude3"), Err("Extrude3"), Ok(())]);
 }
+
+/// Shortens what a script says to give a thing a material.
+const MATERIALS: &str = r#"
+const listed = (name) => app.materialLibraries.itemByName("Mahito").materials.itemByName(name)
+const dense = (material) => material.materialProperties.itemById("structural_Density")
+const own = (name, density) => { const m = design.materials.addByCopy(design.materials.item(0), name); dense(m).value = density; return m }
+const of = (things) => things.toArray().map((b) => b.material.name)
+const part = (into = root) => into.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component
+const cube = (c, x = 0) => {
+  const s = c.sketches.add(c.xYConstructionPlane); rect(s, x, 0, x + 1, 1)
+  return c.features.extrudeFeatures.addSimple(prof(s), value("1 cm"), NEW).bodies.item(0)
+}
+"#;
+
+/// What Fusion 2707.1.38 does with the material of a body that is cut, joined, copied or made anew.
+#[test]
+fn a_body_keeps_its_material() {
+    let script = r#"
+        const out = {}, a = cube(root), b = cube(root, 3)
+        out.first = [a.material.name, a.physicalProperties.density, design.materials.count]
+        a.material = listed("PLA")
+        out.set = [...of(root.bRepBodies), a.physicalProperties.density, design.materials.count, design.materials.itemByName("PLA").isUsed]
+        // Bodies of a component go by what the component was given, and not by those that are there.
+        out.next = cube(root, 6).material.name
+        const mirror = root.features.mirrorFeatures, input = mirror.createInput(collection([a]), YZ), copy = mirror.add(input).bodies.item(0)
+        out.copy = copy.material.name
+        a.material = listed("ABS"); out.later = [a.material.name, copy.material.name]
+        // In two, both are of what the one was. Then each can have its own, also after the cut was gone.
+        const s = sketch(); rect(s, 0.4, -1, 0.6, 2); const cut = extrude(prof(s), "1 cm", CUT)
+        out.pieces = of(root.bRepBodies).filter((name) => name === "ABS").length
+        root.bRepBodies.item(root.bRepBodies.count - 1).material = listed("Copper")
+        cut.isSuppressed = true; out.whole = of(root.bRepBodies); cut.isSuppressed = false
+        out.again = of(root.bRepBodies)
+        // What is combined is of the target's.
+        const combine = root.features.combineFeatures, both = combine.createInput(b, collection([copy])); both.operation = JOIN
+        combine.add(both); out.joined = b.material.name
+        // A density is changed for all that is made of it.
+        dense(a.material).value = 1000; out.lighter = [a.physicalProperties.density, dense(listed("ABS")).value]
+        a.material.name = "Mine"; out.renamed = a.material.name
+        // As in Fusion, the id is that of the steel it was copied from.
+        out.ids = [a.material.id, b.material.id, a.material.equals(b.material)]
+        return out"#;
+    let host = open();
+    let out = built(&host, &format!("{MATERIALS}{script}"));
+    assert_eq!(out["first"], json!(["Steel", 0.00785, 1]));
+    assert_eq!(out["set"], json!(["PLA", "Steel", 0.00124, 2, true]));
+    assert_eq!((&out["next"], &out["copy"]), (&json!("Steel"), &json!("PLA")));
+    assert_eq!(out["later"], json!(["ABS", "PLA"]));
+    assert_eq!(out["pieces"], 2);
+    assert_eq!(out["whole"], json!(["ABS", "Steel", "Steel", "PLA"]));
+    assert_eq!(out["again"], json!(["ABS", "Steel", "Steel", "PLA", "Copper"]));
+    assert_eq!(out["joined"], "Steel");
+    assert_eq!(out["ids"], json!(["PrismMaterial-018", "PrismMaterial-018", false]));
+    assert_eq!((&out["lighter"], &out["renamed"]), (&json!([0.001, 1050]), &json!("Mine")));
+
+    // The document says it all, whether it is worked out anew, taken over or read back.
+    let model = host.model();
+    let text = model.doc.to_json();
+    assert_eq!(serde_json::from_str::<Json>(&text).unwrap()["mahito"], 5);
+    let fresh = Model::new(Document::from_json(&text).unwrap()).unwrap();
+    let back = Model::unpacked(&text, &fresh.packed().unwrap()).unwrap();
+    for other in [&fresh, &model.afresh().unwrap(), &back] {
+        assert_eq!(other.doc.to_json(), text);
+        assert_eq!(other.outline()["bodies"], model.outline()["bodies"]);
+    }
+}
+
+/// A copy that a pattern or mirror of a feature makes is of what the original's body is of when it comes.
+#[test]
+fn a_copied_feature_brings_its_material() {
+    let script = r#"
+        const out = {}, now = () => of(root.bRepBodies)
+        const s = sketch(); rect(s, 0, 0, 1, 1); rect(s, 0, 3, 1, 4)
+        const pair = extrude([prof(s, 0), prof(s, 1)], "1 cm", NEW), [a, b] = pair.bodies.toArray()
+        a.material = listed("PLA"); b.material = listed("Oak")
+        const rows = root.features.rectangularPatternFeatures, spacing = adsk.fusion.PatternDistanceType.SpacingPatternDistanceType
+        const input = rows.createInput(collection([pair]), root.xConstructionAxis, value("2"), value("2 cm"), spacing), row = rows.add(input)
+        out.row = now()
+        a.material = listed("Copper"); out.later = now()
+        row.quantityOne.expression = "3"; out.grown = now()
+        const mirrors = root.features.mirrorFeatures; mirrors.add(mirrors.createInput(collection([pair]), YZ))
+        out.mirrored = now().slice(6)
+        return out"#;
+    let host = open();
+    let out = built(&host, &format!("{MATERIALS}{script}"));
+    assert_eq!(out["row"], json!(["PLA", "Oak", "PLA", "Oak"]));
+    assert_eq!(out["later"], json!(["Copper", "Oak", "PLA", "Oak"]));
+    assert_eq!(out["grown"], json!(["Copper", "Oak", "PLA", "Oak", "Copper", "Oak"]));
+    assert_eq!(out["mirrored"], json!(["Copper", "Oak"]));
+    assert_eq!(host.model().afresh().unwrap().doc.made_of, host.model().doc.made_of);
+}
+
+/// The text of a document says what everything in it is made of.
+fn same_afresh(host: &Headless) {
+    let model = host.model();
+    let back = model.afresh().unwrap().doc;
+    assert_eq!((&back.made_of, &back.copies), (&model.doc.made_of, &model.doc.copies));
+}
+
+/// Fusion knows a copy by what it is a copy of and by its place in the pattern, counted from the original. One
+/// that was gone is new when it comes back.
+#[test]
+fn a_copy_keeps_its_material_when_there_come_more() {
+    let start = r#"
+        const rows = root.features.rectangularPatternFeatures, spacing = adsk.fusion.PatternDistanceType.SpacingPatternDistanceType
+        // A row along x, and one along y if there is a second count.
+        const row = (things, one, two) => {
+          const input = rows.createInput(collection(things), root.xConstructionAxis, value(one), value("2 cm"), spacing)
+          if (two) input.setDirectionTwo(root.yConstructionAxis, value(two), value("2 cm"))
+          return rows.add(input)
+        }
+        const block = (x, y) => { const s = sketch(); rect(s, x, y, x + 1, y + 1); return extrude(prof(s), "1 cm", NEW) }
+        // What the body around a place is made of.
+        const at = (x, y) => root.bRepBodies.toArray().find((b) => {
+          const c = b.physicalProperties.centerOfMass; return Math.hypot(c.x - x, c.y - y) < 0.2
+        })?.material.name"#;
+    let host = |script: &str| {
+        let host = open();
+        let out = built(&host, &format!("{MATERIALS}{start}\n{script}"));
+        same_afresh(&host);
+        out
+    };
+    for what in ["", ".bodies.item(0)"] {
+        let out = host(&format!(
+            r#"const a = block(0, 0), b = block(0, 5), [one, two] = [a, b].map((f) => f.bodies.item(0)), out = []
+            one.material = listed("PLA"); two.material = listed("Oak")
+            const made = row([a{what}, b{what}], "2"), all = (n) => out.push([0.5, 5.5].map((y) => [...Array(n)].map((_, i) => at(0.5 + 2 * i, y))))
+            const grow = (n) => {{ made.quantityOne.expression = String(n); all(n) }}
+            grow(3); grow(2); one.material = listed("Copper"); grow(4); grow(1); grow(2)
+            return out"#
+        ));
+        let (pla, oak, copper) = ("PLA", "Oak", "Copper");
+        assert_eq!(out[0], json!([[pla, pla, pla], [oak, oak, oak]]), "{what}");
+        assert_eq!(out[1], json!([[pla, pla], [oak, oak]]), "{what}");
+        assert_eq!(out[2], json!([[copper, pla, copper, copper], [oak, oak, oak, oak]]), "{what}");
+        assert_eq!(out[4], json!([[copper, copper], [oak, oak]]), "{what}");
+
+        let out = host(&format!(
+            r#"const a = block(0, 0), one = a.bodies.item(0), out = []; one.material = listed("PLA")
+            const made = row([a{what}], "2", "2"), all = () => out.push([0, 1, 2].map((j) => [0, 1, 2].map((i) => at(0.5 + 2 * i, 0.5 + 2 * j) ?? null)))
+            one.material = listed("Copper"); made.quantityOne.expression = "3"; all()
+            made.quantityTwo.expression = "3"; all()
+            return out"#
+        ));
+        assert_eq!(out[0], json!([[copper, pla, copper], [pla, pla, copper], [null, null, null]]), "{what}");
+        assert_eq!(out[1], json!([[copper, pla, copper], [pla, pla, copper], [copper, copper, copper]]), "{what}");
+    }
+
+    // The same when the document was read again while all in it was of steel.
+    let first = open();
+    built(
+        &first,
+        &format!("{MATERIALS}{start}\nconst made = row([block(0, 0)], '3'); made.quantityOne.expression = '2'"),
+    );
+    let again = Model::new(Document::from_json(&first.model().doc.to_json()).unwrap()).unwrap();
+    let script = r#"root.bRepBodies.item(0).material = listed("PLA")
+        root.features.rectangularPatternFeatures.item(0).quantityOne.expression = "3"; return of(root.bRepBodies)"#;
+    let out = built(&Arc::new(Headless::new(again, false)), &format!("{MATERIALS}{script}"));
+    assert_eq!(out, json!(["PLA", "Steel", "PLA"]));
+
+    // On both sides of the original: four make steps -2, -1 and 1, five also 2.
+    let out = host(
+        r#"const s = sketch(); circle(s, 10, 0, 0.5); const a = extrude(prof(s), "1 cm", NEW), one = a.bodies.item(0)
+        one.material = listed("PLA")
+        const circles = root.features.circularPatternFeatures, input = circles.createInput(collection([a]), root.zConstructionAxis)
+        input.quantity = value("4"); input.totalAngle = value("120 deg"); input.isSymmetric = true
+        const made = circles.add(input), out = []
+        one.material = listed("Copper"); made.quantity.expression = "5"
+        return [-2, -1, 0, 1, 2].map((k) => at(10 * Math.cos(k * Math.PI / 6), 10 * Math.sin(k * Math.PI / 6)))"#,
+    );
+    assert_eq!(out, json!(["PLA", "PLA", "Copper", "PLA", "Copper"]));
+
+    // A copy of a copy: the row grows below the pattern that repeats it.
+    let out = host(
+        r#"const a = block(0, 0), b = block(0, 5); a.bodies.item(0).material = listed("PLA"); b.bodies.item(0).material = listed("Oak")
+        const inner = row([a, b], "2"), up = rows.createInput(collection([a, b, inner]), root.yConstructionAxis, value("2"), value("20 cm"), spacing)
+        rows.add(up); inner.quantityOne.expression = "3"
+        return [20.5, 25.5].map((y) => [0.5, 2.5, 4.5].map((x) => at(x, y)))"#,
+    );
+    assert_eq!(out, json!([["PLA", "PLA", "PLA"], ["Oak", "Oak", "Oak"]]));
+}
+
+/// The pieces that a copied cut leaves of a copied body are of what those of the original are.
+#[test]
+fn a_copied_piece_brings_its_material() {
+    let script = r#"
+        const s = sketch(); rect(s, 0, 0, 4, 1); const bar = extrude(prof(s), "1 cm", NEW); bar.bodies.item(0).material = listed("PLA")
+        const t = sketch(); rect(t, 1.5, -1, 2, 2); const cut = extrude(prof(t), "1 cm", CUT)
+        const sorted = () => root.bRepBodies.toArray().map((b) => { const c = b.physicalProperties.centerOfMass; return [Math.round(c.y), Math.round(c.x), b.material.name] })
+          .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((b) => b[2])
+        const small = root.bRepBodies.toArray().find((b) => b.physicalProperties.centerOfMass.x < 1); small.material = listed("Oak")
+        const rows = root.features.rectangularPatternFeatures, spacing = adsk.fusion.PatternDistanceType.SpacingPatternDistanceType
+        const row = rows.add(rows.createInput(collection([bar, cut]), root.yConstructionAxis, value("2"), value("3 cm"), spacing)), out = [sorted()]
+        small.material = listed("Copper"); row.quantityOne.expression = "3"; out.push(sorted())
+        return out"#;
+    let host = open();
+    let out = built(&host, &format!("{MATERIALS}{script}"));
+    assert_eq!(out[0], json!(["Oak", "PLA", "Oak", "PLA"]));
+    assert_eq!(out[1], json!(["Copper", "PLA", "Oak", "PLA", "Copper", "PLA"]));
+    same_afresh(&host);
+}
+
+/// A component's goes to all that is in it, all the way down, and to what comes next in it.
+#[test]
+fn a_component_hands_its_material_down() {
+    let script = r#"
+        const out = {}, tray = part(); out.empty = tray.material
+        const lid = part(tray), knob = part(lid)
+        cube(knob).material = listed("Brass"); out.part = [knob, lid, tray, root].map((c) => c.material.name)
+        lid.material = listed("PLA"); out.inside = [cube(knob, 2), cube(lid), cube(tray), cube(part(lid))].map((b) => b.material.name)
+        out.all = of(knob.bRepBodies)
+        // That of the first body, whatever the component was given.
+        lid.bRepBodies.item(0).material = listed("Oak"); out.first = [lid.material.name, cube(lid, 2).material.name]
+        // 2 of PLA and 1 of oak in the lid, 2 and 1 of PLA below it, 1 of steel in the tray: 1 cm³ each.
+        const mass = root.getPhysicalProperties(3); out.mass = [mass.mass, mass.density, mass.volume]
+        root.material = listed("Lead"); out.root = [cube(part()).material.name, tray.material.name, root.physicalProperties.density]
+        return out"#;
+    let out = built(&open(), &format!("{MATERIALS}{script}"));
+    assert_eq!(out["empty"], Json::Null);
+    assert_eq!(out["part"], json!(["Brass", "Brass", "Brass", "Brass"]));
+    assert_eq!(out["inside"], json!(["PLA", "PLA", "Steel", "PLA"]));
+    assert_eq!(out["all"], json!(["PLA", "PLA"]));
+    assert_eq!(out["first"], json!(["Oak", "PLA"]));
+    let near = |a: &Json, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-12;
+    let mass = (4.0 * 1240.0 + 640.0 + 7850.0) / 1e6;
+    assert!(near(&out["mass"][0], mass) && near(&out["mass"][1], mass / 6.0) && near(&out["mass"][2], 6.0), "{out}");
+    assert_eq!(out["root"], json!(["Lead", "Lead", 0.01135]));
+}
+
+/// The middle of an assembly is nearer to what is heavy, wherever its parts stand.
+#[test]
+fn a_centre_of_mass_counts_the_mass() {
+    let script = r#"
+        const place = (x) => { const m = adsk.core.Matrix3D.create(); m.translation = adsk.core.Vector3D.create(x, 0, 0); return m }
+        const light = root.occurrences.addNewComponent(place(0)), heavy = root.occurrences.addNewComponent(place(10))
+        cube(light.component).material = own("Foam", 100); cube(heavy.component).material = own("Slag", 300)
+        const all = root.physicalProperties, x = (p) => p.centerOfMass.x
+        return [x(all), all.mass, x(heavy.getPhysicalProperties(3))]"#;
+    let out = built(&open(), &format!("{MATERIALS}{script}"));
+    let near = |a: &Json, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-9;
+    assert!(near(&out[0], (0.5 + 3.0 * 10.5) / 4.0) && near(&out[1], 4e-4) && near(&out[2], 10.5), "{out}");
+}
+
+#[test]
+fn a_material_that_cannot_be_is_refused() {
+    let with = |script: &str| format!("{MATERIALS}const b = cube(root), m = own('Resin', 1180)\n{script}");
+    for (script, says) in [
+        ("own('Resin', 1)", "a material 'Resin' in the design already"),
+        ("own('Steel', 1)", "a material 'Steel' in the design already"),
+        ("own('', 1)", "needs a name"),
+        ("m.name = 'Steel'", "a material 'Steel' in the design already"),
+        ("dense(m).value = 0", "more than 0"),
+        ("dense(m).value = -5", "more than 0"),
+        ("dense(listed('PLA')).value = 5", "cannot be changed"),
+        ("b.material = m; m.deleteMe()", "in use"),
+        ("own('PLA', 5); b.material = listed('PLA')", "another 'PLA', of 5 kg/m³"),
+    ] {
+        refused(&with(script), "MODEL_ERROR", says);
+    }
+    refused(&with("b.material = null"), "TYPE_ERROR", "a Material");
+    refused(&with("m.deleteMe(); dense(m).value = 5"), "LOST_REFERENCE", "no material 'Resin'");
+    refused(&with("design.materials.item(0).name = 'S355'"), "NEEDS_FUSION", "the steel");
+}

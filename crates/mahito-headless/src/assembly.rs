@@ -8,7 +8,7 @@ use mahito_model::eval::{edge_spot, face_spot, find_edge, find_face, joint_frame
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
-use crate::brep::{no_path, sum};
+use crate::brep::no_path;
 use crate::features::Input;
 use crate::{Args, Got, List, Obj, Path, State, needs_fusion};
 
@@ -72,7 +72,7 @@ impl State {
     }
 
     /// The placements directly in a component, seen through a path that leads to it.
-    fn children(&self, component: &str, path: &Path) -> Vec<Path> {
+    pub(crate) fn children(&self, component: &str, path: &Path) -> Vec<Path> {
         let timeline = &self.model.doc.timeline[..self.model.marker()];
         let mine = timeline.iter().filter(|f| f.component == component && matches!(f.what, What::Occurrence(_)));
         mine.map(|f| path.iter().cloned().chain([f.id.clone()]).collect()).collect()
@@ -125,13 +125,13 @@ impl State {
         Ok(out)
     }
 
-    fn whole(&mut self, component: &str, path: &Path, prop: &str) -> Got<Option<Value>> {
-        let parts: Vec<Arc<Brep>> = self.solids(component, path)?.into_iter().map(|p| p.2).collect();
+    /// The bounds or the mass of all of those together.
+    pub(crate) fn whole(&mut self, component: &str, path: &Path, prop: &str) -> Got<Option<Value>> {
+        let parts = self.solids(component, path)?;
         let made = if prop != "physicalProperties" {
-            Obj::Bounds(Bounds::of(parts.iter().flat_map(|b| [b.bounds.min, b.bounds.max])))
+            Obj::Bounds(Bounds::of(parts.iter().flat_map(|(_, _, b)| [b.bounds.min, b.bounds.max])))
         } else {
-            let (volume, area, centre) = sum(&parts);
-            Obj::Mass { volume, area, centre }
+            self.mass(&parts)
         };
         Ok(Some(self.put(made)))
     }
@@ -197,6 +197,10 @@ impl State {
             "name" => return Ok(self.name_of(&Obj::Component(own)).map(Value::from)),
             "id" => return Ok(Some(own.into())),
             "parentDesign" => Obj::Design,
+            "material" => match self.component_material(id) {
+                Some(material) => material,
+                None => return Ok(Some(Value::Null)),
+            },
             "bRepBodies" => Obj::List(List::Bodies(no_path(), own)),
             "sketches" => Obj::List(List::Sketches(own)),
             "features" => Obj::List(List::Features(own, None)),
@@ -431,6 +435,7 @@ impl State {
                     Ok(())
                 })?;
             }
+            (Obj::Component(_) | Obj::Body(..), "material") => self.make_of(obj, args)?,
             (Obj::Occurrence(path), "transform" | "transform2" | "isGrounded" | "isGroundToParent") => {
                 let Some(id) = path.last() else { return Ok(false) };
                 if prop == "isGrounded" {
@@ -598,6 +603,9 @@ impl State {
                 let seen = within.iter().chain([id]).cloned().collect();
                 Ok(Some(self.put(Obj::Occurrence(seen))))
             }
+            (Obj::Occurrence(path), "getPhysicalProperties") => {
+                self.whole(&self.component_at(path), path, "physicalProperties")
+            }
             (Obj::Feature(id), "deleteMe") => self.delete_feature(id),
             (Obj::Feature(id), _) => {
                 let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };
@@ -627,7 +635,9 @@ impl State {
                             }
                         };
                         let name = doc.free_component_name(&format!("Component{n}"), &id);
-                        doc.components.push(Component { id: id.clone(), name });
+                        // What comes in it will be of the same as in the component it is made in.
+                        let material = doc.component(parent).and_then(|c| c.material.clone());
+                        doc.components.push(Component { id: id.clone(), name, material });
                         Ok(id)
                     })?
                 } else {

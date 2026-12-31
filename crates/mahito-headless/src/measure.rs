@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use mahito_kernel::math::WELD;
 use mahito_kernel::{Brep, Extent, Nearest, Overlap, Shape, Solid, nearest, overlap};
+use mahito_model::material::STEEL_DENSITY;
 use mahito_script::{Failure, Value};
 
 use crate::{Args, Got, Obj, Path, State, needs_fusion};
@@ -168,7 +169,10 @@ impl State {
                 "isSolid" => return Ok(Some(true.into())),
                 "isLightBulbOn" | "isVisible" => return Ok(Some(false.into())),
                 "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
-                "physicalProperties" => Obj::Mass { volume: brep.volume, area: brep.area, centre: brep.centre },
+                "physicalProperties" => {
+                    let density = STEEL_DENSITY / 1e6;
+                    Obj::Mass { density, volume: brep.volume, area: brep.area, centre: brep.centre }
+                }
                 "material" | "parentComponent" | "assemblyContext" | "nativeObject" => return Ok(Some(Value::Null)),
                 "faces" | "edges" | "vertices" => {
                     return Err(needs_fusion("Looking at the faces and edges of a body that is in no component"));
