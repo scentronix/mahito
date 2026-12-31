@@ -407,6 +407,16 @@ fn a_held_corner_moves_with_its_body() {
         return top.geometry.z"#,
     );
     assert!((there.as_f64().unwrap() - 3.0).abs() < 1e-12);
+    let in_a_part = built(
+        &open(),
+        r#"
+        const part = root.occurrences.addNewComponent(C.Matrix3D.create()), own = part.component, s = own.sketches.add(own.xYConstructionPlane)
+        rect(s, 0, 0, 2, 2); const e = own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW)
+        const top = part.bRepBodies.item(0).vertices.toArray().filter((v) => v.geometry.z > 0.5)[0]
+        e.extentOne.distance.expression = "30 mm"
+        return top.geometry.z"#,
+    );
+    assert!((in_a_part.as_f64().unwrap() - 3.0).abs() < 1e-12);
     let gone = built(
         &open(),
         r#"
