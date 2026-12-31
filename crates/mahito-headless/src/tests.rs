@@ -440,6 +440,96 @@ fn the_offset_of_a_joint_goes_along_with_its_motion() {
     }
 }
 
+/// As Fusion 2707.1.38 has it. Pinned is a step in the timeline there, and grounded is not.
+#[test]
+fn what_holds_the_parts_of_a_joint_says_which_one_moves() {
+    let host = open();
+    let hold = r#"const HOLD = { free: () => {}, parent: (o) => { o.isGroundToParent = true }, pinned: (o) => { o.isGrounded = true } }
+        part(put(-9)); let y = 0
+        const pair = () => [part(put(8, y += 10)), part(put(0, y))], here = (o) => { const [x, , z] = at(o); return [x, z] }
+    "#;
+    let table = jointed(
+        &host,
+        &format!(
+            "{hold} const out = {{}}
+            for (const a in HOLD) for (const b in HOLD) {{
+              const [one, two] = pair(); HOLD[a](one); HOLD[b](two)
+              let how; try {{ how = onto(one, two).healthState }} catch (e) {{ how = e.code }}
+              out[`${{a}} on ${{b}}`] = [here(one), here(two), how]
+            }}
+            return out"
+        ),
+    );
+    let moves = json!([[0, 1], [0, 0], 0]);
+    let refused = json!([[8, 0], [0, 0], "MODEL_ERROR"]);
+    let stay = json!([[8, 0], [0, 0], 1]);
+    assert_eq!(
+        table,
+        json!({
+            "free on free": moves, "free on parent": moves, "free on pinned": moves,
+            "parent on free": [[8, 0], [8, 1], 0], "parent on parent": stay, "parent on pinned": stay,
+            "pinned on free": refused, "pinned on parent": refused, "pinned on pinned": refused,
+        })
+    );
+    let later = jointed(
+        &open(),
+        &format!(
+            "{hold} const out = [], go = (hold) => {{
+              const parts = pair(), j = onto(...parts); hold(...parts)
+              for (const offset of ['0 mm', '20 mm']) {{ j.offset.expression = offset; out.push([...parts.map(here), j.healthState]) }}
+              return parts
+            }}
+            const [one, two] = go(HOLD.pinned); go(HOLD.parent); go((a, b) => {{ HOLD.parent(a); HOLD.parent(b) }})
+            // For the next joint it does hold.
+            const third = part(put(20, y)); try {{ onto(one, third) }} catch (e) {{ out.push(e.message) }}
+            root.joints.item(0).deleteMe(); out.push(here(one)); return out"
+        ),
+    );
+    assert_eq!(later[0], json!([[0, 1], [0, 0], 0]));
+    assert_eq!(later[1], json!([[0, 3], [0, 0], 0]));
+    assert_eq!(later[2], json!([[8, 0], [8, 1], 0]));
+    assert_eq!(later[3], json!([[8, 0], [8, 3], 0]));
+    assert_eq!((&later[4], &later[5]), (&stay, &stay));
+    assert!(later[6].as_str().unwrap().contains("Component2:1 is pinned"), "{later}");
+    assert_eq!(later[7], json!([8, 0]));
+}
+
+/// As Fusion 2707.1.38 has it: letting go of a pin is a step after the joint, which stays as it was.
+#[test]
+fn a_joint_keeps_what_held_its_parts() {
+    let host = open();
+    let seen = jointed(
+        &host,
+        "part(put(-9)); const a = part(put(0, 50)), b = part(put(5, 50)); b.isGroundToParent = true; a.isGrounded = true
+         const j = onto(b, a), h = j.healthState; a.isGrounded = false; return [at(b), at(a), h, j.healthState, a.isGrounded]",
+    );
+    assert_eq!(seen, json!([[5, 50, 0], [0, 50, 0], 1, 1, false]));
+    let on = "const [, a, b] = root.occurrences.toArray(), j = root.joints.item(0)";
+    let (back, _) = Model::from_outline(&host.model().outline()).expect("it comes back");
+    for doc in [back.doc, Document::from_json(&host.model().doc.to_json()).unwrap()] {
+        let host = Arc::new(Headless::new(Model::new(doc).unwrap(), false));
+        assert_eq!(
+            jointed(&host, &format!("{on}; return [at(b), at(a), j.healthState]")),
+            json!([seen[0], seen[1], 1])
+        );
+        // For the next joint it is free. The first one then has it before that, but does not change by itself. Let go
+        // before the first one, that moves it.
+        let later = jointed(
+            &host,
+            &format!(
+                "{on}; const c = part(put(9, 50)); onto(a, c); const out = [at(a)]; root.joints.item(1).deleteMe()
+                 out.push([true, false].map((before) => {{ j.timelineObject.rollTo(before); return a.isGrounded }}))
+                 j.timelineObject.rollTo(true); a.isGrounded = false; design.timeline.moveToEnd()
+                 out.push(at(a), j.healthState, a.isGrounded); return out"
+            ),
+        );
+        assert_eq!(later, json!([[5, 52, 1], [true, false], [5, 52, 1], 0, false]), "{later}");
+    }
+    // What the warning says to do helps.
+    let again = "j.deleteMe(); return [onto(b, a).healthState, at(a), at(b)]";
+    assert_eq!(jointed(&host, &format!("{on}; {again}")), json!([0, [5, 52, 1], [5, 50, 0]]));
+}
+
 /// The first Mahitos would forget it, and grounded the part would stay where it is.
 #[test]
 fn a_document_keeps_where_a_part_was_before() {
@@ -512,6 +602,32 @@ fn an_older_document_has_its_pins_after_the_joints_they_would_forbid() {
     assert_eq!(seen, wanted, "{seen}");
 }
 
+/// Round parts, as Fusion 2707.1.38 was asked with them. A joint that only warned has its part before the next one.
+#[test]
+fn a_part_that_is_let_go_moves_with_the_next_joint() {
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); const disc = (x, y) => { const o = root.occurrences.addNewComponent(put(x, y)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+           s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 0, 0), 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return o }
+         const rim = (o, i) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().sort((p, q) => p.boundingBox.minPoint.z - q.boundingBox.minPoint.z)[i], CENTRE)
+         const on = (one, two, set) => joined(rim(one, 0), rim(two, 1), set), out = []
+         const stuck = (y, set) => { const a = disc(0, y), b = disc(5, y); b.isGroundToParent = true; a.isGrounded = true; return [a, b, on(b, a, set)] }
+         const now = ([a, b, j]) => [at(b), at(a), j.healthState]
+         const first = stuck(10); first[0].isGrounded = false; first[2].offset.expression = '5 mm'; out.push(now(first))
+         const next = stuck(50), c = disc(10, 50); next[0].isGrounded = false; const k = on(next[0], c); out.push([...now(next), at(c), k.healthState])
+         const turned = stuck(80, (i) => i.setAsRevoluteJointMotion(2)); turned[2].jointMotion.rotationValue = 0.5
+         out.push([...now(turned), turned[2].jointMotion.rotationValue]); return out",
+    );
+    assert_eq!(
+        seen,
+        json!([
+            [[5, 10, 0], [0, 10, 0], 1],
+            [[5, 50, 0], [5, 50, -1], 1, [5, 50, -2], 0],
+            [[5, 80, 0], [0, 80, 0], 1, 0]
+        ])
+    );
+}
+
 /// As Fusion 2707.1.38 has it: a pin has a place of its own in the timeline, and only parts in the root have one.
 #[test]
 fn a_pin_counts_from_where_it_is_in_the_timeline() {
@@ -547,6 +663,13 @@ fn a_joint_does_not_move_a_pinned_part() {
     );
     let stay = |pinned: bool| json!([[5, 32, 1], [5, 30, 0], 0, pinned]);
     assert_eq!(seen, json!([stay(true), 0, stay(false), [[9, 30, 0], [9, 32, 1], 0, false], 0.4786919, [9, 32, 1]]));
+    // If neither can move, none does.
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); const a = part(put(0, 30)), b = part(put(5, 30)), j = onto(b, a); j.timelineObject.rollTo(true)
+         a.isGrounded = b.isGrounded = true; design.timeline.moveToEnd(); return [at(a), at(b), j.healthState]",
+    );
+    assert_eq!(seen, json!([[0, 30, 0], [5, 30, 0], 1]));
 }
 
 /// As Fusion 2707.1.38 has it.

@@ -447,7 +447,7 @@ impl State {
     /// How a feature is, as `FeatureHealthStates` has it, and why if it is not well.
     pub fn health(&self, id: &str) -> (f64, String) {
         match self.model.issue(id) {
-            Some(issue) => (2.0, issue.message.clone()),
+            Some(issue) => (if issue.warning { 1.0 } else { 2.0 }, issue.message.clone()),
             None if self.model.doc.feature(id).is_some_and(|f| f.suppressed) => (3.0, String::new()),
             None => (0.0, String::new()),
         }

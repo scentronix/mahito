@@ -33,6 +33,7 @@ struct Issue {
     code: usize,
     message: String,
     feature: Option<String>,
+    warning: bool,
 }
 
 /// A body, once for all the states that have it.
@@ -51,7 +52,7 @@ struct State {
 }
 
 keep!(struct Came { output, lines, issue });
-keep!(struct Issue { code, message, feature });
+keep!(struct Issue { code, message, feature, warning });
 keep!(struct Whole { id, component, solid });
 keep!(struct State { step, places, split_off, bodies });
 
@@ -74,9 +75,9 @@ impl Model {
         // Every field is named, here and below, so that a new one does not compile until it is kept.
         for Step { bodies: _, places: _, split_off: _, output, issue, lines, bare: _, made: _ } in &self.steps {
             let issue = match issue {
-                Some(ModelError { code, message, feature }) => {
+                Some(ModelError { code, message, feature, warning }) => {
                     let code = CODES.iter().position(|c| c == code)?;
-                    Some(Issue { code, message: message.clone(), feature: feature.clone() })
+                    Some(Issue { code, message: message.clone(), feature: feature.clone(), warning: *warning })
                 }
                 None => None,
             };
@@ -137,7 +138,9 @@ impl Model {
         for _ in &after.timeline {
             let Came { output, lines, issue } = Came::take(from)?;
             let issue = match issue {
-                Some(Issue { code, message, feature }) => Some(ModelError { code: CODES.get(code)?, message, feature }),
+                Some(Issue { code, message, feature, warning }) => {
+                    Some(ModelError { code: CODES.get(code)?, message, feature, warning })
+                }
                 None => None,
             };
             let (bodies, places, split_off, made) = Default::default();

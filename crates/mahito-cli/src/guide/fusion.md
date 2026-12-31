@@ -21,7 +21,7 @@ change a parameter there and the design follows. It then measures every body and
 and says whether they are the `same`. The person's other documents are not touched, and nothing is
 saved: that is up to them. Pushing again opens another new design, and takes the session's name off
 the last one, which marks that one as changed. What was added to it by hand is only in the document
-after `ma pull`, so pull before you go on. A document with `issues` is not pushed.
+after `ma pull`, so pull before you go on. A document with an error among its `issues` is not pushed.
 
 `pull` reads a design feature by feature, also one that was never Mahito's. It goes into the document
 it was pushed from, as one step for `ma undo`; into the one named with `-d`; or into a new one. If
