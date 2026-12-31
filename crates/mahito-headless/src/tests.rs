@@ -2366,8 +2366,9 @@ fn a_tapped_hole_takes_two_more_dimensions() {
           if (thread !== undefined) input.setToTappedHole(screw("M10x1.5", "6H", true))
           if (thread === "full") input.isFullLength = true
           const hole = holes.add(input), own = design.allParameters.toArray().filter((p) => p.createdBy.name === hole.name)
-          const next = root.constructionPlanes.createInput(); next.setByOffset(XY, value("1 mm")); const plane = root.constructionPlanes.add(next)
-          return [Object.fromEntries(own.map((p) => [p.role, Number(p.name.slice(1)) - before])), Number(plane.definition.offset.name.slice(1)) - before]
+          // It shows all the numbers it uses up, and a plane does not.
+          const next = box(20, 0, 21, 1, "10 mm").extentOne.distance
+          return [Object.fromEntries(own.map((p) => [p.role, Number(p.name.slice(1)) - before])), Number(next.name.slice(1)) - before]
         }
         return [made(plain(), 1, true), made(plain(), 1, true, ""), made(plain(), 3, false, ""), made(plain(), 4.5, true, "full"), made(bored(), 6, true, ""), made(sunk(), 8, true, "")]"#,
     );
