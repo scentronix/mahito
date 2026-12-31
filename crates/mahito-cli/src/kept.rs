@@ -191,7 +191,7 @@ mod tests {
 
         // More than is ever written, though what it begins with is right.
         std::fs::write(&path, &whole).unwrap();
-        File::options().append(true).open(&path).unwrap().set_len(FILE + 1).unwrap();
+        File::options().write(true).open(&path).unwrap().set_len(FILE + 1).unwrap();
         assert!(read(&here, &text).is_none(), "too long");
         #[cfg(unix)]
         {
