@@ -1,7 +1,7 @@
 //! The exact boundary of a solid: faces, edges and vertices with their true geometry, and what
 //! they measure.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::sync::OnceLock;
 
 use crate::boolean::ring;
@@ -576,7 +576,7 @@ impl Brep {
             };
             for axis in [V3::X, V3::Y, V3::Z] {
                 let (x, y) = (long * frame.x.dot(axis), short * frame.y.dot(axis));
-                for a in [y.atan2(x), y.atan2(x) + std::f64::consts::PI] {
+                for a in [y.atan2(x), y.atan2(x) + PI] {
                     if (a - start).rem_euclid(TAU) <= *sweep {
                         take(frame.point(v3(long * a.cos(), short * a.sin(), 0.0)));
                     }
@@ -1192,8 +1192,9 @@ fn edge_integral(
     out: &mut Sums,
 ) {
     let mut uv = [(None, 0.0); NODES];
+    let thin = on.iter().find_map(|s| along_thin(s, a, b));
     for (i, slot) in uv.iter_mut().enumerate() {
-        let p = a.lerp(b, rule.t[i]);
+        let p = thin.as_ref().map_or_else(|| a.lerp(b, rule.t[i]), |along| along(rule.t[i]));
         let p = if let Some(nodes) = nodes {
             nodes[i]
         } else if i == 0 || i == NODES - 1 {
@@ -1248,6 +1249,28 @@ fn between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> Option<V3> {
     // Two patches that go on in one another are sewn where they are this near.
     let near = if on.iter().any(|s| s.free().is_some()) { WELD } else { 1e-9 };
     (p.dist(from) <= chord && on.iter().all(|s| s.dist(p).abs() < near)).then_some(p)
+}
+
+/// From `a` to `b` along a torus with a tube so thin that the chord between them leaves it: from there the
+/// nearest point is on the wrong side of the tube.
+fn along_thin(surface: &Surface, a: V3, b: V3) -> Option<impl Fn(f64) -> V3> {
+    let &Surface::Torus { o, axis, major, minor } = surface else { return None };
+    if a.dist(b).powi(2) / (8.0 * major) < 0.3 * minor {
+        return None;
+    }
+    let x = axis.any_perpendicular();
+    let y = axis.cross(x);
+    let angles = |p: V3| {
+        let q = p - o;
+        (q.dot(y).atan2(q.dot(x)), q.dot(axis).atan2((q - axis * q.dot(axis)).len() - major))
+    };
+    let near = |from: f64, to: f64| from + (to - from + PI).rem_euclid(TAU) - PI;
+    let (from, to) = (angles(a), angles(b));
+    let to = (near(from.0, to.0), near(from.1, to.1));
+    Some(move |t: f64| {
+        let (u, v) = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+        o + (x * u.cos() + y * u.sin()) * (major + minor * v.cos()) + axis * (minor * v.sin())
+    })
 }
 
 /// The point of a surface furthest along `to`, near `from` where there is a line of them.

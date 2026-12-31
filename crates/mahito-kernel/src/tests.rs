@@ -406,6 +406,21 @@ fn upright(e: &Edge) -> bool {
     e.kind() == "Line3D" && d.x.hypot(d.y) < 1e-9
 }
 
+/// From the middle of a chord of its circle, the nearest side of so thin a fillet is the wrong one.
+#[test]
+fn a_thin_fillet_round_a_wide_circle_measures_exactly() {
+    let (big, small) = (4.2, 0.003);
+    let mut r = Registry::default();
+    let disc = rod(&mut r, 0.0, 0.0, big, 0.0, 1.0);
+    let b = Brep::of(&blended(&mut r, &disc, Blend::Fillet(small), |e| e.points[0].z > 0.5));
+    // The corner of a square that a quarter circle leaves out, turned round about its centroid.
+    let corner = small * small * (1.0 - PI / 4.0);
+    let inwards = small * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    close(b.volume, PI * big * big - corner * TAU * (big - inwards));
+    let ring = b.faces.iter().map(|f| f.area).fold(f64::INFINITY, f64::min);
+    close(ring, TAU * small * (PI / 2.0 * (big - small) + small));
+}
+
 #[test]
 fn fillets_match_fusion() {
     let mut r = Registry::default();
