@@ -238,7 +238,9 @@ impl State {
             "childOccurrences" => Obj::List(List::Children(path.clone())),
             "boundingBox" | "preciseBoundingBox" | "physicalProperties" => return self.whole(&component, path, prop),
             "transform" | "transform2" => Obj::Matrix(self.frame_at(path).matrix()),
-            "initialTransform" => Obj::Matrix(self.occurrence(&id).map(|o| o.transform).ok_or_else(gone)?),
+            "initialTransform" => {
+                Obj::Matrix(self.occurrence(&id).map(|o| o.placed.unwrap_or(o.transform)).ok_or_else(gone)?)
+            }
             "isGrounded" => return Ok(Some(pinned.into())),
             "isGroundToParent" => return Ok(Some(grounded.into())),
             "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
@@ -404,9 +406,20 @@ impl State {
                 self.change(at, |doc| {
                     if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
                         match (place, prop) {
-                            (Some(place), _) => o.transform = place.matrix(),
+                            (Some(place), _) => {
+                                let placed = o.placed.unwrap_or(o.transform);
+                                o.transform = place.matrix();
+                                o.placed = (placed != o.transform).then_some(placed);
+                            }
                             (None, "isGrounded") => o.pinned = on,
-                            (None, _) => o.grounded = on,
+                            (None, "isGroundToParent") if on != o.grounded => {
+                                o.grounded = on;
+                                // It lets go of where it was moved to.
+                                if let Some(placed) = o.placed.take_if(|_| on) {
+                                    o.transform = placed;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     Ok(())
@@ -512,7 +525,8 @@ impl State {
                 let new = name == "addNewComponent";
                 let place = self.rigid(args, if new { 0 } else { 1 })?;
                 let doc = &self.model.doc;
-                let first = !doc.timeline.iter().any(|f| matches!(f.what, What::Occurrence(_)));
+                let first =
+                    !doc.timeline.iter().any(|f| f.component == *parent && matches!(f.what, What::Occurrence(_)));
                 let places = if new {
                     let end = doc.timeline.len();
                     self.change(end, |doc| {
@@ -540,14 +554,20 @@ impl State {
                     id
                 };
                 let others = self.model.doc.timeline.iter().filter_map(|f| match &f.what {
-                    What::Occurrence(o) if o.places == places => Some(o.number),
+                    What::Occurrence(o) if o.places == places => Some(o),
                     _ => None,
                 });
-                let number = others.max().unwrap_or(0) + 1;
-                // As Fusion has it: the first part is grounded, later new ones are not.
-                let grounded = first || !new;
-                let transform = place.matrix();
-                let what = What::Occurrence(Occurrence { places, number, transform, grounded, pinned: false });
+                let number = others.clone().map(|o| o.number).max().unwrap_or(0) + 1;
+                // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
+                let grounded = others.clone().next().map_or(first, |source| source.grounded);
+                let what = What::Occurrence(Occurrence {
+                    places,
+                    number,
+                    transform: place.matrix(),
+                    placed: None,
+                    grounded,
+                    pinned: false,
+                });
                 let id = self.add_feature(parent, what)?;
                 Ok(Some(self.put(Obj::Occurrence([id].into()))))
             }

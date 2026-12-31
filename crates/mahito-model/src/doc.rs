@@ -8,9 +8,9 @@ use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
-/// the second with a tapped hole, which the first Mahitos read as a plain one, the third with a list of the
-/// bodies a feature keeps to, which they leave out or read otherwise, or with copies that touch, which they
-/// make one body. All others are of the first.
+/// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
+/// was moved, which they forget, the third with a list of the bodies a feature keeps to, which they leave out or
+/// read otherwise, or with copies that touch, which they make one body. All others are of the first.
 pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -620,6 +620,9 @@ pub struct Occurrence {
     pub number: u32,
     /// Where it was put, row by row; a joint can move it from there.
     pub transform: [f64; 16],
+    /// Where it was put at first, if it was moved since. It goes back there when it is grounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<[f64; 16]>,
     /// Grounded to its parent, which new parts often are without being asked.
     #[serde(default)]
     pub grounded: bool,
@@ -729,6 +732,7 @@ impl Document {
         let of = |f: &Feature| match &f.what {
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
+            What::Occurrence(o) if o.placed.is_some() => 2,
             _ => 1,
         };
         let touching = if self.touching.is_empty() { 1 } else { 3 };
