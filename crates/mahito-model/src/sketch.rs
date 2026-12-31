@@ -471,6 +471,17 @@ impl System {
     /// Goes where the numbers have to change sides or turn far, bit by bit, before `solve` does the
     /// rest: in one go a line that turns flies off, or shrinks to nothing.
     fn approach(&mut self) -> Result<(), f64> {
+        for row in 0..self.rows.len() {
+            // In the middle of a circle every way out is as long. Fusion goes to the left.
+            if let Row::OnCircle { p, c, r } = self.rows[row]
+                && p != c
+                && self.free[p]
+                && self.p(p).dist(self.p(c)) < 1e-9
+                && self.size(r) > 1e-6
+            {
+                self.x[p] = self.x[c] - self.size(r);
+            }
+        }
         let meant = self.rows.clone();
         let turns: Vec<(usize, [usize; 4], f64, f64)> = meant
             .iter()
@@ -1649,6 +1660,43 @@ mod tests {
         assert!(
             matches!(s.curve(&other).unwrap().shape, Shape::Circle { radius, .. } if (radius - 0.75).abs() < 1e-10)
         );
+    }
+
+    /// As measured in Fusion.
+    #[test]
+    fn a_point_in_the_middle_of_a_circle_goes_to_its_left() {
+        let mut s = sketch();
+        let centre = s.add_point(v2(2.0, 3.0));
+        let c = s.add_curve(Shape::Circle { centre, radius: 1.5 });
+        let p = s.add_point(v2(2.0, 3.0));
+        rule(&mut s, Rule::Coincident, &[&p, &c]);
+        s.solve(&[]).unwrap();
+        assert!(s.at(&p).dist(v2(0.5, 3.0)) < 1e-9, "{:?}", s.at(&p));
+        assert!(matches!(s.curve(&c).unwrap().shape, Shape::Circle { radius, .. } if radius == 1.5));
+    }
+
+    /// Documents from before that have such a circle, and open as they were.
+    #[test]
+    fn what_shrank_to_nothing_stays() {
+        let mut s = sketch();
+        let at = [
+            (0.7888634932065748, 0.22977521613636442),
+            (0.7888634935320081, 0.22977521583250848),
+            (0.7888634933628633, 0.22977521579666668),
+            (1.1050959587340818, 3.9675713234114434),
+            (0.7888634932065748, 0.22977521613636442),
+        ];
+        let [centre, start, end, far, p] = at.map(|(x, y)| s.add_point(v2(x, y)));
+        s.points[1].fixed = true;
+        let c = s.add_curve(Shape::Arc { centre, start, end });
+        let l = s.add_curve(Shape::Line { start: p.clone(), end: far });
+        rule(&mut s, Rule::Coincident, &[&p, &c]);
+        rule(&mut s, Rule::Tangent, &[&l, &c]);
+        let before = s.clone();
+        s.solve(&[]).unwrap();
+        for (is, was) in s.points.iter().zip(&before.points) {
+            assert!((0..2).all(|i| (is.at[i] - was.at[i]).abs() < 1e-9), "{is:?} was {was:?}");
+        }
     }
 
     #[test]
