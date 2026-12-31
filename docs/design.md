@@ -358,6 +358,9 @@ of its features. Some of what all that settled:
   along at once.
 - An edge of an extrusion goes the way it was drawn on the side of the sketch, and round the outside at the
   other end, whatever is cut from the body or joined to it later. The edges of a cut have no such rule.
+- The edges round the start of a partial revolve run as those of an extrusion: round the way it goes from there,
+  the straight ones as well. An older document has them the other way and keeps that. Of a symmetric one Fusion
+  turns one edge round, along the inner arc of a rectangle, and Mahito does not.
 - A plane at an angle contains its line, also when that slants to the plane it is measured from.
 - An angle given as a number is rounded to 0.1 degree, and one given as text is not. `push` sends text.
 - Two planes that cross have two planes halfway. Fusion takes the one between the normal of the first and the
