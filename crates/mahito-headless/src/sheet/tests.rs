@@ -141,62 +141,92 @@ fn a_base_flange_that_fails_leaves_the_design_as_it_was() {
     assert!(doc.rules.is_empty() && doc.components[0].rule.is_none() && doc.timeline.len() == 1);
 }
 
-/// The axes Fusion gives a sketch on a flange were not measured, so none is made there. On the wall of a cut through
-/// one they are those of any extrusion.
+/// The way y points in a new sketch on some faces, by their middles, as Fusion measured it.
 #[test]
-fn a_sketch_on_a_flange_is_refused() {
-    let on = |face: &str| {
-        format!(
-            r#"const sheet = SM.base([0, 0, 6, 4]).bodies.item(0), s = sketch(); rect(s, 1, 1, 2, 2); extrude(prof(s), "10 mm", CUT)
-            const mirrors = root.features.mirrorFeatures, input = mirrors.createInput(collection([sheet]), YZ)
-            const copy = mirrors.add(input).bodies.item(0); sketch({face})"#
-        )
-    };
-    for face in ["flat(sheet, 'z', true)", "flat(sheet, 'x', true)", "flat(copy, 'z', true)"] {
-        let said = refused("NEEDS_FUSION", &on(face));
-        assert!(said.starts_with("A sketch on a face that a flange made"), "{said}");
+fn a_sketch_on_sheet_metal_lies_as_in_fusion() {
+    let plate = "SM.base([1, 1, 7, 5]);";
+    let four =
+        format!("{plate} SM.trim(); SM.edge([[7, 3], [1, 3], [4, 1], [4, 5]].map((p) => SM.at(...p, 0.25)), '15 mm')");
+    let open = format!("{plate} SM.hem('Open', SM.at(4, 5, 0.25), '8 mm', '2 mm')");
+    let rolled = format!("{plate} SM.hem('Rolled', SM.at(4, 5, 0.25), '2 mm', '270 deg')");
+    let contour = "SM.contour(SM.path([[1, 1], [5, 1], [5, 4], [8, 6]]), '-20 mm')";
+    type Seen = [[f64; 3]; 2];
+    let parts: [(&str, &[Seen]); 5] = [
+        (
+            "SM.base([1, 1, 7, 5], 'SideTwo')",
+            &[[[4.0, 1.0, -0.125], [0.0, 0.0, -1.0]], [[4.0, 3.0, 0.0], [0.0, 1.0, 0.0]]],
+        ),
+        (
+            &four,
+            &[
+                // Both sides of a wall have the y of the plate, bent up with them.
+                [[4.0, 5.25, 1.0], [0.0, 0.0, 1.0]],
+                [[4.0, 0.5, 1.0], [0.0, 0.0, -1.0]],
+                [[7.5, 3.0, 1.0], [0.0, 1.0, 0.0]],
+                // Its edges go from the inner side to the outer.
+                [[0.625, 3.0, 1.5], [-1.0, 0.0, 0.0]],
+                [[7.036612, 0.625, 0.5], [0.0, -1.0, 0.0]],
+                // The end of a bend goes by its normal alone.
+                [[0.752426, 1.0, 0.252426], [1.0, 0.0, 0.0]],
+            ],
+        ),
+        (&open, &[[[4.0, 4.775, 0.7], [0.0, -1.0, 0.0]], [[4.0, 4.55, 0.575], [0.0, 0.0, 1.0]]]),
+        (&rolled, &[[[4.0, 4.675, 0.45], [0.0, -1.0, 0.0]]]),
+        (
+            contour,
+            &[
+                [[5.0, 2.491204, -1.0], [0.0, 0.0, -1.0]],
+                [[1.0, 0.875, -1.0], [0.0, 1.0, 0.0]],
+                [[8.069338, 5.895994, -1.0], [-0.5547, 0.83205, 0.0]],
+            ],
+        ),
+    ];
+    for (part, faces) in parts {
+        for [at, y] in faces {
+            let got = made(&format!(
+                "{part}; const off = (f) => Math.hypot(...{at:?}.map((v, i) => v - f.centroid.asArray()[i]))
+                const f = SM.home().bRepBodies.item(0).faces.toArray().find((f) => isPlane(f) && off(f) < 1e-5)
+                const s = SM.home().sketches.addWithoutEdges(f), m = s.yDirection; return [m.x, m.y, m.z]"
+            ));
+            for i in 0..3 {
+                near(&got[i], y[i]);
+            }
+        }
     }
-    let wall = "sheet.faces.toArray().find((f) => Math.abs(f.centroid.x - 1) < 1e-6)";
-    let up = made(&format!(
-        "{}; const y = root.sketches.item(root.sketches.count - 1).yDirection; return [y.x, y.y, y.z]",
-        on(wall)
-    ));
-    assert_eq!(up, json!([0, 0, 1]));
 }
 
-/// A sketch that a pull found on a flange has its axes from Fusion. It keeps them when the sheet gets thicker, and is
-/// refused when its wall turns.
+/// They were not measured where a flange cuts into its sheet, as beside one that is narrower than its edge.
 #[test]
-fn a_sketch_on_a_flange_from_fusion_keeps_its_axes() {
-    let host = open();
-    let block = "root.sketches.addWithoutEdges(flat(box(8, 0, 9, 1, '2.5 mm').bodies.item(0), 'z', true))";
-    run(&host, &format!("{TOOLS}\nSM.base([0, 0, 6, 4]); SM.edge(SM.at(6, 2, 0.25), '15 mm'); {block}; {block}"));
-    let model = host.model();
-    let mut doc: Json = serde_json::from_str(&model.doc.to_json()).unwrap();
-    let steps = doc["timeline"].as_array_mut().unwrap();
-    // The two sketches go onto the plate and onto the outer side of the wall.
-    let bodies = model.bodies();
-    let brep = bodies[0].brep();
-    for (k, at, frame) in [
-        (5, [3.0, 2.0, 0.25], json!({ "o": [0, 0, 0.25], "x": [0, 1, 0], "y": [-1, 0, 0] })),
-        (8, [6.25, 2.0, 1.0], json!({ "o": [6.25, 0, 0], "x": [0, 0, 1], "y": [0, -1, 0] })),
-    ] {
-        let near = |f: &usize| brep.surface(*f).is_plane() && brep.faces[*f].inside.dist(at.into()) < 1.6;
-        let on = |f: &usize| (brep.faces[*f].inside - at.into()).dot(brep.normal(*f, at.into())).abs() < 1e-9;
-        let f = (0..brep.faces.len()).filter(near).find(on).expect("a face");
-        steps[k]["plane"] = json!({ "face": { "face": &**brep.label(f), "at": at } });
-        steps[k]["frame"] = frame;
+fn nothing_goes_on_the_relief_of_a_flange() {
+    let part = r#"SM.base([0, 0, 6, 4]); SM.edge(SM.at(6, 2, 0.25), "15 mm", (i) => {
+          const l = i.edgeDefinitions, { edge } = l.item(0); l.item(0).deleteMe(); l.addSymmetricEdge(edge, value("10 mm"))
+        })
+        const face = SM.home().bRepBodies.item(0).faces.toArray().find((f) => isPlane(f) && Math.abs(f.centroid.x - 5.875) < 1e-6 && f.centroid.y > 3)
+        const planes = SM.home().constructionPlanes, input = planes.createInput(); input.setByOffset(face, value("10 mm"))"#;
+    for (script, what) in [("sketch(face)", "A sketch"), ("planes.add(input)", "A construction plane")] {
+        let said = refused("NEEDS_FUSION", &format!("{part}; {script}"));
+        assert!(said.contains(&format!("{what} on a face that a flange cut into its sheet")), "{said}");
     }
-    let model = Model::new(Document::from_json(&doc.to_string()).unwrap()).unwrap();
-    let host = std::sync::Arc::new(crate::Headless::new(model, false));
-    let seen = run(
-        &host,
-        "const [plate, wall] = [2, 4].map((i) => root.sketches.item(i)), f = root.features.flangeFeatures.item(1), out = () => [ma.issues().map((i) => i.message), plate.origin.z, plate.xDirection.y, wall.origin.x, wall.xDirection.z]
-        root.activeSheetMetalRule.thickness.expression = '4 mm'; const first = out()
-        f.definition.angle.expression = '80 deg'; return [first, ma.issues().map((i) => i.message)]",
+}
+
+/// It slides along when the sheet gets thicker, and turns with its wall, as Fusion measured it.
+#[test]
+fn a_sketch_on_a_wall_goes_along_with_it() {
+    let got = made(
+        r#"SM.base([1, 1, 7, 5]); const f = SM.edge(SM.at(7, 3, 0.25), "15 mm")
+        const s = sketch(SM.home().bRepBodies.item(0).faces.toArray().find((f) => isPlane(f) && Math.abs(f.centroid.x - 7.5) < 1e-6))
+        const seen = () => [s.xDirection, s.origin].flatMap((p) => [p.x, p.y, p.z])
+        SM.rule().thickness.expression = "4 mm"; const thick = seen(); SM.rule().thickness.expression = "2.5 mm"
+        f.definition.angle.expression = "120 deg"; const turned = seen(); f.definition.angle.expression = "90 deg"
+        return [thick, turned, seen()]"#,
     );
-    assert_eq!(seen[0], json!([[], 0.4, 1, 6.4, 1]));
-    assert!(seen[1][0].as_str().unwrap().starts_with("A sketch on a face of a flange that has turned"), "{seen}");
+    for (got, want) in got.as_array().unwrap().iter().zip([
+        [0.0, 0.0, -1.0, 7.8, 0.0, 0.0],
+        [0.5, 0.0, -0.866025, 7.274519, 3.0, 1.024519],
+        [0.0, 0.0, -1.0, 7.5, 3.0, 1.0],
+    ]) {
+        (0..6).for_each(|i| near(&got[i], want[i]));
+    }
 }
 
 /// What Fusion measured: 6 x 4 cm of 2.5 mm, with a flange of 15 mm.

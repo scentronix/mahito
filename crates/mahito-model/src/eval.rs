@@ -1663,8 +1663,8 @@ impl Work<'_> {
             (PlaneRef::Face(face), Some(axes)) => {
                 let (body, f) = self.flat_face(face)?;
                 let brep = body.brep();
-                if self.model.doc.is_of_sheet(brep.label(f)) && !axes.is_along(brep, f) {
-                    return Err(ModelError::needs_fusion("A sketch on a face of a flange that has turned"));
+                if !self.model.doc.knows_sketches_on(brep.label(f)) && !axes.is_along(brep, f) {
+                    return Err(ModelError::needs_fusion("A sketch on this face of sheet metal, which has turned,"));
                 }
                 *axes = axes
                     .followed(brep, f)

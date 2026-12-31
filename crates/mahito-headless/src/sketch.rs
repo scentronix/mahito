@@ -556,8 +556,8 @@ impl State {
                     if !site.brep.surface(i).is_plane() {
                         return Err(Failure::new("MODEL_ERROR", "A sketch needs a flat face."));
                     }
-                    if self.model.doc.is_of_sheet(site.brep.label(i)) {
-                        return Err(needs_fusion("A sketch on a face that a flange made").hint(
+                    if !self.model.doc.knows_sketches_on(site.brep.label(i)) {
+                        return Err(needs_fusion("A sketch on a face that a flange cut into its sheet").hint(
                             "Draw it on a plane of the origin, or on a construction plane at the height of the face.",
                         ));
                     }

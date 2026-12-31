@@ -96,7 +96,8 @@ impl Work<'_> {
                 None => leg.short.is_some_and(|short| short[i] < 0.0),
             });
             let base = leg.side.rank(bend.back);
-            let runs = Runs::Edge { turned, back, base };
+            let sketch = leg.side.usual_y();
+            let runs = Runs::Edge { turned, back, base, y: sketch };
             bends.push(self.strip(&leg.side.frame, section, [low, high], &name, runs)?);
 
             // The wall seen from its inner side, standing on the end of the bend.
@@ -127,7 +128,8 @@ impl Work<'_> {
             let (section, mut parts): (Vec<Curve>, Vec<String>) = section.into_iter().unzip();
             let way = if turned { 1.0 } else { -1.0 };
             parts.extend(["in".into(), "out".into()]);
-            let runs = parts.iter().map(|part| {
+            let across = up * sketch.x - out * sketch.y + z * sketch.z;
+            let laid = parts.iter().map(|part| {
                 let turns_back = |i: usize| if back[i] { -1.0 } else { 1.0 };
                 let (rank, run) = match part.as_str() {
                     "tip" => (1, (z - out) * way),
@@ -138,12 +140,13 @@ impl Work<'_> {
                     _ if part.starts_with(low_name) => (1, (up * turns_back(0) - out) * way),
                     _ => (1, (up * turns_back(1) - out) * way),
                 };
-                (format!("wall.{k}:{part}"), (base + rank, run))
+                let y = if ["in", "out"].contains(&part.as_str()) { across } else { out };
+                (format!("wall.{k}:{part}"), (base + rank, run, y))
             });
-            let runs = runs.collect();
+            let laid = laid.collect();
             let name = |i: usize| format!("wall.{k}:{}", parts[i]);
             let wall = self.slab(&Frame { o, x: up, y: z, z: out }, section, [0.0, t], &name)?;
-            walls.push(self.run_as(wall, runs));
+            walls.push(self.lay(wall, laid));
         }
         let plate = self.trim(body.solid.clone(), &cuts, "Setting back a bend or cutting its relief")?;
         // Unmitred walls may run into each other, and are one then. Nothing else may.
@@ -391,7 +394,7 @@ impl Work<'_> {
         let (plan, n) = (leg.side.plan(), outline.len());
         let solid = self.slab(&plan, outline, [0.0, bend.thickness], &|i| format!("{name}:{i}"))?;
         // Its sides run from the side the flange goes to down.
-        Ok(self.run_as(solid, (0..n).map(|i| (format!("{name}:{i}"), (0, -plan.z))).collect()))
+        Ok(self.lay(solid, (0..n).map(|i| (format!("{name}:{i}"), (0, -plan.z, plan.z))).collect()))
     }
 
     /// The ends of older bends that are in the way of one set back.

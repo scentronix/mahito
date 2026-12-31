@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use mahito_kernel::{Brep, Curve, Ends, Frame, Label, Op, Profile, Solid, V2, prism, v2};
+use mahito_kernel::{Brep, Curve, Ends, Face, Frame, Label, Op, Profile, Solid, V2, prism, v2, v3};
 
 use super::{Body, EdgeCurve, Job, ModelError, Result, Surface, V3, Work};
 
@@ -154,6 +154,14 @@ impl Side {
         })
     }
 
+    /// The way y points in a sketch on this sheet if only its normal decides, seen in `frame`. It turns along with
+    /// what is bent up here.
+    pub fn usual_y(&self) -> V3 {
+        let Frame { x, y, z, .. } = self.frame;
+        let up = Face::usual_y(y);
+        v3(up.dot(x), up.dot(y), up.dot(z))
+    }
+
     /// Two directions as one says "start" and "end" of the edge, the low one first.
     pub fn low_first<T>(&self, [start, end]: [T; 2]) -> [T; 2] {
         if self.starts_low { [start, end] } else { [end, start] }
@@ -226,7 +234,10 @@ pub(super) fn sector(c: V2, [inner, outer]: [f64; 2], start: f64, sweep: f64) ->
     ]
 }
 
-/// Which way the edges of bends and walls run in Fusion.
+/// The rank and the run of a face, and the way y points in a sketch on it.
+type Laid = (i32, V3, V3);
+
+/// Which way the edges of bends and walls run in Fusion, and the sketches on them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Runs {
     /// Along the lines of a contour. Along its
@@ -237,8 +248,8 @@ pub(super) enum Runs {
     /// side. `turned` is for a flange that bends away from the picked face: then it is from foot to tip.
     /// `back` says at which ends the arc of the picked side runs back: where the feature has another bend beside
     /// it, or a wall that goes on past it.
-    /// `base` is the rank of the ends of the sheet it is on.
-    Edge { turned: bool, back: [bool; 2], base: i32 },
+    /// `base` is the rank of the ends of the sheet it is on, and `y` is its [`Side::usual_y`].
+    Edge { turned: bool, back: [bool; 2], base: i32, y: V3 },
 }
 
 impl Runs {
@@ -267,7 +278,7 @@ impl Runs {
                     }
                 }
             }
-            Runs::Edge { turned, back, base } => {
+            Runs::Edge { turned, back, base, .. } => {
                 let [low, high] = back.map(i32::from);
                 let way = if turned { 1.0 } else { -1.0 };
                 let picked = if turned == (turn < 0.0) { 2 } else { 0 };
@@ -283,6 +294,24 @@ impl Runs {
                 };
                 (base + rank, run)
             }
+        }
+    }
+
+    /// The way y points in a sketch on that face if it is flat. Zero where only its normal decides.
+    fn y(self, plane: &Frame, section: &[Curve], i: usize) -> V3 {
+        let ahead = |c: &Curve| plane.x * (c.at(1.0) - c.at(0.0)).x + plane.y * (c.at(1.0) - c.at(0.0)).y;
+        match (self, i) {
+            // The way it was swept.
+            (Runs::Along { back, .. }, 0 | 2) => plane.z * if back { -1.0 } else { 1.0 },
+            (Runs::Along { .. }, _) => V3::ZERO,
+            // From the inner side to the outer.
+            (Runs::Edge { .. }, 1 | 3) => -ahead(&section[1]),
+            _ if matches!(section[0], Curve::Arc { .. }) => V3::ZERO,
+            (Runs::Edge { y, .. }, 0 | 2) => {
+                let x = ahead(&section[0]).unit();
+                x * y.x + plane.z.cross(x) * y.y + plane.z * y.z
+            }
+            (Runs::Edge { .. }, _) => -ahead(&section[1]),
         }
     }
 }
@@ -326,18 +355,23 @@ impl Work<'_> {
         names: &dyn Fn(usize) -> String,
         runs: Runs,
     ) -> Result<Arc<Solid>> {
-        let faces = (0..6).map(|i| (names(i), runs.of(plane, &section, i))).collect();
+        let laid = |i| {
+            let (rank, run) = runs.of(plane, &section, i);
+            (rank, run, runs.y(plane, &section, i))
+        };
+        let faces = (0..6).map(|i| (names(i), laid(i))).collect();
         let solid = self.slab(plane, section, reach, names)?;
-        Ok(self.run_as(solid, faces))
+        Ok(self.lay(solid, faces))
     }
 
-    /// A solid whose edges run as these ranks and runs of its faces say.
-    pub(super) fn run_as(&self, solid: Arc<Solid>, faces: Vec<(String, (i32, V3))>) -> Arc<Solid> {
-        let faces: BTreeMap<Label, (i32, V3)> = faces.into_iter().map(|(n, runs)| (self.label(&n), runs)).collect();
+    /// A solid whose faces lie as this says.
+    pub(super) fn lay(&self, solid: Arc<Solid>, faces: Vec<(String, Laid)>) -> Arc<Solid> {
+        let faces: BTreeMap<Label, Laid> = faces.into_iter().map(|(name, laid)| (self.label(&name), laid)).collect();
         let mut solid = Arc::unwrap_or_clone(solid);
         for face in &mut solid.faces {
-            if let Some(&(rank, run)) = faces.get(&face.label) {
+            if let Some(&(rank, run, up)) = faces.get(&face.label) {
                 (face.rank, face.run) = (rank, run);
+                face.up = if face.surface.is_plane() { up } else { V3::ZERO };
             }
         }
         Arc::new(solid)
