@@ -46,6 +46,7 @@ const FEW: &[(u64, &str)] = &[
     (12, "free-form edges, and a ring cut out"),
     (54, "an intersection, and a rod across it"),
     (114, "a cone cut out of a rod"),
+    (75, "a hollow inside, which no face outside leads to"),
 ];
 
 /// What a check found wrong.
@@ -58,7 +59,7 @@ enum Sign {
     /// Volume or area depend on the facets.
     Volume,
     Area,
-    /// The bounding box is too large.
+    /// The bounding box is too large, or too small.
     Box,
     /// Two cuts do not leave the same in either order.
     Order,
@@ -71,7 +72,7 @@ const KNOWN: &[(&str, &[Sign], &[u64])] = &[
     (
         "with some fineness of facets, a piece is lost, one that was cut out stays, or a feature is left out",
         &[Sign::Volume, Sign::Area, Sign::Place],
-        &[437, 610, 611, 735, 975, 1139, 1451, 1667, 1721, 1895, 2009, 2090, 2331, 2428, 3161],
+        &[437, 610, 611, 735, 975, 1139, 1451, 1667, 1721, 1895, 2009, 2090, 3161],
     ),
     (
         "a flat face folds over itself in the mesh, or the mesh stays open there",
@@ -341,7 +342,7 @@ fn closes(part: &Part, b: &Brep, came: &mut Came) {
     }
 }
 
-/// A body is no larger than what it was made from, and its box no larger than the body.
+/// A body is no larger than what it was made from, and its box is as large as the body.
 fn stays_in_its_box(part: &Part, b: &Brep, came: &mut Came) {
     let [mut low, mut high] = part.steps[0].within();
     for step in &part.steps[1..] {
@@ -360,6 +361,10 @@ fn stays_in_its_box(part: &Part, b: &Brep, came: &mut Came) {
     let over = (0..3).map(|i| (low[i] - min[i]).max(max[i] - high[i])).fold(0.0, f64::max);
     if over > SAME {
         came.wrong(Sign::Box, format!("the box reaches {over:.1e} cm past what the body was made from"));
+    }
+    let out = (0..3).map(|i| (min[i] - least[i]).max(most[i] - max[i])).fold(0.0, f64::max);
+    if out > SAME {
+        came.wrong(Sign::Box, format!("a corner of the body is {out:.1e} cm outside of the box"));
     }
     // Between its corners a round face reaches out by the height of a facet.
     let over = (0..3).map(|i| (least[i] - min[i]).max(max[i] - most[i])).fold(0.0, f64::max);
@@ -434,6 +439,7 @@ fn measures_the_same_when_finer(model: &Model, came: &mut Came) {
         None => Ok(fine),
     });
     match fine {
+        Err(e) if refuses(e.code, &e.message) => came.refused.push(format!("with finer facets, {e}")),
         Err(e) => came.wrong(Sign::Volume, format!("with finer facets, {e}")),
         Ok(fine) => {
             let (here, there) = (total(model), total(&fine));
@@ -584,7 +590,7 @@ fn random_parts_come_out_right() {
             wrong.push(seed);
         } else if !came.wrong.is_empty() {
             as_known += 1;
-            println!("known, {what}");
+            println!("known, {what}\n{}", came.scripts.concat());
         } else if !came.refused.is_empty() {
             println!("refused, {what}");
         } else {
