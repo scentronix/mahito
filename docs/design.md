@@ -122,7 +122,8 @@ is called Untitled, so without either note a document of that name is taken for 
 `parity/cases` holds scripts for every feature and its odd corners, and `parity/golden` what Fusion
 measured for each. The tests hold the modeller to those. With a Fusion that is running,
 `cargo run --example parity record` records them again, and `cycle` in place of `record` takes every
-case through a push and a pull. Some of what that settled:
+case through a push and a pull. The case `downhill-frame` is the example of that name, measured after each
+of its features. Some of what all that settled:
 
 - A partial revolution starts towards the sketch's normal, whichever way its axis was drawn.
 - `setAllExtent` with the symmetric direction cuts one way only, without a word, and so does

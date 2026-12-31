@@ -32,6 +32,9 @@ const NOT_HERE: &str = "Mahito does not make it: ";
 
 const HERE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../parity");
 
+/// The larger example. Its scripts need Mahito's `import`, so it is pushed, and measured after each feature.
+const FRAME: &str = "downhill-frame";
+
 /// Of this run alone, as another one may be using the same Fusion.
 fn session() -> String {
     format!("parity-{}", std::process::id())
@@ -62,12 +65,39 @@ fn closing<T>(folder: &Path, work: Got<T>) -> Got<T> {
     work.and_then(|done| closed.map(|_| done))
 }
 
+/// Makes the document of a case.
+fn make(case: &str, script: &str, folder: &Path) -> Got<()> {
+    ma(folder, &["new", case], "")?;
+    if case != FRAME {
+        return ma(folder, &["run", "-", "-d", case], script).map(drop);
+    }
+    for name in ["lib.js", "parts.js", "frame.js", "swingarm.js", "linkage.js", "shock.js"] {
+        std::fs::copy(format!("{HERE}/../examples/{FRAME}/{name}"), folder.join(name)).map_err(say(name))?;
+        if name != "lib.js" {
+            ma(folder, &["run", name, "-d", case], "")?;
+        }
+    }
+    Ok(())
+}
+
 fn record(case: &str, script: &str, folder: &Path) -> Got<String> {
-    ma(folder, &["fusion", "session", "new", &session()], "")?;
-    let bodies = closing(folder, ma(folder, &["fusion", "run", "-", "--probe", "-s", &session()], script))?;
-    let bodies = &bodies["result"];
-    std::fs::write(format!("{HERE}/golden/{case}.json"), golden(bodies)).map_err(say("the golden file"))?;
-    Ok(format!("{} bodies", bodies.as_array().map_or(0, Vec::len)))
+    let ready = if case == FRAME {
+        make(case, script, folder)?;
+        // Another run may take Fusion between the push and its comparison, which is not needed here.
+        ma(folder, &["push", "-d", case, "-s", &session()], "")
+            .or_else(|e| if e.contains("\"BUSY\"") { Ok(Json::Null) } else { Err(e) })
+    } else {
+        ma(folder, &["fusion", "session", "new", &session()], "")
+    };
+    let measure = |_| ma(folder, &["fusion", "run", "-", "--probe", "-s", &session()], script);
+    let measured = closing(folder, ready.and_then(measure))?;
+    let measured = &measured["result"];
+    // As when Fusion was taken before the push had made anything.
+    if *measured == json!([]) {
+        return Err("there is nothing to measure".to_owned());
+    }
+    std::fs::write(format!("{HERE}/golden/{case}.json"), golden(measured)).map_err(say("the golden file"))?;
+    Ok(format!("{} measured", measured.as_array().map_or(0, Vec::len)))
 }
 
 /// As the golden files are written, so that recording the same again changes none.
@@ -79,15 +109,14 @@ fn golden(bodies: &Json) -> Vec<u8> {
 }
 
 fn cycle(case: &str, script: &str, folder: &Path) -> Got<String> {
-    ma(folder, &["new", case], "")?;
-    ma(folder, &["run", "-", "-d", case], script).map_err(|e| NOT_HERE.to_owned() + &e)?;
-    let pushed = ma(folder, &["push", "-d", case, "-s", &session()], "")?;
+    make(case, script, folder).map_err(|e| NOT_HERE.to_owned() + &e)?;
     let there_and_back = || {
+        let pushed = ma(folder, &["push", "-d", case, "-s", &session()], "")?;
         ma(folder, &["new", "back"], "")?;
         let pulled = ma(folder, &["pull", "-s", &session(), "-d", "back"], "")?;
-        Ok((pulled, ma(folder, &["verify", "-d", "back", "-s", &session()], "")?))
+        Ok((pushed, pulled, ma(folder, &["verify", "-d", "back", "-s", &session()], "")?))
     };
-    let (pulled, again) = closing(folder, there_and_back())?;
+    let (pushed, pulled, again) = closing(folder, there_and_back())?;
     for (step, answer) in [("push", &pushed), ("pull", &pulled), ("verify", &again)] {
         if answer["same"] != json!(true) {
             return Err(format!("{step}: {answer}"));
@@ -113,6 +142,7 @@ fn cases() -> std::io::Result<BTreeMap<String, String>> {
         out.insert(name, shared.clone() + &std::fs::read_to_string(&path)?);
     }
     out.insert("everything".to_owned(), read("everything.js")?); // one of everything, in one document
+    out.insert(FRAME.to_owned(), read("steps.js")?);
     Ok(out)
 }
 

@@ -808,6 +808,47 @@ fn the_readme_tells_the_truth() {
     assert!((volume - 19.2).abs() < 1e-9);
 }
 
+/// The scripts of the larger example still make what the readme says, and none of its parts overlap. Its parts
+/// are where they are in Fusion, and after each feature the bodies are what Fusion measured then.
+#[test]
+fn the_downhill_frame_is_what_fusion_makes_of_it() {
+    let here = Folder::new();
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scripts = top.join("examples/downhill-frame");
+    for script in ["lib.js", "parts.js", "frame.js", "swingarm.js", "linkage.js", "shock.js"] {
+        std::fs::copy(scripts.join(script), here.0.join(script)).unwrap();
+    }
+    here.ma(&["new", "downhill-frame"]);
+    for script in ["parts.js", "frame.js", "swingarm.js", "linkage.js", "shock.js"] {
+        let made = here.ma(&["run", script]);
+        assert_eq!(made["issues"], json!([]), "{script}: {made:#}");
+    }
+    let parts = here.ma(&["interference"]);
+    assert_eq!((&parts["overlaps"], &parts["not_checked"]), (&json!([]), &json!([])), "{parts:#}");
+    let readme = std::fs::read_to_string(top.join("README.md")).unwrap();
+    let features = here.ma(&["inspect", "timeline", "--limit", "1"])["timeline"]["count"].take();
+    assert!(readme.contains(&format!("\"bodies\": {}, \"same\"", parts["compared"])), "{parts:#}");
+    assert!(readme.contains(&format!("a timeline of {features} items")), "{features}");
+
+    let read = |name: &str| std::fs::read_to_string(top.join("parity").join(name)).unwrap();
+    let golden: Json = serde_json::from_str(&read("golden/downhill-frame.json")).unwrap();
+    let made = here.ma(&["run", "--probe", "-e", &read("steps.js")])["result"].take();
+    let (made, golden) = (made.as_array().unwrap(), golden.as_array().unwrap());
+    assert_eq!(made.len(), golden.len());
+    // Fusion measures a body with a free-form edge only so well, and its centre least of all: `y` of the frame's
+    // tubes is 5.50462 by integration, 5.504616 in Mahito and 5.504742 in Fusion.
+    let numbers = |of: &Json| -> Vec<(f64, f64)> {
+        let lists = of["measured"].as_array().unwrap().iter().map(|list| list.as_array().unwrap());
+        let limit = |list: &Vec<Json>, i| if list.len() == 6 && i > 2 { 1e-4 } else { 1e-5 };
+        lists.flat_map(|l| l.iter().enumerate().map(move |(i, n)| (n.as_f64().unwrap(), limit(l, i)))).collect()
+    };
+    for (is, was) in made.iter().zip(golden) {
+        let (a, b) = (numbers(is), numbers(was));
+        let near = a.iter().zip(&b).all(|((a, _), (b, limit))| (a - b).abs() <= limit * b.abs().max(1.0));
+        assert!(is["name"] == was["name"] && a.len() == b.len() && near, "{is} is not {was}");
+    }
+}
+
 #[test]
 fn a_server_answers_over_standard_input() {
     let here = Folder::new();
