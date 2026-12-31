@@ -39,6 +39,28 @@ $ ma push
 
 `same` is measured, not assumed: Mahito asks Fusion for the volume, area, centre and extent of every body, and for the surface, area and centre of every face, and compares them with its own.
 
+### A larger example
+
+A downhill bike frame with its swingarm, linkage and shock, which an agent modelled after a single picture:
+
+<p align="center">
+  <img alt="The bike frame being made step by step: bottom bracket, frame, seat tube, shock mount, swingarm, linkage, shock" src="assets/readme/frame-build.gif" width="640">
+</p>
+
+| [`examples/downhill-frame`](examples/downhill-frame) | `ma push` |
+| :---: | :---: |
+| ![The bike frame in Mahito](assets/readme/frame-in-mahito.png) | ![The same bike frame in Autodesk Fusion](assets/readme/frame-in-fusion.png) |
+
+```console
+$ cd examples/downhill-frame
+$ ma new downhill-frame
+$ for part in parts frame swingarm linkage shock; do ma run $part.js; done
+$ ma push
+{ "in_fusion": "Untitled", "features": 249, "bodies": 25, "same": true, ... }
+```
+
+In Fusion it has a timeline of 249 items, which rebuilds without a warning when the parameter `tube` goes from 36 to 35 mm. `ma run view.js` takes a picture from the same side.
+
 ## Install
 
 **macOS** (Apple silicon) and **Linux** (x64 and ARM64), in a terminal:
