@@ -688,7 +688,7 @@ impl State {
             _ => {
                 let bodies = self.parts(what)?;
                 let name = bodies.first().map_or_else(String::new, |b| b.name.clone());
-                return Ok(vec![Product { name, bodies, children: Vec::new() }]);
+                return Ok(vec![Product { name, bodies, ..Product::default() }]);
             }
         };
         let mut order = vec![top];
@@ -710,8 +710,10 @@ impl State {
                 });
                 children.push((self.name_of(&child).unwrap_or_default(), self.frame_at(path), at));
             }
+            let told = self.model.doc.component(&component).map(|c| (c.part_number.clone(), c.description.clone()));
+            let (number, description) = told.unwrap_or_default();
             let name = self.name_of(&Obj::Component(component)).unwrap_or_default();
-            out.push(Product { name, bodies, children });
+            out.push(Product { name, number, description, bodies, children });
             i += 1;
         }
         Ok(out)

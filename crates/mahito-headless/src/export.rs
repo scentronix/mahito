@@ -15,9 +15,11 @@ pub struct Part {
 }
 
 /// A component with what is placed in it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Product {
     pub name: String,
+    pub number: String,
+    pub description: String,
     pub bodies: Vec<Part>,
     /// The name of each placement, where it is, and which product it places.
     pub children: Vec<(String, Frame, usize)>,
@@ -409,7 +411,10 @@ pub fn step(products: &[Product]) -> Result<String> {
     let mut made = Vec::new();
     for product in products {
         let name = quoted(&product.name);
-        let p = s.add(format!("PRODUCT({name},{name},'',(#{product_context}))"));
+        // Without a number of its own, a product goes by its name.
+        let number = if product.number.is_empty() { name.clone() } else { quoted(&product.number) };
+        let about = quoted(&product.description);
+        let p = s.add(format!("PRODUCT({number},{name},{about},(#{product_context}))"));
         s.add(format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{p}))"));
         let version = s.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{p})"));
         let definition = s.add(format!("PRODUCT_DEFINITION('design','',#{version},#{part_context})"));
