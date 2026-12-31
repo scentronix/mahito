@@ -72,7 +72,8 @@ def design(bare=False):
 
     def given(name):
         """As a push left it: what comes next in the component is of this material."""
-        return make("Attributes", methods={"itemByName": lambda self, group, key: make("Attribute", value=name)})
+        noted = {"material": make("Attribute", value=name)}
+        return make("Attributes", methods={"itemByName": lambda self, group, key: noted.get(key)})
 
     root = make("Component", id="root", name="two plates", bRepBodies=many(low, high, peg), attributes=given("Gel"), **planes)
     lid = make("Component", id="lid", name="lid", bRepBodies=many(other), attributes=given("ABS Plastic"))

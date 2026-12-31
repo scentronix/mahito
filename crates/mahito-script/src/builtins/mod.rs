@@ -96,6 +96,8 @@ const ALL: &[Builtin] = &[
             include_str!("pull.js"),
             ")(params, S, ",
             include_str!("headings.js"),
+            ", ",
+            include_str!("sheet_pull.js"),
             "))"
         ),
         &[],

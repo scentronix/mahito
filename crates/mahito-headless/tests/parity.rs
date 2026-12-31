@@ -214,11 +214,6 @@ fn documents_come_back_from_their_outlines() {
     });
 }
 
-/// Whether a design has sheet metal, which is not sent to Fusion or read from there yet. Both have to say so.
-fn has_sheet_metal(model: &Model) -> bool {
-    model.doc.timeline.iter().any(|f| matches!(f.what, mahito_model::doc::What::Sheet(_)))
-}
-
 fn first_difference(name: &str, was: &str, is: &str) -> String {
     let differs = was.lines().zip(is.lines()).enumerate().find(|(_, (a, b))| a != b);
     differs.map_or(String::new(), |(i, (a, b))| format!("{name}: line {}: {} became {}\n", i + 1, a.trim(), b.trim()))
@@ -249,7 +244,7 @@ fn documents_can_be_rebuilt_feature_by_feature() {
 
 /// Two components that go by one rule, which goes by a parameter, and a slot that was made while a sheet was flat.
 #[test]
-fn sheet_metal_is_pushed_with_its_rules_and_folds() {
+fn sheet_metal_is_pushed_and_pulled_with_its_rules_and_folds() {
     let model = build(
         r#"
         design.userParameters.add("wall", value("2 mm"), "mm", "")
@@ -268,10 +263,42 @@ fn sheet_metal_is_pushed_with_its_rules_and_folds() {
         design.activateRootComponent()"#,
     );
     let (report, there) = pushed(&model);
+    let there_model = there.model();
     assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
     let mut wrong = String::new();
-    compare("folds", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    let facts_here = facts(Headless::new(model, false));
+    compare("pushed", &facts(there), &facts_here, 1e-9, &mut wrong);
+    let report = pulled(&there_model);
+    assert_eq!((&report["error"], &report["result"]["beyond"]), (&json!(null), &json!([])));
+    let (back, notes) = Model::from_outline(&report["result"]["outline"]).expect("it can be read");
+    assert_eq!(notes, Vec::<String>::new());
+    assert!(back.doc.rules_in_use().eq(there_model.doc.rules_in_use()), "{:?}", back.doc.rules);
+    compare("pulled", &facts(Headless::new(back, false)), &facts_here, 1e-9, &mut wrong);
     assert_eq!(wrong, "");
+}
+
+/// Two rules can have one name, and two bends one axis.
+#[test]
+fn a_pull_keeps_rules_of_one_name_and_bends_on_one_axis_apart() {
+    let model = build(
+        r#"
+        const at = C.Matrix3D.create(), made = () => { const o = root.occurrences.addNewSheetMetalComponent(at); o.activate(); return o.component }
+        const one = made(), { unfoldFeatures: unfolds, refoldFeatures: refolds } = one.features
+        SM.base([[0, 0], [6, 0], [6, 1.5], [5, 1.5], [5, 2.5], [6, 2.5], [6, 4], [0, 4]]); SM.edge([SM.at(6, 1, 0.25), SM.at(6, 3, 0.25)], "15 mm")
+        const sheet = one.bRepBodies.item(0), input = unfolds.createInput(sheet.faces.toArray().find((f) => isPlane(f) && Math.abs(f.pointOnFace.z) < 1e-6))
+        input.bendFaces = sheet.getBendFaces()[1]; refolds.add(refolds.createInput(unfolds.add(input)))
+        const two = made(), rules = design.designSheetMetalRules, other = rules.addByCopy(one.activeSheetMetalRule, "other")
+        other.thickness.expression = "1 mm"; two.activeSheetMetalRule = other; other.name = one.activeSheetMetalRule.name
+        SM.base([10, 0, 14, 4]); design.activateRootComponent()"#,
+    );
+    let report = pulled(&model);
+    assert_eq!((&report["error"], &report["result"]["beyond"]), (&json!(null), &json!([])));
+    let outline = &report["result"]["outline"];
+    let unfold = outline["timeline"].as_array().unwrap().iter().find(|f| f["makes"] == "unfold").unwrap();
+    assert_eq!(unfold["bends"].as_array().map(Vec::len), Some(2));
+    let (back, _) = Model::from_outline(outline).expect("it can be read");
+    let told = |model: &Model| model.doc.rules_in_use().map(|r| json!([r.name, r.thickness])).collect::<Vec<_>>();
+    assert_eq!((told(&back).len(), told(&back)), (2, told(&model)));
 }
 
 /// Two splines of that case have points that moved after their tangents were made. A tangent that is made anew
@@ -291,6 +318,13 @@ fn a_push_tells_which_splines_run_otherwise() {
 /// Rebuilds a document in an empty one. Returns what the script says, and what came of it.
 fn pushed(model: &Model) -> (Value, Headless) {
     push(&model.outline())
+}
+
+/// Reads a document as `ma pull` reads a design in Fusion. Returns what the script says.
+fn pulled(model: &Model) -> Value {
+    let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+    let pull = builtins::find("pull").expect("pull is a built-in script");
+    execute(&host, Job::Builtin(pull), &Options::default())
 }
 
 fn push(outline: &Value) -> (Value, Headless) {
@@ -1358,14 +1392,8 @@ fn a_push_tells_that_a_part_was_moved() {
 fn documents_can_be_read_back_feature_by_feature() {
     every_case(|name, host, _| {
         let model = host.model();
-        let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
-        let pull = builtins::find("pull").expect("pull is a built-in script");
-        let report = execute(&host, Job::Builtin(pull), &Options::default());
+        let report = pulled(&model);
         let (notes, beyond) = (&report["result"]["notes"], &report["result"]["beyond"]);
-        if has_sheet_metal(&model) {
-            let refused = beyond.to_string().contains("a flange");
-            return if refused { String::new() } else { format!("{name}: {report}\n") };
-        }
         if report["ok"] != true || *notes != json!([]) || *beyond != json!([]) {
             return format!("{name}: {} {notes} {beyond}\n", report["error"]);
         }
@@ -1951,4 +1979,21 @@ fn materials_without_a_body_come_back() {
     );
     assert_eq!(given(&back), [None, Some("PLA".to_owned()), None]);
     assert_eq!(notes, json!(["Component2: new bodies in it were to be of Resin, which is not in the design any more"]));
+}
+
+/// Fusion has no rule for a component of the usual kind before its first flange.
+#[test]
+fn a_rule_without_a_flange_comes_back() {
+    let model = build(
+        r#"design.userParameters.add("wall", value("3 mm"), "mm", ""); box(0, 0, 3, 2, "10 mm"); SM.base([10, 0, 14, 4])
+        SM.rule().thickness.expression = "wall"; SM.rule().kFactor = 0.33; design.timeline.item(design.timeline.count - 1).entity.deleteMe()"#,
+    );
+    let rules = |doc: &Document| doc.rules_in_use().map(|r| json!([r.name, r.thickness, r.k])).collect::<Vec<_>>();
+    let was = rules(&model.doc);
+    assert_eq!((was.len(), &was[0][1]), (1, &json!("wall")));
+    let (back, notes) = there_and_back(&model, "");
+    assert_eq!((rules(&back), notes), (was, json!([])));
+    let (back, notes) = there_and_back(&model, "design.userParameters.itemByName('wall').deleteMe()");
+    assert_eq!((rules(&back), notes.as_array().unwrap().len()), (vec![], 1), "{notes}");
+    assert!(notes[0].as_str().unwrap().contains("the sheet metal rule"), "{notes}");
 }

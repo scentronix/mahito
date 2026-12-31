@@ -126,7 +126,7 @@ fn golden(bodies: &Json) -> Vec<u8> {
 fn cycle(case: &str, script: &str, folder: &Path) -> Got<String> {
     make(case, script, folder).map_err(|e| NOT_HERE.to_owned() + &e)?;
     let there_and_back = || {
-        let pushed = ma(folder, &["push", "-d", case, "-s", &session()], "")?;
+        let pushed = ma(folder, &["push", "--sheet-metal", "-d", case, "-s", &session()], "")?;
         ma(folder, &["new", "back"], "")?;
         let pulled = ma(folder, &["pull", "-s", &session(), "-d", "back"], "")?;
         Ok((pushed, pulled, ma(folder, &["verify", "-d", "back", "-s", &session()], "")?))

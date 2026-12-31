@@ -494,7 +494,7 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
     let mut beyond: Vec<Json> = pulled["beyond"].as_array().cloned().unwrap_or_default();
     beyond.extend(mahito_model::exchange::beyond(&pulled["outline"]).into_iter().map(Json::from));
     if !beyond.is_empty() {
-        let message = format!("{from} has {} features that Mahito's own modeller does not have.", beyond.len());
+        let message = format!("{from} has {} features that a pull cannot bring into a document.", beyond.len());
         return Err(Failure::new("NEEDS_FUSION", message)
             .hint("Go on with this design in Fusion: `ma fusion run`, `ma fusion inspect`, ...")
             .details(json!({ "beyond": beyond })));

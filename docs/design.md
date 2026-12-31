@@ -148,6 +148,8 @@ Flanges, unfolds and refolds are made by calls that Fusion's API marks as a prev
 change. So they are all in one file, `sheet.js`, and a push makes them only with `--sheet-metal`. Before it
 opens a design it looks each call up in Fusion's API, by its name only. If one fails later, or if the two are
 not the same, everything is taken back.
+A pull reads the edges and faces of sheet metal from just before each feature. For a contour flange it looks for
+the sketch whose lines lie on the walls, and refuses if that is not one.
 
 A push leaves the document's name and a digest of its text in the design, and beside the document, where
 a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
@@ -426,7 +428,9 @@ of its features. Some of what all that settled:
   the one that is met first from the root down, each with all that is in it before the next. A document has the place
   that comes of it, and `ma push` works out the matrix for that.
 - `initialTransform` is set as seen from the root.
-- Rolling the timeline back undoes what joints were driven to. In Mahito they stay as they are.
+- Rolling the timeline back undoes what joints were driven to, and so does `computeAll`. In Mahito they stay as they are.
+- When the timeline goes on over an unfold, or that is suppressed, `getPhysicalProperties` still tells of a body what
+  it told before, if it was asked then. `volume` and the box are right. By way of the start of the timeline it forgets.
 - A closed group of the timeline is one step, for `count`, `markerPosition` and the `index` of what comes after it, and
   what is in it has no `index`. An open one has none itself. Taking a run back closes no group that it opened,
   and opens one in which it turned a step on. Fusion's own STEP import makes a closed one.
@@ -561,15 +565,16 @@ of its features. Some of what all that settled:
   lines that only end in the same place, without sharing the point, make a flange without a body.
 - The lengths of a hem run from the outermost point of its bend back to its tip, and the rule's radius is not
   used. A flat hem still has 0.01 mm inside. A roll that comes round into the sheet melts into it: refused.
+- From after an edge flange, a hem or an unfold Fusion tells other edges and faces than it was made on, without a
+  word. Of an unfolded bend it tells both sides. Along which lines a contour flange goes it never tells.
 - An unfolded bend of angle `A` is `A (R + K T)` long, and the faces of the flat sheet stay apart. What is cut
   there bends by the same: `u` past the start of the bend is at the angle `u / (R + K T)`. A round or slanted cut
   in a bend becomes free-form, so Mahito refuses it. A refold brings back the very same shape in the same place. But
   unless both faces of each bend were listed, Fusion can show the part on its other side until `computeAll`, and a
-  cut made before that misses it for good. A
+  cut made before that misses it for good. A push and a pull compute first. A
   component has one unfolded body at a time: until that is refolded, an unfold of it or of another body fails. A
   sketch on a part that was unfolded has other axes, also after the refold. So Mahito makes none there, nor a
-  construction plane, nor anything that goes by which way an edge or the axis of a round face runs. The face that
-  stays can only be read right before the unfold.
+  construction plane, nor anything that goes by which way an edge or the axis of a round face runs.
 - A flat pattern has one face on each side, however many bends there are, with the longest straight edge along x
   from the origin. Bends are lines in the middle of what they take up.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
