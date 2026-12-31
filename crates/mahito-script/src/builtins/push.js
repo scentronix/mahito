@@ -552,8 +552,9 @@
     },
     joint(component, f) {
       const side = ({ occurrence, on }) => {
-        const native = on.face ? faceAt(on.face) : edgeAt(on.edge);
+        const native = on.point ? pointOf(occurrence ? done.get(occurrence).component : component, on.point) : on.face ? faceAt(on.face) : edgeAt(on.edge);
         const seen = occurrence ? native.createForAssemblyContext(done.get(occurrence)) : native, centre = F.JointKeyPointTypes.CenterKeyPoint;
+        if (on.point) return F.JointGeometry.createByPoint(seen);
         return on.face ? F.JointGeometry.createByPlanarFace(seen, null, centre) : F.JointGeometry.createByCurve(seen, centre);
       };
       const input = component.joints.createInput(side(f.one), side(f.two)), { kind, axis, value: turned } = f.motion;

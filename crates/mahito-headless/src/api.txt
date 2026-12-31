@@ -165,7 +165,8 @@ fusion.BRepEdge < Base
 fusion.BRepVertices < Base
   count item(index)
 fusion.BRepVertex < Base
-  geometry edges faces body
+  geometry edges faces body assemblyContext nativeObject
+  createForAssemblyContext(occurrence)
 fusion.PhysicalProperties < Base
   mass volume area density centerOfMass
 fusion.AreaProperties < Base
@@ -232,8 +233,8 @@ fusion.ConstructionPointInput < Base
   setByPoint(point) setByCenter(circularEntity) setByTwoEdges(edgeOne,edgeTwo) setByEdgePlane(edge,plane)
   setByThreePlanes(planeOne,planeTwo,planeThree) setByDistanceOnPath(pathEntity,distance)
 fusion.ConstructionPoint < Base
-  name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage
-  deleteMe()
+  name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage assemblyContext nativeObject
+  deleteMe() createForAssemblyContext(occurrence)
 fusion.ConstructionPointPointDefinition < Base
   pointEntity
 fusion.ConstructionPointCenterDefinition < Base
@@ -518,7 +519,7 @@ fusion.Joints < Base
   count item(index) itemByName(name) createInput(geometryOrOriginOne,geometryOrOriginTwo) add(input)
 fusion.JointGeometry < Base
   origin primaryAxisVector secondaryAxisVector thirdAxisVector keyPointType entityOne
-  !createByPlanarFace(face,edge,keyPointType) !createByCurve(curve,keyPointType)
+  !createByPlanarFace(face,edge,keyPointType) !createByCurve(curve,keyPointType) !createByPoint(point)
 fusion.JointInput < Base
   geometryOrOriginOne= geometryOrOriginTwo= angle= offset= isFlipped= jointMotion
   setAsRigidJointMotion() setAsRevoluteJointMotion(rotationAxis) setAsSliderJointMotion(sliderDirection)

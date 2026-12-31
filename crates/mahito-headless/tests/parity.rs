@@ -492,7 +492,7 @@ fn a_push_says_why_it_leaves_constraints_out() {
     assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([said])));
 }
 
-/// Construction in a part: there and back.
+/// Construction in a part, with joints on its points: there and back.
 #[test]
 fn constructions_go_there_and_back() {
     let model = build(
@@ -500,10 +500,10 @@ fn constructions_go_there_and_back() {
         design.userParameters.add("lean", value("30 deg"), "deg", "")
         const part = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 0, 0); const o = root.occurrences.addNewComponent(m), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
           rect(s, 0, 0, 2, 1); own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW); return o }
-        const own = part(9).component, b = own.bRepBodies.item(0)
+        const [one, two] = [part(5), part(9)], own = two.component, b = own.bRepBodies.item(0)
         const make = (kind, way, ...from) => { const input = own[kind].createInput(); input[`setBy${way}`](...from); return own[kind].add(input) }
         const corner = (o, x, y, z) => o.bRepBodies.item(0).vertices.toArray().find((v) => v.geometry.isEqualToByTolerance(point(x, y, z), 1e-6))
-        make("constructionPoints", "Point", corner(own, 2, 0, 1)); const up = make("constructionAxes", "PerpendicularAtPoint", flat(b, "z", true), corner(own, 2, 1, 1))
+        const spot = make("constructionPoints", "Point", corner(own, 2, 0, 1)), up = make("constructionAxes", "PerpendicularAtPoint", flat(b, "z", true), corner(own, 2, 1, 1))
         const above = own.sketches.add(make("constructionPlanes", "Offset", own.xYConstructionPlane, value("30 mm")))
         make("constructionAxes", "PerpendicularAtPoint", flat(b, "z", true), above.sketchPoints.add(point(0.5, 0.5, 0)))
         make("constructionPlanes", "Angle", b.edges.toArray().filter(along("x"))[0], value("lean"), own.xYConstructionPlane)
@@ -512,7 +512,11 @@ fn constructions_go_there_and_back() {
         make("constructionPlanes", "Tangent", wall, value("2 * lean"), own.xZConstructionPlane).name = "slope"
         make("constructionPlanes", "AngleOnCurvedFace", wall, value("lean"), own.xZConstructionPlane)
         make("constructionPlanes", "DistanceOnPath", bend, value("lean / 1 rad")); make("constructionPoints", "DistanceOnPath", bend, value(0.25))
-        const row = own.features.rectangularPatternFeatures; row.add(row.createInput(collection([b]), up, value("2"), value("30 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#,
+        const row = own.features.rectangularPatternFeatures; row.add(row.createInput(collection([b]), up, value("2"), value("30 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        const input = root.joints.createInput(F.JointGeometry.createByPoint(spot.createForAssemblyContext(two)), F.JointGeometry.createByPoint(corner(one, 7, 1, 1)))
+        input.setAsRigidJointMotion(); root.joints.add(input)
+        const third = part(30), origin = third.component.originConstructionPoint.createForAssemblyContext(third)
+        const onto = root.joints.createInput(F.JointGeometry.createByPoint(origin), F.JointGeometry.createByPoint(spot.createForAssemblyContext(two))); onto.setAsRigidJointMotion(); root.joints.add(onto)"#,
     );
     let (report, there) = pushed(&model);
     assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
@@ -542,7 +546,7 @@ fn constructions_go_there_and_back() {
 
     // Each component counts its own.
     let host: Arc<dyn Host> = Arc::new(Headless::new(back, false));
-    let script = "return [root, root.occurrences.item(0).component].map((own) => { const i = own.constructionPoints.createInput()
+    let script = "return [root, root.occurrences.item(1).component].map((own) => { const i = own.constructionPoints.createInput()
         i.setByPoint(own.sketches.add(own.xYConstructionPlane).originPoint); return own.constructionPoints.add(i).name })";
     let mut report = execute(&host, Job::Script(script), &Options::default());
     assert_eq!(report["result"].take(), json!(["Point1", "Point3"]), "{report}");

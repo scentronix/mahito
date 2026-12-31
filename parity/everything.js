@@ -95,7 +95,7 @@ construct("constructionPlanes", [
 ])
 construct("constructionAxes", [["CircularFace", wall], ["Edge", one], ["TwoPoints", spot, corner], ["TwoPlanes", XY, XZ], ["NormalToFaceAtPoint", wall, spot], ["PerpendicularAtPoint", wall, spot]])
 construct("constructionPoints", [["Point", corner], ["Center", hoop], ["TwoEdges", one, two], ["EdgePlane", one, YZ], ["ThreePlanes", XY, XZ, YZ], ["DistanceOnPath", one, V("0.5")]])
-root.sketches.add(root.constructionPlanes.item(2))
+root.sketches.add(root.constructionPlanes.item(2)); F.JointGeometry.createByPoint(root.constructionPoints.item(0))
 
 // an assembly with every joint
 const place = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 100, 0); return m }

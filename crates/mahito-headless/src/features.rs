@@ -910,6 +910,9 @@ impl State {
             (Obj::OriginPlane(..) | Obj::OriginAxis(..) | Obj::OriginPoint(..), "deleteMe") => {
                 Err(Failure::new("MODEL_ERROR", "What is at the origin cannot be deleted."))
             }
+            (Obj::Place(..) | Obj::OriginPoint(..), "createForAssemblyContext") => {
+                self.placed_point(obj, args).map(Some)
+            }
             (Obj::List(list @ (List::Planes(_) | List::Axes(_) | List::Places(_))), _) => {
                 self.call_construction(list, name, args)
             }

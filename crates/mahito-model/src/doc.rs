@@ -4,7 +4,7 @@
 use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
-use crate::datum::{By, Datum};
+use crate::datum::{By, Datum, PointRef};
 use crate::material::Material;
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
@@ -705,12 +705,13 @@ pub struct JointEnd {
     pub on: Spot,
 }
 
-/// The middle of a flat face, or of a round edge.
+/// The middle of a flat face or of a round edge, or a point.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Spot {
     Face(FaceRef),
     Edge(EdgeRef),
+    Point(PointRef),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -834,6 +835,7 @@ impl Document {
             What::Revolve(r) => constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
             What::Rectangular(p) => std::iter::once(&p.one).chain(&p.two).any(|row| constructed(&row.axis)),
+            What::Joint(j) => [&j.one, &j.two].iter().any(|end| matches!(end.on, Spot::Point(_))),
             _ => false,
         };
         let of = |f: &Feature| match &f.what {

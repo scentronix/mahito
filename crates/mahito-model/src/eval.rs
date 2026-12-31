@@ -2736,6 +2736,10 @@ impl Work<'_> {
                 edge_spot(body.brep(), e)
                     .ok_or_else(|| ModelError::needs_fusion("A joint on an edge that is not round"))?
             }
+            Spot::Point(r) => {
+                let o = self.joint_point(&component, r)?;
+                return Ok((Frame { o, ..Frame::WORLD }, place));
+            }
         };
         Ok((joint_frame(o, n), place))
     }
