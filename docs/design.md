@@ -218,6 +218,8 @@ of its features. Some of what all that settled:
 - Copies of new bodies that touch each other stay bodies of their own. Up to 0.1.3 they were one, so a document
   says which patterns have such copies (`touching`). In one that does not, what names a body of that pattern has
   lost it, and is listed in `issues`: it could mean another now.
+- The x axis of a joint on a face or a round edge follows from the way z that it looks: Z if z lies along X, X if z
+  is square to X, and otherwise X laid into the plane and turned round.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
