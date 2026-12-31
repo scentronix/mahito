@@ -1795,6 +1795,19 @@ fn threads_are_read_and_changed() {
     assert_eq!((&hole["hole"], &hole["length"], &hole["offset"]), (&json!("Hole1"), &json!(1.1), &json!(0.1)));
 }
 
+/// A mirror turns the axis of a rod over, and leaves the ends of a thread where they are, as in Fusion.
+#[test]
+fn a_thread_on_a_mirrored_rod_begins_at_the_same_end() {
+    let script = r#"
+        const list = root.features.mirrorFeatures, over = (b, ...planes) => planes.reduce((b, plane) => list.add(list.createInput(collection([b]), plane)).bodies.item(0), b)
+        const shafts = [["20 mm"], ["-20 mm"], ["20 mm", YZ], ["-20 mm", YZ], ["20 mm", XY], ["20 mm", YZ, XZ]].map(([long, ...planes], n) => over(rod(5, 10 * n + 5, 0.5, long).bodies.item(0), ...planes))
+        const walls = shafts.map((b) => barrel(b, 0.5)), ways = walls.map((wall) => wall.geometry.axis.z)
+        const begins = [false, true].map((low) => { const made = walls.map((wall) => thread(wall, screw("M10x1.5", "6g", false), "5 mm", "0 mm", low)); const said = ma.threads().map((t) => t.from[2]); made.forEach((t) => t.deleteMe()); return said })
+        return [ways, ...begins]"#;
+    let high = [1, -1, 1, -1, -1, 1];
+    assert_eq!(built(&open(), script), json!([[1, -1, -1, 1, 1, 1], high, high.map(|z| -z)]));
+}
+
 /// In Fusion the input of a thread feature says which way it turns, whatever its ThreadInfo says. A hole has
 /// only the info.
 #[test]
@@ -2659,6 +2672,69 @@ fn arcs_that_nearly_go_on_leave_their_neighbours_as_they_are() {
         return wrong"#,
     );
     assert_eq!(said, json!([]));
+}
+
+/// The axis of a tapered extrusion points where it went, as measured in Fusion. Mahito 0.1.4 had it point away from
+/// the tip, and what was turned about it then has to stay where it is.
+#[test]
+fn a_pattern_turns_about_a_tapered_face_as_in_fusion() {
+    let host = open();
+    let ways = built(
+        &host,
+        r#"
+        return [["20 mm", "-10 deg"], ["20 mm", "10 deg"], ["-20 mm", "-10 deg"]].map(([height, taper], n) => {
+          const s = sketch(); circle(s, 20 * n, 0, 1); const list = root.features.extrudeFeatures, i = list.createInput(prof(s), NEW)
+          i.setOneSideExtent(F.DistanceExtentDefinition.create(value(height)), F.ExtentDirections.PositiveExtentDirection, value(taper))
+          const wall = list.add(i).sideFaces.item(0), small = box(20 * n + 4, 0, 20 * n + 5, 1, "3 mm").bodies.item(0)
+          const rings = root.features.circularPatternFeatures, turn = rings.createInput(collection([small]), wall); turn.quantity = value("2"); turn.totalAngle = value("90 deg"); rings.add(turn)
+          return wall.geometry.axis.z
+        })"#,
+    );
+    assert_eq!(ways, json!([1, 1, -1]));
+    let mirrored = r#"
+        const list = root.features.mirrorFeatures, up = (b, plane) => list.add(list.createInput(collection([b]), plane)).bodies.item(0).faces.toArray().find((f) => !isPlane(f)).geometry.axis.z
+        return [up(rod(0, 6, 1, "20 mm").bodies.item(0), XY), up(rod(0, 6, 1, "20 mm").bodies.item(0), XZ)]"#;
+    assert_eq!(built(&open(), mirrored), json!([1, -1]));
+    let copies = "return [2, 5, 8].map((n) => Math.round(root.bRepBodies.item(n).boundingBox.minPoint.y))";
+    assert_eq!(run(&host, copies), json!([4, 4, -5]));
+    let text = host.model().doc.to_json();
+    assert!(text.contains("\"forward\": true"));
+    let older = Arc::new(Headless::new(Model::new(as_in_0_1_4(&text)).unwrap(), false));
+    assert!(older.model().doc.to_json().starts_with("{\n  \"mahito\": 1,"));
+    assert_eq!(run(&older, copies), json!([-5, 4, 4]));
+}
+
+/// Mahito 0.1.4 turns about a plain rod the way Fusion does, so it can go on with a pattern about one. That of a cone it
+/// would turn the other way, also once one that is suppressed is there again.
+#[test]
+fn only_a_pattern_that_turned_otherwise_needs_the_fifth_format() {
+    let about = |wall: &str, angle: &str| {
+        format!(
+            r#"
+            const made = {wall}, face = made.sideFaces.item(0), rings = root.features.circularPatternFeatures
+            const turn = rings.createInput(collection([box(4, 0, 5, 1, "3 mm").bodies.item(0)]), face)
+            turn.quantity = value("4"); turn.totalAngle = value("{angle}"); const ring = rings.add(turn)"#
+        )
+    };
+    let plain = r#"rod(0, 0, 1, "20 mm")"#;
+    let cone = r#"(() => { const s = sketch(); circle(s, 0, 0, 1); const l = root.features.extrudeFeatures, i = l.createInput(prof(s), NEW); i.setDistanceExtent(false, value(1)); i.taperAngle = value("-5 deg"); return l.add(i) })()"#;
+    let (asleep, away) = ("ring.timelineObject.isSuppressed = true", "made.timelineObject.isSuppressed = true");
+    for (format, script) in [
+        (1, about(plain, "360 deg")),
+        (1, about(plain, "90 deg")),
+        (1, format!("{}; {asleep}", about(plain, "90 deg"))),
+        (5, about(cone, "90 deg")),
+        // Its copies come in another order.
+        (5, about(cone, "360 deg")),
+        (5, format!("{}; {asleep}", about(cone, "90 deg"))),
+        (5, format!("{}; {asleep}; {away}", about(cone, "90 deg"))),
+        (5, format!("{}; {away}", about(cone, "90 deg"))),
+    ] {
+        let host = open();
+        built(&host, &script);
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{script}: {}", &text[..20]);
+    }
 }
 
 /// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own
@@ -4047,6 +4123,8 @@ fn a_pattern_turns_about_the_side_of_a_loft() {
     let up = json!([[98, -2, 0], [99, -1, 4], [95.6716, 4.0973, 0.8215]]);
     let down = json!([[119, 1, 4], [118, 2, 0], [116.5588, -5.0997, 0.3636]]);
     assert_eq!(out, json!([cones, [up, down]]));
+    let ways = "return [[[0, 2], [4, 1]], [[0, 1], [4, 2]], [[4, 1], [0, 2]], [[0, 2], [4, 2]], [[4, 2], [0, 2]]].map((of, n) => round(rings(20 * n, ...of)).geometry.axis.z)";
+    assert_eq!(built(&open(), &format!("{TURNS}{ways}")), json!([1, -1, 1, 1, -1]));
 }
 
 /// Which way the other sides of lofts point nobody has looked.

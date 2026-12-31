@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
-use mahito_model::eval::{edge_ref, face_ref, find_edge, follow_edge, follow_face};
+use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
@@ -220,6 +220,13 @@ impl State {
         self.fixed(class, list)
     }
 
+    /// The axis of a round face, if it points the other way than in the model. There that of a cone goes away from its
+    /// tip, and a mirror does not turn one over.
+    pub(crate) fn turned_axis(&self, brep: &Brep, i: usize) -> Option<V3> {
+        let (Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. }) = *brep.surface(i) else { return None };
+        axis_way(&self.model, brep, i).filter(|way| way.dot(axis) < 0.0)
+    }
+
     fn get_face(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {
         let brep = site.brep.clone();
         let face = &brep.faces[i];
@@ -229,7 +236,13 @@ impl State {
             "tempId" => return Some((i as f64).into()),
             "centroid" => Obj::Point(face.centroid),
             "pointOnFace" => Obj::Point(face.inside),
-            "geometry" => surface_of(&brep, i),
+            "geometry" => {
+                let mut made = surface_of(&brep, i);
+                if let (Obj::Surface { frame, .. }, Some(way)) = (&mut made, self.turned_axis(&brep, i)) {
+                    *frame = Frame::from_normal(frame.o, way);
+                }
+                made
+            }
             "evaluator" => Obj::Evaluator(site.clone(), i),
             "edges" => {
                 let mut seen: Vec<usize> = Vec::new();
@@ -404,6 +417,15 @@ impl State {
                 let normal = self.put(Obj::Vector(site.brep.normal(*i, p)));
                 // Python's way of handing back a success flag and the answer.
                 Some(Value::List(vec![true.into(), normal]))
+            }
+            (Obj::Evaluator(site, i), "getParameterAtPoint")
+                if let Surface::Cylinder { o, axis, r } = *site.brep.surface(*i) =>
+            {
+                // The first goes along with the axis of the model, in radii, and the second about the one that is told.
+                let (off, told) = (self.point(args, 0)? - o, self.turned_axis(&site.brep, *i).unwrap_or(axis));
+                let about = Frame::from_normal(o, told);
+                let at = v2(off.dot(axis) / r, off.dot(about.y).atan2(off.dot(about.x)));
+                Some(Value::List(vec![true.into(), self.put(Obj::Point2(at))]))
             }
             (Obj::Evaluator(site, i), _) => match site.brep.surface(*i).free() {
                 Some(s) => self.evaluate(site, *i, s, name, args)?,

@@ -117,5 +117,5 @@ pub fn find(name: &str) -> Option<&'static Builtin> {
 
 /// The scripts any other script can call, as `ma.inspect(...)`.
 pub(crate) fn library() -> &'static str {
-    include_str!("report.js").trim_end()
+    concat!("(", include_str!("report.js"), ")(", include_str!("headings.js"), ")")
 }

@@ -1506,13 +1506,17 @@ impl State {
                     whole: !flag("patternDistanceType", false),
                 })
             }
-            "fusion.CircularPatternFeatureInput" => What::Circular(Circular {
-                what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
-                axis: input.read("axis", |a| self.axis_ref(a, 0, &c))?,
-                count: quantity(self, "quantity", Kind::Scalar, Some("3"))?,
-                angle: quantity(self, "totalAngle", Kind::Angle, Some("360 deg"))?,
-                symmetric: flag("isSymmetric", false),
-            }),
+            "fusion.CircularPatternFeatureInput" => {
+                let axis = input.read("axis", |a| self.axis_ref(a, 0, &c))?;
+                What::Circular(Circular {
+                    what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                    count: quantity(self, "quantity", Kind::Scalar, Some("3"))?,
+                    angle: quantity(self, "totalAngle", Kind::Angle, Some("360 deg"))?,
+                    symmetric: flag("isSymmetric", false),
+                    forward: matches!(axis, AxisRef::Face(_)),
+                    axis,
+                })
+            }
             _ => return Err(Failure::new("INTERNAL", format!("{} makes nothing.", input.class))),
         })
     }

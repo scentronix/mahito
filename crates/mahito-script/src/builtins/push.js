@@ -3,7 +3,7 @@
 // with their expressions, and the parameters by the names they have in the document.
 //
 // `outline` is the document with every body, face, edge and profile told by where it is. `sheet.js` makes sheet metal.
-({ outline, stamp }, S, { read, xyz, heading }, sheets) => {
+({ outline, stamp }, S, { read, xyz, heading, highEnd }, sheets) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
   const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
@@ -53,17 +53,16 @@
     known.add(p.name);
   }
 
-  // A distance along a line or an edge that goes the other way there. What else uses its name still means the same:
-  // then a parameter has the name, and the distance is less that.
-  const reversed = (pattern, which, q) => {
-    const told = `${pattern}: along the same line or edge Fusion goes the other way, so its distance in direction ${which} is turned round there`;
+  // The distance or angle of a pattern that goes the other way there. What else uses its name still means the same:
+  // then a parameter has the name, and this is less that.
+  const reversed = (told, q, units) => {
     if (![...(outline.parameters ?? []), ...quantities].some((other) => words(other.expression).includes(q.name))) {
       notes.push(told);
       return { ...q, expression: `-(${q.expression})`, value: -q.value };
     }
     notes.push(`${told}. '${q.name}' is a parameter there, as more is made with it`);
     vacate(q.name);
-    const made = design.userParameters.add(q.name, amount(q), outline.units, "");
+    const made = design.userParameters.add(q.name, amount(q), units, "");
     if (!ready(q.expression)) later.push([made, q.expression]);
     known.add(q.name);
     return { expression: `-${q.name}`, value: -q.value };
@@ -610,8 +609,8 @@
       const made = feature(component, "thread", [collection(faces), threadOf(f.thread, f.inside)], (input) => {
         if (f.thread.left) input.isRightHanded = false; // what the info says does not count here
         if (!reach) return;
-        // The axis of a face may point the other way here, and then its high end is the other one.
-        const turned = faces.map((face, i) => dot(xyz(face.geometry.axis), f.axes[i]) < 0);
+        // A face may run the other way here, and then its high end is the other one.
+        const turned = faces.map((face, i) => dot(highEnd(face), f.axes[i]) < 0);
         if (turned.some((t) => t !== turned[0])) notes.push(`${f.name}: the thread starts at the other end on some of its faces`);
         input.isFullLength = false;
         input.threadOffset = amount(reach.offset);
@@ -661,7 +660,7 @@
         const runs = course.runs ? heading(axes[i]) : undefined;
         return runs ? dot(runs, course.goes) < 0 : course.against;
       });
-      const [one, two] = rows.map((row, i) => (against[i] ? reversed(f.name, ["one", "two"][i], row.distance) : row.distance));
+      const [one, two] = rows.map((row, i) => (against[i] ? reversed(`${f.name}: along the same line or edge Fusion goes the other way, so its distance in direction ${["one", "two"][i]} is turned round there`, row.distance, outline.units) : row.distance));
       if (against.includes(null)) notes.push(`${f.name}: Mahito does not know which way Fusion goes along its edge, so its copies can be on the other side there. Look where they are.`);
       if (rows.some(({ course }) => course.unseen)) notes.push(`${f.name}: what it goes along is not there while it is suppressed, so nobody looked which way Fusion goes. Once it is not, look where its copies are.`);
       const args = [repeated(f.what), axes[0], amount(f.one.count), amount(one), spacing];
@@ -675,12 +674,16 @@
       return made;
     },
     circular(component, f) {
+      // All the way round it comes to the same.
+      const { against } = f.course ?? {}, part = Math.abs(f.angle.value) < 2 * Math.PI - 1e-9;
+      const angle = part && against ? reversed(`${f.name}: about the same face Fusion turns the other way, so its angle is turned round there`, f.angle, "deg") : f.angle;
+      if (part && against === null) notes.push(`${f.name}: Mahito does not know which way Fusion turns about its face, so its copies can be on the other side there. Look where they are.`);
       const made = feature(component, "circularPattern", [repeated(f.what), axisOf(component, f.axis)], (input) => {
         input.quantity = amount(f.count);
-        input.totalAngle = amount(f.angle);
+        input.totalAngle = amount(angle);
         input.isSymmetric = f.symmetric;
       });
-      christen(made.quantity, f.count); christen(made.totalAngle, f.angle);
+      christen(made.quantity, f.count); christen(made.totalAngle, angle);
       return made;
     },
     occurrence(component, f) {

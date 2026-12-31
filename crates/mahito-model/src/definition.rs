@@ -289,7 +289,9 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 self::axis(axis, visit);
             }
         }
-        What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _ }) => self::axis(axis, visit),
+        What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _, forward: _ }) => {
+            self::axis(axis, visit)
+        }
         What::Sheet(sheet) => match sheet {
             Sheet::Base(Base { profiles, side: _ }) => visit(Reference::Profiles(profiles), None),
             Sheet::Contour(Contour { sketch: _, curves: _, side: _, reach: _, radius: _ }) => {}

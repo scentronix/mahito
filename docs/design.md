@@ -22,9 +22,9 @@ silicon).
 A document holds what a person would say about a design: parameters, sketches with their constraints, a
 timeline of features with expressions in it, components, joints. No geometry but where a sketch lies on
 a face, or on a plane that can tilt and is not across a curve, which depends on where that was before,
-and which way a row goes along an edge: all the rest is worked out from it. Only whether an edge runs
-another way than up to 0.1.4 is written down as well (`otherwise`), for the format to follow from the
-document alone. So it is small, it can be read and compared as text, and it can be built again
+and which way a row goes along an edge: all the rest is worked out from it. Only whether an edge runs,
+or a pattern turns, another way than up to 0.1.4 is written down as well (`otherwise`), for the format
+to follow from the document alone. So it is small, it can be read and compared as text, and it can be built again
 somewhere else, which is what `push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
@@ -516,6 +516,13 @@ of its features. Some of what all that settled:
   the last of two that are square to it. The plane that Fusion wants for it does not count, nor can it be read.
 - What is square to a round face at a point looks the way the face does: out of a pin, and into a bore. A mirror
   turns the axis of an extruded wall over.
+- The axis of a tapered extrusion points where it was extruded to, whichever end is the narrower, that of a revolved
+  cone goes with the revolution, and that of the tip of a hole into the hole. A circular pattern about a round face
+  turns by its axis. About others, as of a chamfer or of what was mirrored twice, a part of a turn is `NEEDS_FUSION`,
+  unless a pull has read that it goes Mahito's way. A pattern of up to 0.1.4 turns away from the tip of a cone, and
+  about a mirrored face the other way. A push of one has its angle below zero, or says that it does not know.
+- The high and the low end of a thread stay where they are in a mirror, though it turns the axis of the face over. The
+  first parameter of the face still runs to the high end then, and the second about the axis by the right hand.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
 - With a second direction, also for one row, both directions of a rectangular pattern go away from where their

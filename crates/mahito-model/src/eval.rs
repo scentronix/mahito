@@ -27,7 +27,7 @@ mod sheet;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
-pub use datum::{find_vertex, origin_seat, vertex_ref};
+pub use datum::{axis_way, find_vertex, origin_seat, vertex_ref};
 pub(crate) use pattern::Course;
 
 /// Why a document, or a change to one, does not work out.
@@ -1900,19 +1900,6 @@ impl Work<'_> {
         }
     }
 
-    /// An axis to turn about, the way it points in Fusion.
-    fn turning(&self, r: &mut AxisRef) -> Result<(V3, V3)> {
-        let (o, d) = self.axis(r)?;
-        let Some(known) = self.lofted(r)? else { return Ok((o, d)) };
-        if !known {
-            return Err(sideways());
-        }
-        let AxisRef::Face(face) = r else { return Ok((o, d)) };
-        let (body, f) = self.face(face)?;
-        // That of a cone points to its narrower end there.
-        Ok((o, if matches!(body.brep().surface(f), Surface::Cone { .. }) { -d } else { d }))
-    }
-
     /// Whether anybody has looked which way the axis of a side of a loft points, or a straight edge of one. None if
     /// it is neither.
     fn lofted(&self, r: &mut AxisRef) -> Result<Option<bool>> {
@@ -1936,14 +1923,12 @@ impl Work<'_> {
             _ => None,
         };
         let Some(loft) = labels().find_map(maker) else { return Ok(None) };
-        let bare = |s: &Section| s.end.is_none() && !matches!(s.through, Through::Point(_));
-        let plain = loft.operation == Operation::New && loft.sections.len() == 2 && loft.sections.iter().all(bare);
         // Not of a copy, nor of the edges round an end or where a side closes.
         let side = |label: &mahito_kernel::Label| {
             maker(label) == Some(loft) && label.contains(":side:") && !label.contains('#')
         };
         let seam = matches!(faces[..], [one, two] if one == two);
-        Ok(Some(plain && !seam && labels().all(side)))
+        Ok(Some(datum::is_plain(loft) && !seam && labels().all(side)))
     }
 
     /// The bodies it made or changed.
@@ -1997,10 +1982,29 @@ impl Work<'_> {
             }
             What::Rectangular(p) => self.rectangular(p),
             What::Circular(p) => {
-                let (o, d) = self.turning(&mut p.axis)?;
+                // As long as nobody knows better.
+                self.otherwise = p.forward;
+                let (o, mut d) = self.axis(&mut p.axis)?;
                 let n = whole(self.value(&p.count))?;
                 let total = self.value(&p.angle);
                 let round = total.abs() > std::f64::consts::TAU - 1e-9;
+                if matches!(p.axis, AxisRef::Edge(_)) && self.lofted(&mut p.axis)? == Some(false) {
+                    return Err(sideways());
+                }
+                if let (AxisRef::Face(face), true) = (&mut p.axis, p.forward) {
+                    let (body, f) = self.face(face)?;
+                    match axis_way(self.model, body.brep(), f) {
+                        Some(way) => {
+                            self.otherwise = way.dot(d) < 0.0;
+                            d = way;
+                        }
+                        None if round => self.otherwise = false, // It comes to the same.
+                        None => return Err(pattern::unsure_about()),
+                    }
+                }
+                if self.asleep {
+                    return Ok(());
+                }
                 let step = if round { total / f64::from(n) } else { total / f64::from((n - 1).max(1)) };
                 // On both sides of the original, with one more before it than after if it has to be.
                 let before = if p.symmetric { n / 2 } else { 0 };

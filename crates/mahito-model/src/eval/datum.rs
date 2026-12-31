@@ -70,6 +70,46 @@ fn crossing(one: &Frame, two: &Frame) -> Result<(V3, V3)> {
     Ok(((two.z.cross(d) * a + d.cross(one.z) * b) * (1.0 / d.dot(d)), d.unit()))
 }
 
+/// Which way the axis of a cylinder or a cone points in Fusion, if that is known.
+pub fn axis_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
+    let doc = &model.doc;
+    swept_way(model, brep, f).or_else(|| {
+        let label = &brep.solid.faces[brep.faces[f].source as usize].label;
+        let What::Loft(loft) = &doc.feature(label.split(':').next()?)?.what else { return None };
+        // Not of a copy.
+        let known = is_plain(loft) && label.contains(":side:") && !label.contains('#');
+        match *brep.surface(f) {
+            Surface::Cylinder { axis, .. } if known => Some(axis),
+            Surface::Cone { axis, .. } if known => Some(-axis), // To its narrower end.
+            _ => None,
+        }
+    })
+}
+
+/// Whether a loft just goes from one section to another, in a body of its own.
+pub(super) fn is_plain(loft: &Loft) -> bool {
+    let bare = |s: &Section| s.end.is_none() && !matches!(s.through, Through::Point(_));
+    loft.operation == Operation::New && loft.sections.len() == 2 && loft.sections.iter().all(bare)
+}
+
+/// The same for what is not lofted. It is known of what these make, and of extrusions also when mirrored once.
+fn swept_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
+    let (Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. }) = *brep.surface(f) else { return None };
+    let face = &brep.solid.faces[brep.faces[f].source as usize];
+    let mut names = face.label.split('#');
+    let maker = |name: &str| model.doc.feature(name.split([':', '.']).next()?).map(|f| &f.what);
+    let made = names.next().and_then(maker);
+    let mirrored = names.filter(|copy| matches!(maker(copy), Some(What::Mirror(_)))).count();
+    let known = match made {
+        Some(What::Extrude(_)) => mirrored < 2,
+        Some(What::Revolve(_) | What::Hole(_)) => mirrored == 0,
+        _ => false,
+    } && face.run != V3::ZERO
+        && !model.was_unfolded(&brep.solid);
+    // A mirror turns the axis over as well.
+    known.then(|| if (face.run.dot(axis) < 0.0) == (mirrored == 0) { -axis } else { axis })
+}
+
 impl Work<'_> {
     pub(super) fn datum(&mut self, d: &mut Datum) -> Result<()> {
         let point = |o: V3| Frame { o, ..Frame::WORLD };
@@ -343,25 +383,13 @@ impl Work<'_> {
         let (Surface::Cylinder { o, axis, .. } | Surface::Cone { o, axis, .. }) = surface else {
             return Err(ModelError::model("That face is no cylinder, nor a cone."));
         };
-        let face = &brep.solid.faces[brep.faces[f].source as usize];
-        // Which way the axis points is only known of what these make, and of extrusions also when mirrored once.
-        let mut names = face.label.split('#');
-        let maker = |name: &str| self.model.doc.feature(name.split([':', '.']).next()?).map(|f| &f.what);
-        let made = names.next().and_then(maker);
-        let mirrored = names.filter(|copy| matches!(maker(copy), Some(What::Mirror(_)))).count();
-        let known = match made {
-            Some(What::Extrude(_)) => mirrored < 2,
-            Some(What::Revolve(_) | What::Hole(_)) => mirrored == 0,
-            _ => false,
-        } && face.run != V3::ZERO
-            && !self.model.was_unfolded(&body.solid);
-        if !known {
-            return Err(ModelError::needs_fusion(
+        let way = swept_way(self.model, brep, f).ok_or_else(|| {
+            ModelError::needs_fusion(
                 "Something built on the axis of a round face that is not just extruded, revolved or drilled",
-            ));
-        }
-        // A mirror turns the axis over as well.
-        let axis = if (face.run.dot(axis) < 0.0) == (mirrored == 0) { -axis } else { axis };
+            )
+        })?;
+        let axis = if way.dot(axis) < 0.0 { -axis } else { axis };
+        let face = &brep.solid.faces[brep.faces[f].source as usize];
         Ok(Round { o, axis, surface, zero: face.up, bore: face.flip })
     }
 
