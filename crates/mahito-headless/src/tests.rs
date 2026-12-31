@@ -199,6 +199,50 @@ fn a_sketch_on_a_face_has_its_ellipses() {
 }
 
 #[test]
+fn a_sketch_on_a_face_follows_edges_of_another_kind() {
+    let host = open();
+    // A pipe with a flat side, cut at a slant, and at last level.
+    built(
+        &host,
+        "rod(0, 0, 1, 4); rod(0, 0, 0.4, 4, CUT); box(0.6, -2, 2, 2, 4, CUT)
+        const s = sketch(XZ), P = (x, z) => { const p = s.modelToSketchSpace(point(x, 0, z)); return point(p.x, p.y, 0) }
+        const a = line(s, P(-2, 2), P(2, 3.5)), b = line(s, a.endSketchPoint, P(2, 6)), c = line(s, b.endSketchPoint, P(-2, 6))
+        line(s, c.endSketchPoint, a.startSketchPoint); s.geometricConstraints.addVertical(b)
+        for (const p of [a.startSketchPoint, c.startSketchPoint, c.endSketchPoint]) p.isFixed = true
+        const up = s.sketchDimensions.addDistanceDimension(a.startSketchPoint, a.endSketchPoint, F.DimensionOrientations.VerticalDimensionOrientation, P(0, 1))
+        up.parameter.name = 'up'; const i = root.features.extrudeFeatures.createInput(prof(s), CUT)
+        i.setSymmetricExtent(value(6), true); root.features.extrudeFeatures.add(i)
+        const on = root.sketches.add(flat(body(), 'z', true)); on.name = 'on'
+        const hole = on.sketchCurves.toArray().find((c) => c.length < 3 && c.length > 2); on.geometricConstraints.addCoincident(on.sketchPoints.add(point(9, 9, 0)), hole)",
+    );
+    let at = |up: &str| {
+        run(
+            &host,
+            &format!(
+                "design.allParameters.itemByName('up').expression = '{up}'
+                const k = root.sketches.itemByName('on'), face = root.bRepBodies.item(0).faces.toArray().sort((a, b) => b.centroid.z - a.centroid.z)[0]
+                const curves = k.sketchCurves.toArray(), most = Math.max(...k.profiles.toArray().map((p) => p.areaProperties().area))
+                return [curves.map((c) => [c.objectType.slice(20), c.length]), Math.abs(most - face.area) < 1e-9, k.sketchPoints.count, k.isFullyConstrained,
+                  k.geometricConstraints.item(0).entity.length]"
+            ),
+        )
+    };
+    let whole = |out: &Json, kinds: [&str; 3], lengths: [f64; 3]| {
+        let mut curves: Vec<(String, f64)> = serde_json::from_value(out[0].clone()).unwrap();
+        curves.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(curves.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), kinds, "{out}");
+        assert!(curves.iter().zip(lengths).all(|(c, l)| (c.1 - l).abs() < 1e-8), "{out}");
+        assert_eq!((&out[1], &out[2]), (&json!(true), &json!(6)), "{out}");
+        assert!((out[4].as_f64().unwrap() - lengths[1]).abs() < 1e-8, "what is on the hole is on it still: {out}");
+    };
+    let slanted = (["Line", "Ellipse", "EllipticalArc"], [1.6, 2.5994285412, 4.6129657289]);
+    let level = (["Line", "Circle", "Arc"], [1.6, 2.5132741229, 4.4285948712]);
+    for (up, (kinds, lengths)) in [("15 mm", slanted), ("0 mm", level), ("15 mm", slanted), ("-15 mm", slanted)] {
+        whole(&at(up), kinds, lengths);
+    }
+}
+
+#[test]
 fn what_cannot_be_right_is_refused() {
     for (script, code, says) in [
         // A round that runs into the wall of something else would leave that in the air.

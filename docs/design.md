@@ -192,6 +192,8 @@ of its features. Some of what all that settled:
   8 mm where 7 mm straight up would do. So is a line that is made perpendicular to an ellipse.
 - A sketch on a face with an ellipse in its outline has that ellipse with its centre alone: it has no lines for
   its axes, and `majorAxisLine` is null.
+- Such a sketch goes on following its face. Where an edge becomes one of another kind, as when a slanted cut
+  is made level, so does its curve, and curves come and go with the edges. In Mahito they only change kind.
 - Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and
