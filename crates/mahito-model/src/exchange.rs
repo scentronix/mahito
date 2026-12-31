@@ -243,6 +243,9 @@ impl Model {
                 it["axes"] =
                     t.faces.iter().filter_map(|r| axis_of(before.iter(), r)).map(|d| json!(d.array())).collect();
             }
+            if self.doc.long_sides(&feature.what) == Some(false) {
+                it["in_pieces"] = json!(true);
+            }
             if let What::Datum(_) = feature.what {
                 it["makes"] = json!(feature.what.word());
             }

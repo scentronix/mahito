@@ -365,12 +365,14 @@
     return list.add(input);
   };
   const distance = (q) => F.DistanceExtentDefinition.create(amount(q));
+  const inPieces = "it has a side face in pieces here, as Mahito made them up to 0.1.4, and Fusion makes one face of those";
   // What a feature does, and the bodies it keeps to. Without a list, as in an older document, Fusion chooses
   // them. It does for an empty one as well, so a join that has none but touches something is a new body there.
   const doing = (f) => {
     const kept = (f.bodies ?? []).filter((b) => !b.away), away = (f.bodies ?? []).filter((b) => b.away);
     const apart = f.operation === "join" && f.alone;
     if (away.length > 0) notes.push(`${f.name}: it keeps to ${away.map((b) => b.name).join(", ")}, which Fusion was not told, as it is not there now`);
+    if (f.in_pieces) notes.push(`${f.name}: ${inPieces}. Made anew it has one here too`);
     if (apart) notes.push(`${f.name}: it is joined to nothing, also where it touches something, so it is a new body there and not a join`);
     const all = kept.length > 0 ? standing(f.component) : [];
     return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
@@ -709,7 +711,8 @@
       for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) done.get(it.id).isGrounded = pin.on;
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
-      throw new Error(`${f.name} could not be rebuilt: ${e.message}`);
+      const older = outline.timeline.filter((p) => p.in_pieces).map((p) => p.name).join(", ");
+      throw new Error(`${f.name} could not be rebuilt: ${e.message}${older && ` (${older} can be why: ${inPieces})`}`);
     }
   }
   for (const [parameter, expression] of later) parameter.expression = expression;

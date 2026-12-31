@@ -1007,7 +1007,7 @@ impl State {
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
-                let what = What::Extrude(Extrude { profiles, operation, extent, bodies: None });
+                let what = What::Extrude(Extrude { profiles, operation, extent, bodies: None, joined: true });
                 let id = self.add_feature(c, what)?;
                 return Ok(Some(self.put(Obj::Feature(id))));
             }
@@ -1305,6 +1305,7 @@ impl State {
                     operation: input.read("operation", |a| self.operation(a, 0))?,
                     extent,
                     bodies: kept(self)?,
+                    joined: true,
                 })
             }
             "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
@@ -1319,6 +1320,7 @@ impl State {
                 symmetric: flag("symmetric", false),
                 forward: true,
                 bodies: kept(self)?,
+                joined: true,
             }),
             "fusion.SweepFeatureInput" => {
                 let mut sweep = Sweep {
@@ -1332,6 +1334,7 @@ impl State {
                     taper: quantity(self, "taperAngle", Kind::Angle, Some(ZERO))?,
                     parallel: flag("orientation", false),
                     bodies: kept(self)?,
+                    joined: true,
                 };
                 let [along, against] = self.model.sweep_sides(&c, &sweep).map_err(failure)?;
                 if !(along && against) {

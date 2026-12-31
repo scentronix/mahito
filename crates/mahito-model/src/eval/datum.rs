@@ -320,9 +320,10 @@ impl Work<'_> {
             return Some(from(d));
         };
         let (sketch, id) = faces[1 - at].label.rsplit(':').next()?.split_once('.')?;
+        let id = id.split('+').next()?;
         let drawn = self.leg(&mut PathRef::Curve([sketch.to_owned(), id.to_owned()])).ok()?;
         let Leg::Line { a, b } = drawn else { return None };
-        // An edge of several lines that go on in each other has the name of one, and they can differ.
+        // An edge of several lines that go on in each other has the names of all, and they can differ.
         let on_it = |p: V3| (p.dist(a) + p.dist(b) - a.dist(b)).abs() < NEAR;
         (on_it(one) && on_it(two)).then(|| from((b - a).unit()))
     }

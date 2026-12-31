@@ -237,6 +237,19 @@ of its features. Some of what all that settled:
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and
   an arc of it typed in to a few decimals. Where the regions still don't add up it gives none, and says so.
+- Arcs of one circle, and lines in one line, that follow each other in an outline make one face, whatever
+  sweeps it, a base flange and a loft too. Measured: radii 1e-6 cm apart still do and 2e-6 do not, and
+  directions 0.8e-10 apart do and 1.2e-10 do not, however long the lines are. Mahito joins what is less than
+  1e-6 cm and 1e-10 apart, and centres as radii. The sketch and the profile keep the pieces.
+- When such pieces come apart later, a fillet, a chamfer and a shell on their side are on all of them, but not on
+  what a cut had parted from the one that was picked, and a plane is on the larger one. A row along its edge, an
+  edge flange and a hem take one by a rule that was not found, so with all that takes a single edge they are
+  `NEEDS_FUSION` until the pieces are one again. So the side has the names of all its pieces
+  (`f2:side:f1.c3+f1.c5`) and is found by any of them, also when they only come together later. A sketch with the
+  outline of a piece then has a line with no edge under it, and Fusion loses its plane too.
+- Features are marked for this (`joined`). Those of a document of up to 0.1.4 are not, and keep their pieces
+  whatever becomes of them, and with these the sketches, projections and rows on them. A push says it, as Fusion
+  has no such pieces.
 - A tangent handle at an inner point of a spline, a curvature handle and a smooth constraint change the
   curve by a rule that was not found. A spline whose control points are not those Mahito finds is refused.
 - A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for

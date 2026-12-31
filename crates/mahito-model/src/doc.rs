@@ -5,6 +5,7 @@ use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
 use crate::datum::{By, Datum, PointRef};
+use crate::definition::names_long_sides;
 use crate::material::Material;
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
@@ -18,8 +19,9 @@ use crate::units::{Kind, Units};
 /// materials, with where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes,
 /// which they leave out, or with what is there for construction but planes parallel to an origin plane or a face,
 /// and what is built on it, or a joint on a corner or on the origin of a part, which they do not know, or with a
-/// revolve whose edges run as in Fusion, which they would turn round, and the sixth with sheet metal, which they
-/// cannot read. All others are of the first.
+/// revolve whose edges run as in Fusion, which they would turn round, or with a side of several curves that is one
+/// face, which they would cut up, and the sixth with sheet metal, which they cannot read. All others are of the
+/// first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -186,6 +188,17 @@ impl What {
             }
             What::Mirror(_) => 2,
             _ => 0,
+        }
+    }
+
+    /// The profiles that it sweeps, and whether curves that go on in each other make one side: see
+    /// [`Extrude::joined`].
+    fn swept(&self) -> Option<(&[ProfileRef], bool)> {
+        match self {
+            What::Extrude(Extrude { profiles, joined, .. })
+            | What::Revolve(Revolve { profiles, joined, .. })
+            | What::Sweep(Sweep { profiles, joined, .. }) => Some((profiles, *joined)),
+            _ => None,
         }
     }
 
@@ -435,6 +448,10 @@ pub struct Extrude {
     /// at all for a join that met nothing. Missing in an older document: all it meets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Vec<String>>,
+    /// Whether arcs of one circle, and lines in one line, that follow each other make one side, as in Fusion. Those of
+    /// a feature that was made up to 0.1.4 have a side each, for what stands on them to stay as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -489,6 +506,9 @@ pub struct Revolve {
     pub forward: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Vec<String>>,
+    /// As for an extrusion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 /// Profiles that go along a path and keep their place beside it.
@@ -514,6 +534,9 @@ pub struct Sweep {
     pub parallel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Vec<String>>,
+    /// As for an extrusion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -926,6 +949,25 @@ impl Document {
         }
     }
 
+    /// Whether curves round what this feature sweeps go on in each other, and if so whether they make one side.
+    pub(crate) fn long_sides(&self, what: &What) -> Option<bool> {
+        let (profiles, joined) = what.swept()?;
+        let goes_on = |r: &ProfileRef| {
+            let sketch = self.sketch(&r.sketch)?;
+            let curve = |name: &String| {
+                let (id, back) = name.strip_prefix('-').map_or((name.as_str(), false), |id| (id, true));
+                let drawn = sketch.geometry(sketch.curve(id)?).plain()?;
+                Some(if back { drawn.reversed() } else { drawn })
+            };
+            let next = |l: &[String], i: usize| Some((curve(&l[i])?, curve(&l[(i + 1) % l.len()])?));
+            let long = |l: &Vec<String>| {
+                l.len() > 1 && (0..l.len()).any(|i| next(l, i).is_some_and(|(a, b)| mahito_kernel::goes_on(&a, &b)))
+            };
+            Some(r.loops.iter().any(long))
+        };
+        profiles.iter().any(|r| goes_on(r) == Some(true)).then_some(joined)
+    }
+
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
         let newest = |what: &What| match what {
@@ -939,7 +981,7 @@ impl Document {
         };
         let of = |f: &Feature| match &f.what {
             What::Sheet(_) => 6,
-            what if newest(what) => 5,
+            what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,

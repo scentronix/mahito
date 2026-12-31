@@ -1287,6 +1287,36 @@ fn facts(headless: Headless) -> Value {
     execute(&host, Job::Script(script), &Options::default())["result"].take()
 }
 
+/// Fusion has no edge between the pieces of one side, so what an older document has there is not found, and it is said why.
+#[test]
+fn a_push_tells_of_older_sides_in_pieces() {
+    let mut model = build(
+        "const s = sketch(), at = [[0, 0], [2, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        at.forEach((p, i) => line(s, p, at[(i + 1) % 5])); extrude(prof(s), 1)",
+    );
+    assert_eq!(pushed(&model).0["result"]["notes"], json!([]));
+    let older = |model: &Model, on: &str| {
+        let mut old: Value = serde_json::from_str(&model.doc.to_json()).unwrap();
+        old["mahito"] = json!(3);
+        for feature in old["timeline"].as_array_mut().unwrap() {
+            feature.as_object_mut().unwrap().remove("joined");
+        }
+        let doc = Document::from_json(&old.to_string()).unwrap();
+        let host = Arc::new(Headless::new(Model::new(doc).unwrap(), false));
+        let report = execute(&(host.clone() as Arc<dyn Host>), Job::Script(on), &Options::default());
+        assert_eq!(report["error"], Value::Null);
+        host.model()
+    };
+    let why = "it has a side face in pieces here, as Mahito made them up to 0.1.4, and Fusion makes one face of those";
+    let (report, _) = pushed(&older(&model, ""));
+    assert_eq!(report["result"]["notes"], json!([format!("Extrude1: {why}. Made anew it has one here too")]));
+    model =
+        older(&model, "root.sketches.add(root.bRepBodies.item(0).faces.toArray().find((f) => f.centroid.y < 1e-6))");
+    let error = pushed(&model).0["error"]["message"].as_str().unwrap().to_owned();
+    assert!(error.contains("Sketch2 could not be rebuilt: there is no edge at"), "{error}");
+    assert!(error.ends_with(&format!("(Extrude1 can be why: {why})")), "{error}");
+}
+
 /// The axis of a face may point the other way in the other program, whose high end is then the low one.
 /// And a thread Mahito does not have is told as something it does not have.
 #[test]

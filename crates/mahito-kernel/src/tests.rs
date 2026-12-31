@@ -1396,3 +1396,93 @@ fn solids_unite_as_they_do_one_at_a_time() {
     }
     assert!(beside > 40, "only {beside} were quick");
 }
+
+/// The curves of an outline that goes on through several corners, by the names `c0`, `c1` ...
+fn chain(corners: &[(f64, f64)]) -> Loop {
+    let at = |i: usize| v2(corners[i % corners.len()].0, corners[i % corners.len()].1);
+    (0..corners.len()).map(|i| (Curve::Line { a: at(i), b: at(i + 1) }, label(&format!("c{i}")))).collect()
+}
+
+/// A circle in arcs that begin at these degrees, by the names `c9`, `c10` ...
+fn ring(at: &[f64], sweep: f64) -> Loop {
+    let next = |i: usize| at.get(i + 1).copied().unwrap_or(at[0] + sweep.signum() * 360.0);
+    let arc = |i: usize| {
+        let [from, to] = [at[i], next(i)].map(f64::to_radians);
+        Curve::Arc { c: v2(3.0, 2.0), r: 1.0, start: from, sweep: to - from }
+    };
+    (0..at.len()).map(|i| (arc(i), label(&format!("c{}", 9 + i)))).collect()
+}
+
+fn joined(outline: Loop) -> Loop {
+    Profile { loops: vec![outline] }.joined().loops.remove(0)
+}
+
+fn names(outline: &Loop) -> Vec<&str> {
+    outline.iter().map(|(_, name)| &**name).collect()
+}
+
+#[test]
+fn pieces_of_one_line_or_circle_are_one_side() {
+    let corners = [(0.0, 0.0), (2.0, 0.0), (5.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)];
+    // Wherever the outline begins, the side has the same ends and the same name.
+    for first in 0..corners.len() {
+        let mut outline = chain(&corners);
+        outline.rotate_left(first);
+        let sides = joined(outline);
+        assert_eq!(sides.len(), 4, "from {first}");
+        let long = sides.iter().find(|(_, name)| &**name == "c0+c1+c2").unwrap();
+        assert_eq!(long.0, Curve::Line { a: v2(0.0, 0.0), b: v2(6.0, 0.0) });
+        assert!((0..4).all(|i| sides[i].0.at(1.0) == sides[(i + 1) % 4].0.at(0.0)));
+    }
+    for sweep in [1.0, -1.0] {
+        for at in [&[0.0, 180.0][..], &[20.0, 140.0, 260.0], &[30.0, 90.0]] {
+            let at: Vec<f64> = at.iter().map(|a| a * sweep).collect();
+            let whole = joined(ring(&at, sweep));
+            assert!(whole.len() == 1 && whole[0].0.is_circle(), "{whole:?}");
+            // `c9` was drawn before `c10`.
+            assert_eq!(names(&whole), [["c9", "c10", "c11"][..at.len()].join("+")]);
+        }
+    }
+    let solid = prism(
+        &mut Registry::default(),
+        &Frame::WORLD,
+        &Profile::new(vec![chain(&corners), ring(&[0.0, 180.0], 1.0)]).joined(),
+        0.0,
+        1.0,
+        0.0,
+        &ends(),
+    );
+    let b = Brep::of(&solid.unwrap());
+    assert_eq!(counts(&b), (7, 14, 10));
+    close(b.volume, 24.0 - PI);
+}
+
+#[test]
+fn what_only_nearly_goes_on_stays_in_pieces() {
+    // Fusion takes the first two for one line at an angle of 8e-11 between them, and not at 1.2e-10.
+    for (angle, sides) in [(8e-11, 4), (1.2e-10, 5)] {
+        let bent = [(0.0, 0.0), (2.0, angle / -0.75), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)];
+        assert_eq!(joined(chain(&bent)).len(), sides, "{angle}");
+    }
+    // Out and back again is no line that goes on.
+    let back = [(0.0, 0.0), (6.0, 0.0), (2.0, 0.0), (2.0, 4.0), (0.0, 4.0)];
+    assert_eq!(joined(chain(&back)).len(), 5);
+    let half = |x: f64, r: f64, start: f64, sweep: f64| Curve::Arc { c: v2(x, 0.0), r, start, sweep };
+    // Another radius, another centre, and the other way round.
+    let others = [half(0.0, 1.0 + 2e-6, PI, PI), half(2e-6, 1.0, PI, PI), half(-2.0, 1.0, 0.0, -PI)];
+    for (other, sides) in others.map(|other| (other, 2)).into_iter().chain([(half(9e-7, 1.0, PI, PI), 1)]) {
+        let outline = vec![(half(0.0, 1.0, 0.0, PI), label("a")), (other, label("b"))];
+        assert_eq!(joined(outline).len(), sides, "{other:?}");
+    }
+    // The line after an arc begins where the whole arc ends.
+    let (one, two) = (half(0.0, 1.0, -PI / 2.0, PI / 2.0), half(5e-7, 1.0, 0.0, PI / 2.0));
+    let line = |a, b| (Curve::Line { a, b }, label("line"));
+    let corners = [two.at(1.0), v2(-2.0, 1.0), v2(-2.0, -1.0), one.at(0.0)];
+    let sides = joined(
+        [vec![(one, label("a")), (two, label("b"))], corners.windows(2).map(|w| line(w[0], w[1])).collect()].concat(),
+    );
+    assert_eq!(names(&sides), ["a+b", "line", "line", "line"]);
+    assert!((0..4).all(|i| sides[i].0.at(1.0).dist(sides[(i + 1) % 4].0.at(0.0)) < 1e-15));
+    // As it was, to the last bit.
+    assert_eq!(joined(rect(0.0, 0.0, 3.0, 2.0)), rect(0.0, 0.0, 3.0, 2.0));
+}
