@@ -16,9 +16,11 @@ impl Region {
     }
 }
 
+/// Measured from one of the points: far from the origin, rounding is more than a small area.
 pub fn signed_area(points: impl Iterator<Item = V2> + Clone) -> f64 {
+    let Some(o) = points.clone().next() else { return 0.0 };
     let next = points.clone().cycle().skip(1);
-    points.zip(next).map(|(a, b)| a.cross(b)).sum::<f64>() * 0.5
+    points.zip(next).map(|(a, b)| (a - o).cross(b - o)).sum::<f64>() * 0.5
 }
 
 /// Whether `p` is inside the loops taken together (even-odd), counting nothing on the boundary

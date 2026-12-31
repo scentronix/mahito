@@ -11,7 +11,7 @@ use crate::arrange::{self, Region};
 use crate::brep::{settled_points, settled_within};
 use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
-use crate::solid::{Bounds, Face, Facet, FxMap, Pool, Result, Sets, Solid, edge_key, edges_of};
+use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, flatten};
 use crate::tree::Tree;
 
@@ -33,6 +33,60 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
         });
     }
 
+    let mut out = put_together(a, b, op);
+    // Where two points are a little too far apart to be one, a cut can end between them. Seen from
+    // further away they are one.
+    for by in [0.25, 0.0625] {
+        if matches!(out, Err(KernelError::Broken(_))) {
+            let (far_a, far_b) = (scaled(a, by), scaled(b, by));
+            if loses(&far_a, &far_b, WELD * by) {
+                break;
+            }
+            out = put_together(&far_a, &far_b, op).map(|solid| scaled(&solid, 1.0 / by));
+        }
+    }
+    let mut out = out?;
+    merge_faces(&mut out, a.faces.len() as u32);
+    let out = out.dissolve();
+    out.check()?;
+    Ok(collapse(&out).unwrap_or(out))
+}
+
+/// The facets with everything as many times as large. The surfaces of the faces stay as they are.
+fn scaled(solid: &Solid, by: f64) -> Solid {
+    let points = solid.points.iter().map(|&p| p * by).collect();
+    let flat = |f: &Facet| Flat { d: f.flat.d * by, ..f.flat };
+    let facets = solid.facets.iter().map(|f| Facet { flat: flat(f), ..f.clone() }).collect();
+    Solid { points, facets, faces: solid.faces.clone() }
+}
+
+/// Whether two solids have something that is lost where points this much further apart than `weld` are one:
+/// a wall between a facet of each, or in one of them.
+fn loses(a: &Solid, b: &Solid, weld: f64) -> bool {
+    let thin = |solid: &Solid| {
+        let mut pool = Pool::default();
+        solid.points.iter().any(|&p| {
+            let id = pool.add(p);
+            pool.points[id as usize].dist(p) > weld
+        })
+    };
+    // Each in its own pool, or the points of one would be moved to those of the other.
+    let mut pools = [Pool::default(), Pool::default()];
+    let (fa, fb) = (load(&mut pools[0], a), load(&mut pools[1], b));
+    let within = |work: &Work, pool: &Pool, flat: &Flat, far: f64| {
+        work.loops.iter().flatten().all(|&v| flat.dist(pool.points[v as usize]).abs() <= far)
+    };
+    thin(a)
+        || thin(b)
+        || pairs(&fa, &fb).into_iter().any(|(i, j)| {
+            let (f, g) = (&fa[i as usize], &fb[j as usize]);
+            let level = |far: f64| within(f, &pools[0], &g.flat, far) || within(g, &pools[1], &f.flat, far);
+            f.flat.n.dot(g.flat.n).abs() > 0.9 && level(WELD) && !level(weld)
+        })
+}
+
+/// The pieces of both that the result has, as one closed shell.
+fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let mut pool = Pool::default();
     let mut fa = load(&mut pool, a);
     let mut fb = load(&mut pool, b);
@@ -81,10 +135,7 @@ pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     second.iter_mut().for_each(|f| f.rank += shift);
     mend(&mut out);
     out.check()?;
-    merge_faces(&mut out, a.faces.len() as u32);
-    let out = out.dissolve();
-    out.check()?;
-    Ok(collapse(&out).unwrap_or(out))
+    Ok(out)
 }
 
 /// The union of solids that come one after the other: to the last bit what [`combine`] makes of them

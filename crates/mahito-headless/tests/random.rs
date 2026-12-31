@@ -47,6 +47,8 @@ const FEW: &[(u64, &str)] = &[
     (54, "an intersection, and a rod across it"),
     (114, "a cone cut out of a rod"),
     (735, "a join that leaves two facets on one another"),
+    (437, "a cut 0.1 µm from a corner, 20 m from the origin"),
+    (975, "a cone's tip that just touches a rod"),
     (75, "a hollow inside, which no face outside leads to"),
 ];
 
@@ -70,11 +72,6 @@ enum Sign {
 /// The seeds up to 3200 whose parts come out wrong: why, how it shows, and which. They are told, but
 /// fail only if it shows in another way.
 const KNOWN: &[(&str, &[Sign], &[u64])] = &[
-    (
-        "with some fineness of facets, a piece is lost, one that was cut out stays, or a feature is left out",
-        &[Sign::Volume, Sign::Area, Sign::Place],
-        &[437, 610, 611, 975, 1667, 1721, 1895, 2009, 2090, 3161],
-    ),
     (
         "a flat face folds over itself in the mesh, or the mesh stays open there",
         &[Sign::Mesh],
