@@ -301,7 +301,7 @@ impl State {
     fn get_surface(&mut self, surface: &Surface, frame: &Frame, radius: f64, prop: &str) -> Option<Value> {
         let made = match (surface, prop) {
             (_, "surfaceType") => {
-                let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "", "", "NurbsSurface"];
+                let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "EllipticalCylinder", "", "NurbsSurface"];
                 return kinds.iter().position(|k| *k == surface.kind()).map(|i| (i as f64).into());
             }
             (Surface::Free(s), _) => return self.get_free_form(s, prop),
@@ -312,6 +312,9 @@ impl State {
             (Surface::Cylinder { r, .. } | Surface::Sphere { r, .. }, "radius") => return Some((*r).into()),
             (Surface::Cone { .. }, "radius") => return Some(radius.into()),
             (Surface::Cone { half, .. }, "halfAngle") => return Some((*half).into()),
+            (Surface::EllipticalCylinder { .. }, "majorAxis") => Obj::Vector(frame.x),
+            (Surface::EllipticalCylinder { major, .. }, "majorRadius") => return Some(major.len().into()),
+            (Surface::EllipticalCylinder { minor, .. }, "minorRadius") => return Some((*minor).into()),
             (Surface::Torus { major, .. }, "majorRadius") => return Some((*major).into()),
             (Surface::Torus { minor, .. }, "minorRadius") => return Some((*minor).into()),
             _ => return None,

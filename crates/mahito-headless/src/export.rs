@@ -296,6 +296,14 @@ impl Step {
                 let at = self.placement(&Frame::from_normal(o, axis));
                 (self.add(format!("TOROIDAL_SURFACE('',#{at},{},{})", real(major * MM), real(minor * MM))), agrees)
             }
+            // STEP has none of its own: it is an ellipse moved along the axis.
+            Surface::EllipticalCylinder { o, axis, major, minor } => {
+                let at = self.placement(&Frame::new(o, axis, major));
+                let ellipse = self.add(format!("ELLIPSE('',#{at},{},{})", real(major.len() * MM), real(minor * MM)));
+                let along = self.direction(axis);
+                let along = self.add(format!("VECTOR('',#{along},1.)"));
+                (self.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{ellipse},#{along})")), agrees)
+            }
         }
     }
 
@@ -474,7 +482,7 @@ mod tests {
     fn an_stl_closes_where_corners_are_in_line() {
         // Six holes in a row in a plate at a slant, so that their corners are in line but for rounding.
         let (sin, cos) = 5f64.to_radians().sin_cos();
-        let polygon = |points: [(f64, f64); 4]| -> Loop {
+        let polygon = |points: [(f64, f64); 4]| -> Loop<Curve> {
             let p = points.map(|(x, y)| v2(x * cos - y * sin, x * sin + y * cos));
             (0..4).map(|i| (Curve::Line { a: p[i], b: p[(i + 1) % 4] }, "side".into())).collect()
         };

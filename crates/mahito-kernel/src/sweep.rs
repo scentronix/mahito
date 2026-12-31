@@ -8,6 +8,7 @@ use std::f64::consts::{PI, TAU};
 use crate::boolean::{Op, combine};
 use crate::build::{Curve, Dial, Ends, Profile, Registry, Ways, check_profile, crosses_axis, outline, push_facet};
 use crate::build::{note_back, side, turned};
+use crate::curves::Stretch;
 use crate::math::{Frame, V2, V3, WELD, v2};
 use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
@@ -296,7 +297,7 @@ impl Path {
         let square =
             |(i, j): (usize, usize)| self.pieces[i].0.heading(1.0).dot(self.pieces[j].0.heading(0.0)).abs() < SMOOTH;
         let straight = self.pieces.iter().all(|(p, _)| matches!(p, Leg::Line { .. }));
-        let angular = profile.curves().all(|(c, _)| matches!(c, Curve::Line { .. }));
+        let angular = profile.curves().all(|(c, _)| matches!(c.plain(), Some(Curve::Line { .. })));
         self.pieces.len() == 1 || straight && (angular || self.joints().all(square))
     }
 
@@ -497,6 +498,9 @@ pub fn sweep(
     let local = |p: V2| here.flat(plane.at(p));
     let mirrored = here.z.dot(plane.z) < 0.0;
     let profile = profile.mapped(local, mirrored);
+    let Some(loops) = profile.plain() else {
+        return Err(KernelError::Unsupported("Sweeping a profile with an ellipse or a spline round it".into()));
+    };
 
     // Each arc with the half plane it turns: its frame, and the profile there as distance from the
     // axis and height.
@@ -509,9 +513,9 @@ pub fn sweep(
             let half = profile.mapped(|p| half_plane(&axis, start, p), true);
             // Out of the half plane, only level and upright lines still turn into surfaces that
             // have a name.
-            let plain = |(curve, _): &(Curve, Label)| match *curve {
-                Curve::Line { a, b } => (a.x - b.x).abs().min((a.y - b.y).abs()) < WELD,
-                Curve::Arc { .. } => false,
+            let plain = |(curve, _): &(Stretch, Label)| match curve.plain() {
+                Some(Curve::Line { a, b }) => (a.x - b.x).abs().min((a.y - b.y).abs()) < WELD,
+                _ => false,
             };
             if off != 0.0 && !half.curves().all(plain) {
                 let why = "A sweep along an arc that begins past a profile with round or slanting sides";
@@ -533,7 +537,7 @@ pub fn sweep(
         over[j] = Some(pieces[i].heading(1.0).cross(pieces[j].heading(0.0)).unit());
     }
     let outline = outline(&profile.loops, |curve| {
-        let Curve::Arc { c, r, start, sweep } = *curve else { return vec![0.0, 1.0] };
+        let Some(Curve::Arc { c, r, start, sweep }) = curve.plain() else { return vec![0.0, 1.0] };
         let dials: Vec<Dial> = starts
             .iter()
             .zip(&halves)
@@ -547,7 +551,7 @@ pub fn sweep(
             })
             .collect();
         let mut extra = Vec::new();
-        if curve.is_circle() {
+        if sweep.abs() > TAU - 1e-9 {
             for (at, over) in starts.iter().zip(&over) {
                 let angle = over.map(|over| at.y.dot(over).atan2(at.x.dot(over)));
                 extra.extend(angle.into_iter().flat_map(|a| [a, a + PI]));
@@ -610,7 +614,7 @@ pub fn sweep(
     let mut faces: Vec<Face> = Vec::new();
     for (i, (_, name)) in path.pieces.iter().enumerate() {
         let holes = profile.loops.iter().enumerate().flat_map(|(k, l)| l.iter().map(move |_| k > 0));
-        for ((curve, label), hole) in profile.curves().zip(holes) {
+        for ((curve, label), hole) in loops.iter().flatten().zip(holes) {
             let settled = ends.ways.settled().iter().find(|(side, _)| side == label);
             let label: Label = format!("{label}:{name}").into();
             // Where a corner is before the piece, it begins in the plane half way round that.

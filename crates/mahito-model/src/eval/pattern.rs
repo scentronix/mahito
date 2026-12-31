@@ -264,7 +264,7 @@ impl Work<'_> {
             let [outer] = &profile.loops[..] else { continue };
             let count = outer.len();
             let place = |p: V2, z: f64| plane.at(p) + plane.z * z;
-            let (corner, next) = (|i: usize| outer[i % count].0.at(0.0), |i: usize| (i + 1) % count);
+            let (corner, next) = (|i: usize| outer[i % count].0.start(), |i: usize| (i + 1) % count);
             // At its two ends: round the outline, seen from where the sketch looks.
             for (cap, z, sign) in [(&caps.start, *from, 1.0), (&caps.end, *to, if up { -1.0 } else { 1.0 })] {
                 let on = |i: &usize| {
@@ -297,8 +297,8 @@ fn begins(sketch: &Sketch, outline: &Loop, feature: &str, up: bool) -> Option<us
         for piece in &pieces {
             let id = piece.rsplit('.').next()?;
             let nth = sketch.curves.iter().position(|c| c.id == id)?;
-            let (Curve::Line { a, b }, Some(Curve::Line { a: p, b: q })) =
-                (curve, sketch.geometry(&sketch.curves[nth]).plain())
+            let (Some(Curve::Line { a, b }), Some(Curve::Line { a: p, b: q })) =
+                (curve.plain(), sketch.geometry(&sketch.curves[nth]).plain())
             else {
                 return None;
             };
@@ -306,10 +306,10 @@ fn begins(sketch: &Sketch, outline: &Loop, feature: &str, up: bool) -> Option<us
             let seen = |p: V2| if up { p } else { v2(p.x, -p.y) };
             let (p, q) = (seen(p), seen(q));
             // A line that the outline only has a part of goes past its ends.
-            if [p, q].iter().any(|p| a.dist(*p) + p.dist(*b) > a.dist(*b) + 1e-6) {
+            if [p, q].iter().any(|p| a.dist(*p) + p.dist(b) > a.dist(b) + 1e-6) {
                 return None;
             }
-            lines.push((nth, (q - p).dot(*b - *a) > 0.0, i, pieces.len()));
+            lines.push((nth, (q - p).dot(b - a) > 0.0, i, pieces.len()));
         }
     }
     let (_, forwards, last, pieces) = *lines.iter().max()?;

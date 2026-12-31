@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
-use mahito_kernel::curves::{Drawn, JOIN, Oval};
+use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
     Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize, revolve,
@@ -1979,9 +1979,9 @@ impl Work<'_> {
         self.step.bodies.iter().filter(|b| self.step.output.bodies.contains(&b.id))
     }
 
-    /// An error if a body with a free-form face cannot be measured. The others always can.
+    /// An error if a body with a free-form or an elliptical face cannot be measured. The others always can.
     fn measured(&mut self) -> Result<()> {
-        let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.free().is_some());
+        let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.is_free_or_oval());
         for body in self.changed().filter(free).cloned().collect::<Vec<_>>() {
             if body.brep.get().is_none() {
                 // A change works the feature out again, and mostly it comes to the same.
@@ -2452,16 +2452,19 @@ impl Work<'_> {
         profile: &Profile,
         up: bool,
     ) -> Vec<(mahito_kernel::Label, bool)> {
-        let along = |name: &str, curve: &Curve| {
+        let along = |name: &str, curve: &Stretch| {
             let (id, of) = name.split_once('.')?;
             let sketch = self.model.doc.sketch(id)?;
             let of = sketch.curve(of)?;
-            match (*curve, sketch.geometry(of).plain()?) {
+            match (&curve.curve, sketch.geometry(of)) {
                 // An arc goes round to the left, however it was drawn, unless it was told to look down.
-                (Curve::Arc { sweep, .. }, _) => Some((sweep > 0.0) != of.turned),
-                (Curve::Line { a, b }, Curve::Line { a: p, b: q }) => {
+                (Drawn::Plain(Curve::Arc { sweep, .. }) | Drawn::Oval(Oval { sweep, .. }), _) => {
+                    Some((*sweep > 0.0) != of.turned)
+                }
+                (Drawn::Spline(_), _) => Some(curve.from < curve.to),
+                (Drawn::Plain(Curve::Line { a, b }), Drawn::Plain(Curve::Line { a: p, b: q })) => {
                     let frame = self.feature_frame(id).ok()?;
-                    Some((frame.at(q) - frame.at(p)).dot(plane.at(b) - plane.at(a)) > 0.0)
+                    Some((frame.at(q) - frame.at(p)).dot(plane.at(*b) - plane.at(*a)) > 0.0)
                 }
                 _ => None,
             }
@@ -2601,7 +2604,7 @@ impl Work<'_> {
             };
             let profile = self.owned(profile, r.joined);
             let on_axis = |label: &mahito_kernel::Label| {
-                let own = |(_, name): &&(Curve, mahito_kernel::Label)| name == label;
+                let own = |(_, name): &&(Stretch, mahito_kernel::Label)| name == label;
                 profile.curves().find(own).is_some_and(|(c, _)| {
                     [0.0, 0.5, 1.0].iter().all(|t| (plane.at(c.at(*t)) - o).cross(d).len() < 1e-6)
                 })
@@ -2696,7 +2699,8 @@ impl Work<'_> {
         let (plane, profiles) = self.profiles(&mut s.profiles)?;
         // With the point half way each curve, so that a circle counts from its middle.
         let curves = profiles.iter().flat_map(Profile::curves);
-        let places: Vec<V3> = curves.flat_map(|(c, _)| [c.at(0.0), c.at(0.5)]).map(|p| plane.at(p)).collect();
+        let places: Vec<V3> =
+            curves.flat_map(|(c, _)| [c.start(), c.at((c.from + c.to) * 0.5)]).map(|p| plane.at(p)).collect();
         let (path, at) = self.path(&mut s.path)?.from_profile(&plane, centre(&places))?;
         Ok((plane, profiles, path, at))
     }
@@ -2769,7 +2773,8 @@ impl Work<'_> {
                     if profiles.len() > 1 {
                         return Err(ModelError::needs_fusion("A loft of profiles that do not touch"));
                     }
-                    let mut loops = self.owned(profiles.remove(0), true).loops;
+                    let bent = || ModelError::needs_fusion("A loft of a profile with an ellipse or a spline");
+                    let mut loops = self.owned(profiles.remove(0), true).plain().ok_or_else(bent)?;
                     if loops.len() > 1 {
                         return Err(ModelError::needs_fusion("A loft of a profile with a hole in it"));
                     }
@@ -2919,7 +2924,7 @@ impl Work<'_> {
             sure(sketch, id)?;
             let axis = Frame::new(frame.at(sketch.at(id)), -frame.z, frame.x);
             let n = outline.len();
-            let curves: Loop = (0..n)
+            let curves: Loop<Curve> = (0..n)
                 .map(|i| {
                     let line = Curve::Line { a: outline[i].0, b: outline[(i + 1) % n].0 };
                     (line, self.label(&format!("{}:{id}", outline[i].1)))

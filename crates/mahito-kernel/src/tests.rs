@@ -10,12 +10,12 @@ fn ends() -> Ends {
     Ends { start: label("start"), end: label("end"), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO }
 }
 
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop {
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop<Curve> {
     let p = [v2(x0, y0), v2(x1, y0), v2(x1, y1), v2(x0, y1)];
     (0..4).map(|i| (Curve::Line { a: p[i], b: p[(i + 1) % 4] }, label(&format!("l{i}")))).collect()
 }
 
-fn disc(x: f64, y: f64, r: f64) -> Loop {
+fn disc(x: f64, y: f64, r: f64) -> Loop<Curve> {
     vec![(Curve::circle(v2(x, y), r), label("c"))]
 }
 
@@ -591,7 +591,7 @@ fn path(pieces: &[Leg]) -> Result<Path> {
 }
 
 /// A profile in the plane at `o` that looks along `z`, swept along a path.
-fn along(registry: &mut Registry, o: V3, z: V3, loops: Vec<Loop>, pieces: &[Leg]) -> Result<Brep> {
+fn along(registry: &mut Registry, o: V3, z: V3, loops: Vec<Loop<Curve>>, pieces: &[Leg]) -> Result<Brep> {
     let plane = Frame::new(o, z, z.any_perpendicular());
     let (path, at) = path(pieces)?.from_profile(&plane, o)?;
     sweep(registry, &plane, &Profile::new(loops), &path, at, &ends()).map(|s| Brep::of(&s))
@@ -1046,12 +1046,12 @@ fn a_pipe_bends_in_every_direction() {
     }
 }
 
-fn polygon(points: &[V2]) -> Loop {
+fn polygon(points: &[V2]) -> Loop<Curve> {
     let ends = points.iter().zip(points.iter().cycle().skip(1));
     ends.map(|(a, b)| (Curve::Line { a: *a, b: *b }, label("side"))).collect()
 }
 
-fn plate(loops: Vec<Loop>, taper: f64) -> Solid {
+fn plate(loops: Vec<Loop<Curve>>, taper: f64) -> Solid {
     prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, taper, &ends()).unwrap()
 }
 
@@ -1082,7 +1082,7 @@ fn triangles_leave_every_hole_open() {
     check_triangles(&plate(loops, 0.0));
 }
 
-fn turned(angle: f64, points: &[(f64, f64)]) -> Loop {
+fn turned(angle: f64, points: &[(f64, f64)]) -> Loop<Curve> {
     let (sin, cos) = angle.sin_cos();
     polygon(&points.iter().map(|(x, y)| v2(x * cos - y * sin, x * sin + y * cos)).collect::<Vec<_>>())
 }
@@ -1111,7 +1111,7 @@ fn triangles_leave_pits_open_that_share_a_tip() {
         let (sin, cos) = (PI / 2.0 * f64::from(turn)).sin_cos();
         let plane = Frame::new(V3::ZERO, -V3::Z, v3(cos, sin, 0.0));
         let mut r = Registry::default();
-        let mut cut = |shape: Loop, depth: f64, taper: f64| {
+        let mut cut = |shape: Loop<Curve>, depth: f64, taper: f64| {
             prism(&mut r, &plane, &Profile::new(vec![shape]), 0.0, depth, taper, &ends()).unwrap()
         };
         let mut s = cut(rect(0.0, 0.0, 4.0, 4.0), 1.0, 0.0);
@@ -1398,13 +1398,13 @@ fn solids_unite_as_they_do_one_at_a_time() {
 }
 
 /// The curves of an outline that goes on through several corners, by the names `c0`, `c1` ...
-fn chain(corners: &[(f64, f64)]) -> Loop {
+fn chain(corners: &[(f64, f64)]) -> Loop<Curve> {
     let at = |i: usize| v2(corners[i % corners.len()].0, corners[i % corners.len()].1);
     (0..corners.len()).map(|i| (Curve::Line { a: at(i), b: at(i + 1) }, label(&format!("c{i}")))).collect()
 }
 
 /// A circle in arcs that begin at these degrees, by the names `c9`, `c10` ...
-fn ring(at: &[f64], sweep: f64) -> Loop {
+fn ring(at: &[f64], sweep: f64) -> Loop<Curve> {
     let next = |i: usize| at.get(i + 1).copied().unwrap_or(at[0] + sweep.signum() * 360.0);
     let arc = |i: usize| {
         let [from, to] = [at[i], next(i)].map(f64::to_radians);
@@ -1413,7 +1413,8 @@ fn ring(at: &[f64], sweep: f64) -> Loop {
     (0..at.len()).map(|i| (arc(i), label(&format!("c{}", 9 + i)))).collect()
 }
 
-fn joined(outline: Loop) -> Loop {
+fn joined(outline: Loop<Curve>) -> Loop {
+    let outline = outline.into_iter().map(|(curve, name)| (curve.into(), name)).collect();
     Profile { loops: vec![outline] }.joined().loops.remove(0)
 }
 
@@ -1431,14 +1432,14 @@ fn pieces_of_one_line_or_circle_are_one_side() {
         let sides = joined(outline);
         assert_eq!(sides.len(), 4, "from {first}");
         let long = sides.iter().find(|(_, name)| &**name == "c0+c1+c2").unwrap();
-        assert_eq!(long.0, Curve::Line { a: v2(0.0, 0.0), b: v2(6.0, 0.0) });
-        assert!((0..4).all(|i| sides[i].0.at(1.0) == sides[(i + 1) % 4].0.at(0.0)));
+        assert_eq!(long.0.plain(), Some(Curve::Line { a: v2(0.0, 0.0), b: v2(6.0, 0.0) }));
+        assert!((0..4).all(|i| sides[i].0.end() == sides[(i + 1) % 4].0.start()));
     }
     for sweep in [1.0, -1.0] {
         for at in [&[0.0, 180.0][..], &[20.0, 140.0, 260.0], &[30.0, 90.0]] {
             let at: Vec<f64> = at.iter().map(|a| a * sweep).collect();
             let whole = joined(ring(&at, sweep));
-            assert!(whole.len() == 1 && whole[0].0.is_circle(), "{whole:?}");
+            assert!(whole.len() == 1 && whole[0].0.plain().is_some_and(|c| c.is_circle()), "{whole:?}");
             // `c9` was drawn before `c10`.
             assert_eq!(names(&whole), [["c9", "c10", "c11"][..at.len()].join("+")]);
         }
@@ -1484,5 +1485,6 @@ fn what_only_nearly_goes_on_stays_in_pieces() {
     assert_eq!(names(&sides), ["a+b", "line", "line", "line"]);
     assert!((0..4).all(|i| sides[i].0.at(1.0).dist(sides[(i + 1) % 4].0.at(0.0)) < 1e-15));
     // As it was, to the last bit.
-    assert_eq!(joined(rect(0.0, 0.0, 3.0, 2.0)), rect(0.0, 0.0, 3.0, 2.0));
+    let plain = Profile { loops: vec![joined(rect(0.0, 0.0, 3.0, 2.0))] }.plain();
+    assert_eq!(plain, Some(vec![rect(0.0, 0.0, 3.0, 2.0)]));
 }

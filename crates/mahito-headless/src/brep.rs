@@ -193,6 +193,9 @@ impl State {
     fn get_shape(&mut self, path: &Path, id: &Arc<str>, prop: &str) -> Got<Option<Value>> {
         let site = self.site(path, id)?;
         let brep = site.brep.clone();
+        if matches!(prop, "volume" | "physicalProperties") {
+            brep.check_measures().map_err(|e| crate::failure(e.into()))?;
+        }
         let made = match prop {
             "volume" => return Ok(Some(brep.volume.into())),
             "area" => return Ok(Some(brep.area.into())),
@@ -602,6 +605,7 @@ pub(crate) fn surface_of(brep: &Brep, i: usize) -> Obj {
             Frame::from_normal(o + axis * h, axis)
         }
         Surface::Sphere { o, .. } => Frame { o, ..Frame::WORLD },
+        Surface::EllipticalCylinder { o, axis, major, .. } => Frame::new(o, axis, major),
         Surface::Free(_) => Frame::WORLD,
     };
     Obj::Surface { surface, frame, radius }

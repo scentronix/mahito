@@ -1983,7 +1983,7 @@ pub struct Found {
     pub profile: Profile,
     /// Its loops as they are, the outer one first, if there is an ellipse or a spline round it; empty
     /// if there is none.
-    pub round: Vec<Vec<(Stretch, Label)>>,
+    pub round: Vec<Loop>,
     /// The ids of the curves round it, sorted.
     pub curves: Vec<String>,
     /// The curves of each loop round it in their order, and whether it is on the left of them.
@@ -2054,6 +2054,15 @@ impl Found {
         profile_contains(&self.profile, at)
     }
 
+    /// The profile with its curves as they are, to make a solid of.
+    pub fn exact(self) -> Result<Profile, ModelError> {
+        if !self.is_free() {
+            return Ok(self.profile);
+        }
+        let joined = |l: &Loop| (0..l.len()).all(|i| l[i].0.end().dist(l[(i + 1) % l.len()].0.start()) < 2.0 * JOIN);
+        if self.round.iter().all(joined) { Ok(Profile::new(self.round)) } else { Err(untold()) }
+    }
+
     /// Whether there is an ellipse or a spline round it.
     pub fn is_free(&self) -> bool {
         !self.round.is_empty()
@@ -2089,15 +2098,15 @@ impl Found {
             (0.953_089_922_969_332, 0.118_463_442_528_094_5),
         ];
         let (mut area, mut sum) = (0.0, v2(0.0, 0.0));
-        for (curve, _) in self.profile.curves() {
+        for curve in self.profile.curves().filter_map(|(c, _)| c.plain()) {
             const PARTS: usize = 8;
             for part in 0..PARTS {
                 for (x, w) in NODES {
                     let t = (part as f64 + x) / PARTS as f64;
                     let p = curve.at(t);
                     let d = match curve {
-                        Curve::Line { a, b } => *b - *a,
-                        Curve::Arc { c, sweep, .. } => (p - *c).left() * *sweep,
+                        Curve::Line { a, b } => b - a,
+                        Curve::Arc { c, sweep, .. } => (p - c).left() * sweep,
                     };
                     let k = p.cross(d) * w / PARTS as f64;
                     area += k * 0.5;
@@ -2734,7 +2743,7 @@ impl Sketch {
         let mut out: Vec<(Vec<usize>, Found)> = Vec::new();
         for region in regions {
             let mut drawn: Vec<usize> = Vec::new();
-            let mut loops: Vec<Loop> = Vec::new();
+            let mut loops: Vec<Loop<Curve>> = Vec::new();
             let mut names: Vec<String> = Vec::new();
             let mut sides: Vec<Side> = Vec::new();
             let mut order: Vec<Vec<(String, bool)>> = Vec::new();
@@ -2816,9 +2825,10 @@ impl Sketch {
                 }
                 loops.push(out);
             }
-            // Lines and arcs alone make a solid, and for that they have to end where the next begins.
-            let joined =
-                |l: &Loop| (0..l.len()).all(|i| l[i].0.at(1.0).dist(l[(i + 1) % l.len()].0.at(0.0)) < 2.0 * JOIN);
+            // Lines and arcs have to end where the next begins to make a solid. `exact` sees to the others.
+            let joined = |l: &Loop<Curve>| {
+                (0..l.len()).all(|i| l[i].0.at(1.0).dist(l[(i + 1) % l.len()].0.at(0.0)) < 2.0 * JOIN)
+            };
             if bent && !free && !loops.iter().all(joined) {
                 return Err(untold());
             }
@@ -3066,7 +3076,7 @@ mod tests {
         s.add_curve(Shape::Arc { centre: "p0".into(), start: p[3].clone(), end: p[0].clone() });
         let found = s.profiles(str::to_owned).unwrap();
         assert_eq!(found.len(), 1);
-        let curves: Vec<_> = found[0].profile.curves().map(|(c, _)| *c).collect();
+        let curves: Vec<_> = found[0].profile.curves().filter_map(|(c, _)| c.plain()).collect();
         assert_eq!(curves.len(), 4);
         let smooth = |a: &Curve, b: &Curve| tangents(a).1.dist(tangents(b).0) < 1e-6;
         assert!((0..4).all(|i| smooth(&curves[i], &curves[(i + 1) % 4])));

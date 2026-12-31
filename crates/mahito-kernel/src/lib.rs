@@ -1,9 +1,9 @@
 //! Mahito's solid modeller.
 //!
 //! A solid is a closed shell of flat facets in which every facet belongs to a face, and every
-//! face knows the exact surface it lies on (a plane, cylinder, cone, sphere or torus). Booleans
-//! work on the facets, where the topology is simple enough to get right; everything that is
-//! measured, reported or exported is computed from the surfaces.
+//! face knows the exact surface it lies on (a plane, cylinder, elliptical cylinder, cone, sphere or
+//! torus, or a free-form one). Booleans work on the facets, where the topology is simple enough to
+//! get right; everything that is measured, reported or exported is computed from the surfaces.
 
 pub mod along;
 pub mod arrange;
@@ -44,6 +44,8 @@ pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
 pub use surface::Surface;
 pub use sweep::{Leg, Path, sweep};
 
+#[cfg(test)]
+mod drawn_tests;
 #[cfg(test)]
 mod free_tests;
 #[cfg(test)]

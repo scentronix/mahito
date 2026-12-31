@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use crate::boolean::ring;
 use crate::clearance::Extent;
+use crate::curves::{Drawn, Oval};
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
@@ -354,7 +355,7 @@ impl Brep {
         // Volumes are measured from a corner of the solid, so a far-off part loses no digits.
         let base = solid.points.first().copied().unwrap_or(V3::ZERO);
         let mut whole = Sums::default();
-        // Beside an edge that is not on both surfaces a face has no size.
+        // Beside an edge that is not on both surfaces, or a point that is not on its own, a face has no size.
         let mut sure = true;
         // Where an edge of a free-form face runs, worked out once for both sides of it.
         let mut runs: FxMap<(u32, u32), Vec<[V3; NODES]>> = FxMap::default();
@@ -369,6 +370,7 @@ impl Brep {
                 let chart = record.surface.chart(near);
                 let mut part = Sums::default();
                 let sheet = record.surface.free().map(|s| (s, sheet(s, facet, &solid.points)));
+                sure &= sheet.iter().flat_map(|(_, sides)| sides).all(|side| side.off < 1e-6);
                 for (k, (a, b)) in edges_of(&facet.loops).enumerate() {
                     let across = other.get(&(a, b)).copied();
                     let neighbour = across.map(|j| (face_of[j as usize], solid.facets[j as usize].face));
@@ -381,7 +383,7 @@ impl Brep {
                         surfaces = 2;
                     }
                     let mut nodes = None;
-                    if surfaces == 2 && on.iter().any(|s| s.free().is_some()) {
+                    if surfaces == 2 && on.iter().any(|s| s.is_free_or_oval()) {
                         let (p, q) = (solid.points[a as usize], solid.points[b as usize]);
                         nodes = Some(match runs.remove(&edge_key(a, b)) {
                             // The other face had it the other way.
@@ -579,16 +581,18 @@ impl Brep {
                         // Many facets near a flat top find the same one, and whether it is on the face takes long.
                         let further =
                             |p: V3| bounds.min.min(along(p)) != bounds.min || bounds.max.max(along(p)) != bounds.max;
-                        if let Some(p) = extreme(&record.surface, to, self.solid.points[facet.loops[0][0] as usize])
-                            && further(p)
-                            && match record.surface.free() {
-                                Some(s) => {
-                                    let foot = s.foot(p, None);
-                                    self.over_free(s, f, &p, v2(foot.u, foot.v))
-                                }
-                                None => self.spans(facet, &record.surface, p),
-                            }
-                        {
+                        let within = |t: f64, (low, high): (f64, f64)| t > low - 1e-9 && t < high + 1e-9;
+                        let found = match record.surface.free() {
+                            // Not from a corner: a border that is only a point would hold on to it.
+                            Some(s) => s
+                                .extreme(to, (facet.at.x, facet.at.y))
+                                // Past its borders the surface only goes on for the searches.
+                                .filter(|on| further(on.p) && within(on.u, s.range(0)) && within(on.v, s.range(1)))
+                                .and_then(|on| self.over_free(s, f, &on.p, v2(on.u, on.v)).then_some(on.p)),
+                            None => extreme(&record.surface, to, self.solid.points[facet.loops[0][0] as usize])
+                                .filter(|p| further(*p) && self.spans(facet, &record.surface, *p)),
+                        };
+                        if let Some(p) = found {
                             bounds.min = bounds.min.min(along(p));
                             bounds.max = bounds.max.max(along(p));
                         }
@@ -738,7 +742,10 @@ impl Brep {
             }
             EdgeCurve::Free => {
                 let on = edge.faces.map(|f| self.surface(f as usize));
-                on.iter().find_map(|s| still(s.free()?, &edge.points, &on))
+                on.iter().find_map(|s| {
+                    let (s, Still { dir, at, from, to }) = (s.free()?, still(s.free()?, &edge.points, &on)?);
+                    Some(s.iso(dir, at, from, to))
+                })
             }
         }
     }
@@ -766,15 +773,25 @@ pub(crate) fn seams(solid: &Solid) -> Seams {
     out
 }
 
-/// Where the middle of a facet is on its surface.
-pub(crate) fn centre(s: &Nurbs, facet: &Facet, points: &[V3]) -> V2 {
-    let sum = facet.loops[0].iter().fold(V3::ZERO, |sum, &v| sum + points[v as usize]);
-    let foot = s.foot(sum * (1.0 / facet.loops[0].len() as f64), None);
-    v2(foot.u, foot.v)
+/// Where the middle of a facet is on its surface: between its corners there, as on a thin wall the middle of the
+/// facet itself can be nearer to the other side. `near` is where that is about, if the corners are not quite
+/// on the surface.
+pub(crate) fn centre(s: &Nurbs, facet: &Facet, points: &[V3], near: Option<V2>) -> V2 {
+    let foot = |p: V3| near.map_or_else(|| s.foot(p, None), |q| s.place_of(p, (q.x, q.y)));
+    let feet: Vec<_> = facet.loops[0].iter().map(|&v| foot(points[v as usize])).collect();
+    let middle = |dir: usize| {
+        // At a border that is a point the parameter along it means nothing.
+        let known = feet.iter().filter(|q| s.pole_at(q.u, q.v).is_none_or(|(across, _)| across == dir));
+        let all: Vec<f64> = known.map(|q| [q.u, q.v][dir]).collect();
+        s.within(dir, all.iter().map(|t| s.unwound(dir, *t, all[0])).sum::<f64>() / all.len().max(1) as f64)
+    };
+    v2(middle(0), middle(1))
 }
 
 /// A side of a facet in the parameters of its surface.
 struct SideRun {
+    /// How far the point it begins at is from the surface.
+    off: f64,
     /// The end of the side before it: another place only at a border that is a point.
     corner: V2,
     from: V2,
@@ -788,22 +805,17 @@ fn sheet(s: &Nurbs, facet: &Facet, points: &[V3]) -> Vec<SideRun> {
     let mut out: Vec<SideRun> = Vec::new();
     for ring in &facet.loops {
         let n = ring.len();
-        let at: Vec<V2> = ring
-            .iter()
-            .map(|&v| {
-                let foot = s.place_of(points[v as usize], (centre.x, centre.y));
-                v2(s.unwound(0, foot.u, centre.x), s.unwound(1, foot.v, centre.y))
-            })
-            .collect();
+        let feet = ring.iter().map(|&v| {
+            let foot = s.place_of(points[v as usize], (centre.x, centre.y));
+            let at = v2(s.unwound(0, foot.u, centre.x), s.unwound(1, foot.v, centre.y));
+            (at, foot.p.dist(points[v as usize]))
+        });
+        let (at, off): (Vec<V2>, Vec<f64>) = feet.unzip();
         // At a border that is a point the other parameter means nothing: it is that of the neighbour.
-        let beside = |i: usize, j: usize| match s.pole_at(at[i].x, at[i].y) {
-            Some((0, _)) => v2(at[i].x, at[j].y),
-            Some(_) => v2(at[j].x, at[i].y),
-            None => at[i],
-        };
-        for i in 0..n {
+        let beside = |i: usize, j: usize| s.tip_beside(at[i], at[j]);
+        for (i, off) in off.into_iter().enumerate() {
             let (before, next) = ((i + n - 1) % n, (i + 1) % n);
-            out.push(SideRun { corner: beside(i, before), from: beside(i, next), to: beside(next, i) });
+            out.push(SideRun { off, corner: beside(i, before), from: beside(i, next), to: beside(next, i) });
         }
     }
     out
@@ -821,10 +833,38 @@ fn exact_run(rule: &Rule, on: &[&Surface], places: &[Place], [a, b]: [V3; 2], ou
         [0.1, 0.5, 0.9].into_iter().all(both).then_some(run)
     });
     let fits = match border {
-        Some(border) => run_through(rule, &|p| border.nearest(p), a, b, 0, out),
-        None => run_through(rule, &|p| settle_near(p, on, places), a, b, 0, out),
+        Some(border) => {
+            let begun = out.len();
+            // Past a sharp bend the nearest are not the ones between.
+            run_through(rule, &|p| border.nearest(p), a, b, 0, out) || {
+                out.truncate(begun);
+                run_through(rule, &|p| border.beside(p), a, b, 0, out)
+            }
+        }
+        None => match along_both(on, places, [a, b]) {
+            Some(along) => run_through(rule, &|p| along((p - a).dot(b - a) / (b - a).dot(b - a)), a, b, 0, out),
+            None => run_through(rule, &|p| settle_near(p, on, places), a, b, 0, out),
+        },
     };
     fits && out.iter().flatten().all(|p| (0..on.len()).all(|i| off(i, *p) < 1e-6))
+}
+
+/// The line between two points where a free-form surface goes on in itself, as parts of one spline do that end where
+/// the other begins: straight in its parameters.
+fn along_both<'a>(on: &[&'a Surface], places: &[Place], ends: [V3; 2]) -> Option<impl Fn(f64) -> V3 + 'a> {
+    let [Surface::Free(s), other @ Surface::Free(_)] = on else { return None };
+    let near = places[0]?;
+    let [from, to] = ends.map(|p| {
+        let foot = s.place_of(p, near);
+        v2(s.unwound(0, foot.u, near.0), s.unwound(1, foot.v, near.1))
+    });
+    let at = move |t: f64| from + (to - from) * t;
+    let level = |t: f64| {
+        let q = at(t);
+        let p = s.at(q.x, q.y).p;
+        off(other, places[1], p) < WELD && s.normal_at(q.x, q.y).cross(other.normal(p)).len() < 1e-6
+    };
+    [0.1, 0.5, 0.9].into_iter().all(level).then_some(move |t| s.at(at(t).x, at(t).y).p)
 }
 
 /// How far a point is from a surface, if it is on that near a place that is known, and else about so far.
@@ -858,11 +898,20 @@ impl Border<'_> {
         })
     }
 
+    /// The parameter as far along as a point beside the chord is.
+    fn along(&self, p: V3) -> f64 {
+        let ((a, from), (b, to)) = (self.from, self.to);
+        from + (to - from) * ((p - a).dot(b - a) / (b - a).dot(b - a))
+    }
+
     /// The point of it that is nearest to one beside the chord.
     fn nearest(&self, p: V3) -> V3 {
-        let ((a, from), (b, to)) = (self.from, self.to);
-        let part = (p - a).dot(b - a) / (b - a).dot(b - a);
-        self.s.foot_on(self.side, p, from + (to - from) * part).1.p
+        self.s.foot_on(self.side, p, self.along(p)).1.p
+    }
+
+    /// The point of it that is as far along as one of the chord.
+    fn beside(&self, p: V3) -> V3 {
+        self.s.on_side(self.side, self.along(p)).p
     }
 }
 
@@ -879,7 +928,9 @@ fn run_through(rule: &Rule, onto: &dyn Fn(V3) -> V3, a: V3, b: V3, depth: usize,
         sum + nodes[i] * others.map(|k| (t - rule.t[k]) / (rule.t[i] - rule.t[k])).product::<f64>()
     });
     let off = onto(a.lerp(b, t)).dist(through);
-    if depth < 6 && a.dist(b) > 1e-5 && off > 1e-9 {
+    // Where a curve all but turns back it takes many, but only there.
+    let more = depth < 6 || depth < 16 && out.len() < 100 && off >= 1e-6;
+    if more && a.dist(b) > 1e-5 && off > 1e-9 {
         let middle = nodes[NODES / 2];
         let first = run_through(rule, onto, a, middle, depth + 1, out);
         run_through(rule, onto, middle, b, depth + 1, out) && first
@@ -1206,28 +1257,52 @@ fn bulge(edge: &Edge, on: &[&Surface; 2], axes: &[V3], mut take: impl FnMut(V3))
     }
 }
 
+/// The parameters of points along a curve on a surface.
+fn feet_along(s: &Nurbs, points: &[V3]) -> Vec<V2> {
+    let half = points.len() / 2;
+    let middle = s.foot(points[half], None);
+    let mut feet = vec![v2(middle.u, middle.v); points.len()];
+    // From the middle to both ends, so that an end on the seam is on the right side of it.
+    for (i, before) in (half + 1..points.len()).map(|i| (i, i - 1)).chain((0..half).rev().map(|i| (i, i + 1))) {
+        let last = feet[before];
+        let foot = s.foot(points[i], None);
+        let foot = s.tip_beside(v2(foot.u, foot.v), last);
+        feet[i] = v2(s.unwound(0, foot.x, last.x), s.unwound(1, foot.y, last.y));
+    }
+    feet
+}
+
+/// Where a surface has a curve along which one of its parameters stands still.
+struct Still {
+    /// Which one, and where it stands.
+    dir: usize,
+    at: f64,
+    /// What the other goes between.
+    from: f64,
+    to: f64,
+}
+
+impl Still {
+    fn len(&self, s: &Nurbs) -> f64 {
+        let (low, high) = (self.from.min(self.to), self.from.max(self.to));
+        let knots = s.spans(1 - self.dir)[1..].iter().map(|(knot, _)| *knot).filter(|knot| low < *knot && *knot < high);
+        let stops: Vec<f64> = [low].into_iter().chain(knots).chain([high]).collect();
+        let mut step = |t: f64| {
+            let along = if self.dir == 0 { s.at(self.at, t).dv } else { s.at(t, self.at).du };
+            Sums([along.len(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        };
+        let mut sums = Sums::default();
+        for w in stops.windows(2) {
+            summed(rule(), &[1e-11 * s.size(); 8], w[0], w[1], 0, &mut step, &mut sums);
+        }
+        sums.0[0]
+    }
+}
+
 /// The curve of a surface where one of its parameters stands still, if it runs within 1e-6 cm of the
 /// points and, between them, of both surfaces.
-fn still(s: &Nurbs, points: &[V3], on: &[&Surface; 2]) -> Option<NurbsCurve> {
-    let mut last = s.foot(points[points.len() / 2], None);
-    let middle = last;
-    let mut feet = vec![v2(0.0, 0.0); points.len()];
-    let half = points.len() / 2;
-    // From the middle to both ends, so that an end on the seam is on the right side of it.
-    for i in (half..points.len()).chain((0..half).rev()) {
-        if i + 1 == half {
-            last = middle;
-        }
-        let foot = s.foot(points[i], None);
-        // At a border that is a point the other parameter means nothing.
-        let (u, v) = match s.pole_at(foot.u, foot.v) {
-            Some((0, _)) => (foot.u, last.v),
-            Some(_) => (last.u, foot.v),
-            None => (foot.u, foot.v),
-        };
-        (last.u, last.v) = (s.unwound(0, u, last.u), s.unwound(1, v, last.v));
-        feet[i] = v2(last.u, last.v);
-    }
+fn still(s: &Nurbs, points: &[V3], on: &[&Surface; 2]) -> Option<Still> {
+    let (feet, half) = (feet_along(s, points), points.len() / 2);
     (0..2).find_map(|dir| {
         let of = |q: &V2, dir: usize| [q.x, q.y][dir];
         let (low, high) = s.range(dir);
@@ -1248,7 +1323,7 @@ fn still(s: &Nurbs, points: &[V3], on: &[&Surface; 2]) -> Option<NurbsCurve> {
         if (to - from).abs() < 1e-9 * (high - low) {
             return None;
         }
-        Some(s.iso(dir, snapped, from, to))
+        Some(Still { dir, at: snapped, from, to })
     })
 }
 
@@ -1401,13 +1476,6 @@ fn between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> Option<V3> {
 /// The point of a surface furthest along `to`, near `from` where there is a line of them.
 fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     match *surface {
-        Surface::Free(ref s) => {
-            let near = s.foot(from, None);
-            // Past its borders the surface only goes on for the searches.
-            let on = |t: f64, (low, high): (f64, f64)| t > low - 1e-9 && t < high + 1e-9;
-            let spot = s.extreme(to, (near.u, near.v)).filter(|spot| on(spot.u, s.range(0)) && on(spot.v, s.range(1)));
-            spot.map(|spot| spot.p)
-        }
         Surface::Sphere { o, r } => Some(o + to * r),
         Surface::Cylinder { o, axis, r } => {
             let out = to - axis * axis.dot(to);
@@ -1421,6 +1489,12 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
             }
             let ring = if out.len() < 1e-9 { from - o - axis * (from - o).dot(axis) } else { out };
             Some(o + ring.unit() * major + to * minor)
+        }
+        Surface::EllipticalCylinder { o, axis, major, minor } => {
+            let y = axis.cross(major.unit()) * minor;
+            let along = v2(major.dot(to), y.dot(to));
+            (axis.dot(to).abs() < 1e-3)
+                .then(|| o + axis * (from - o).dot(axis) + (major * along.x + y * along.y) * (1.0 / along.len()))
         }
         _ => None,
     }
@@ -1749,7 +1823,8 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
                 let next = if a == v { b } else { a };
                 (solid.points[next as usize] - at).unit()
             });
-            (one.free().is_some() || two.free().is_some())
+            pair[0] != pair[1]
+                && (one.free().is_some() || two.free().is_some())
                 && d.dot(e).abs() < 0.9
                 && one.normal(at).cross(two.normal(at)).len() < 1e-5
         };
@@ -1788,7 +1863,9 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize]);
         let points = chain.iter().map(|&v| solid.points[v as usize]).collect();
         let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
-        let run = if one.run == V3::ZERO { two.run } else { one.run };
+        // A free-form side goes before a flat one, which can go on from another part of the solid.
+        let second = one.run == V3::ZERO || two.run != V3::ZERO && two.surface.free().is_some();
+        let run = if second { two.run } else { one.run };
         let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
         if !seams.is_empty() {
             for w in chain.windows(2) {
@@ -1890,14 +1967,10 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     }
     // More points where there are few, all exact.
     let mut dense = Vec::with_capacity(n * 2);
-    let mut stretched = 0.0;
     for w in points.windows(2) {
         let middle = between(w[0], w[1], 0.5, &surfaces);
         dense.push(w[0]);
         dense.extend(middle);
-        if bounded {
-            stretched += stretch(w[0], middle, w[1], &surfaces, 8);
-        }
     }
     dense.push(last);
     let (p, q, r) = (dense[0], dense[dense.len() / 3], dense[2 * dense.len() / 3]);
@@ -1953,8 +2026,68 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
             return done(EdgeCurve::Ellipse { frame, major, minor, start, sweep: sweep.abs() }, richer(&dense), points);
         }
     }
-    let length = if bounded { stretched } else { richer(&dense) };
+    // Of an elliptical cylinder a plane cuts another ellipse, or where that leans just so a circle.
+    let cut = match surfaces {
+        [Surface::Free(s), Surface::Free(o)] => [s, o].into_iter().find_map(|s| conic(s, &points, &surfaces)),
+        [Surface::Plane { n, .. }, other] | [other, Surface::Plane { n, .. }] => match other {
+            Surface::EllipticalCylinder { o, axis, major, minor } => {
+                let slope = axis.dot(*n);
+                // The half axes slid along the cylinder into the plane still make the ellipse.
+                let slid = |v: V3| v - *axis * (v.dot(*n) / slope);
+                let across = axis.cross(major.unit()) * *minor;
+                (slope.abs() > 1e-6).then(|| (*o + *axis * ((p - *o).dot(*n) / slope), slid(*major), slid(across)))
+            }
+            Surface::Free(s) => conic(s, &points, &surfaces),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((c, a, b)) = cut {
+        // Any two half axes that go with each other, and from them the two at right angles.
+        let (s, k) = (0.5 * (2.0 * a.dot(b)).atan2(a.dot(a) - b.dot(b))).sin_cos();
+        let (long, short) = (a * k + b * s, b * k - a * s);
+        let (frame, major, minor) = (Frame::new(c, a.cross(b), long), long.len(), short.len());
+        let off = |p: &V3| {
+            let l = frame.local(*p);
+            l.z.hypot(((l.x / major).hypot(l.y / minor) - 1.0) * minor)
+        };
+        if dense.iter().all(|p| off(p) < room(major))
+            && let Some((start, sweep)) = sweep(&dense, &frame, major / minor)
+            && whole(&frame, major, minor, (start, sweep))
+        {
+            if major - minor < 1e-9 * major {
+                let (curve, length) = circle(c, frame.z, major, start, sweep, frame.x);
+                return done(curve, length, points);
+            }
+            let (z, start) = if sweep < 0.0 { (-frame.z, -start) } else { (frame.z, start) };
+            let (frame, sweep) = (Frame::new(c, z, frame.x), sweep.abs());
+            let length = Drawn::Oval(Oval { c: v2(0.0, 0.0), major: v2(major, 0.0), minor, start, sweep }).len();
+            return done(EdgeCurve::Ellipse { frame, major, minor, start, sweep }, length, points);
+        }
+    }
+    let still = surfaces.iter().find_map(|s| Some(still(s.free()?, &points, &surfaces)?.len(s.free()?)));
+    let stretched =
+        || points.windows(2).map(|w| stretch(w[0], between(w[0], w[1], 0.5, &surfaces), w[1], &surfaces, 8));
+    let length = still.unwrap_or_else(|| if bounded { stretched().sum() } else { richer(&dense) });
     done(EdgeCurve::Free, length, dense)
+}
+
+/// The ellipse an edge runs on where one of the surface's parameters stands still: its centre and two half
+/// axes that go with each other. None if that is another curve.
+fn conic(s: &Nurbs, points: &[V3], on: &[&Surface; 2]) -> Option<(V3, V3, V3)> {
+    if !s.is_rational() || !s.degree().contains(&2) {
+        return None;
+    }
+    let Still { dir, at, from, to } = still(s, points, on)?;
+    let NurbsCurve { degree: 2, points: p, weights: w, .. } = s.iso(dir, at, from, to).in_pieces() else { return None };
+    let square = w[1] * w[1] / (w[0] * w[2]);
+    if square > 1.0 - 1e-12 {
+        return None;
+    }
+    let middle = (p[0] + p[2]) * 0.5;
+    let c = middle + (middle - p[1]) * (square / (1.0 - square));
+    let (sin, cos) = (2.0 * square.sqrt().acos()).sin_cos();
+    Some((c, p[0] - c, (p[2] - c - (p[0] - c) * cos) * (1.0 / sin)))
 }
 
 /// Points along an edge without those that are as good as on another, and those that go back. Where a
@@ -1962,7 +2095,14 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
 /// Which way is on, the surfaces say: at the ends of a thin ring the points turn as sharply as that. Two
 /// patches that go on in one another say it by the parameter along their border.
 fn onward(points: Vec<V3>, surfaces: [&Surface; 2]) -> Vec<V3> {
-    let ways: Vec<V3> = points.iter().map(|&p| surfaces[0].normal(p).cross(surfaces[1].normal(p))).collect();
+    let mut ways: Vec<V3> = points.iter().map(|&p| surfaces[0].normal(p).cross(surfaces[1].normal(p))).collect();
+    // Where a surface ends at the point it begins at, that can be its other end.
+    let n = points.len();
+    for (end, next) in [(0, 1), (n - 1, n - 2)] {
+        let [one, two] = surfaces
+            .map(|s| s.free().map_or_else(|| s.normal(points[end]), |s| s.normal_beside(points[end], points[next])));
+        ways[end] = one.cross(two);
+    }
     // Faces that go on in one another have the same normals, which say nothing. At an end that is a tip
     // each can have its own.
     let inner = if ways.len() > 2 { &ways[1..ways.len() - 1] } else { &ways[..] };
@@ -1990,12 +2130,7 @@ fn onward(points: Vec<V3>, surfaces: [&Surface; 2]) -> Vec<V3> {
 
 /// How far points are along a surface where only one of its parameters changes. None if both do.
 fn along_a_line(s: &Nurbs, points: &[V3]) -> Option<Vec<f64>> {
-    let mut feet = Vec::with_capacity(points.len());
-    for p in points {
-        let foot = s.foot(*p, None);
-        let near = feet.last().copied().unwrap_or(v2(foot.u, foot.v));
-        feet.push(v2(s.unwound(0, foot.u, near.x), s.unwound(1, foot.v, near.y)));
-    }
+    let feet = feet_along(s, points);
     // At a tip the parameter across says nothing.
     let inner = if feet.len() > 3 { &feet[1..feet.len() - 1] } else { &feet[..] };
     let of = |q: &V2, dir: usize| if dir == 0 { q.x } else { q.y };

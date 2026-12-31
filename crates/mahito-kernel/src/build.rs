@@ -2,15 +2,19 @@
 
 use std::f64::consts::TAU;
 
+use std::sync::Arc;
+
 use crate::arrange;
+use crate::curves::{Drawn, Oval, Stretch};
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
+use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::solid::{Back, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
 
 /// Facets round a full turn. A multiple of 8, so quarter and eighth turns fall on facet edges.
 const TURN: usize = 72;
 
-/// One curve of a profile, in the profile's plane. An arc turns from `start` by `sweep`, to the
+/// A line or an arc in a plane. An arc turns from `start` by `sweep`, to the
 /// left when positive; a full turn is a circle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
@@ -56,7 +60,7 @@ impl Curve {
     }
 
     /// The area between the curve and the origin, by Green's theorem.
-    fn swept_area(&self) -> f64 {
+    pub(crate) fn swept_area(&self) -> f64 {
         match *self {
             Curve::Line { a, b } => a.cross(b) * 0.5,
             Curve::Arc { c, r, sweep, .. } => 0.5 * (r * r * sweep + c.cross(self.at(1.0) - self.at(0.0))),
@@ -79,8 +83,8 @@ impl Curve {
     }
 }
 
-/// A closed chain of curves, each with the label its side face gets.
-pub type Loop = Vec<(Curve, Label)>;
+/// A closed chain of curves in the profile's plane, each with the label its side face gets.
+pub type Loop<C = Stretch> = Vec<(C, Label)>;
 
 /// A profile: an outer loop counter-clockwise and its holes clockwise.
 #[derive(Clone, Debug, Default)]
@@ -96,17 +100,23 @@ fn reversed(curves: &Loop) -> Loop {
     curves.iter().rev().map(|(c, l)| (c.reversed(), l.clone())).collect()
 }
 
-/// Whether a curve goes on in the one after it, as one line or round one circle, and not back over itself.
-pub fn goes_on(one: &Curve, next: &Curve) -> bool {
-    match (*one, *next) {
+/// Whether a curve goes on in the one after it, as one line or round one circle or ellipse, and not back over itself.
+/// Two splines never do in Fusion, also where both are parts of one curve.
+pub fn goes_on(one: &Stretch, next: &Stretch) -> bool {
+    match (&one.curve, &next.curve) {
         // Fusion takes directions for one up to 1e-10, however long the lines are.
-        (Curve::Line { a, b }, Curve::Line { a: p, b: q }) => {
+        (&Drawn::Plain(Curve::Line { a, b }), &Drawn::Plain(Curve::Line { a: p, b: q })) => {
             let (d, e) = ((b - a).unit(), (q - p).unit());
             d.cross(e).abs() < 1e-10 && d.dot(e) > 0.0
         }
         // And circles up to 1e-6 cm, which the weld is too.
-        (Curve::Arc { c, r, sweep, .. }, Curve::Arc { c: d, r: s, sweep: more, .. }) => {
+        (&Drawn::Plain(Curve::Arc { c, r, sweep, .. }), &Drawn::Plain(Curve::Arc { c: d, r: s, sweep: more, .. })) => {
             c.dist(d) < WELD && (r - s).abs() < WELD && sweep * more > 0.0
+        }
+        // Of ellipses it wants more.
+        (Drawn::Oval(o), Drawn::Oval(p)) => {
+            let turned = o.major.dist(p.major).min(o.major.dist(-p.major));
+            o.c.dist(p.c).max(turned).max((o.minor - p.minor).abs()) < 2.5e-7 && o.sweep * p.sweep > 0.0
         }
         _ => false,
     }
@@ -114,14 +124,14 @@ pub fn goes_on(one: &Curve, next: &Curve) -> bool {
 
 /// The curve that the pieces of a chain are parts of, if they are of one. Each is held against the first, or
 /// many short lines round a bend would be one.
-fn whole(pieces: &[(Curve, Label)]) -> Option<Curve> {
-    let (first, last) = (pieces.first()?.0, pieces.last()?.0);
-    pieces.iter().all(|(c, _)| goes_on(&first, c)).then(|| match first {
-        Curve::Line { a, .. } => Curve::Line { a, b: last.at(1.0) },
-        Curve::Arc { c, r, start, .. } => {
-            let turn = |piece: &Curve| if let Curve::Arc { sweep, .. } = *piece { sweep } else { 0.0 };
-            Curve::Arc { c, r, start, sweep: pieces.iter().map(|(c, _)| turn(c)).sum() }
-        }
+fn whole(pieces: &[(Stretch, Label)]) -> Option<Stretch> {
+    let (first, last) = (&pieces.first()?.0, &pieces.last()?.0);
+    let turn = || pieces.iter().map(|(c, _)| c.curve.sweep()).sum();
+    pieces.iter().all(|(c, _)| goes_on(first, c)).then(|| match first.curve {
+        Drawn::Plain(Curve::Line { a, .. }) => Curve::Line { a, b: last.end() }.into(),
+        Drawn::Plain(Curve::Arc { c, r, start, .. }) => Curve::Arc { c, r, start, sweep: turn() }.into(),
+        Drawn::Oval(o) => Drawn::Oval(Oval { sweep: turn(), ..o }).into(),
+        Drawn::Spline(_) => first.clone(),
     })
 }
 
@@ -139,7 +149,7 @@ fn joined(mut curves: Loop) -> Loop {
     let mut out = Loop::new();
     let mut rest = &curves[..];
     while let Some(first) = rest.first() {
-        let (mut side, mut count) = (first.0, 1);
+        let (mut side, mut count) = (first.0.clone(), 1);
         while let Some(longer) = rest.get(..=count).and_then(whole) {
             (side, count) = (longer, count + 1);
         }
@@ -149,16 +159,23 @@ fn joined(mut curves: Loop) -> Loop {
         out.push((side, if count == 1 { first.1.clone() } else { names.join("+").into() }));
         rest = after;
     }
-    if let [(Curve::Arc { sweep, .. }, _)] = &mut out[..] {
+    if let [(all, _)] = &mut out[..]
+        && let Drawn::Plain(Curve::Arc { sweep, .. }) | Drawn::Oval(Oval { sweep, .. }) = &mut all.curve
+    {
         *sweep = TAU.copysign(*sweep);
     }
     // The whole arc ends a hair from where the last piece did, and the line after it has to begin there: from
     // 2e-8 on its edges would be no lines any more.
+    let round = |c: &Stretch| matches!(c.curve, Drawn::Plain(Curve::Arc { .. }) | Drawn::Oval(_));
     for i in 0..out.len() {
         let next = (i + 1) % out.len();
-        match [out[i].0, out[next].0] {
-            [arc @ Curve::Arc { .. }, Curve::Line { b, .. }] => out[next].0 = Curve::Line { a: arc.at(1.0), b },
-            [Curve::Line { a, .. }, arc @ Curve::Arc { .. }] => out[i].0 = Curve::Line { a, b: arc.at(0.0) },
+        match [out[i].0.plain(), out[next].0.plain()] {
+            [_, Some(Curve::Line { b, .. })] if round(&out[i].0) => {
+                out[next].0 = Curve::Line { a: out[i].0.end(), b }.into();
+            }
+            [Some(Curve::Line { a, .. }), _] if round(&out[next].0) => {
+                out[i].0 = Curve::Line { a, b: out[next].0.start() }.into();
+            }
             _ => {}
         }
     }
@@ -167,7 +184,9 @@ fn joined(mut curves: Loop) -> Loop {
 
 impl Profile {
     /// From one loop per boundary, in any direction: the largest is the outside.
-    pub fn new(mut loops: Vec<Loop>) -> Profile {
+    pub fn new<C: Into<Stretch>>(loops: Vec<Loop<C>>) -> Profile {
+        let settled = |(curve, label): (C, Label)| (curve.into().settled(), label);
+        let mut loops: Vec<Loop> = loops.into_iter().map(|l| l.into_iter().map(settled).collect()).collect();
         loops.sort_by(|a, b| loop_area(b).abs().total_cmp(&loop_area(a).abs()));
         for (i, curves) in loops.iter_mut().enumerate() {
             if (loop_area(curves) > 0.0) != (i == 0) {
@@ -181,13 +200,19 @@ impl Profile {
         self.loops.iter().map(loop_area).sum()
     }
 
-    pub fn curves(&self) -> impl Iterator<Item = &(Curve, Label)> {
+    pub fn curves(&self) -> impl Iterator<Item = &(Stretch, Label)> {
         self.loops.iter().flatten()
     }
 
-    /// With arcs of one circle, and lines in one line, that follow each other as one curve.
+    /// With arcs of one circle or ellipse, and lines in one line, that follow each other as one curve.
     pub fn joined(self) -> Profile {
         Profile { loops: self.loops.into_iter().map(joined).collect() }
+    }
+
+    /// Its loops if there are only lines and arcs in them.
+    pub fn plain(&self) -> Option<Vec<Loop<Curve>>> {
+        let plain = |l: &Loop| l.iter().map(|(c, label)| Some((c.plain()?, label.clone()))).collect();
+        self.loops.iter().map(plain).collect()
     }
 
     /// The profile seen in other coordinates of its plane.
@@ -366,6 +391,114 @@ impl Registry {
         }
     }
 
+    /// The same for any curve of a profile.
+    fn stops_of(&mut self, plane: &Frame, curve: &Stretch) -> Vec<f64> {
+        match &curve.curve {
+            Drawn::Plain(c) => self.stops(plane, c),
+            Drawn::Oval(o) => self.oval_stops(plane, o),
+            Drawn::Spline(s) => self.spline_stops(plane, s, curve),
+        }
+    }
+
+    /// The same for a part of a spline: where all of it is as good as straight between, and where any part of
+    /// it begins or ends.
+    fn spline_stops(&mut self, plane: &Frame, spline: &NurbsCurve, part: &Stretch) -> Vec<f64> {
+        // What it sweeps from a plane further along goes on from this.
+        let level = plane.at(v2(0.0, 0.0)).dot(plane.z);
+        let points: Vec<V3> = spline.points.iter().map(|p| plane.at(v2(p.x, p.y)) - plane.z * level).collect();
+        let middle = points.iter().fold(V3::ZERO, |sum, p| sum + *p) * (1.0 / points.len() as f64);
+        // This tells one spline from another. If it ever does not, they only get each other's ends.
+        let d = settled_direction(points[0] - middle);
+        let around = points.iter().map(|p| p.dist(middle)).sum::<f64>();
+        let tag = [-1e6 - points.len() as f64, middle.dot(d), around];
+        let (i, known) = match self.find(middle, d, tag) {
+            Some(i) => (i, true),
+            None => {
+                self.lines.push(Line { o: Self::frame(middle, d).o, d, tag, breaks: Vec::new() });
+                (self.lines.len() - 1, false)
+            }
+        };
+        const SAME: f64 = 1e-9;
+        for end in [part.from, part.to].map(|t| t - t.floor()) {
+            if end > SAME && end < 1.0 - SAME && self.lines[i].breaks.iter().all(|b| (b - end).abs() > SAME) {
+                self.lines[i].breaks.push(end);
+                self.stale |= known;
+            }
+        }
+        let fixed: Vec<f64> = self.lines[i].breaks.iter().copied().chain([0.0, 1.0]).collect();
+        let mut own = part.curve.stops();
+        if own.len() < 6 {
+            // Of so few, one can be half of a closed curve, and could as well be the other half.
+            own = own.windows(2).flat_map(|w| [w[0], (w[0] + w[1]) * 0.5]).chain([1.0]).collect();
+        }
+        let mut stops = fixed.clone();
+        for w in own.windows(3) {
+            // One right next to another would leave a sliver.
+            let room = 0.05 * (w[2] - w[1]).min(w[1] - w[0]);
+            if fixed.iter().all(|b| (b - w[1]).abs() > room) {
+                stops.push(w[1]);
+            }
+        }
+        let (low, high) = (part.from.min(part.to), part.from.max(part.to));
+        let mut out: Vec<f64> = [-1.0, 0.0, 1.0].iter().flat_map(|k| stops.iter().map(move |t| t + k)).collect();
+        out.retain(|t| *t > low + SAME && *t < high - SAME);
+        out.extend([low, high]);
+        out.sort_by(f64::total_cmp);
+        // Its end is also where it begins again.
+        out.dedup_by(|a, b| *a - *b < SAME);
+        if part.from > part.to {
+            out.reverse();
+        }
+        out
+    }
+
+    /// The same for an ellipse. Equal turns of its parameter would leave its ends blunt, and equal turns of
+    /// its direction its flat sides, so it is divided by the middle of the two.
+    fn oval_stops(&mut self, plane: &Frame, oval: &Oval) -> Vec<f64> {
+        let Oval { c, major, minor, start, sweep } = *oval;
+        let (o, long, way) = (plane.at(c), major.len(), plane.dir(v3(major.x, major.y, 0.0)));
+        let frame = Self::frame(o, plane.z);
+        let settled = settled_direction(way);
+        let (shift, sign) = (if settled.dot(way) < 0.0 { TAU / 2.0 } else { 0.0 }, frame.z.dot(plane.z).signum());
+        // How far the direction is ahead of the parameter.
+        let ahead = |a: f64| {
+            let (s, c) = a.sin_cos();
+            ((long - minor) * s * c).atan2(minor * c * c + long * s * s)
+        };
+        let middle = |t: f64| {
+            let a = shift + sign * (start + sweep * t);
+            a + 0.5 * ahead(a)
+        };
+        let back = |m: f64| {
+            let (mut low, mut high) = (m - TAU / 8.0, m + TAU / 8.0);
+            let mut a = m;
+            for _ in 0..60 {
+                let off = a + 0.5 * ahead(a) - m;
+                *(if off > 0.0 { &mut high } else { &mut low }) = a;
+                let (s, c) = a.sin_cos();
+                let slope = 0.5 + 0.5 * long * minor / ((minor * c).powi(2) + (long * s).powi(2));
+                let next = a - off / slope;
+                let next = if next > low && next < high { next } else { 0.5 * (low + high) };
+                let done = (next - a).abs() < 1e-15;
+                a = next;
+                if done {
+                    break;
+                }
+            }
+            (sign * (a - shift) - start) / sweep
+        };
+        let twice = 2.0 * frame.local_dir(settled).y.atan2(frame.local_dir(settled).x);
+        let tag = [-1.0 - long, (1.0 + minor) * twice.cos(), (1.0 + minor) * twice.sin()];
+        let full = sweep.abs() > TAU - 1e-9;
+        let wide = if full { TAU.copysign(sign * sweep) } else { middle(1.0) - middle(0.0) };
+        let mut stops: Vec<f64> = self.divide(o, plane.z, tag, middle(0.0), wide).into_iter().map(back).collect();
+        if !full {
+            let last = stops.len() - 1;
+            (stops[0], stops[last]) = (0.0, 1.0);
+        }
+        stops
+    }
+
     /// The same for a curve of a revolved profile, whose plane turns: circles are told apart by
     /// where they are along the axis.
     fn tube_stops(&mut self, axis: &Frame, curve: &Curve) -> Vec<f64> {
@@ -491,17 +624,33 @@ impl Dial {
 }
 
 /// A profile's loops as points, and for each point the curve that leaves it.
-pub(crate) fn outline(loops: &[Loop], mut stops: impl FnMut(&Curve) -> Vec<f64>) -> Vec<Vec<(V2, usize)>> {
+pub(crate) fn outline(loops: &[Loop], stops: impl FnMut(&Stretch) -> Vec<f64>) -> Vec<Vec<(V2, usize)>> {
+    halved(loops, stops).into_iter().map(|points| points.into_iter().map(|(p, i, _)| (p, i)).collect()).collect()
+}
+
+/// The same with the point of each curve half way to the next one.
+fn halved(loops: &[Loop], mut stops: impl FnMut(&Stretch) -> Vec<f64>) -> Vec<Vec<(V2, usize, V2)>> {
     let mut index = 0;
     loops
         .iter()
         .map(|curves| {
             let mut out = Vec::new();
             for (curve, _) in curves {
-                let ts = stops(curve);
-                for &t in &ts[..ts.len() - 1] {
-                    out.push((curve.at(t), index));
+                let mut ts = stops(curve);
+                if curve.plain().is_none() {
+                    // At the tip of something thin they can be so close that they would be one point.
+                    let (mut last, end) = (curve.at(ts[0]), curve.at(ts[ts.len() - 1]));
+                    let count = ts.len();
+                    let mut i = 0;
+                    ts.retain(|&t| {
+                        i += 1;
+                        let p = curve.at(t);
+                        let apart = i == 1 || i == count || p.dist(last).min(p.dist(end)) > 4.0 * WELD;
+                        last = if apart { p } else { last };
+                        apart
+                    });
                 }
+                out.extend(ts.windows(2).map(|w| (curve.at(w[0]), index, curve.at((w[0] + w[1]) * 0.5))));
                 index += 1;
             }
             out
@@ -516,7 +665,7 @@ pub(crate) fn check_profile(profile: &Profile) -> Result<()> {
     for curves in &profile.loops {
         for (i, (curve, _)) in curves.iter().enumerate() {
             let next = &curves[(i + 1) % curves.len()].0;
-            if curve.at(1.0).dist(next.at(0.0)) > 1e-5 {
+            if curve.end().dist(next.start()) > 1e-5 {
                 return Err(KernelError::Impossible("The profile is not closed.".into()));
             }
         }
@@ -632,19 +781,27 @@ pub fn swept(
     top: &Flat,
     ends: &Ends,
 ) -> Result<Solid> {
-    let outline = outline(&profile.loops, |c| registry.stops(plane, c));
+    let outline = halved(&profile.loops, |c| registry.stops_of(plane, c));
     let reach = |flat: &Flat, p: V2| {
         let q = plane.at(p);
         q + plane.z * (-flat.dist(q) / flat.n.dot(plane.z))
     };
-    let mut faces: Vec<Face> = profile.curves().map(|(curve, label)| side(plane, curve, label)).collect();
-    if ends.up.dot(plane.y) < 0.0 {
-        // Swept against the way it was drawn, nobody has looked at which end of an arc angles begin.
-        let arcs = faces
-            .iter_mut()
-            .zip(profile.curves())
-            .filter(|(_, (c, _))| matches!(c, Curve::Arc { .. }) && !c.is_circle());
-        arcs.for_each(|(face, _)| face.up = V3::ZERO);
+    let heights = |flat: &Flat| {
+        let of = outline.iter().flatten().map(|(p, ..)| plane.local(reach(flat, *p)).z);
+        of.fold((f64::MAX, f64::MIN), |(low, high), z| (low.min(z), high.max(z)))
+    };
+    let mut faces = Vec::new();
+    for (curve, label) in profile.curves() {
+        let Some(curve) = curve.plain() else {
+            faces.push(free_side(plane, curve, label, [heights(base), heights(top)])?);
+            continue;
+        };
+        let mut face = side(plane, &curve, label);
+        if ends.up.dot(plane.y) < 0.0 && matches!(curve, Curve::Arc { .. }) && !curve.is_circle() {
+            // Swept against the way it was drawn, nobody has looked at which end of an arc angles begin.
+            face.up = V3::ZERO;
+        }
+        faces.push(face);
     }
     let caps = faces.len() as u32;
     for (flat, label, out) in [(base, &ends.start, -1.0), (top, &ends.end, 1.0)] {
@@ -656,13 +813,16 @@ pub fn swept(
     let mut facets = Vec::new();
     let (mut low_loops, mut high_loops) = (Vec::new(), Vec::new());
     for points in &outline {
-        let low: Vec<u32> = points.iter().map(|(p, _)| pool.add(reach(base, *p))).collect();
-        let high: Vec<u32> = points.iter().map(|(p, _)| pool.add(reach(top, *p))).collect();
+        let low: Vec<u32> = points.iter().map(|(p, ..)| pool.add(reach(base, *p))).collect();
+        let high: Vec<u32> = points.iter().map(|(p, ..)| pool.add(reach(top, *p))).collect();
         for i in 0..points.len() {
             let j = (i + 1) % points.len();
             let along = plane.dir(v3(points[j].0.x - points[i].0.x, points[j].0.y - points[i].0.y, 0.0));
             let flat = Flat::through(plane.at(points[i].0), along.cross(plane.z));
-            facets.push(Facet::new(flat, vec![vec![low[i], low[j], high[j], high[i]]], points[i].1 as u32));
+            let (_, face, middle) = points[i];
+            let mut facet = Facet::new(flat, vec![vec![low[i], low[j], high[j], high[i]]], face as u32);
+            facet.at = place_on(&faces[face], reach(base, middle).lerp(reach(top, middle), 0.5));
+            facets.push(facet);
         }
         low_loops.push(low.into_iter().rev().collect());
         high_loops.push(high);
@@ -673,6 +833,53 @@ pub fn swept(
     let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
     solid.check()?;
     Ok(solid)
+}
+
+/// The parameters of a facet that `middle` is the middle of, where its face is a free-form one.
+fn place_on(face: &Face, middle: V3) -> V2 {
+    let foot = face.surface.free().map(|s| s.foot(middle, None));
+    foot.map_or(v2(0.0, 0.0), |foot| v2(foot.u, foot.v))
+}
+
+/// The same as `side` for a part of an ellipse or a spline, between where the two ends of the solid are lowest
+/// and highest.
+fn free_side(plane: &Frame, curve: &Stretch, label: &Label, ends: [(f64, f64); 2]) -> Result<Face> {
+    let (surface, flip) = match &curve.curve {
+        Drawn::Oval(o) => {
+            let major = plane.dir(v3(o.major.x, o.major.y, 0.0));
+            let surface = Surface::EllipticalCylinder { o: plane.at(o.c), axis: plane.z, major, minor: o.minor };
+            (surface, o.sweep < 0.0)
+        }
+        _ => {
+            let [(low, a), (b, high)] = ends;
+            // A slanting end was looked at in the points of the outline, and a curve goes past those by less than a
+            // tenth of how far it goes. The surface may reach further than its side.
+            let more = |slant: f64| if slant > 1e-9 { 0.1 * (high - low) } else { 0.0 };
+            let (low, high) = (low - more(a - low), high + more(high - b));
+            // A spline that crosses itself is there twice.
+            let cut = !crate::curves::knots(&curve.curve).is_empty();
+            let (line, turned) = part_of(curve, cut)?;
+            let at = |z: f64| {
+                let points = line.points.iter().map(|p| plane.point(v3(p.x, p.y, z))).collect();
+                NurbsCurve { points, ..line.clone() }
+            };
+            let s = Nurbs::over(&[at(low), at(high)], 1, vec![low, low, high, high])?;
+            (Surface::Free(Arc::new(s)), turned)
+        }
+    };
+    Ok(Face { part: part(curve), ..Face::new(surface, flip, label.clone()) })
+}
+
+fn part(curve: &Stretch) -> [f64; 2] {
+    [curve.from.min(curve.to), curve.from.max(curve.to)]
+}
+
+/// A curve as a B-spline, all of it or only its part, and whether the part goes against that.
+fn part_of(curve: &Stretch, cut: bool) -> Result<(NurbsCurve, bool)> {
+    if cut && [curve.from, curve.to].iter().any(|t| !(-1e-9..=1.0 + 1e-9).contains(t)) {
+        return Err(KernelError::Unsupported("A side from a part of a closed spline that goes over its start".into()));
+    }
+    Ok((curve.spline(cut)?, !cut && curve.to < curve.from))
 }
 
 /// The face a curve sweeps along the plane's normal. Loops keep the material on their left, so an
@@ -701,16 +908,19 @@ fn tapered(
     taper: f64,
     ends: &Ends,
 ) -> Result<Solid> {
+    let Some(loops) = profile.plain() else {
+        return Err(KernelError::Unsupported("Tapering a profile with an ellipse or a spline round it".into()));
+    };
     let height = to - from;
     let grow = height * taper.tan();
     let mut far = Vec::new();
-    for curves in &profile.loops {
+    for curves in &loops {
         far.push(offset_loop(curves, grow)?);
     }
-    let near_outline = outline(&profile.loops, |c| registry.stops(plane, c));
+    let near_outline = outline(&profile.loops, |c| registry.stops_of(plane, c));
     // The far end's points: the same fractions of the matching far curve.
     let mut shifted = Vec::new();
-    for (curves, moved) in profile.loops.iter().zip(&far) {
+    for (curves, moved) in loops.iter().zip(&far) {
         let mut points = Vec::new();
         for ((curve, _), (other, _)) in curves.iter().zip(moved) {
             let ts = registry.stops(plane, curve);
@@ -718,8 +928,9 @@ fn tapered(
         }
         shifted.push(points);
     }
-    let faces: Vec<Face> = profile
-        .curves()
+    let faces: Vec<Face> = loops
+        .iter()
+        .flatten()
         .map(|(curve, label)| {
             let (surface, flip) = match *curve {
                 Curve::Line { a, b } => {
@@ -770,7 +981,7 @@ fn tapered(
 }
 
 /// A loop moved `d` away from its material, corners kept sharp.
-fn offset_loop(curves: &Loop, d: f64) -> Result<Loop> {
+fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Loop<Curve>> {
     let fold = || KernelError::Impossible("The taper is too steep: the profile closes up before the end.".to_owned());
     let mut moved = Vec::new();
     for (curve, label) in curves {
@@ -852,14 +1063,19 @@ pub fn push_facet(facets: &mut Vec<Facet>, pool: &Pool, mut points: Vec<u32>, fa
     }
 }
 
+fn leftmost(curve: &Stretch) -> f64 {
+    curve.spread().iter().map(|p| p.x).fold(f64::MAX, f64::min)
+}
+
 /// Whether a profile in the half plane of an axis reaches over it.
 pub(crate) fn crosses_axis(profile: &Profile) -> bool {
-    let low = profile.curves().map(|(c, _)| match *c {
-        Curve::Line { a, b } => a.x.min(b.x),
-        Curve::Arc { c: centre, r, .. } => {
+    let low = profile.curves().map(|(c, _)| match c.plain() {
+        Some(Curve::Line { a, b }) => a.x.min(b.x),
+        Some(Curve::Arc { c: centre, r, .. }) => {
             let steps = (0..=64).map(|i| c.at(f64::from(i) / 64.0).x).fold(f64::MAX, f64::min);
             if centre.x - r >= -WELD { centre.x - r } else { steps }
         }
+        None => leftmost(c),
     });
     low.fold(f64::MAX, f64::min) < -1e-5
 }
@@ -888,12 +1104,25 @@ pub fn revolve(
         (start, sweep, &ends.start, &ends.end)
     };
     let full = sweep > TAU - 1e-9;
-    let outline = outline(&profile.loops, |c| registry.tube_stops(axis, c));
+    let begins = Frame::rotation(axis.o, axis.z, start).then(axis);
+    let half_plane = Frame { o: axis.o, x: begins.x, y: axis.z, z: -begins.y };
+    let outline = halved(&profile.loops, |c| match c.plain() {
+        Some(c) => registry.tube_stops(axis, &c),
+        None => seamed(registry.stops_of(&half_plane, c), c),
+    });
 
     let frame = Registry::frame(axis.o, axis.z);
     let sign = frame.z.dot(axis.z).signum();
     let zero = frame.local_dir(axis.x);
     let shift = zero.y.atan2(zero.x);
+    // As in Fusion what a spline or an ellipse sweeps to both sides of the profile is two faces.
+    let parted = start < -1e-9 && start + sweep > 1e-9;
+    if profile.plain().is_none() {
+        // A free-form side has a seam where it begins.
+        let breaks = [full.then_some(start), parted.then_some(0.0)];
+        let breaks: Vec<f64> = breaks.into_iter().flatten().map(|a| shift + sign * a).collect();
+        registry.line(axis.o, axis.z, [0.0; 3], &breaks);
+    }
     let angles: Vec<f64> = registry
         .divide(axis.o, axis.z, [0.0; 3], shift + sign * start, sign * if full { TAU } else { sweep })
         .iter()
@@ -901,9 +1130,21 @@ pub fn revolve(
         .collect();
 
     let mut faces: Vec<Face> = Vec::new();
+    // The faces of each curve, before the profile and past it.
+    let mut faces_of: Vec<[usize; 2]> = Vec::new();
     for (curve, label) in profile.curves() {
-        faces.push(turned(axis, curve, label));
+        let first = faces.len();
+        match curve.plain() {
+            Some(curve) => faces.push(turned(axis, &curve, label)),
+            None if parted => {
+                faces.push(free_turned(axis, curve, label, start, -start)?);
+                faces.push(free_turned(axis, curve, label, 0.0, start + sweep)?);
+            }
+            None => faces.push(free_turned(axis, curve, label, start, if full { TAU } else { sweep })?),
+        }
+        faces_of.push([first, faces.len() - 1]);
     }
+    let sides = faces.len();
     let mut pool = Pool::default();
     let place = |p: V2, angle: f64| {
         let r = if p.x.abs() < WELD { 0.0 } else { p.x };
@@ -916,7 +1157,7 @@ pub fn revolve(
     let rings: Vec<Vec<Vec<u32>>> = (0..=steps)
         .map(|k| {
             let angle = if full && k == steps { angles[0] } else { angles[k] };
-            outline.iter().map(|points| points.iter().map(|(p, _)| pool.add(place(*p, angle))).collect()).collect()
+            outline.iter().map(|points| points.iter().map(|(p, ..)| pool.add(place(*p, angle))).collect()).collect()
         })
         .collect();
     for k in 0..steps {
@@ -924,7 +1165,12 @@ pub fn revolve(
             for i in 0..points.len() {
                 let j = (i + 1) % points.len();
                 let (here, there) = (&rings[k][l], &rings[k + 1][l]);
-                push_facet(&mut facets, &pool, vec![here[i], there[i], there[j], here[j]], points[i].1 as u32);
+                let ((_, curve, middle), first) = (points[i], facets.len());
+                let turned = ((angles[k] + angles[k + 1]) * 0.5 - start).rem_euclid(TAU);
+                let face = faces_of[curve][usize::from(turned > -start)];
+                push_facet(&mut facets, &pool, vec![here[i], there[i], there[j], here[j]], face as u32);
+                let at = place_on(&faces[face], place(middle, (angles[k] + angles[k + 1]) * 0.5));
+                facets[first..].iter_mut().for_each(|facet| facet.at = at);
             }
         }
     }
@@ -942,21 +1188,64 @@ pub fn revolve(
             facets.push(Facet::new(Flat::through(axis.o, n), loops, face));
         }
     }
-    let sides = profile.curves().count();
     // The caps in the order of the ends, whichever way it turned.
     let ends = Ends {
         ranks: if turning.dot(axis.z) < 0.0 { [ends.ranks[1], ends.ranks[0]] } else { ends.ranks },
         ..ends.clone()
     };
     let mut faces = ranked(faces, sides, &ends, turning);
+    // Each of the two runs away from the profile.
+    for [before, past] in faces_of.iter().filter(|[before, past]| before != past) {
+        (faces[*before].run, faces[*past].run) = (-axis.z, axis.z);
+    }
     if !full {
         let ring = |k: usize| -> Vec<V3> { rings[k].iter().flatten().map(|&v| pool.points[v as usize]).collect() };
+        let sides_of: Vec<Vec<(V2, usize)>> =
+            outline.iter().map(|l| l.iter().map(|(p, curve, _)| (*p, faces_of[*curve][0])).collect()).collect();
         let (low, high) = (ring(0), ring(steps));
-        note_back(&mut faces, &outline, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] });
+        note_back(&mut faces, &sides_of, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] });
     }
     let solid = Solid { points: pool.points, facets, faces }.dissolve();
     solid.check()?;
     Ok(solid)
+}
+
+/// The parameters an ellipse is divided at with the one it begins at among them, where its surface has a seam.
+fn seamed(stops: Vec<f64>, curve: &Stretch) -> Vec<f64> {
+    if !matches!(curve.curve, Drawn::Oval(_)) || !curve.is_round() {
+        return stops;
+    }
+    let mut out: Vec<f64> =
+        stops[1..].iter().map(|t| t.rem_euclid(1.0)).filter(|t| *t > 1e-9 && *t < 1.0 - 1e-9).collect();
+    out.extend([0.0, 1.0]);
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// The same as `turned` for a part of an ellipse or a spline.
+fn free_turned(axis: &Frame, curve: &Stretch, label: &Label, start: f64, sweep: f64) -> Result<Face> {
+    let points: Vec<V2> = curve.stops().into_iter().map(|t| curve.at(t)).collect();
+    // The curve comes within 1e-4 cm of the axis, which leaves no face there that could be told from a cut. At its own
+    // ends, up to a hundredth of its size from them, it may.
+    let near = 1e-2 * points.iter().map(|p| p.dist(points[0])).fold(0.0, f64::max);
+    if points.iter().any(|p| p.x < 1e-4 && p.dist(curve.start()).min(p.dist(curve.end())) > near) {
+        return Err(KernelError::Unsupported("Revolving a curve that touches the axis between its ends".into()));
+    }
+    // What is not in the profile can be on the other side of the axis, where it is in the way.
+    let whole = Stretch { from: 0.0, to: 1.0, ..curve.clone() };
+    let cut = leftmost(&whole) < WELD || !crate::curves::knots(&curve.curve).is_empty();
+    let (line, back) = part_of(curve, cut)?;
+    let round = NurbsCurve::arc(&Frame::WORLD, 1.0, start, sweep);
+    let rows = round.points.iter().zip(&round.weights).map(|(way, weight)| {
+        let place = |p: &V3| {
+            let r = if p.x.abs() < WELD { 0.0 } else { p.x };
+            axis.point(v3(r * way.x, r * way.y, p.y))
+        };
+        let weights = line.weights.iter().map(|w| w * weight).collect();
+        NurbsCurve { points: line.points.iter().map(place).collect(), weights, ..line.clone() }
+    });
+    let s = Nurbs::over(&rows.collect::<Vec<_>>(), 2, round.knots.clone())?;
+    Ok(Face { part: part(curve), ..Face::new(Surface::Free(Arc::new(s)), !back, label.clone()) })
 }
 
 /// The face a curve of a half-plane profile sweeps round the axis.
@@ -1045,8 +1334,8 @@ pub fn profile_contains(profile: &Profile, p: V2) -> bool {
         .map(|l| {
             l.iter()
                 .flat_map(|(c, _)| {
-                    let n = if matches!(c, Curve::Line { .. }) { 1 } else { 96 };
-                    (0..n).map(move |i| c.at(f64::from(i) / f64::from(n)))
+                    let n = if matches!(c.plain(), Some(Curve::Line { .. })) { 1 } else { 96 };
+                    (0..n).map(move |i| c.at(c.from + (c.to - c.from) * (f64::from(i) / f64::from(n))))
                 })
                 .collect()
         })

@@ -7,7 +7,7 @@
 
 use std::f64::consts::TAU;
 
-use crate::math::{Frame, V3, v3};
+use crate::math::{Frame, V2, V3, v2, v3};
 use crate::solid::{Bounds, KernelError, Result};
 use crate::surface::Surface;
 
@@ -147,20 +147,73 @@ impl NurbsCurve {
     }
 
     pub fn at(&self, t: f64) -> V3 {
-        let p = self.degree;
         let t = t.clamp(self.range().0, self.range().1);
-        let span = (p..self.points.len()).rev().find(|&i| self.knots[i] <= t && self.knots[i] < self.knots[i + 1]);
-        let span = span.unwrap_or(p);
-        let mut d: Vec<P4> = (0..=p).map(|j| heavy(self.points[span - p + j], self.weights[span - p + j])).collect();
-        for r in 1..=p {
-            for j in (r..=p).rev() {
-                let (low, high) = (self.knots[span - p + j], self.knots[span + 1 + j - r]);
-                let k = (t - low) / (high - low);
-                d[j] = std::array::from_fn(|i| d[j - 1][i] * (1.0 - k) + d[j][i] * k);
+        light(blend(self.degree, &self.knots, |i| heavy(self.points[i], self.weights[i]), t)).0
+    }
+
+    /// The part of it from one parameter to another, which may be the smaller, with the knots it has there.
+    pub(crate) fn part(&self, from: f64, to: f64) -> NurbsCurve {
+        let (low, high) = (from.min(to), from.max(to));
+        let mut ends = [low, high];
+        let (cut, [low, high]) = (self.cut(&mut ends), ends);
+        let p = self.degree;
+        let first = cut.knots.partition_point(|k| *k <= low) - p;
+        let last = cut.knots.partition_point(|k| *k < high);
+        let mut knots = [&[low], &cut.knots[first..last + p], &[high]].concat();
+        let (mut points, mut weights) = (cut.points[first - 1..last].to_vec(), cut.weights[first - 1..last].to_vec());
+        if from > to {
+            points.reverse();
+            weights.reverse();
+            knots = knots.iter().rev().map(|k| low + high - k).collect();
+        }
+        NurbsCurve { degree: p, knots, points, weights }
+    }
+
+    /// The same curve with control points of its own for each of its pieces.
+    pub fn in_pieces(&self) -> NurbsCurve {
+        let (low, high) = self.range();
+        let mut at: Vec<f64> = self.knots.iter().copied().filter(|k| (low..=high).contains(k)).collect();
+        at.dedup();
+        self.cut(&mut at)
+    }
+
+    /// The same curve with a control point where it is at these parameters. One that is as good as a knot becomes that.
+    fn cut(&self, at: &mut [f64]) -> NurbsCurve {
+        let (p, mut knots) = (self.degree, self.knots.clone());
+        let mut points: Vec<P4> = self.points.iter().zip(&self.weights).map(|(q, w)| heavy(*q, *w)).collect();
+        let room = 1e-12 * (self.range().1 - self.range().0);
+        for t in at {
+            *t = knots.iter().copied().find(|k| (k - *t).abs() <= room).unwrap_or(*t);
+            for _ in knots.iter().filter(|k| *k == t).count()..p {
+                let k = knots.partition_point(|k| k <= t) - 1;
+                let new = (k + 1 - p..=k)
+                    .map(|i| mix_at(points[i - 1], points[i], (*t - knots[i]) / (knots[i + p] - knots[i])))
+                    .collect::<Vec<_>>();
+                points.splice(k + 1 - p..k, new);
+                knots.insert(k + 1, *t);
             }
         }
-        light(d[p]).0
+        let (points, weights) = points.into_iter().map(light).unzip();
+        NurbsCurve { degree: p, knots, points, weights }
     }
+}
+
+/// The point of a B-spline at a parameter, with its weight.
+fn blend(p: usize, knots: &[f64], points: impl Fn(usize) -> P4, t: f64) -> P4 {
+    let count = knots.len() - p - 1;
+    let span = (p..count).rev().find(|&i| knots[i] <= t && knots[i] < knots[i + 1]).unwrap_or(p);
+    let mut d: Vec<P4> = (0..=p).map(|j| points(span - p + j)).collect();
+    for r in 1..=p {
+        for j in (r..=p).rev() {
+            let (low, high) = (knots[span - p + j], knots[span + 1 + j - r]);
+            d[j] = mix_at(d[j - 1], d[j], (t - low) / (high - low));
+        }
+    }
+    d[p]
+}
+
+fn mix_at(a: P4, b: P4, k: f64) -> P4 {
+    std::array::from_fn(|i| a[i] * (1.0 - k) + b[i] * k)
 }
 
 /// One of the polynomials a surface is made of.
@@ -217,6 +270,8 @@ pub struct Nurbs {
     poles: [bool; 4],
     /// How far its parameters go on past each border.
     past: [f64; 4],
+    /// Whether it turns back somewhere along u and along v, within so little that a search can step over it.
+    sharp: [bool; 2],
     size: f64,
 }
 
@@ -282,6 +337,7 @@ impl Nurbs {
             closed: [false; 2],
             poles: [false; 4],
             past: [0.0; 4],
+            sharp: [false; 2],
             size,
             knots,
         };
@@ -298,13 +354,16 @@ impl Nurbs {
             out.closed[dir] = !out.poles[2 * dir] && one.iter().zip(&two).all(|(p, q)| p.dist(*q) < 1e-6);
         }
         for i in 0..out.cells.len() {
-            (out.cells[i].grid, out.cells[i].seeds) = out.sown(i);
+            let (grid, seeds, sharp) = out.sown(i);
+            (out.cells[i].grid, out.cells[i].seeds) = (grid, seeds);
+            out.sharp = [0, 1].map(|dir| out.sharp[dir] || sharp[dir]);
         }
         Ok(out)
     }
 
-    /// Where a search for the nearest point can begin in a cell: closer together where it turns more.
-    fn sown(&self, cell: usize) -> ([usize; 2], Vec<Seed>) {
+    /// Where a search for the nearest point can begin in a cell: closer together where it turns more. And whether
+    /// it turns sharply.
+    fn sown(&self, cell: usize) -> ([usize; 2], Vec<Seed>, [bool; 2]) {
         const LOOKS: usize = 8;
         let n = self.spans[1].len();
         let spans = [self.spans[0][cell / n], self.spans[1][cell % n]];
@@ -312,17 +371,21 @@ impl Nurbs {
             let (a, b) = spans[dir];
             a + (b - a) * k as f64 / of as f64
         };
+        let mut sharp = [false; 2];
         let grid = [0, 1].map(|dir| {
-            let turn = |k: usize| {
+            let mut turn = |k: usize| {
                 let along = |i: usize| {
                     let (t, other) = (at(dir, i, LOOKS), at(1 - dir, k, 4));
                     let s = if dir == 0 { self.at(t, other) } else { self.at(other, t) };
                     if dir == 0 { s.du } else { s.dv }.unit()
                 };
                 let ways: Vec<V3> = (0..=LOOKS).map(along).collect();
-                ways.windows(2).map(|w| w[0].cross(w[1]).len().atan2(w[0].dot(w[1]))).sum::<f64>()
+                let turns = ways.windows(2).map(|w| w[0].cross(w[1]).len().atan2(w[0].dot(w[1])));
+                // So much from one look to the next is a tip or a tight bend between the two, whatever the looks at it say.
+                sharp[dir] |= turns.clone().any(|turn| turn > 1.0);
+                turns.sum::<f64>()
             };
-            let most = (0..=4).map(turn).fold(0.0, f64::max);
+            let most = (0..=4).map(&mut turn).fold(0.0, f64::max);
             (most / TURN).ceil().clamp(2.0, 60.0) as usize + 1
         });
         // Every other one of a grid twice as fine is only there to tell how far the ones between reach.
@@ -343,7 +406,7 @@ impl Nurbs {
             let reach = far.map(|i| points[i].dist(p)).fold(0.0, f64::max);
             Seed { p, reach: if on_pole { -1.0 } else { 1.2 * reach } }
         };
-        (grid, (0..grid[0] * grid[1]).map(seed).collect())
+        (grid, (0..grid[0] * grid[1]).map(seed).collect(), sharp)
     }
 
     /// The surface through curves that take the place of control points along v: each has the same
@@ -584,7 +647,7 @@ impl Nurbs {
 
     /// A parameter brought back to where the surface is known: round it where it closes, and else to
     /// a little past its end.
-    fn within(&self, dir: usize, t: f64) -> f64 {
+    pub(crate) fn within(&self, dir: usize, t: f64) -> f64 {
         let (low, high) = self.range(dir);
         if self.closed[dir] {
             if (low..=high).contains(&t) { t } else { low + (t - low).rem_euclid(high - low) }
@@ -619,7 +682,7 @@ impl Nurbs {
             let Some(i) = (0..left.len()).min_by(|&i, &j| left[i].0.total_cmp(&left[j].0)) else { break };
             let (far, cell, k) = left.swap_remove(i);
             let Some((u, v)) = self.sows(p, far, cell, k, best.as_ref()) else { continue };
-            let spot = self.foot_from(p, (u, v));
+            let spot = self.foot_beside(p, (u, v));
             let d = spot.p.dist(p);
             if best.is_none_or(|best| d < best.p.dist(p)) {
                 best = Some(spot);
@@ -630,7 +693,30 @@ impl Nurbs {
                 break;
             }
         }
-        best.unwrap_or_else(|| self.foot_from(p, (self.range(0).0, self.range(1).0)))
+        let best = best.unwrap_or_else(|| self.foot_from(p, (self.range(0).0, self.range(1).0)));
+        if self.sharp == [false; 2] { best } else { self.past_bends(p, best) }
+    }
+
+    /// The nearest point beyond the sharp bends beside the one that was found, if that is nearer. From one flank of
+    /// a tip the other is found only if the search begins on it, so it begins at every distance.
+    fn past_bends(&self, p: V3, found: Spot) -> Spot {
+        let mut best = found;
+        for dir in (0..2).filter(|dir| self.sharp[*dir]) {
+            for k in 0..16 {
+                for side in [-1.0, 1.0] {
+                    if best.p.dist(p) < 1e-12 * self.size {
+                        return best;
+                    }
+                    let by = side * 0.5 * self.wide(dir) * 0.5f64.powi(k);
+                    let near = if dir == 0 { (found.u + by, found.v) } else { (found.u, found.v + by) };
+                    let other = self.foot_from(p, near);
+                    if other.p.dist(p) < best.p.dist(p) {
+                        best = other;
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// The parameters of a place, if looking from there can find another point than the best one so far.
@@ -655,6 +741,30 @@ impl Nurbs {
         (!best.is_some_and(beside)).then_some((u, v))
     }
 
+    /// The nearest point near a place that can be as far away as the size of a facet. Where the surface bends
+    /// much more one way than the other, a step both ways at once would lose its place.
+    fn foot_beside(&self, p: V3, (u, v): (f64, f64)) -> Spot {
+        let (mut u, mut v) = (self.within(0, u), self.within(1, v));
+        let s = self.at(u, v);
+        let along = |d: V3| if d.dot(d) > 0.0 { (p - s.p).dot(d) / d.len() } else { 0.0 };
+        let dir = usize::from(along(s.dv).abs() > along(s.du).abs());
+        for _ in 0..20 {
+            let (s, bend) = self.jet::<true>(u, v);
+            let (d, turn) = if dir == 0 { (s.du, bend.uu) } else { (s.dv, bend.vv) };
+            let (g, e) = ((p - s.p).dot(d), d.dot(d));
+            let h = e - (p - s.p).dot(turn);
+            let most = 0.25 * self.wide(dir);
+            let step = (g / if h > 0.1 * e { h } else { e }).clamp(-most, most);
+            // It need not be exact: this is where the search begins.
+            if step.is_nan() || step.abs() < 1e-4 * self.wide(dir) {
+                break;
+            }
+            let t = if dir == 0 { &mut u } else { &mut v };
+            *t = self.within(dir, *t + step);
+        }
+        self.foot_from(p, (u, v))
+    }
+
     /// The place of a point that is on the surface. A thin one can come as close on its other side, so the search
     /// begins `near`, and goes on everywhere only if it ends beside the point.
     pub fn place_of(&self, p: V3, near: (f64, f64)) -> Spot {
@@ -664,6 +774,27 @@ impl Nurbs {
         }
         let other = self.foot(p, None);
         if other.p.dist(p) < found.p.dist(p) { other } else { found }
+    }
+
+    /// The unit normal at a point of the surface, on the side of its seam that another point near it is on.
+    pub(crate) fn normal_beside(&self, p: V3, next: V3) -> V3 {
+        let near = self.foot(next, None);
+        let at = self.place_of(p, (near.u, near.v));
+        let on = |dir: usize, t: f64, near: f64| {
+            let (low, high) = self.range(dir);
+            self.unwound(dir, t, near).clamp(low, high)
+        };
+        self.normal_at(on(0, at.u, near.u), on(1, at.v, near.v))
+    }
+
+    /// The parameters of a point as they are, or at a border that is a point with those along it of another
+    /// point near it: there they mean nothing.
+    pub(crate) fn tip_beside(&self, q: V2, near: V2) -> V2 {
+        match self.pole_at(q.x, q.y) {
+            Some((0, _)) => v2(q.x, near.y),
+            Some(_) => v2(near.x, q.y),
+            None => q,
+        }
     }
 
     fn foot_from(&self, p: V3, near: (f64, f64)) -> Spot {
@@ -754,10 +885,12 @@ impl Nurbs {
     /// The place near two parameters where the surface goes furthest one way, if there is one.
     pub fn extreme(&self, to: V3, near: (f64, f64)) -> Option<Spot> {
         let (mut u, mut v) = near;
-        for _ in 0..30 {
+        for tries in 1..=30 {
             let (s, bend) = self.jet::<true>(u, v);
             let (gu, gv) = (s.du.dot(to), s.dv.dot(to));
-            if gu.abs() <= 1e-12 * s.du.len() && gv.abs() <= 1e-12 * s.dv.len() {
+            let level = |by: f64| gu.abs() <= by * s.du.len() && gv.abs() <= by * s.dv.len();
+            // On something thin, rounding can keep it from coming to a stand.
+            if level(1e-12) || tries == 30 && level(1e-7) {
                 return Some(s);
             }
             let (a, b, c) = (bend.uu.dot(to), bend.uv.dot(to), bend.vv.dot(to));
@@ -769,7 +902,7 @@ impl Nurbs {
             }
             let (nu, nv) = (self.within(0, u + su), self.within(1, v + sv));
             if nu == u && nv == v {
-                return (gu.abs() < 1e-7 * s.du.len() && gv.abs() < 1e-7 * s.dv.len()).then_some(s);
+                return level(1e-7).then_some(s);
             }
             (u, v) = (nu, nv);
         }
@@ -914,6 +1047,59 @@ impl Nurbs {
         })
     }
 
+    /// The curve that is swept straight along v, and how far it is swept, if that is what this is.
+    fn straight(&self) -> Option<(NurbsCurve, V3)> {
+        if self.degree[1] != 1 || self.count[1] != 2 {
+            return None;
+        }
+        let row = |j: usize| self.points.iter().skip(j).step_by(2).copied();
+        let along = self.points[1] - self.points[0];
+        let level = row(0).zip(row(1)).all(|(a, b)| (b - a).dist(along) < 1e-9);
+        let weights = self.weights.iter().step_by(2).copied().collect();
+        let curve =
+            NurbsCurve { degree: self.degree[0], knots: self.knots[0].clone(), points: row(0).collect(), weights };
+        (level && self.weights.chunks(2).all(|w| w[0] == w[1])).then_some((curve, along))
+    }
+
+    /// One surface that is this one as far as the other reaches too, and whether the normal of that agrees,
+    /// where both are swept straight from the same curve and go on in each other.
+    pub fn joined(&self, other: &Nurbs, near: f64) -> Option<(Nurbs, bool)> {
+        let ((curve, along), (theirs, their)) = (self.straight()?, other.straight()?);
+        let (way, long, count) = (along.unit(), along.len(), curve.points.len());
+        if curve.degree != theirs.degree || count != theirs.points.len() || way.cross(their.unit()).len() * long > near
+        {
+            return None;
+        }
+        // It can have been drawn the other way.
+        let (begin, wide) = (curve.knots[0], curve.knots[count] - curve.knots[0]);
+        let (first, scale) = (theirs.knots[0], wide / (theirs.knots[count] - theirs.knots[0]));
+        let up_to = |back: bool| {
+            let there = |i: usize, n: usize| if back { n - 1 - i } else { i };
+            let up = (theirs.points[there(0, count)] - curve.points[0]).dot(way);
+            let knots = curve.knots.iter().enumerate().all(|(i, k)| {
+                let t = (theirs.knots[there(i, curve.knots.len())] - first) * scale;
+                (k - begin - if back { wide - t } else { t }).abs() < 1e-9 * wide
+            });
+            let on = |i: usize| {
+                let j = there(i, count);
+                (curve.points[i] + way * up).dist(theirs.points[j]) < near
+                    && (curve.weights[i] - theirs.weights[j]).abs() < 1e-12
+            };
+            (knots && (0..count).all(on)).then_some((up, back))
+        };
+        let (up, back) = up_to(false).or_else(|| up_to(true))?;
+        let (from, to) = (up.min(up + their.dot(way)), up.max(up + their.dot(way)));
+        if from > long + near || to < -near {
+            return None;
+        }
+        let (from, to) = (from.min(0.0), to.max(long));
+        let start = self.range(1).0;
+        let rows = [from, to]
+            .map(|t| NurbsCurve { points: curve.points.iter().map(|p| *p + way * t).collect(), ..curve.clone() });
+        let both = Nurbs::over(&rows, 1, vec![start + from, start + from, start + to, start + to]).ok()?;
+        Some((both, back != (their.dot(way) > 0.0)))
+    }
+
     /// The plane, cylinder or cone it is a piece of, if it is one of those.
     pub fn plain(&self) -> Option<Surface> {
         let near = 1e-7 * self.size.max(1.0);
@@ -984,58 +1170,15 @@ impl Nurbs {
     /// The part of the curve where a parameter stands still, from one value of the other to another,
     /// which may be the smaller.
     pub fn iso(&self, dir: usize, at: f64, from: f64, to: f64) -> NurbsCurve {
-        let run = 1 - dir;
-        let (low, high) = (from.min(to), from.max(to));
-        let degree = self.degree[run];
-        let still = self.span(dir, at);
-        let (a, b) = self.spans[dir][still];
-        let x = (at - a) / (b - a);
-        let mut pieces: Vec<(f64, Vec<P4>)> = Vec::new();
-        for (i, (a, b)) in self.spans[run].iter().enumerate() {
-            let (first, last) = (i == 0, i + 1 == self.spans[run].len());
-            let (p, q) = (if first { low } else { low.max(*a) }, if last { high } else { high.min(*b) });
-            if q - p <= 1e-12 * self.wide(run) {
-                continue;
-            }
-            let cell = if dir == 0 { still * self.spans[1].len() + i } else { i * self.spans[1].len() + still };
-            // The polynomial along the curve, and then that over the part of the cell.
-            let line: Vec<P4> = (0..=degree)
-                .map(|k| {
-                    (0..=self.degree[dir]).rev().fold([0.0; 4], |sum, m| {
-                        let (iu, iv) = if dir == 0 { (m, k) } else { (k, m) };
-                        mix(self.cells[cell].terms[iu * (self.degree[1] + 1) + iv], sum, x)
-                    })
-                })
-                .collect();
-            let (s, h) = ((p - a) / (b - a), (q - p) / (b - a));
-            let mut part = vec![[0.0; 4]; degree + 1];
-            for (k, term) in line.iter().enumerate() {
-                for (m, out) in part.iter_mut().enumerate().take(k + 1) {
-                    *out = mix(*out, *term, choose(k, m) * s.powi((k - m) as i32) * h.powi(m as i32));
-                }
-            }
-            let control = (0..=degree)
-                .map(|j| (0..=j).fold([0.0; 4], |sum, m| mix(sum, part[m], choose(j, m) / choose(degree, m))));
-            pieces.push((q, control.collect()));
-        }
-        let mut knots = vec![low; degree + 1];
-        let mut points: Vec<P4> = Vec::new();
-        for (end, control) in pieces {
-            points.extend(&control[usize::from(!points.is_empty())..]);
-            knots.extend(vec![end; degree]);
-        }
-        knots.push(high);
-        if from > to {
-            points.reverse();
-            knots = knots.iter().rev().map(|k| low + high - k).collect();
-        }
-        let (points, weights) = points.into_iter().map(light).unzip();
-        NurbsCurve { degree, knots, points, weights }
+        let number = |i: usize, j: usize| if dir == 0 { j * self.count[1] + i } else { i * self.count[1] + j };
+        let row = |i: usize| {
+            let point = |j: usize| heavy(self.points[number(i, j)], self.weights[number(i, j)]);
+            light(blend(self.degree[dir], &self.knots[dir], point, at))
+        };
+        let (points, weights) = (0..self.count[1 - dir]).map(row).unzip();
+        let whole = NurbsCurve { degree: self.degree[1 - dir], knots: self.knots[1 - dir].clone(), points, weights };
+        whole.part(from, to)
     }
-}
-
-fn choose(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64)
 }
 
 #[cfg(test)]
