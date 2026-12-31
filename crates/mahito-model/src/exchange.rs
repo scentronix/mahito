@@ -271,7 +271,10 @@ impl Model {
                 },
             };
             let Some(feature) = settled else {
-                left.push(LeftOut::new(given, along.unwrap_or_default()));
+                let gone = LeftOut::new(given, along.unwrap_or_default());
+                let there = model.doc.timeline.len();
+                model.doc.pin_without(&gone.id, there);
+                left.push(gone);
                 continue;
             };
             let id = feature.id.clone();

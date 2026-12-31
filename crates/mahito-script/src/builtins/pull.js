@@ -345,11 +345,10 @@
         ids.set(own.id, `c${components.length}`);
         components.push({ id: `c${components.length}`, name: own.name });
       }
-      const it = {
+      return {
         type: "occurrence", places: ids.get(own.id), number: Number(/:(\d+)$/.exec(f.name)?.[1] ?? 1),
         transform: f.initialTransform.asArray(), grounded: f.isGroundToParent,
       };
-      return f.isGrounded ? { ...it, pinned: true } : it;
     },
     Joint(component, f) {
       const end = (geometry, occurrence) => {
@@ -386,7 +385,16 @@
 
   // Fusion suppresses a feature along with what it is made on or a body on its list, and says the same of both.
   const asleep = Array.from({ length: end }, (_, i) => i).filter((i) => timeline.item(i).isSuppressed);
-  const steps = [], called = (item) => read(item.entity, "name") ?? item.name;
+  const steps = [], parts = [], called = (item) => read(item.entity, "name") ?? item.name;
+  // What was pinned or let go since the last step. Fusion only lets parts in the root itself be asked.
+  const pins = () => {
+    for (const [step, part] of parts) {
+      const was = step.pins?.at(-1), after = steps.at(-1).id;
+      if ((read(part, "isGrounded") ?? was?.on ?? false) === (was?.on ?? false)) continue;
+      if (was?.after === after) step.pins.pop();
+      else (step.pins ??= []).push({ after, on: !was?.on });
+    }
+  };
   for (let i = 0; i < end; i += 1) {
     const item = timeline.item(i), what = kind(item.entity);
     [off, woken] = [asleep.includes(i), []];
@@ -403,16 +411,22 @@
       }
       // What a feature is made from can only be seen from just before it.
       item.rollTo(what !== "Occurrence");
+      if (what !== "Occurrence") pins();
       const component = what === "Occurrence" ? entity.sourceComponent : what === "ConstructionPlane" ? entity.component : entity.parentComponent;
       const it = READ[what](component, entity);
-      steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...(woken.length > 0 ? { along: called(timeline.item(woken[0])) } : {}), ...it });
+      // `Pin1` and `Unpin2` show as the occurrence they are about, which is there already.
+      const known = what === "Occurrence" && steps.some((step) => step.places === it.places && step.number === it.number);
+      if (!known) steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...(woken.length > 0 ? { along: called(timeline.item(woken[0])) } : {}), ...it });
+      if (what === "Occurrence" && !known) parts.push([steps.at(-1), entity]);
       for (const k of off ? [...woken, i] : []) if (!timeline.item(k).isSuppressed) timeline.item(k).isSuppressed = true;
+      if (what === "Occurrence") pins();
     } catch (e) {
       const why = /^(?:Error: )?beyond:(.*)$/s.exec(e.message)?.[1];
       beyond.push(`${name}: ${why ?? `could not be read (${e.message})`}`);
     }
   }
   timeline.markerPosition = end;
+  pins();
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
   const standing = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0));
