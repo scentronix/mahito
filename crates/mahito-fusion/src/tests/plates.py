@@ -3,7 +3,7 @@
 have limits or a rest position, and a part `lid` with a plastic body that is called `low` too.
 
 It is as far as `pull` looks, and as odd as Fusion where it matters: the bodies of a hole can only be
-asked for while the timeline is rolled to before it."""
+asked for while the timeline is rolled to before it, and the joints are in a closed group."""
 
 import adsk.core
 import adsk.fusion
@@ -178,19 +178,42 @@ def design(bare=False):
     ]
     marker[0] = len(items)
 
+    class TimelineGroup(adsk.core.Base):
+        """The joints, in a closed group: that is one step, for the marker too."""
+
+        __module__ = "adsk.fusion"
+        closed = True
+
+        @property
+        def isCollapsed(self):
+            return self.closed
+
+        @isCollapsed.setter
+        def isCollapsed(self, value):
+            self.closed = value
+
+    group, first, after = TimelineGroup(), 2, 5
+
     class Timeline(adsk.core.Base):
         __module__ = "adsk.fusion"
 
         @property
+        def timelineGroups(self):
+            return many(group)
+
+        @property
         def count(self):
-            return len(items)
+            return len(self.steps())
+
+        def steps(self):
+            return items[:first] + [group] + items[after:] if group.closed else items
 
         def item(self, i):
-            return items[i]
+            return self.steps()[i]
 
         @property
         def markerPosition(self):
-            return marker[0]
+            return marker[0] - (len(items) - self.count if marker[0] >= after else 0)
 
         @markerPosition.setter
         def markerPosition(self, value):

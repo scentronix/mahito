@@ -301,6 +301,9 @@ of its features. Some of what all that settled:
   that comes of it, and `ma push` works out the matrix for that.
 - `initialTransform` is set as seen from the root.
 - Rolling the timeline back undoes what joints were driven to. In Mahito they stay as they are.
+- A closed group of the timeline is one step, for `count`, `markerPosition` and the `index` of what comes after it, and
+  what is in it has no `index`. An open one has none itself. Taking a run back closes no group that it opened,
+  and opens one in which it turned a step on. Fusion's own STEP import makes a closed one.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

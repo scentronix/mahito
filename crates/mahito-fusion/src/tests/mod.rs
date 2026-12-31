@@ -1052,4 +1052,7 @@ fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
     assert_eq!(of("components", "material"), json!([null, "ABS Plastic"]));
     assert_eq!(of("materials", "name"), json!(["Aluminum AlSi10Mg", "Stahl", "ABS Plastic", "Resin"]));
     assert_eq!(of("materials", "density")[3], "1180.5 kg/m^3");
+    let told =
+        fusion.ma(&["run", "-e", "const t = design.timeline; return [t.timelineGroups.item(0).isCollapsed, t.count]"]);
+    assert_eq!(told["result"], json!([true, 4]), "the group is not closed again");
 }
