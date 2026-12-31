@@ -576,6 +576,10 @@ fn on_plane(from: &Frame, to: &Frame) -> Result<()> {
 /// out differently, so level may become upright.
 fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut Vec<String>) -> Result<()> {
     on_plane(from, to)?;
+    // The way out of a frame and back into it can cost a number its last digit.
+    if Axes::of(from) == Axes::of(to) {
+        return Ok(());
+    }
     let map = |p: [f64; 2]| {
         let q = to.flat(from.at(v2(p[0], p[1])));
         [q.x + 0.0, q.y + 0.0] // not -0
