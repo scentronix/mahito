@@ -6,7 +6,7 @@ use mahito_kernel::tangent_chain;
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
     Hole, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated, Revolve,
-    Row, Shell, Side, Sweep, Threaded, What,
+    Row, Shell, Side, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -1450,6 +1450,7 @@ impl State {
                     axis: input.read("directionOneEntity", |a| self.axis_ref(a, 0, &c))?,
                     count: quantity(self, "quantityOne", Kind::Scalar, None)?,
                     distance: quantity(self, "distanceOne", Kind::Length, None)?,
+                    way: Way::Fusion,
                 };
                 let two = match input.second.clone() {
                     None => None,
@@ -1461,6 +1462,7 @@ impl State {
                             axis: self.axis_ref(&args, 0, &c)?,
                             count: self.quantity(&args, 1, Kind::Scalar)?,
                             distance: self.quantity(&args, 2, Kind::Length)?,
+                            way: Way::Fusion,
                         })
                     }
                 };

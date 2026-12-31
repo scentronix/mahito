@@ -21,9 +21,9 @@ silicon).
 
 A document holds what a person would say about a design: parameters, sketches with their constraints, a
 timeline of features with expressions in it, components, joints. No geometry but where a sketch lies on
-a face, or on a plane that can tilt and is not across a curve, which depends on where that was before:
-all the rest is worked out from it. So it is small, it can be read and compared as text, and it can be
-built again somewhere else, which is what `push` does.
+a face, or on a plane that can tilt and is not across a curve, which depends on where that was before,
+and which way a row goes along an edge: all the rest is worked out from it. So it is small, it can be
+read and compared as text, and it can be built again somewhere else, which is what `push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -374,6 +374,23 @@ of its features. Some of what all that settled:
   turns the axis of an extruded wall over.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
+- With a second direction, also for one row, both directions of a rectangular pattern go away from where their
+  lines, taken as endless, come nearest to each other: to the farther end, however they were drawn. Crossed just
+  halfway a line goes as it was drawn, and an edge is `NEEDS_FUSION`. An axis always goes its own way, and so do
+  lines that are parallel. Mahito takes the axis of a round face or edge for one too, which is not measured.
+- Alone, a row goes along a line as it was drawn, and along an edge as its first coedge runs. On a sketch of
+  lines that is extruded up, and seen from there, that is counterclockwise at the start and clockwise at the
+  end; on one that is extruded down it is counterclockwise at both. Edges between two sides go away from the
+  sketch, but for one at a corner that depends on the order the lines were drawn in: it is known if all were
+  drawn the same way round, and none is an arc. An edge keeps that way as long as it is whole, whatever happens
+  to the rest of its body: 13 kinds of fillets, chamfers, shells, joins and cuts were measured. On other edges,
+  as of an extrusion to both sides, with a taper or of a profile with a hole, it is `NEEDS_FUSION`, also when an
+  edge becomes one by a later change, unless a pull has read which way it goes. That counts, also where the rule
+  says otherwise, and only where both say the same the rule goes on from there. It is kept as which face is on
+  the left of the edge, so that it turns along with the body. Between other faces the edge is `NEEDS_FUSION`. In
+  a document from before that, lines and edges go as they are drawn. A push of one turns the distance round, or
+  says that it does not know. What else is made with the name of that distance keeps its meaning: the name goes
+  to a parameter.
 - A component of `addNewSheetMetalComponent` has a copy of the library's rule `Steel (mm)`, which trims two bends
   that meet. Any other has none until its first flange brings one called `Steel`, which gives them a round
   relief, and uses up a number of dimensions. Rules can share a name, so a component names its rule by id. In a

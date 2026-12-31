@@ -18,6 +18,8 @@ mod geometry;
 mod materials;
 mod measure;
 mod pack;
+#[cfg(test)]
+mod pattern_tests;
 mod render;
 mod sheet;
 mod sketch;

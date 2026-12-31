@@ -21,9 +21,11 @@ use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
 mod datum;
+mod pattern;
 mod sheet;
 
 pub use datum::{find_vertex, origin_seat, vertex_ref};
+pub(crate) use pattern::Course;
 
 /// Why a document, or a change to one, does not work out.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +198,8 @@ pub struct Output {
     pub bodies: Vec<String>,
     /// The solids it added or took away, for patterns to repeat.
     pub(crate) tools: Vec<Tool>,
+    /// The way each row of a rectangular pattern goes, also of one that is suppressed.
+    pub(crate) courses: Vec<Course>,
 }
 
 /// The state of the model after a feature.
@@ -948,7 +952,13 @@ impl Model {
         let before = Step { output: Output::default(), issue: None, made: Vec::new(), ..before };
         let mut feature = self.doc.timeline[i].clone();
         if feature.suppressed {
-            return before;
+            let mut step = before.clone();
+            if let What::Rectangular(p) = &mut feature.what {
+                let work = Work { step: before, feature: feature.id.clone(), ..self.work(&feature.component) };
+                // Nobody can tell while what it goes along is not there.
+                step.output.courses = work.courses(p).unwrap_or_default();
+            }
+            return step;
         }
         let known = self.known.get(i).cloned().unwrap_or_default();
         let mut work =
@@ -1606,26 +1616,7 @@ impl Work<'_> {
                 let plane = self.plane(&mut m.plane)?;
                 self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
             }
-            What::Rectangular(p) => {
-                let mut rows = Vec::new();
-                for row in [Some(&mut p.one), p.two.as_mut()].into_iter().flatten() {
-                    let (_, d) = self.axis(&mut row.axis)?;
-                    let n = whole(self.value(&row.count))?;
-                    let distance = self.value(&row.distance);
-                    rows.push((d, n, if p.whole && n > 1 { distance / f64::from(n - 1) } else { distance }));
-                }
-                let (d2, n2, s2) = rows.get(1).copied().unwrap_or((V3::ZERO, 1, 0.0));
-                let (d1, n1, s1) = rows[0];
-                let moves = (0..n2)
-                    .flat_map(|j| (0..n1).map(move |i| (i, j)))
-                    .skip(1)
-                    .map(|(i, j)| {
-                        let by = d1 * (s1 * f64::from(i)) + d2 * (s2 * f64::from(j));
-                        ([i.into(), j.into()], Frame::translation(by))
-                    })
-                    .collect();
-                self.repeat(&p.what, moves)
-            }
+            What::Rectangular(p) => self.rectangular(p),
             What::Circular(p) => {
                 let (o, d) = self.axis(&mut p.axis)?;
                 let n = whole(self.value(&p.count))?;

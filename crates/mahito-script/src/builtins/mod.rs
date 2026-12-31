@@ -65,8 +65,26 @@ const ALL: &[Builtin] = &[
     builtin("preview.alone", Mode::Probe, finding!("preview.js"), &[]),
     // The same with toolpaths, for which Fusion has to change its workspace and what is selected.
     builtin("preview.toolpaths", Mode::Probe, finding!("preview.js", cam!("toolpaths")), &[Cap::Ui]),
-    builtin("push", Mode::Edit, include_str!("push.js"), &[]),
-    builtin("pull", Mode::Probe, concat!("(", include_str!("ungrouped.js"), ")(", include_str!("pull.js"), ")"), &[]),
+    builtin(
+        "push",
+        Mode::Edit,
+        concat!("(params) => (", include_str!("push.js"), ")(params, ", include_str!("headings.js"), ")"),
+        &[],
+    ),
+    builtin(
+        "pull",
+        Mode::Probe,
+        concat!(
+            "(",
+            include_str!("ungrouped.js"),
+            ")((params, S) => (",
+            include_str!("pull.js"),
+            ")(params, S, ",
+            include_str!("headings.js"),
+            "))"
+        ),
+        &[],
+    ),
     builtin("restore", Mode::Direct, include_str!("restore.js"), &[Cap::Cloud]),
     builtin("cam.enable", Mode::Direct, cam!("enable"), &[Cap::Ui]),
     builtin("cam.generate", Mode::Direct, cam!("generate"), &[]),

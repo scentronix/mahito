@@ -9,9 +9,10 @@ use std::sync::Arc;
 use mahito_kernel::{Frame, Keep, Registry, Solid, keep};
 
 use crate::doc::{Document, Operation};
-use crate::eval::{Body, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, Tool, values};
+use crate::eval::{Body, Course, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, Tool, values};
 
-keep!(struct Output { frame, older, bodies, tools });
+keep!(struct Output { frame, older, bodies, tools, courses });
+keep!(struct Course { goes, there, runs, turns });
 keep!(struct Tool { shape, operation, bodies, first, own, copy });
 keep!(struct Own { body, faces });
 keep!(enum Recipe {

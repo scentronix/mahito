@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mahito_headless::Headless;
-use mahito_model::doc::{Motion, Operation, What};
+use mahito_model::doc::{Motion, Operation, Way, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -249,8 +249,11 @@ fn push(outline: &Value) -> (Value, Headless) {
 }
 
 fn build(script: &str) -> Model {
-    let empty = Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates");
-    let headless = Arc::new(Headless::new(empty, false));
+    run(Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates"), script)
+}
+
+fn run(model: Model, script: &str) -> Model {
+    let headless = Arc::new(Headless::new(model, false));
     let host: Arc<dyn Host> = headless.clone();
     let shared = include_str!("../../../parity/lib.js");
     let report = execute(&host, Job::Script(&format!("{shared}\n{script}")), &Options::default());
@@ -586,6 +589,322 @@ fn a_sketch_with_its_origin_elsewhere_is_pushed_with_it() {
     let mut wrong = String::new();
     compare("centre", &seen(there), &seen(Headless::new(model, false)), 1e-9, &mut wrong);
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A row of two, for the tests of which way it goes.
+const ROW: &str = r#"
+    const rows = root.features.rectangularPatternFeatures, X = root.xConstructionAxis, Y = root.yConstructionAxis
+    const row = (b, along, distance, second) => {
+        const input = rows.createInput(collection([b]), along, value("2"), value(distance), F.PatternDistanceType.SpacingPatternDistanceType)
+        if (second) input.setDirectionTwo(second, value("2"), value("70 mm"))
+        return rows.add(input)
+    }
+    const edge = (b, x, y, z) => b.edges.toArray().find((e) => e.pointOnEdge.distanceTo(point(x, y, z)) < 1e-6)
+"#;
+
+fn ways(doc: &Document) -> Vec<Way> {
+    let patterns = doc.timeline.iter().filter_map(|f| if let What::Rectangular(p) = &f.what { Some(p) } else { None });
+    patterns.flat_map(|p| std::iter::once(&p.one).chain(&p.two)).map(|row| row.way.clone()).collect()
+}
+
+/// The design as one from before would have it: its rows go as their lines and edges are drawn.
+fn older(model: &Model) -> Model {
+    let mut doc = model.doc.clone();
+    for feature in &mut doc.timeline {
+        if let What::Rectangular(p) = &mut feature.what {
+            p.one.way = Way::Drawn;
+            p.two.iter_mut().for_each(|row| row.way = Way::Drawn);
+        }
+    }
+    Model::new(doc).unwrap()
+}
+
+fn differs(there: Headless, here: &Model) -> String {
+    let mut wrong = String::new();
+    let here = facts(Headless::new(Model::new(here.doc.clone()).unwrap(), false));
+    compare("bodies", &facts(there)["bodies"], &here["bodies"], 1e-9, &mut wrong);
+    wrong
+}
+
+fn notes(report: &Value) -> Vec<String> {
+    let notes = report["result"]["notes"].as_array().unwrap_or_else(|| panic!("{report:#}"));
+    notes.iter().map(|note| note.as_str().unwrap_or_default().to_owned()).collect()
+}
+
+/// A pattern of an older document can go the other way in Fusion, and still comes to the same bodies there.
+#[test]
+fn a_pattern_goes_the_same_way_in_the_other_program() {
+    let model = build(&format!(
+        r#"{ROW}
+        const b = box(0, 0, 1, 1, "10 mm").bodies.item(0), s = sketch(), l = line(s, point(8, 5, 0), point(5, 5, 0))
+        row(b, edge(b, 0.5, 1, 1), "20 mm"); row(b, l, "30 mm", Y)"#
+    ));
+    assert_eq!(ways(&model.doc), [Way::Fusion, Way::Fusion, Way::Drawn]);
+    let older = older(&model);
+    let (report, there) = pushed(&older);
+    assert_eq!(differs(there, &older), "");
+    let told = notes(&report);
+    assert!(
+        told.len() == 2 && told[0].starts_with("R-Pattern1: along the same line or edge Fusion goes the other way")
+    );
+}
+
+/// One that is suppressed is looked at as well, for when it no longer is.
+#[test]
+fn a_suppressed_pattern_goes_the_same_way_in_the_other_program() {
+    let model = build(&format!(
+        r#"{ROW}
+        const first = box(0, 0, 1, 1, "10 mm"), b = first.bodies.item(0), s = sketch(), l = line(s, point(8, 5, 0), point(5, 5, 0))
+        row(b, l, "30 mm", Y).isSuppressed = true"#
+    ));
+    let here = older(&model);
+    let (report, there) = pushed(&here);
+    assert!(notes(&report)[0].contains("Fusion goes the other way"), "{report:#}");
+    let wake = |doc: &Document| {
+        let mut doc = doc.clone();
+        doc.timeline.iter_mut().for_each(|f| f.suppressed = false);
+        Model::new(doc).unwrap()
+    };
+    let there = Headless::new(wake(&there.model().doc), false);
+    assert_eq!(differs(there, &wake(&here.doc)), "");
+
+    // The sketch with that line as well: nobody can tell.
+    let mut outline = here.outline();
+    let mut doc = here.doc;
+    doc.timeline[2].suppressed = true;
+    let told = Model::new(doc).unwrap().outline()["timeline"][3]["one"]["course"].take();
+    assert_eq!(told, json!({ "unseen": true }));
+    outline["timeline"][3]["one"]["course"] = told;
+    let (report, _) = push(&outline);
+    assert!(notes(&report)[0].contains("nobody looked which way Fusion goes"), "{report:#}");
+}
+
+/// A name keeps its meaning for all that is made with it when the distance that has it is turned round.
+#[test]
+fn a_distance_that_is_turned_round_leaves_what_uses_its_name() {
+    let script = |name: &str, used: &str| {
+        format!(
+            r#"{ROW}
+            const b = box(0, 0, 1, 1, "10 mm").bodies.item(0), s = sketch(), l = line(s, point(8, 5, 0), point(5, 5, 0))
+            design.userParameters.add("wide", value("15 mm"), "mm", "")
+            const made = row(b, l, "wide * 2", Y); made.distanceOne.name = "{name}"
+            box(20, 20, 21, 21, "{used}")"#
+        )
+    };
+    // Fusion gives its own names like `d12`, and a parameter may have one as well.
+    for name in ["gap", "d12"] {
+        let here = older(&build(&script(name, &format!("{name} / 2"))));
+        let (report, there) = pushed(&here);
+        assert!(notes(&report)[0].contains(&format!("'{name}' is a parameter there")), "{report:#}");
+        let doc = there.model().doc;
+        let gap = doc.parameters.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(gap.expression, "wide * 2");
+        assert_eq!(differs(there, &here), "");
+        let mut wider = doc;
+        wider.parameters[0].expression = "20 mm".into();
+        let mut same = here.doc.clone();
+        same.parameters[0].expression = "20 mm".into();
+        assert_eq!(differs(Headless::new(Model::new(wider).unwrap(), false), &Model::new(same).unwrap()), "");
+    }
+
+    let (report, there) = pushed(&older(&build(&script("gap", "10 mm"))));
+    assert!(!notes(&report)[0].contains("is a parameter there"), "{report:#}");
+    assert_eq!(there.model().doc.parameters.len(), 1);
+}
+
+/// An edge that is no longer there is told by where it was, with the pattern that goes along it.
+#[test]
+fn a_push_tells_which_edge_of_a_suppressed_pattern_is_gone() {
+    let model = build(&format!(
+        r#"{ROW}
+        const b = box(0, 0, 1, 1, "10 mm").bodies.item(0), other = box(0, 5, 2, 7, "10 mm")
+        row(b, edge(other.bodies.item(0), 1, 7, 1), "20 mm").isSuppressed = true"#
+    ));
+    let mut doc = model.doc.clone();
+    doc.timeline[3].suppressed = true;
+    let (report, _) = push(&Model::new(doc).unwrap().outline());
+    let why = report["error"]["message"].as_str().unwrap_or_else(|| panic!("{report:#}"));
+    assert!(why.contains("R-Pattern1") && why.contains("there is no edge at (10.000,70.000,10.000) mm"), "{why}");
+}
+
+/// Of two rows it can be known of one which way it goes in Fusion, and of the other not.
+#[test]
+fn a_push_tells_which_row_nobody_knows_the_way_of() {
+    let model = build(&format!(
+        r#"{ROW}
+        const b = box(-2, 1, 2, 2, "10 mm").bodies.item(0), s = sketch(), l = line(s, point(0, 9, 0), point(0, 5, 0))
+        row(b, X, "50 mm", l)"#
+    ));
+    let mut doc = model.doc.clone();
+    let What::Rectangular(p) = &mut doc.timeline[3].what else { panic!("no pattern") };
+    p.one.way = Way::Fusion;
+    p.one.axis =
+        serde_json::from_value(json!({ "edge": { "between": ["f2:side:f1.c3", "f2:end"], "at": [0, 2, 1] } })).unwrap();
+    // As a new one it is left out, and its row along the line is no help.
+    let halfway = Model::new(doc).unwrap();
+    assert_eq!(halfway.first_issue().map(|why| why.code), Some("NEEDS_FUSION"));
+    let outline = older(&halfway).outline();
+    let against = ["one", "two"].map(|row| outline["timeline"][3][row]["course"]["against"].clone());
+    assert_eq!(against, [Value::Null, json!(true)]);
+    // Mahito can only play Fusion where it knows the way itself.
+    let mut known = older(&model).outline();
+    known["timeline"][3]["one"]["course"] = outline["timeline"][3]["one"]["course"].clone();
+    let told = notes(&push(&known).0);
+    assert!(told.len() == 2 && told[0].contains("Fusion goes the other way"), "{told:?}");
+    assert!(told[1].contains("Mahito does not know which way Fusion goes along its edge"), "{told:?}");
+}
+
+/// What a pull reads of a design whose last pattern goes along the edge at `at`, with these ways of its rows.
+fn read_along(script: &str, at: [f64; 3], reads: &[Value]) -> Value {
+    let mut outline = build(&format!("{ROW}{script}")).outline();
+    let last = outline["timeline"].as_array().unwrap().len() - 1;
+    for (row, way) in ["one", "two"].iter().zip(reads) {
+        outline["timeline"][last][row]["way"] = way.clone();
+    }
+    outline["timeline"][last]["one"]["axis"] = json!({ "edge": { "between": ["", ""], "at": at } });
+    outline
+}
+
+/// What Fusion says of an edge counts, whether Mahito has a rule for it or not.
+#[test]
+fn a_pull_keeps_to_the_way_that_it_read() {
+    let outline = read_along;
+    let along = |v: [f64; 3]| json!({ "read": v });
+    let is_read = |doc: &Document| ways(doc).iter().all(|way| matches!(way, Way::Read(_)));
+    // One of a hole.
+    let hole = r#"box(0, 0, 4, 4, "10 mm"); box(1, 1, 2, 2, "10 mm", CUT); row(root.bRepBodies.item(0), root.zConstructionAxis, "20 mm")"#;
+    for z in [1.0, -1.0] {
+        let way = [0.0, 0.0, z];
+        let (back, notes) = Model::from_outline(&outline(hole, [1.0, 1.0, 0.5], &[along(way)])).unwrap();
+        assert!(notes.is_empty() && is_read(&back.doc), "{notes:?}");
+        assert!((back.bodies()[1].brep().centre.z - (0.5 + 2.0 * z)).abs() < 1e-9);
+    }
+    assert!(
+        Model::from_outline(&outline(hole, [1.0, 1.0, 0.5], &[json!("fusion")]))
+            .is_err_and(|why| why.message.contains("along an axis or a line of a sketch"))
+    );
+    // One that there is a rule for: it goes on from there only if it says the same.
+    let plain = r#"row(box(0, 0, 4, 4, "10 mm").bodies.item(0), X, "50 mm")"#;
+    let (back, notes) = Model::from_outline(&outline(plain, [2.0, 4.0, 1.0], &[along([1.0, 0.0, 0.0])])).unwrap();
+    assert_eq!((notes, ways(&back.doc)), (vec![], vec![Way::Fusion]));
+    let (back, notes) = Model::from_outline(&outline(plain, [2.0, 4.0, 1.0], &[along([-1.0, 0.0, 0.0])])).unwrap();
+    assert!(is_read(&back.doc));
+    assert!(notes.len() == 1 && notes[0].contains("Fusion goes the other way than Mahito would"), "{notes:?}");
+    for model in [Model::new(back.doc.clone()).unwrap(), back] {
+        assert!((model.bodies()[1].brep().centre.x + 3.0).abs() < 1e-9);
+    }
+    // Two rows that never cross each go as was read of their own.
+    let side = r#"box(0, 0, 4, 4, "10 mm"); box(1, 1, 2, 2, "10 mm", CUT); row(root.bRepBodies.item(0), root.zConstructionAxis, "20 mm", root.zConstructionAxis)"#;
+    let mut both = outline(side, [1.0, 1.0, 0.5], &[along([0.0, 0.0, -1.0]), along([0.0, 0.0, 1.0])]);
+    let edge = both["timeline"][4]["one"]["axis"].clone();
+    both["timeline"][4]["two"]["axis"] = edge;
+    both["timeline"][4]["two"]["axis"]["edge"]["at"] = json!([2, 2, 0.5]);
+    let (back, notes) = Model::from_outline(&both).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    assert!(is_read(&back.doc));
+    let mut high: Vec<f64> = back.bodies().iter().map(|b| b.brep().centre.z.round()).collect();
+    high.sort_by(f64::total_cmp);
+    assert_eq!(high.len(), 4);
+}
+
+/// Makes three changes one after the other in every order, and shows the model after each, once going on with it and
+/// once with what it is when closed and opened. Then it undoes and redoes them all, which opens what was kept.
+fn in_every_order(model: &Model, changes: [&str; 3], look: &mut dyn FnMut(&Model, &[usize])) {
+    let open = |text: &str| Model::new(Document::from_json(text).unwrap()).unwrap();
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let (mut on, mut steps) = (model.clone(), vec![model.doc.to_json()]);
+        for (i, change) in order.iter().enumerate() {
+            on = run(on, changes[*change]);
+            let opened = run(open(&steps[i]), changes[*change]);
+            look(&on, &order[..=i]);
+            look(&opened, &order[..=i]);
+            steps.push(opened.doc.to_json());
+        }
+        for i in [2, 1, 0, 1, 2, 3] {
+            look(&open(&steps[i]), &order[..i]);
+        }
+    }
+}
+
+const SET: &str = "const set = (name, to) => { design.userParameters.itemByName(name).expression = to };";
+
+/// A way that a pull has read turns along with its body, however far that turns at once.
+#[test]
+fn a_way_that_was_read_turns_with_its_edge() {
+    let turned = r#"
+        const user = design.userParameters, all = (s) => [s.sketchCurves.sketchLines, s.geometricConstraints, s.sketchDimensions]
+        for (const [name, to, unit] of [["a", "20 deg", "deg"], ["t", "5 deg", "deg"], ["h", "10 mm", "mm"]]) user.add(name, value(to), unit, "")
+        const s = sketch(), [L, G, D] = all(s), c = Math.cos(Math.PI / 9), q = Math.sin(Math.PI / 9)
+        const at = (u, v) => point(u * c - v * q, u * q + v * c, 0), long = F.DimensionOrientations.AlignedDimensionOrientation
+        const one = L.addByTwoPoints(at(0, 0), at(4, 0)), two = L.addByTwoPoints(one.endSketchPoint, at(4, 2))
+        const three = L.addByTwoPoints(two.endSketchPoint, at(0, 2)), four = L.addByTwoPoints(three.endSketchPoint, one.startSketchPoint)
+        G.addCoincident(one.startSketchPoint, s.originPoint); G.addPerpendicular(one, two); G.addPerpendicular(two, three); G.addPerpendicular(three, four)
+        const base = L.addByTwoPoints(s.originPoint, point(6, 0, 0)); base.isConstruction = true; G.addHorizontal(base)
+        D.addDistanceDimension(one.startSketchPoint, one.endSketchPoint, long, point(1, -1, 0)).parameter.expression = "40 mm"
+        D.addDistanceDimension(two.startSketchPoint, two.endSketchPoint, long, point(5, 1, 0)).parameter.expression = "20 mm"
+        D.addAngularDimension(base, one, point(3, 0.5, 0)).parameter.expression = "a"
+        const input = root.features.extrudeFeatures.createInput(prof(s), NEW)
+        input.setDistanceExtent(false, value("h")); input.taperAngle = value("t"); root.features.extrudeFeatures.add(input)
+        row(box(50, 10, 51, 11, "10 mm").bodies.item(0), X, "30 mm")"#;
+    let (s, c) = 20f64.to_radians().sin_cos();
+    for sign in [1.0, -1.0] {
+        let way = json!({ "read": [4.0 * c * sign, 4.0 * s * sign, 0.0] });
+        let outline = read_along(turned, [2.0 * c - 2.0 * s, 2.0 * s + 2.0 * c, 0.0], &[way]);
+        let (model, notes) = Model::from_outline(&outline).unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        let copy = |model: &Model| {
+            assert_eq!(model.first_issue(), None);
+            let at = model.bodies()[2].brep().centre;
+            [at.x - 50.5, at.y - 10.5]
+        };
+        let angles = [90.0, 160.0, 175.0];
+        let turns = angles.map(|a| format!("{SET} set('a', '{a} deg')"));
+        in_every_order(&model, turns.each_ref().map(|s| &**s), &mut |model, done| {
+            let (s, c) = done.last().map_or(20f64, |i| angles[*i]).to_radians().sin_cos();
+            let [x, y] = copy(model);
+            assert!((x - 3.0 * c * sign).abs() < 1e-6 && (y - 3.0 * s * sign).abs() < 1e-6, "{done:?}: {x} {y}");
+        });
+        // And with changes that turn the faces at the edge over.
+        let mut seen: [Option<[f64; 2]>; 8] = [None; 8];
+        let others = ["set('a', '160 deg')", "set('t', '-5 deg')", "set('h', '-10 mm')"].map(|s| format!("{SET} {s}"));
+        in_every_order(&model, others.each_ref().map(|s| &**s), &mut |model, done| {
+            let [x, y] = copy(model);
+            let [p, q] = *seen[done.iter().map(|i| 1 << i).sum::<usize>()].get_or_insert([x, y]);
+            assert!((x - p).abs() < 1e-6 && (y - q).abs() < 1e-6, "{done:?}: {x} {y}, not {p} {q}");
+        });
+    }
+}
+
+/// While another direction crosses its edge the rule is not asked, so what a pull has read still counts afterwards.
+#[test]
+fn a_way_that_was_read_is_kept_while_another_crosses_it() {
+    let crossed = r#"
+        box(0, 0, 4, 4, "10 mm"); box(1, 1, 2, 2, "10 mm", CUT)
+        const s = sketch(), l = line(s, point(-3, 20, 0), point(1, 25, 0))
+        design.userParameters.add("high", value("10 mm"), "mm", "")
+        row(box(50, 10, 51, 11, "high").bodies.item(0), X, "30 mm", l)"#;
+    let to = |y: f64| {
+        format!(
+            "const p = root.sketches.item(2).sketchCurves.sketchLines.item(0).endSketchPoint; \
+             p.move(C.Vector3D.create(0, {y} - p.geometry.y, 0))"
+        )
+    };
+    let [level, other, high] = [to(20.0), to(22.0), format!("{SET} set('high', '20 mm')")];
+    // On the first the rule goes to the right, and of the second it knows nothing.
+    for (at, ways) in [([2.0, 4.0, 1.0], &[-1.0][..]), ([1.5, 1.0, 0.0], &[1.0, -1.0])] {
+        for &x in ways {
+            let outline = read_along(crossed, at, &[json!({ "read": [x, 0.0, 0.0] }), json!("fusion")]);
+            let (model, notes) = Model::from_outline(&outline).unwrap();
+            assert_eq!(notes, Vec::<String>::new());
+            in_every_order(&model, [&level, &other, &high], &mut |model, done| {
+                assert_eq!(model.first_issue(), None, "{at:?} {done:?}");
+                let moved = model.bodies()[2].brep().centre.x - 50.5;
+                // The line lies to the left of the middle of the edge, so crossed it goes to the right.
+                let wanted = if done.iter().rfind(|i| **i < 2) == Some(&0) { 3.0 * x } else { 3.0 };
+                assert!((moved - wanted).abs() < 1e-9, "{at:?} {x} {done:?}: {moved}");
+            });
+        }
+    }
 }
 
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
