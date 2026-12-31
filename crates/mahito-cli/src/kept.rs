@@ -87,15 +87,16 @@ pub fn write(folder: &Path, text: &str, model: &Model) {
     if bytes.len() as u64 > FILE {
         return;
     }
-    // Designs of all projects are together here, so nobody else may look.
     let (mut maker, mut options) = (DirBuilder::new(), OpenOptions::new());
+    // Not what Mahito's own folder is in: without that, there is nobody to keep it for.
+    maker.recursive(false);
     options.write(true).create_new(true);
+    // Designs of all projects are together here, so nobody else may look.
     #[cfg(unix)]
     {
         std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
-    // Not what Mahito's own folder is in: without that, there is nobody to keep it for.
     for folder in [folder.parent(), Some(folder)].into_iter().flatten() {
         let _ = maker.create(folder);
     }
