@@ -19,7 +19,7 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 12] = [
+const KINDS: [(&str, &str, &str, &str); 13] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
@@ -42,9 +42,11 @@ const KINDS: [(&str, &str, &str, &str); 12] = [
         "fusion.CircularPatternFeatureInput",
         "C-Pattern",
     ),
+    // What is in one comes from a file, so there is nothing to make one with.
+    ("fusion.BaseFeatures", "fusion.BaseFeature", "", "Base Feature"),
 ];
 
-const ALL_WORDS: [&str; 12] = [
+const ALL_WORDS: [&str; 13] = [
     "Extrude",
     "Revolve",
     "Sweep",
@@ -57,6 +59,7 @@ const ALL_WORDS: [&str; 12] = [
     "Mirror",
     "R-Pattern",
     "C-Pattern",
+    "Base Feature",
 ];
 
 /// The words of the features a collection holds.

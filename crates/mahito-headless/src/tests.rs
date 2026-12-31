@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use mahito_kernel::{Nurbs, v2, v3};
 use mahito_model::doc::ROOT;
 use mahito_model::units::Units;
-use mahito_model::{Document, Model};
+use mahito_model::{Document, Files, Model};
 use mahito_script::{Job, Options, execute};
 use serde_json::{Value as Json, json};
 
@@ -134,8 +134,17 @@ const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
 fn every_member_has_code() {
-    let host = open();
+    let folder = std::env::temp_dir();
+    let files = Files::new(Project::new(&folder, &folder.join("test.mahito")));
+    let model = Model::in_folder(Document::new("test", Units::Millimetres), files).expect("an empty document");
+    let host = Arc::new(Headless::new(model, false));
     run(&host, EVERYTHING);
+    let file = format!("mahito-everything-{}.step", std::process::id());
+    let import = "const m = app.importManager, parts = m.importToTarget2(m.createSTEPImportOptions(file), root)
+        parts.item(0).component.features.baseFeatures.item(0)";
+    run(&host, &format!("const file = '{file}'
+        design.exportManager.execute(design.exportManager.createSTEPExportOptions(file, root.occurrences.item(0))); {import}"));
+    std::fs::remove_file(folder.join(&file)).expect("it was exported");
     let state = host.state().clone();
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
     let mut problems = Vec::new();
@@ -195,6 +204,7 @@ fn every_member_has_code() {
             "JointMotion",
             "Parameter",
             "ExportOptions",
+            "ImportOptions",
         ];
         let name = class.qualified().trim_start_matches("adsk.").to_owned();
         if !base.contains(&class.name.as_str()) && !seen.contains_key(&name) {
@@ -1807,6 +1817,9 @@ fn a_document_needs_the_format_of_what_is_in_it() {
     built(&host, hole);
     // Its list of bodies needs the third. The first documents with a tapped hole have none.
     assert_eq!(format(), 3);
+    // What only a newer Mahito knows is not passed over.
+    let text = host.model().doc.to_json().replacen("\"mahito\": 3", "\"mahito\": 6", 1);
+    assert!(Document::from_json(&text).unwrap_err().contains("format 6"));
     let mut doc = host.model().doc;
     let hole = doc.timeline.iter_mut().find_map(|f| f.what.participants_mut()).unwrap();
     *hole = None;

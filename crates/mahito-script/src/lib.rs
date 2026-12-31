@@ -14,3 +14,4 @@ pub mod policy;
 pub use clock::now;
 pub use engine::{Job, Options, edit, execute};
 pub use host::{Class, Failure, Host, Kind, Method, Object, Prop, Value};
+pub use modules::open;

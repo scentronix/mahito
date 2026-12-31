@@ -37,6 +37,11 @@ wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling
    taken from the project folder and has to stay inside it, with symbolic links followed. Beyond
    names: any text that reads as an absolute path, a home-relative path, a `file:` URL or a path with
    `..` in it is refused wherever it is passed, unless it is an absolute path inside the project folder.
+   A document can come from somebody else, so the STEP files it names have to be in the project folder
+   too, each time they are read, and are opened as in 5. A script that imports the part of a supplier, and
+   `pull`, also name its file in the `.gitignore` beside it. That is only written in the project folder or in
+   that of the document, wherever a link or the design says the file is. `fs` changes neither.
+   `git` is not asked whether it has the file already: it can run programs that the project's settings name.
 5. **Imports** (`crates/mahito-script/src/modules.rs`). A script can import `.js`, `.mjs` and `.json`
    files by a path that starts with `./` or `../`, and nothing else: no absolute paths, URLs or
    packages. The path goes through the same check as in 4, and the ending is checked again on the file
@@ -49,10 +54,11 @@ wherever it likes, so set `project_ceiling` and leave `fs` out of `allow_ceiling
    `fs` does not open other folders to imports: it is there for what Fusion's API reads and writes,
    and running code from anywhere is something else.
 6. **What was worked out** is kept in `~/.mahito/worked-out`, in files that on macOS and Linux only
-   their owner can read, and goes for the design when the text of a document is the same. A project
-   cannot bring such a file, because nothing in the project folder is looked at for it, and a script
-   cannot write one without `fs`, because the folder is outside the project. Where the project folder
-   is the home folder or one above it, `~/.mahito` is in it, with all that is there.
+   their owner can read, and goes for the design when the text of a document and what is in the STEP
+   files it names are the same. A project cannot bring such a file, because nothing in the project folder
+   is looked at for it, and a script cannot write one without `fs`, because the folder is outside the
+   project. Where the project folder is the home folder or one above it, `~/.mahito` is in it, with all
+   that is there.
 7. **Limits.** Time, steps, memory, output size, and the number of objects touched.
 8. **Commands for what scripts are refused.** Posting from a script needs `fs`: an NC program writes
    where its own settings say, can send to Fusion Team and can open an editor. `cam post` does the

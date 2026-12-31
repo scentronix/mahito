@@ -131,6 +131,19 @@ impl Found {
     }
 }
 
+/// Opens a file by a path that `policy::inside` gave, in the way a script's imports are opened.
+pub fn open(path: &Path, project: &Path) -> io::Result<File> {
+    let project = policy::canonical(project)?;
+    let path = path.strip_prefix(&project).map_err(io::Error::other)?.to_owned();
+    let found = Found { name: String::new(), project, path };
+    let file = found.open()?;
+    #[cfg(not(unix))]
+    if !found.is_still(&file) {
+        return Err(io::Error::other("it changed while it was read"));
+    }
+    Ok(file)
+}
+
 /// Opening the way `find` found, on which there was no link: one that is there now is refused.
 #[cfg(unix)]
 impl Found {
@@ -1229,6 +1242,12 @@ mod tests {
             assert_eq!(here.refuses(outside), "OUTSIDE_PROJECT", "{outside}");
         }
         assert_eq!(here.refuses("./text.js"), "BAD_PARAMS");
+        // A link that is there by the time it is opened is not followed.
+        let real = project.canonicalize().unwrap();
+        assert!(open(&real.join("lib/m.js"), &project).is_ok());
+        for link in ["in.js", "out.js", "out/m.js"] {
+            assert!(open(&real.join(link), &project).is_err(), "{link}");
+        }
         // A link inside is the file it leads to: loaded once, with its neighbours beside it.
         let same = "const [a, b] = [await import('./in.js'), await import('./lib/m.js')]\nreturn [a.a, a === b]";
         assert_eq!(here.run(same), json!([1, true]));

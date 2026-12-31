@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
-use mahito_headless::Headless;
+use mahito_headless::{Headless, Project};
 use mahito_model::units::Units;
-use mahito_model::{Document, Model};
+use mahito_model::{Document, Files, Model};
 use mahito_script::{Host, Job, Options, builtins, edit, execute};
 use serde_json::{Map, Value as Json, json};
 
@@ -27,36 +27,41 @@ fn name_of(path: &Path) -> String {
 impl Context {
     /// Works a document out, unless it is remembered or kept.
     fn model(&self, path: &Path, text: &str) -> Result<Model, Failure> {
-        if let Some(model) = self.remembered().find(text) {
-            return Ok(model);
+        let files = Files::new(Project::new(&self.project, path));
+        // A document without imports need not be read to find what is remembered of it.
+        let state = if text.contains("\"import\"") { files.state(&store::parse(path, text)?) } else { String::new() };
+        let key = format!("{text}{state}");
+        if let Some(model) = self.remembered().find(&key) {
+            return Ok(model.with_files(files));
         }
-        let model = match self.kept.as_ref().and_then(|folder| kept::read(folder, text)) {
-            Some(model) => model,
+        let model = match self.kept.as_ref().and_then(|folder| kept::read(folder, text, &state)) {
+            Some(model) => model.with_files(files),
             None => {
-                let model = Model::new(store::parse(path, text)?).map_err(|e| {
+                let model = Model::in_folder(store::parse(path, text)?, files).map_err(|e| {
                     model_error(e)
                         .hint("The document does not work out any more. If it was edited by hand, `ma undo` goes back.")
                 })?;
-                self.write(text, &model);
+                self.write(text, &state, &model);
                 model
             }
         };
-        self.remembered().add(text.to_owned(), model.clone());
+        self.remembered().add(key, model.clone());
         Ok(model)
     }
 
-    /// Has a document that was changed ready for the next command, which goes by its text alone.
+    /// Has a document that was changed ready for the next command, which goes by its text and its files.
     fn prepare_next(&self, model: &Model) {
         let (text, afresh) = (model.doc.to_json(), model.afresh());
+        let state = model.files().state(&model.doc);
         if let Ok(afresh) = &afresh {
-            self.write(&text, afresh);
+            self.write(&text, &state, afresh);
         }
-        self.remembered().add(text, afresh.unwrap_or_else(|_| model.clone()));
+        self.remembered().add(text + &state, afresh.unwrap_or_else(|_| model.clone()));
     }
 
-    fn write(&self, text: &str, model: &Model) {
+    fn write(&self, text: &str, state: &str, model: &Model) {
         if let Some(folder) = &self.kept {
-            kept::write(folder, text, model);
+            kept::write(folder, text, state, model);
         }
     }
 
@@ -393,6 +398,9 @@ fn check_loss(
 }
 
 fn note(out: &mut Json, text: String) {
+    if out["notes"].is_null() {
+        out["notes"] = json!([]);
+    }
     if let Some(notes) = out["notes"].as_array_mut() {
         notes.push(json!(text));
     }

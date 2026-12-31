@@ -166,6 +166,7 @@ impl State {
                 "activeViewport" => Obj::Viewport,
                 "measureManager" => Obj::Measurer,
                 "materialLibraries" => Obj::List(List::Libraries),
+                "importManager" => Obj::Importer,
                 "documents" => Obj::List(List::Documents),
                 "version" => return Ok(Some(concat!("Mahito ", env!("CARGO_PKG_VERSION")).into())),
                 "pointTolerance" => return Ok(Some(1e-6.into())),
@@ -238,6 +239,13 @@ impl State {
             },
             (Obj::UserParameter(name) | Obj::ModelParameter(name), _) => {
                 return self.get_parameter(&name.clone(), prop);
+            }
+            (Obj::Import(filename, fit), _) => {
+                return Ok(match prop {
+                    "filename" => Some(filename.clone().into()),
+                    "isViewFit" => Some((*fit).into()),
+                    _ => None,
+                });
             }
             (Obj::Export { filename, geometry, refinement, binary, .. }, _) => {
                 return Ok(match prop {
@@ -325,6 +333,14 @@ impl State {
                     }
                     _ => return Ok(false),
                 }
+            }
+            Obj::Import(filename, fit) => {
+                let import = match prop {
+                    "filename" => Obj::Import(args.text(0)?.to_owned(), *fit),
+                    "isViewFit" => Obj::Import(filename.clone(), args.flag(0, true)),
+                    _ => return Ok(false),
+                };
+                self.replace(handle, import);
             }
             Obj::Export { kind, filename, geometry, refinement, binary } => {
                 let (mut filename, mut geometry, mut refinement, mut binary) =
@@ -527,6 +543,24 @@ impl State {
                     Ok(())
                 })?;
                 true.into()
+            }
+            (Obj::Importer, "createSTEPImportOptions") => self.put(Obj::Import(args.text(0)?.to_owned(), true)),
+            (Obj::Importer, "importToTarget" | "importToTarget2") => {
+                let Obj::Import(filename, _) = self.obj(args, 0, "ImportOptions")? else {
+                    return Err(args.wrong(0, "ImportOptions"));
+                };
+                let target = match self.obj(args, 1, "a Component")? {
+                    Obj::Component(id) => id,
+                    Obj::Occurrence(path) => self.component_at(&path),
+                    _ => return Err(args.wrong(1, "a Component")),
+                };
+                let made = self.import(&filename, &target)?;
+                if name == "importToTarget" {
+                    true.into()
+                } else {
+                    let made = self.register(made);
+                    self.put(Obj::Group(vec![made]))
+                }
             }
             (Obj::Exporter, "createSTEPExportOptions" | "createSTLExportOptions" | "createC3MFExportOptions") => {
                 let (kind, file, geometry) = match name {

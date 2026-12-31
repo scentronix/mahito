@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mahito_kernel::{Bounds, Brep, Frame, V3};
-use mahito_model::doc::{Along, Component, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
+use mahito_model::doc::{Along, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
 use mahito_model::eval::{edge_spot, face_spot, find_edge, find_face, joint_frame};
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
@@ -39,6 +39,40 @@ fn driven_to(prop: &str, to: f64) -> f64 {
 }
 
 impl State {
+    /// Puts a component in another, as `addNewComponent` and `addExistingComponent` do.
+    pub(crate) fn place(&mut self, parent: &str, places: String, place: Frame) -> Got<Obj> {
+        let doc = &self.model.doc;
+        let first = !doc.timeline.iter().any(|f| f.component == parent && matches!(f.what, What::Occurrence(_)));
+        let others = self.model.doc.timeline.iter().filter_map(|f| match &f.what {
+            What::Occurrence(o) if o.places == places => Some((f, o)),
+            _ => None,
+        });
+        let number = others.clone().map(|(_, o)| o.number).max().unwrap_or(0) + 1;
+        // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
+        let source = others.clone().next();
+        let grounded = source.map_or(first, |(_, o)| o.grounded);
+        // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. Any other
+        // it takes as it is in the root only, and turns it in a component.
+        let nowhere = place.near(&Frame::WORLD, 1e-12);
+        let place = if source.is_some() && (nowhere || parent != ROOT) {
+            let to = self.stands(parent).ok_or_else(|| {
+                Failure::new("MODEL_ERROR", "Component is not in this design.")
+                    .hint("The component that the copy goes into is suppressed.")
+            })?;
+            let first = self.stands(&places).ok_or_else(|| {
+                let why = "Where this copy goes depends on where the first one is, and that is suppressed.";
+                Failure::new("MODEL_ERROR", why).hint("Unsuppress that one first.")
+            })?;
+            let there = to.inverse().then(&first);
+            if nowhere { there } else { there.then(&to).then(&first.inverse()).then(&place) }
+        } else {
+            place
+        };
+        let what = Occurrence { places, number, transform: place.matrix(), placed: None, grounded, pins: Vec::new() };
+        let id = self.add_feature(parent, What::Occurrence(what))?;
+        Ok(Obj::Occurrence([id].into()))
+    }
+
     fn motion(&self, of: &MotionOf) -> Motion {
         match of {
             MotionOf::Input(handle) => match self.at(*handle) {
@@ -195,6 +229,11 @@ impl State {
         let own = id.to_owned();
         let made = match prop {
             "name" => return Ok(self.name_of(&Obj::Component(own)).map(Value::from)),
+            "partNumber" | "description" => {
+                let component = self.model.doc.component(id);
+                let text = component.map(|c| if prop == "partNumber" { &c.part_number } else { &c.description });
+                return Ok(text.map(|text| text.as_str().into()));
+            }
             "id" => return Ok(Some(own.into())),
             "parentDesign" => Obj::Design,
             "material" => match self.component_material(id) {
@@ -428,6 +467,20 @@ impl State {
                     Ok(())
                 })?;
             }
+            (Obj::Component(id), "partNumber" | "description") => {
+                let text = args.text(0)?;
+                self.change(end, |doc| {
+                    if let Some(c) = doc.components.iter_mut().find(|c| c.id == *id) {
+                        match (prop, text.trim()) {
+                            ("description", _) => text.clone_into(&mut c.description),
+                            // As in Fusion, where every part has a number.
+                            (_, "") => {}
+                            (_, number) => number.clone_into(&mut c.part_number),
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
             (Obj::Body(_, id), "name") => {
                 let name = args.text(0)?;
                 if name.is_empty() {
@@ -654,26 +707,8 @@ impl State {
             (Obj::List(List::Occurrences(parent)), "addNewComponent" | "addExistingComponent") => {
                 let new = name == "addNewComponent";
                 let place = self.rigid(args, if new { 0 } else { 1 })?;
-                let doc = &self.model.doc;
-                let first =
-                    !doc.timeline.iter().any(|f| f.component == *parent && matches!(f.what, What::Occurrence(_)));
                 let places = if new {
-                    let end = doc.timeline.len();
-                    self.change(end, |doc| {
-                        // In a document from `ma pull` the ids can be ahead of the numbers in the names.
-                        let (n, id) = loop {
-                            let n = doc.count("Component");
-                            let id = format!("c{n}");
-                            if doc.component(&id).is_none() {
-                                break (n, id);
-                            }
-                        };
-                        let name = doc.free_component_name(&format!("Component{n}"), &id);
-                        // What comes in it will be of the same as in the component it is made in.
-                        let material = doc.component(parent).and_then(|c| c.material.clone());
-                        doc.components.push(Component { material, ..Component::new(&id, &name) });
-                        Ok(id)
-                    })?
+                    self.new_component("", parent)?
                 } else {
                     let Obj::Component(id) = self.obj(args, 0, "a Component")? else {
                         return Err(args.wrong(0, "a Component"));
@@ -685,41 +720,8 @@ impl State {
                     }
                     id
                 };
-                let others = self.model.doc.timeline.iter().filter_map(|f| match &f.what {
-                    What::Occurrence(o) if o.places == places => Some((f, o)),
-                    _ => None,
-                });
-                let number = others.clone().map(|(_, o)| o.number).max().unwrap_or(0) + 1;
-                // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
-                let source = others.clone().next();
-                let grounded = source.map_or(first, |(_, o)| o.grounded);
-                // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. Any other
-                // it takes as it is in the root only, and turns it in a component.
-                let nowhere = place.near(&Frame::WORLD, 1e-12);
-                let place = if source.is_some() && (nowhere || *parent != ROOT) {
-                    let to = self.stands(parent).ok_or_else(|| {
-                        Failure::new("MODEL_ERROR", "Component is not in this design.")
-                            .hint("The component that the copy goes into is suppressed.")
-                    })?;
-                    let first = self.stands(&places).ok_or_else(|| {
-                        let why = "Where this copy goes depends on where the first one is, and that is suppressed.";
-                        Failure::new("MODEL_ERROR", why).hint("Unsuppress that one first.")
-                    })?;
-                    let there = to.inverse().then(&first);
-                    if nowhere { there } else { there.then(&to).then(&first.inverse()).then(&place) }
-                } else {
-                    place
-                };
-                let what = What::Occurrence(Occurrence {
-                    places,
-                    number,
-                    transform: place.matrix(),
-                    placed: None,
-                    grounded,
-                    pins: Vec::new(),
-                });
-                let id = self.add_feature(parent, what)?;
-                Ok(Some(self.put(Obj::Occurrence([id].into()))))
+                let made = self.place(parent, places, place)?;
+                Ok(Some(self.put(made)))
             }
             (Obj::List(List::Joints(component)), "createInput") => {
                 if component != ROOT {

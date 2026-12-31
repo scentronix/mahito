@@ -29,6 +29,12 @@ The alternative was to write Fusion's `.f3d`. That format is undocumented and ho
 modelling kernel's data; a file written from the outside would at best open without its history. A
 design rebuilt through the API is a real one: a person can change a parameter and it follows.
 
+A part from a STEP file is no exception. The document names the file, by its path from the folder the
+document is in, with a digest of what was in it, and the shape is read from it again. A file that is gone
+or has changed is an issue, like any feature that no longer works out, and the rest of the design is there
+without the part. The digest does not count how lines end, because version control may change that.
+Where the edges in a file lie beside their faces by up to 0.01 mm, the faces decide, and more is refused.
+
 ## One script, two hosts
 
 Scripts use Fusion's API because agents know it, because it is documented, and because a script then
@@ -102,20 +108,20 @@ not.
   an error.
 - **What was worked out is kept**, in `~/.mahito/worked-out`, for the next command. It is not beside the
   document, because a project can come from somebody else, and what is read there goes for the design.
-  Such a file is used only for the same text of a document and the same build of `ma`, told by its
-  sources and compiler, because all builds between two releases have one version. It can never be told
-  from the answers whether there was one, so it holds exactly what the text works out to. That is not
-  always what the script left that wrote the document: round faces stay divided where a feature asked for
-  it that is gone by now. So the text is worked out once more before it is kept, with every boolean,
-  blend, shell and thread taken over whose input is the same to the last bit, and with the features
-  before the first change. The bodies after every feature would take 35 MB for a design with 111
+  Such a file is used only for the same text of a document, with the same in the STEP files it names, and
+  the same build of `ma`, told by its sources and compiler, because all builds between two releases have one
+  version. It can never be told from the answers whether there was one, so it holds exactly what the text
+  works out to. That is not always what the script left that wrote the document: round faces stay divided
+  where a feature asked for it that is gone by now. So the text is worked out once more before it is kept,
+  with every boolean, blend, shell and thread taken over whose input is the same to the last bit, and with
+  the features before the first change. The bodies after every feature would take 35 MB for a design with 111
   features, 50 times what is there at the end, so only those 1, 3, 7, 15 … features before the end are
   kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
   (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
 
 What this cannot do is refused: lofts and sweeps along curves other than lines and arcs, which have
-free-form faces but no feature yet; fillets, chamfers and shells on free-form faces; and fillets that meet
-in a free-form corner.
+free-form faces but no feature yet; free-form faces in a STEP file, because those can end at any curve on
+them; fillets, chamfers and shells on free-form faces; and fillets that meet in a free-form corner.
 
 ## Push and pull
 

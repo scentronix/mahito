@@ -3,8 +3,8 @@
 //!
 //! They are not beside the documents, because a project can come from somebody else: what is read here
 //! goes for the design, so only `ma` itself may have written it. Nothing depends on these files. One is
-//! used only for the same text of a document and the same build of `ma`, and any that does not read,
-//! for whatever reason, is as good as none.
+//! used only for the same text of a document with the same in the files it names and the same build of
+//! `ma`, and any that does not read, for whatever reason, is as good as none.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::Write;
@@ -55,9 +55,10 @@ fn sum(bytes: &[u8]) -> u64 {
     bytes.chunks(8).fold(start, |sum, chunk| (sum ^ word(chunk)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29))
 }
 
-/// The model that a document with this text works out to, if it is kept.
-pub fn read(folder: &Path, text: &str) -> Option<Model> {
-    let path = folder.join(name(text));
+/// The model that a document with this text works out to, if it is kept. `files` is their state.
+pub fn read(folder: &Path, text: &str, files: &str) -> Option<Model> {
+    let key = format!("{text}{files}");
+    let path = folder.join(name(&key));
     // Asked before it is opened, because a pipe would then wait for somebody to write to it.
     let about = path.symlink_metadata().ok()?;
     if !about.is_file() || about.len() > FILE {
@@ -70,7 +71,7 @@ pub fn read(folder: &Path, text: &str) -> Option<Model> {
     }
     let mut rest = body;
     // Another text can have the same name.
-    String::take(&mut rest).filter(|whole| whole == text)?;
+    String::take(&mut rest).filter(|whole| *whole == key)?;
     let model = Model::unpacked(text, rest)?;
     // It was used now.
     let _ = File::options().append(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
@@ -78,8 +79,9 @@ pub fn read(folder: &Path, text: &str) -> Option<Model> {
 }
 
 /// Keeps what the text of a document works out to. Where that cannot be written, it is not kept.
-pub fn write(folder: &Path, text: &str, model: &Model) {
+pub fn write(folder: &Path, text: &str, files: &str, model: &Model) {
     let Some(packed) = model.packed() else { return };
+    let text = &format!("{text}{files}");
     let mut body = Vec::with_capacity(text.len() + packed.len() + 8);
     text.to_owned().put(&mut body);
     body.extend(packed);
@@ -170,34 +172,35 @@ mod tests {
     fn only_what_is_whole_is_read() {
         let here = place("whole");
         let (nothing, empty) = planes(0);
-        write(&here, &nothing, &empty);
+        write(&here, &nothing, "", &empty);
         assert!(!here.exists(), "a document without features is worked out in no time");
         let (text, model) = planes(1);
-        assert!(read(&here, &text).is_none());
-        write(&here, &text, &model);
-        assert_eq!(read(&here, &text).unwrap().packed(), model.packed());
-        assert!(read(&here, &format!("{text} ")).is_none());
+        assert!(read(&here, &text, "").is_none());
+        write(&here, &text, "", &model);
+        assert_eq!(read(&here, &text, "").unwrap().packed(), model.packed());
+        assert!(read(&here, &format!("{text} "), "").is_none());
+        assert!(read(&here, &text, "-\n").is_none(), "a file it names is gone");
 
         let path = here.join(name(&text));
         let whole = std::fs::read(&path).unwrap();
         for at in 0..whole.len() {
             std::fs::write(&path, &whole[..at]).unwrap();
-            assert!(read(&here, &text).is_none(), "cut off at {at}");
+            assert!(read(&here, &text, "").is_none(), "cut off at {at}");
             let mut damaged = whole.clone();
             damaged[at] ^= 1;
             std::fs::write(&path, damaged).unwrap();
-            assert!(read(&here, &text).is_none(), "damaged at {at}");
+            assert!(read(&here, &text, "").is_none(), "damaged at {at}");
         }
 
         // More than is ever written, though what it begins with is right.
         std::fs::write(&path, &whole).unwrap();
         File::options().write(true).open(&path).unwrap().set_len(FILE + 1).unwrap();
-        assert!(read(&here, &text).is_none(), "too long");
+        assert!(read(&here, &text, "").is_none(), "too long");
         #[cfg(unix)]
         {
             std::fs::remove_file(&path).unwrap();
             assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
-            assert!(read(&here, &text).is_none(), "and it does not wait for the pipe");
+            assert!(read(&here, &text, "").is_none(), "and it does not wait for the pipe");
         }
         std::fs::remove_dir_all(here.parent().unwrap()).unwrap();
     }
@@ -206,17 +209,17 @@ mod tests {
     fn what_is_of_another_text_is_not_used() {
         let here = place("other");
         let ((text, model), (other, larger)) = (planes(1), planes(3));
-        write(&here, &other, &larger);
+        write(&here, &other, "", &larger);
         std::fs::rename(here.join(name(&other)), here.join(name(&text))).unwrap();
-        assert!(read(&here, &text).is_none(), "it has the name of another");
+        assert!(read(&here, &text, "").is_none(), "it has the name of another");
 
         // One that says it is of this text, and has more features.
         let mut body = Vec::new();
         text.put(&mut body);
         std::fs::write(here.join(name(&text)), sealed(&[&body[..], &larger.packed().unwrap()].concat())).unwrap();
-        assert!(read(&here, &text).is_none(), "its features are not those of the text");
+        assert!(read(&here, &text, "").is_none(), "its features are not those of the text");
         std::fs::write(here.join(name(&text)), sealed(&[&body[..], &model.packed().unwrap()].concat())).unwrap();
-        assert!(read(&here, &text).is_some());
+        assert!(read(&here, &text, "").is_some());
         std::fs::remove_dir_all(here.parent().unwrap()).unwrap();
     }
 
@@ -224,7 +227,7 @@ mod tests {
     fn those_not_used_the_longest_go_first() {
         let here = place("many");
         let (text, model) = planes(1);
-        write(&here, &text, &model);
+        write(&here, &text, "", &model);
         let old = |name: &str, bytes: u64, age: u64| {
             let file = File::create(here.join(name)).unwrap();
             file.set_len(bytes).unwrap();
@@ -236,18 +239,18 @@ mod tests {
         let others = ["notes.txt", "0000000000000001.txt", "0000000000000001.x.new", "mahito.77.new"];
         others.iter().for_each(|name| old(name, 1, 9000));
         (0..FILES as u64 - 2).for_each(|i| old(&format!("{:016x}", 0xa00 + i), 1, 100 + i));
-        write(&here, &text, &model);
+        write(&here, &text, "", &model);
         let there = |name: &str| here.join(name).exists();
         assert!(!there(&format!("{:016x}.77.new", 1)) && there(&format!("{:016x}.77.new", 2)));
         assert!((0..FILES as u64 - 2).all(|i| there(&format!("{:016x}", 0xa00 + i))));
 
         // All together they are too large, but for the latest three.
         (0..4).for_each(|i| old(&format!("{:016x}", 0xb00 + i), BYTES / 4, 1 + i));
-        write(&here, &text, &model);
+        write(&here, &text, "", &model);
         assert!((0..3).all(|i| there(&format!("{:016x}", 0xb00 + i))) && !there(&format!("{:016x}", 0xb03)));
         assert!(others.iter().all(|name| there(name)), "what is not from ma stays");
         assert_eq!(std::fs::read_dir(&here).unwrap().count(), others.len() + 4);
-        assert!(read(&here, &text).is_some(), "the latest stays");
+        assert!(read(&here, &text, "").is_some(), "the latest stays");
         std::fs::remove_dir_all(here.parent().unwrap()).unwrap();
     }
 
@@ -255,8 +258,8 @@ mod tests {
     fn without_a_home_nothing_is_kept() {
         let here = place("nowhere").join("deeper/worked-out");
         let (text, model) = planes(1);
-        write(&here, &text, &model);
-        assert!(read(&here, &text).is_none());
+        write(&here, &text, "", &model);
+        assert!(read(&here, &text, "").is_none());
         let home = here.ancestors().nth(3).unwrap();
         assert_eq!(std::fs::read_dir(home).unwrap().count(), 0, "and no folder is made for it");
         std::fs::remove_dir_all(home).unwrap();

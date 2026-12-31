@@ -14,6 +14,7 @@ mod design;
 mod dxf;
 mod export;
 mod features;
+mod files;
 mod geometry;
 mod materials;
 mod measure;
@@ -36,6 +37,7 @@ use serde_json::json;
 
 use api::api;
 use features::{ExtentIn, Input};
+pub use files::Project;
 use geometry::Curve3;
 
 pub(crate) type Got<T = Value> = Result<T, Failure>;
@@ -115,6 +117,7 @@ pub(crate) enum Obj {
     Units,
     Viewport,
     Exporter,
+    Importer,
     Timeline,
     Camera(Camera),
     Measurer,
@@ -208,6 +211,8 @@ pub(crate) enum Obj {
     TimelineItem(String),
     UserParameter(String),
     ModelParameter(String),
+    /// The file to import, and whether the view is to be fitted to it.
+    Import(String, bool),
     Export {
         kind: &'static str,
         filename: String,
@@ -313,6 +318,7 @@ pub(crate) fn failure(error: ModelError) -> Failure {
         "NEEDS_FUSION" => Some(
             "Fusion may be able to: `ma push` rebuilds the document there, and `ma fusion run` runs a script in it.",
         ),
+        "OUTSIDE_PROJECT" => Some("`ma import <file> --allow fs` copies it into the project."),
         "LOST_REFERENCE" => {
             Some("Something it was built on changed or is gone. Pick it again from the design as it is now.")
         }
@@ -521,6 +527,8 @@ impl State {
             Obj::Units => "fusion.FusionUnitsManager",
             Obj::Viewport => "core.Viewport",
             Obj::Exporter => "fusion.ExportManager",
+            Obj::Importer => "core.ImportManager",
+            Obj::Import(..) => "core.STEPImportOptions",
             Obj::Timeline => "fusion.Timeline",
             Obj::Camera(_) => "core.Camera",
             Obj::Measurer => "core.MeasureManager",
@@ -763,6 +771,7 @@ impl State {
             | Obj::TimelineItem(_)
             | Obj::UserParameter(_)
             | Obj::ModelParameter(_)
+            | Obj::Import(..)
             | Obj::Export { .. } => self.get_design(handle, &obj, prop),
             Obj::Point(_)
             | Obj::Vector(_)
@@ -822,7 +831,7 @@ impl State {
             | Obj::HolePoints(_)
             | Obj::SweepPath(..)
             | Obj::PathEntity(..) => self.get_feature(handle, &obj, prop),
-            Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::Measurer | Obj::List(_) => Ok(None),
+            Obj::Module(_) | Obj::Class(_) | Obj::Exporter | Obj::Importer | Obj::Measurer | Obj::List(_) => Ok(None),
         }
     }
 
@@ -839,6 +848,7 @@ impl State {
             | Obj::TimelineItem(_)
             | Obj::UserParameter(_)
             | Obj::ModelParameter(_)
+            | Obj::Import(..)
             | Obj::Export { .. } => self.set_design(handle, &obj, prop, args),
             Obj::Body(..) | Obj::Component(_) | Obj::Occurrence(_) | Obj::Motion(_) => {
                 self.set_assembly(&obj, prop, args)
@@ -908,6 +918,7 @@ impl State {
             | Obj::Units
             | Obj::Viewport
             | Obj::Exporter
+            | Obj::Importer
             | Obj::Timeline
             | Obj::TimelineItem(_)
             | Obj::Design
