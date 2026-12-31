@@ -36,13 +36,14 @@ impl State {
         path.iter().fold(Frame::WORLD, |at, id| at.then(&self.model.place(id)))
     }
 
+    fn body(&self, id: &str) -> Got<Arc<mahito_model::Body>> {
+        let gone = || Failure::new("LOST_REFERENCE", "The body is no longer in the design.");
+        self.model.body(id).cloned().ok_or_else(gone)
+    }
+
     /// A body as it is now, where a path puts it.
     pub fn site(&mut self, path: &Path, body: &str) -> Got<Site> {
-        let found = self
-            .model
-            .body(body)
-            .cloned()
-            .ok_or_else(|| Failure::new("LOST_REFERENCE", "The body is no longer in the design.".to_owned()))?;
+        let found = self.body(body)?;
         let frame = self.frame_at(path);
         let brep = if frame == Frame::WORLD {
             found.brep().clone()
@@ -171,13 +172,29 @@ impl State {
     }
 
     fn get_body(&mut self, path: &Path, id: &Arc<str>, prop: &str) -> Got<Option<Value>> {
+        self.body(id)?;
+        let made = match prop {
+            "name" => return Ok(Some(self.model.doc.bodies.get(&**id).cloned().unwrap_or_default().into())),
+            "isSolid" | "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "material" => self.body_material(id),
+            "parentComponent" => Obj::Component(self.home(id)),
+            "assemblyContext" if path.is_empty() => return Ok(Some(Value::Null)),
+            "assemblyContext" => Obj::Occurrence(path.clone()),
+            "nativeObject" if path.is_empty() => return Ok(Some(Value::Null)),
+            "nativeObject" => Obj::Body(no_path(), id.clone()),
+            _ => return self.get_shape(path, id, prop),
+        };
+        Ok(Some(self.put(made)))
+    }
+
+    /// What of a body has to be measured. That takes long on a large one, and what it is called and made of is read
+    /// after every script, so those do without.
+    fn get_shape(&mut self, path: &Path, id: &Arc<str>, prop: &str) -> Got<Option<Value>> {
         let site = self.site(path, id)?;
         let brep = site.brep.clone();
         let made = match prop {
-            "name" => return Ok(Some(self.model.doc.bodies.get(&**id).cloned().unwrap_or_default().into())),
             "volume" => return Ok(Some(brep.volume.into())),
             "area" => return Ok(Some(brep.area.into())),
-            "isSolid" | "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
             "faces" => {
                 let faces = (0..brep.faces.len()).map(|i| Obj::Face(site.clone(), i)).collect();
                 return Ok(Some(self.fixed("fusion.BRepFaces", faces)));
@@ -194,12 +211,6 @@ impl State {
             "physicalProperties" => {
                 Obj::Mass { density: self.kg_per_cm3(id), volume: brep.volume, area: brep.area, centre: brep.centre }
             }
-            "material" => self.body_material(id),
-            "parentComponent" => Obj::Component(self.home(id)),
-            "assemblyContext" if path.is_empty() => return Ok(Some(Value::Null)),
-            "assemblyContext" => Obj::Occurrence(path.clone()),
-            "nativeObject" if path.is_empty() => return Ok(Some(Value::Null)),
-            "nativeObject" => Obj::Body(no_path(), id.clone()),
             _ => return Ok(None),
         };
         Ok(Some(self.put(made)))
