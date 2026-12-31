@@ -6,7 +6,7 @@ use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular,
-    Repeated, Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
+    Repeated, Revolve, Row, Shell, Side, Start, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -137,10 +137,25 @@ impl Input {
 #[derive(Clone, Debug)]
 pub(crate) enum ExtentIn {
     Distance(Value),
-    All { back: bool },
-    Symmetric { distance: Value, taper: Value, full: bool },
-    Angle { angle: Value, symmetric: bool },
-    Angles { one: Value, two: Value },
+    All {
+        back: bool,
+    },
+    Symmetric {
+        distance: Value,
+        taper: Value,
+        full: bool,
+    },
+    Angle {
+        angle: Value,
+        symmetric: bool,
+    },
+    Angles {
+        one: Value,
+        two: Value,
+    },
+    /// These say where something starts, and not how far it goes.
+    AtProfile,
+    From(Value),
 }
 
 impl ExtentIn {
@@ -151,6 +166,8 @@ impl ExtentIn {
             ExtentIn::Symmetric { .. } => "fusion.SymmetricExtentDefinition",
             ExtentIn::Angle { .. } => "fusion.AngleExtentDefinition",
             ExtentIn::Angles { .. } => "fusion.TwoSidesAngleExtentDefinition",
+            ExtentIn::AtProfile => "fusion.ProfilePlaneStartDefinition",
+            ExtentIn::From(_) => "fusion.OffsetStartDefinition",
         }
     }
 }
@@ -485,13 +502,31 @@ impl State {
     }
 
     pub(crate) fn new_extent(&mut self, class: &mahito_script::Class, args: &Args) -> Got<Option<Value>> {
-        let made = if class.name == "DistanceExtentDefinition" {
+        let length = || {
             self.quantity(args, 0, Kind::Length)?;
-            ExtentIn::Distance(args.get(0).cloned().unwrap_or(Value::Null))
-        } else {
-            ExtentIn::All { back: false }
+            Ok::<_, Failure>(args.get(0).cloned().unwrap_or(Value::Null))
+        };
+        let made = match class.name.as_str() {
+            "DistanceExtentDefinition" => ExtentIn::Distance(length()?),
+            "OffsetStartDefinition" => ExtentIn::From(length()?),
+            "ProfilePlaneStartDefinition" => ExtentIn::AtProfile,
+            _ => ExtentIn::All { back: false },
         };
         Ok(Some(self.put(Obj::Extent(made))))
+    }
+
+    /// Where an extrusion begins, or none for at its profile.
+    fn start(&self, args: &Args, i: usize) -> Got<Option<Start>> {
+        let wanted = "an OffsetStartDefinition or a ProfilePlaneStartDefinition";
+        match self.obj(args, i, wanted)? {
+            Obj::Extent(ExtentIn::AtProfile) => Ok(None),
+            Obj::Extent(ExtentIn::From(value)) => {
+                let names = ["offset".to_owned()];
+                let args = Args { what: "OffsetStartDefinition.create".into(), names: &names, list: vec![value] };
+                Ok(Some(Start::Offset(self.quantity(&args, 0, Kind::Length)?)))
+            }
+            _ => Err(args.wrong(i, wanted)),
+        }
     }
 
     fn far(&self, args: &Args, i: usize) -> Got<Far> {
@@ -625,7 +660,8 @@ impl State {
                 | (ExtentIn::Symmetric { taper: v, .. }, "taperAngle")
                 | (ExtentIn::Angle { angle: v, .. }, "angle")
                 | (ExtentIn::Angles { one: v, .. }, "angleOne")
-                | (ExtentIn::Angles { two: v, .. }, "angleTwo") => Some(v.clone()),
+                | (ExtentIn::Angles { two: v, .. }, "angleTwo")
+                | (ExtentIn::From(v), "offset") => Some(v.clone()),
                 (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
                 (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
                 (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
@@ -712,6 +748,13 @@ impl State {
                 "profile" => Some(self.profile_obj(&e.profiles)?),
                 "operation" => operation(e.operation),
                 "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
+                "startExtent" => {
+                    let start = match &e.start {
+                        Some(Start::Offset(offset)) => ExtentIn::From(self.parameter(offset)),
+                        None => ExtentIn::AtProfile,
+                    };
+                    Some(self.put(Obj::Extent(start)))
+                }
                 "extentType" => Some(
                     match e.extent {
                         Extent::Sides { .. } | Extent::All { direction: Direction::Both } => 1.0,
@@ -940,6 +983,7 @@ impl State {
                     "profile" => drop(self.profile_refs(args, 0, &c)?),
                     "operation" => drop(self.operation(args, 0)?),
                     "path" => drop(self.path_refs(args, 0, &c)?),
+                    "startExtent" => drop(self.start(args, 0)?),
                     "distanceOne" | "distanceTwo" if input.class == "fusion.SweepFeatureInput" => {
                         drop(self.quantity(args, 0, Kind::Scalar)?);
                     }
@@ -1154,8 +1198,15 @@ impl State {
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
-                let what =
-                    What::Extrude(Extrude { profiles, operation, extent, bodies: None, joined: true, forward: true });
+                let what = What::Extrude(Extrude {
+                    profiles,
+                    operation,
+                    start: None,
+                    extent,
+                    bodies: None,
+                    joined: true,
+                    forward: true,
+                });
                 let id = self.add_feature(c, what)?;
                 return Ok(Some(self.put(Obj::Feature(id))));
             }
@@ -1470,6 +1521,7 @@ impl State {
                 What::Extrude(Extrude {
                     profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
+                    start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0))? } else { None },
                     extent,
                     bodies: kept(self)?,
                     joined: true,

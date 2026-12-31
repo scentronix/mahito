@@ -160,6 +160,9 @@ const MORE: &str = r#"
 const s = sketch(); rect(s, 101, 0, 102, 1)
 const turn = root.features.revolveFeatures.createInput(prof(s), root.yConstructionAxis, NEW)
 turn.setTwoSideAngleExtent(value("20 deg"), value("10 deg")); root.features.revolveFeatures.add(turn)
+const raised = root.features.extrudeFeatures.createInput(prof(s), NEW)
+raised.startExtent = F.OffsetStartDefinition.create(value("5 mm")); raised.setDistanceExtent(false, value("5 mm")); root.features.extrudeFeatures.add(raised)
+F.ProfilePlaneStartDefinition.create()
 "#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.

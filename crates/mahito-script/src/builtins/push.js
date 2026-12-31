@@ -528,8 +528,9 @@
       return made;
     },
     extrude(component, f) {
-      const { distance: one, symmetric, sides, all } = f.extent, { operation, bodies } = doing(f);
+      const { distance: one, symmetric, sides, all } = f.extent, { start: from } = f, { operation, bodies } = doing(f);
       const make = () => feature(component, "extrude", [profiles(f), operation], (input) => {
+        if (from) input.startExtent = F.OffsetStartDefinition.create(amount(from.offset));
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
@@ -541,6 +542,7 @@
       });
       // Without a list Fusion takes what is in the way, which at the origin may be something else.
       const made = (all || sides?.one.all || sides?.two.all) && bodies.length > 0 ? atOrigin(f.component, make) : make();
+      if (from) christen(made.startExtent.offset, from.offset);
       if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
       if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }
       if (sides) {
@@ -877,7 +879,7 @@
   if (beside.length > 0) notes.push(`${beside.join(", ")}: in the middle that Fusion gives the face there, and a little beside that here, as Mahito had it up to 0.1.4`);
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
-  const elsewhere = outline.timeline.filter((f) => f.start && !f.doubt).map((f) => f.name);
+  const elsewhere = outline.timeline.filter((f) => f.type === "occurrence" && f.start && !f.doubt).map((f) => f.name);
   if (elsewhere.length > 0) notes.push(`${elsewhere.join(", ")}: put somewhere else at first, as Fusion moves more of them when their joints are driven. They come to the same place`);
   for (const [doubt, why] of [["loop", "those close a loop"], ["held", "one was driven before the parts on both its sides were held"], ["warning", "one of those has a warning"]]) {
     const parts = outline.timeline.filter((f) => f.doubt === doubt).map((f) => f.name);

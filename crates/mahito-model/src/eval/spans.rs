@@ -6,6 +6,19 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use super::{ModelError, Recipe, Result, Work, backwards};
 use crate::doc::{Extent, Extrude, Far, Side};
 
+/// Marks the ends that lie in the plane of the profile, or in that of its sketch, where those are two. In which
+/// of them Fusion gives an end the axes of the sketch is not known.
+pub(super) fn unsure(shape: &mut Recipe, sketch: &Frame) {
+    let Recipe::Prism { plane, from, to, ends, .. } = shape else { return };
+    let over = |height: f64| (plane.o + plane.z * height - sketch.o).dot(sketch.z).abs();
+    if over(0.0) < 1e-9 {
+        return;
+    }
+    for (unknown, height) in ends.unknown[1..].iter_mut().zip([*from, *to]) {
+        *unknown = height.abs() < 1e-7 || over(height) < 1e-7;
+    }
+}
+
 impl Work<'_> {
     /// Whether an extrusion can go as far, and lean as much, as it is to.
     pub(super) fn within_reach(&self, e: &Extrude) -> Result<()> {

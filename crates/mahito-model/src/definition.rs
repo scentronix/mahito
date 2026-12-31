@@ -223,7 +223,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
-        What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _, joined: _, forward: _ }) => {
+        What::Extrude(Extrude { profiles, operation: _, start: _, extent: _, bodies: _, joined: _, forward: _ }) => {
             visit(Reference::Profiles(profiles), None)
         }
         What::Revolve(Revolve {

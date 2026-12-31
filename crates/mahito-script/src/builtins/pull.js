@@ -425,9 +425,10 @@
       if (read(f, "isThinExtrude")) cannot("a thin extrusion");
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
-      if (start !== undefined && kind(start) !== "ProfilePlaneStartDefinition") cannot("an extrusion that starts away from its sketch");
-      const does = operation(f.operation);
-      return { type: "extrude", profiles: profiles(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      const does = operation(f.operation), it = { type: "extrude", profiles: profiles(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
+      else if (!["nothing", "ProfilePlaneStartDefinition"].includes(kind(start))) cannot(`an extrusion that starts at a ${words(kind(start))}`);
+      return it;
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;

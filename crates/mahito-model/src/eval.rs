@@ -2615,8 +2615,12 @@ impl Work<'_> {
     }
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
-        let (plane, profiles) = self.profiles(&mut e.profiles)?;
+        let (home, profiles) = self.profiles(&mut e.profiles)?;
         self.within_reach(e)?;
+        let plane = match &e.start {
+            Some(Start::Offset(offset)) => Frame { o: home.o + home.z * self.value(offset), ..home },
+            None => home,
+        };
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         // Up or down from the sketch. To both sides it has no edges in the plane of that.
         let up = match &e.extent {
@@ -2624,12 +2628,13 @@ impl Work<'_> {
             Extent::All { direction } => *direction != Direction::Negative,
             _ => true,
         };
+        // Nobody asked Fusion yet how the edges run that are not in the plane of the sketch.
+        let drawn = e.forward && e.start.is_none();
         let mut shapes = Vec::new();
         for profile in profiles {
             let profile = self.owned(profile, e.joined);
-            self.otherwise |= e.forward && tapered && profile.loops.len() > 1;
-            let ways =
-                if e.forward { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
+            self.otherwise |= drawn && tapered && profile.loops.len() > 1;
+            let ways = if drawn { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
             let ends = |ranks, ways| self.ends(if tapered { [-1, -1] } else { ranks }, ways, plane.y);
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
                 shapes.push(Recipe::Prism { plane, profile, from, to, taper, ends });
@@ -2672,6 +2677,7 @@ impl Work<'_> {
                 }
             }
         }
+        shapes.iter_mut().for_each(|shape| spans::unsure(shape, &home));
         let tool = |shape| Tool {
             shape,
             operation: e.operation,

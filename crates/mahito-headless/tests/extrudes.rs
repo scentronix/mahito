@@ -432,6 +432,42 @@ fn a_revolution_goes_both_ways_by_angles_of_their_own() {
     refused(&[("NEEDS_FUSION", "return turn((i) => i.setTwoSideAngleExtent(deg(20), deg(-60)))")]);
 }
 
+#[test]
+fn an_extrusion_starts_away_from_its_profile() {
+    every(&[
+        ("up", "return from(off(10), (i) => i.setOneSideExtent(dist(20), UP))", [2.0, 10.0], 6),
+        ("down", "return from(off(-10), (i) => i.setOneSideExtent(dist(20), DOWN))", [2.0, 10.0], 6),
+        // The taper counts from there.
+        (
+            "leaning",
+            "return from(off(10), (i) => i.setOneSideExtent(dist(20), UP, deg(5)))",
+            [2.78155481, 12.25810196],
+            6,
+        ),
+        ("both ways", "return from(off(10), (i) => i.setTwoSidesExtent(dist(20), dist(5)))", [2.5, 12.0], 6),
+        ("symmetric", "return from(off(10), (i) => i.setSymmetricExtent(mm(10), true))", [1.0, 6.0], 6),
+        (
+            "through",
+            "const s = sketch(); rect(s, -2, -2, 3, 3); make(prof(s), (i) => i.setTwoSidesExtent(dist(40), dist(30))); return from(off(10), (i) => i.setTwoSidesExtent(dist(10), all()), square(), CUT)",
+            [170.0, 210.0],
+            11,
+        ),
+        // Where it is, is what the next one touches.
+        (
+            "on another",
+            "make(square(), (i) => i.setOneSideExtent(dist(10), UP)); return from(off(10), (i) => i.setOneSideExtent(dist(10), UP), square(), JOIN)",
+            [2.0, 10.0],
+            6,
+        ),
+        (
+            "in a row",
+            "const f = from(off(10), (i) => i.setOneSideExtent(dist(20), UP)), rows = root.features.rectangularPatternFeatures; return rows.add(rows.createInput(collection([f]), root.xConstructionAxis, value('3'), mm(20), F.PatternDistanceType.SpacingPatternDistanceType))",
+            [4.0, 20.0],
+            12,
+        ),
+    ]);
+}
+
 /// Fusion ends such a body where the visible design does.
 #[test]
 fn a_body_goes_through_everything_on_neither_side() {

@@ -1102,7 +1102,10 @@ impl State {
                 "Application" => Ok(Some(if name == "get" { self.put(Obj::App) } else { Value::Bool(true) })),
                 "JointGeometry" => self.joint_geometry(name, args),
                 "ThreadInfo" | "ThreadDataQuery" => self.thread_static(class, name, args),
-                "DistanceExtentDefinition" | "ThroughAllExtentDefinition" => self.new_extent(class, args),
+                "DistanceExtentDefinition"
+                | "ThroughAllExtentDefinition"
+                | "OffsetStartDefinition"
+                | "ProfilePlaneStartDefinition" => self.new_extent(class, args),
                 _ => self.new_geometry(class, name, args),
             },
         }

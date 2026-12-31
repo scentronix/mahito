@@ -509,6 +509,9 @@ pub struct Plane {
 pub struct Extrude {
     pub profiles: Vec<ProfileRef>,
     pub operation: Operation,
+    /// Where it begins, if that is not at its profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     pub extent: Extent,
     /// The bodies a join, cut or intersection keeps to: those it was given, or changed when it was made. None
     /// at all for a join that met nothing. Missing in an older document: all it meets.
@@ -522,6 +525,13 @@ pub struct Extrude {
     /// joints, patterns and axes on them have to stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Start {
+    /// So far along the normal of the profiles, which count as if they were there.
+    Offset(Quantity),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -560,11 +570,12 @@ impl Extrude {
     /// Whether it has something that only the fifth format knows.
     pub(crate) fn is_late(&self) -> bool {
         let late = |side: &Side| !matches!(side.end, Far::Distance(_)) || !side.taper.stays_zero();
-        match &self.extent {
-            Extent::Symmetric { taper, .. } => !taper.stays_zero(),
-            Extent::Sides { one, two } => late(one) || late(two),
-            Extent::Distance { .. } | Extent::All { .. } => false,
-        }
+        self.start.is_some()
+            || match &self.extent {
+                Extent::Symmetric { taper, .. } => !taper.stays_zero(),
+                Extent::Sides { one, two } => late(one) || late(two),
+                Extent::Distance { .. } | Extent::All { .. } => false,
+            }
     }
 }
 
@@ -1596,7 +1607,12 @@ macro_rules! walk_quantities {
                 By::Across { at, .. } | By::Part { at, .. } => visit("PathDistance", Kind::Scalar, at),
                 _ => {}
             },
-            What::Extrude(e) => match & $($m)? e.extent {
+            What::Extrude(e) => {
+                match & $($m)? e.start {
+                    Some(Start::Offset(offset)) => visit("ProfileOffset", Kind::Length, offset),
+                    None => {}
+                }
+                match & $($m)? e.extent {
                 Extent::Distance { distance, taper } | Extent::Symmetric { distance, taper, .. } => {
                     visit("AlongDistance", Kind::Length, distance);
                     visit("TaperAngle", Kind::Angle, taper);
@@ -1614,7 +1630,8 @@ macro_rules! walk_quantities {
                     visit("Side2TaperAngle", Kind::Angle, & $($m)? two.taper);
                 }
                 Extent::All { .. } => {}
-            },
+                }
+            }
             What::Revolve(r) => {
                 visit("AlongAngle", Kind::Angle, & $($m)? r.angle);
                 if let Some(against) = & $($m)? r.against {

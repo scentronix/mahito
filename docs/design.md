@@ -311,6 +311,8 @@ of its features. Some of what all that settled:
 - The profile of an extrusion is the section its tapers lean from, on both sides, also where the solid does
   not reach it. The walls of the two sides are faces of their own, unless they go straight on. Walls that
   lean inwards until they meet end there, in a point or a ridge.
+- An extrusion that starts at an offset does as if its profile were there: distances and tapers count from it.
+  The offset is along the sketch's normal, also when the extrusion goes the other way.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
 - Through everything, a new body or a join ends where whatever is visible in the design does. Mahito refuses

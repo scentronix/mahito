@@ -410,17 +410,22 @@ fusion.AngleExtentDefinition < ExtentDefinition
   angle isSymmetric
 fusion.TwoSidesAngleExtentDefinition < ExtentDefinition
   angleOne angleTwo
+fusion.ProfilePlaneStartDefinition < ExtentDefinition
+  !create()
+fusion.OffsetStartDefinition < ExtentDefinition
+  offset
+  !create(offset)
 
 fusion.ExtrudeFeatures < Base
   count item(index) itemByName(name) createInput(profile,operation) add(input) addSimple(profile,distance,operation)
 fusion.ExtrudeFeatureInput < Base
-  profile= operation= participantBodies= isSolid= taperAngle=
+  profile= operation= participantBodies= isSolid= taperAngle= startExtent=
   setDistanceExtent(isSymmetric,distance) setAllExtent(direction) setSymmetricExtent(distance,isFullLength,taperAngle)
   setOneSideExtent(extent,direction,taperAngle) setTwoSidesExtent(sideOneExtent,sideTwoExtent,sideOneTaperAngle,sideTwoTaperAngle)
   setTwoSidesDistanceExtent(distanceOne,distanceTwo)
 fusion.ExtrudeFeature < Feature
   profile operation startFaces endFaces sideFaces extentType hasTwoExtents extentOne extentTwo symmetricExtent
-  taperAngleOne taperAngleTwo participantBodies
+  taperAngleOne taperAngleTwo participantBodies startExtent
 fusion.RevolveFeatures < Base
   count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
 fusion.RevolveFeatureInput < Base
