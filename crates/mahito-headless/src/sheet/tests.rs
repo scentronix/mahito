@@ -7,6 +7,8 @@ use serde_json::{Value as Json, json};
 
 use crate::tests::{open, run};
 
+mod unfold;
+
 /// The short builders that the parity cases use.
 const TOOLS: &str = include_str!("../../../../parity/lib.js");
 

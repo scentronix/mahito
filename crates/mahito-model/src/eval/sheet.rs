@@ -10,6 +10,10 @@ mod bends;
 mod contour;
 mod edge_flange;
 mod hem;
+mod unfold;
+
+pub(crate) use unfold::Unrolled;
+pub use unfold::bends;
 
 impl Work<'_> {
     pub(super) fn sheet(&mut self, s: &mut Sheet) -> Result<()> {
@@ -18,6 +22,8 @@ impl Work<'_> {
             Sheet::Edge(f) => self.edge_flange(f),
             Sheet::Contour(c) => self.contour(c),
             Sheet::Hem(h) => self.hem(h),
+            Sheet::Unfold(u) => self.unfold(u),
+            Sheet::Refold(r) => self.refold(r),
         };
         made.map_err(|e| if e.code == "NEEDS_FUSION" { e.way(Way::OtherSheet) } else { e })
     }

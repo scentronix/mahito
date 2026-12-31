@@ -10,12 +10,13 @@ use mahito_kernel::{Frame, Keep, Registry, Solid, keep};
 
 use crate::doc::{Document, Operation};
 use crate::eval::{
-    Body, Course, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, ThreadPlace, Tool, values,
+    Body, Course, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, ThreadPlace, Tool, Unrolled, values,
 };
 
-keep!(struct Output { frame, older, bodies, tools, courses, threads });
+keep!(struct Output { frame, older, bodies, tools, courses, threads, unrolled });
 keep!(struct Course { goes, there, runs, turns });
 keep!(struct ThreadPlace { component, thread, faces, inside, radius, at, way, from, to });
+keep!(struct Unrolled { body, folded, bends, still, k });
 keep!(struct Tool { shape, operation, bodies, first, own, copy });
 keep!(struct Own { body, faces });
 keep!(enum Recipe {

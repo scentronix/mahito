@@ -40,6 +40,8 @@ impl Input {
             Some(Sheet::Edge(_)) => "fusion.EdgeFlangeInput",
             Some(Sheet::Contour(_)) => "fusion.ContourFlangeInput",
             Some(Sheet::Hem(_)) | None => "fusion.HemFeatureInput",
+            Some(Sheet::Unfold(_)) => "fusion.UnfoldFeatureInput",
+            Some(Sheet::Refold(_)) => "fusion.RefoldFeatureInput",
         }
     }
 }
@@ -53,7 +55,7 @@ pub(crate) enum Of {
 
 impl Of {
     /// Whether it is of an input, and can still be changed without a parameter.
-    fn is_input(&self) -> bool {
+    pub(super) fn is_input(&self) -> bool {
         matches!(self, Of::Input(_))
     }
 }
@@ -65,6 +67,8 @@ fn definition(sheet: &Sheet) -> (&'static str, f64) {
         Sheet::Base(_) => ("fusion.BaseFlangeFeatureDefinition", 2.0),
         Sheet::Contour(_) => ("fusion.ContourFlangeFeatureDefinition", 3.0),
         Sheet::Hem(hem) => hems::definition(hem),
+        // These have none: they tell it themselves.
+        Sheet::Unfold(_) | Sheet::Refold(_) => ("", 0.0),
     }
 }
 
@@ -174,6 +178,7 @@ impl State {
                 Reach::Sides([_, q]) => self.told(of, q),
                 _ => Value::Null,
             },
+            (_, Sheet::Unfold(_) | Sheet::Refold(_)) => return self.get_fold(of, &sheet, prop),
             (_, Sheet::Hem(hem)) => return self.get_hem(of, &sheet, hem, prop),
             ("bendRadiusOverride", Sheet::Edge(_) | Sheet::Contour(_)) => {
                 self.put(Obj::Sheet(Thing::Radius(of.clone())))
@@ -197,6 +202,11 @@ impl State {
     /// Sets a property of an input.
     pub(crate) fn set_shape(&mut self, handle: u32, input: &Input, prop: &str, args: &Args) -> Got<bool> {
         let Some(mut sheet) = input.sheet.clone() else { return Ok(false) };
+        if let Sheet::Unfold(unfold) = &mut sheet {
+            let known = self.set_fold(unfold, &input.component, prop, args)?;
+            self.reshape(&Of::Input(handle), |it| *it = sheet)?;
+            return Ok(known);
+        }
         match (prop, &mut sheet) {
             ("profiles", Sheet::Base(base)) => base.profiles = self.profile_refs(args, 0, &input.component)?,
             ("orientation", Sheet::Base(base)) => base.side = picked(args, 0, &SIDES, "FlangeOrientations")?,
@@ -503,7 +513,7 @@ impl State {
         Ok(Some(self.new_input(component, Some(sheet))))
     }
 
-    fn new_input(&mut self, component: &str, sheet: Option<Sheet>) -> Value {
+    pub(super) fn new_input(&mut self, component: &str, sheet: Option<Sheet>) -> Value {
         self.put(Obj::SheetInput(Box::new(Input { component: component.to_owned(), sheet })))
     }
 
@@ -555,6 +565,7 @@ impl State {
     pub(crate) fn get_sheet_feature(&mut self, id: &str, sheet: &Sheet, prop: &str) -> Got<Option<Value>> {
         let of = Of::Feature(id.to_owned());
         Ok(Some(match (prop, sheet) {
+            (_, Sheet::Unfold(_) | Sheet::Refold(_)) => return self.get_fold(&of, sheet, prop),
             ("definition", _) => self.put(Obj::Sheet(Thing::Definition(id.to_owned()))),
             ("definitionType", _) => definition(sheet).1.into(),
             ("bendRadiusOverride", Sheet::Hem(_)) => return Err(needs_fusion("A bend radius for one hem")),
@@ -577,5 +588,6 @@ fn radius(sheet: &mut Sheet) -> Option<&mut Option<Quantity>> {
 
 /// Whether a list holds features of sheet metal.
 pub(crate) fn is_list(list: &List) -> bool {
-    matches!(list, List::Rules | List::Features(_, Some("fusion.FlangeFeatures" | "fusion.HemFeatures")))
+    let flanges = matches!(list, List::Features(_, Some("fusion.FlangeFeatures" | "fusion.HemFeatures")));
+    matches!(list, List::Rules) || flanges || super::unfold::is_list(list)
 }

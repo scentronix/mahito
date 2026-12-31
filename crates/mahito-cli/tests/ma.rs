@@ -1135,6 +1135,8 @@ fn the_recipes_work() {
     assert_eq!(results[7]["faces"], 5);
     assert_eq!(results[8]["faces"], 8);
     assert_eq!(results[10], &json!({ "faces": 6 + 4 * 10, "height_mm": 15 }));
+    // The slot has eight sides, and divides the two round faces of the bend.
+    assert_eq!(results[11]["faces"], 6 + 4 * 10 + 8 + 2);
     assert_eq!(results[9]["thread"], "Thread1");
     for (key, wide) in [("shaft_mm", 9.85), ("hole_mm", 4.234)] {
         assert!((results[9][key].as_f64().unwrap() - wide).abs() < 1e-3, "{}", results[9]);

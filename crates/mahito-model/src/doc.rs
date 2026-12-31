@@ -310,8 +310,8 @@ impl What {
     pub fn counter(&self, component: &str) -> String {
         match (self, self.word()) {
             (What::Joint(_), _) => "Joint".into(),
-            (What::Sheet(_), _) => format!("Flange:{component}"),
-            (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
+            (What::Sheet(s), _) if s.is_flange() => format!("Flange:{component}"),
+            (What::Sheet(_), word) | (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
             (_, word) => word.into(),
         }
     }

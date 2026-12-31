@@ -227,3 +227,21 @@ A contour flange follows open lines, each drawn from the end of the one before i
 `tray.features.hemFeatures.createHemFeatureInput()`, then
 `input.setFlatHem(edge, value("8 mm"), false, adsk.fusion.BendPositionTypes.StartEdgeBendPositionType)`. Its length is from
 the outside of the bend.
+
+For a slot across a bend, unfold, cut and refold. A cut in the bend itself has to be along and across it:
+
+```js
+const tray = root.occurrences.toArray().at(-1).component
+const { unfoldFeatures, refoldFeatures, extrudeFeatures } = tray.features, body = tray.bRepBodies.item(0)
+const input = unfoldFeatures.createInput(body.faces.toArray().find((f) => Math.abs(f.pointOnFace.z) < 1e-6)) // stays where it is
+const [, one, other] = body.getBendFaces()
+input.bendFaces = [...one, ...other] // both sides, or Fusion shows the refolded part elsewhere until `design.computeAll()`
+const unfold = unfoldFeatures.add(input)
+const plan = tray.sketches.add(tray.xYConstructionPlane)
+plan.sketchCurves.sketchLines.addTwoPointRectangle(point(mm(70), mm(20), 0), point(mm(90), mm(30), 0))
+const cut = extrudeFeatures.createInput(plan.profiles.item(0), adsk.fusion.FeatureOperations.CutFeatureOperation)
+cut.setSymmetricExtent(value("10 mm"), true)
+extrudeFeatures.add(cut)
+refoldFeatures.add(refoldFeatures.createInput(unfold))
+return { faces: body.faces.count }
+```

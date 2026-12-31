@@ -43,4 +43,10 @@ for (const [kind, given] of Object.entries(HEMS)) {
   all.push(input, hem, hem.definition)
   hem.isSuppressed = true
 }
+// The first sheet, whose bend is unfolded and refolded.
+const folds = own.features.unfoldFeatures, back = own.features.refoldFeatures, [, inner] = own.bRepBodies.item(0).getBendFaces()
+const opened = folds.createInput(own.bRepBodies.item(0).faces.toArray().filter((f) => f.geometry.surfaceType === 0).sort((a, b) => b.area - a.area)[0])
+opened.bendFaces = inner
+const unfold = folds.add(opened), closing = back.createInput(unfold)
+all.push(folds, back, opened, unfold, closing, back.add(closing))
 return [all, hems, plate.definition.profiles.length, thin.isUsed, sheet.isSheetMetal]
