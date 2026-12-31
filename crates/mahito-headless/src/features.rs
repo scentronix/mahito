@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
-    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
+    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular,
     Repeated, Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
 };
@@ -492,14 +492,13 @@ impl State {
         Ok(Some(self.put(Obj::Extent(made))))
     }
 
-    /// One side of an extent: how far, or none for through everything.
-    fn side(&self, args: &Args, i: usize) -> Got<Option<Quantity>> {
+    fn far(&self, args: &Args, i: usize) -> Got<Far> {
         match self.obj(args, i, "an ExtentDefinition")? {
-            Obj::Extent(ExtentIn::All { .. }) => Ok(None),
+            Obj::Extent(ExtentIn::All { .. }) => Ok(Far::All {}),
             Obj::Extent(ExtentIn::Distance(value)) => {
                 let names = ["distance".to_owned()];
                 let args = Args { what: "DistanceExtentDefinition.create".into(), names: &names, list: vec![value] };
-                Ok(Some(self.quantity(&args, 0, Kind::Length)?))
+                Ok(Far::Distance(self.quantity(&args, 0, Kind::Length)?))
             }
             Obj::Extent(_) => Err(args.wrong(i, "a DistanceExtentDefinition or a ThroughAllExtentDefinition")),
             _ => Err(args.wrong(i, "an ExtentDefinition")),
@@ -722,23 +721,25 @@ impl State {
                 }
                 _ => {
                     let (one, two, tapers) = match &e.extent {
-                        Extent::Distance { distance, taper } => (Some(Some(distance)), None, [Some(taper), None]),
+                        Extent::Distance { distance, taper } => {
+                            (Some(Far::Distance(distance.clone())), None, [Some(taper), None])
+                        }
                         Extent::Symmetric { taper, .. } => (None, None, [Some(taper), None]),
                         Extent::Sides { one, two } => {
-                            (Some(Some(&one.distance)), Some(Some(&two.distance)), [Some(&one.taper), Some(&two.taper)])
+                            (Some(one.end.clone()), Some(two.end.clone()), [Some(&one.taper), Some(&two.taper)])
                         }
                         Extent::All { direction } => {
-                            (Some(None), (*direction == Direction::Both).then_some(None), [None, None])
+                            (Some(Far::All {}), (*direction == Direction::Both).then_some(Far::All {}), [None, None])
                         }
                     };
                     let back = matches!(e.extent, Extent::All { direction: Direction::Negative });
-                    let extent = |state: &mut State, side: Option<Option<&Quantity>>| match side {
-                        Some(Some(q)) => {
-                            let q = state.parameter(q);
-                            Some(state.put(Obj::Extent(ExtentIn::Distance(q))))
-                        }
-                        Some(None) => Some(state.put(Obj::Extent(ExtentIn::All { back }))),
-                        None => Some(Value::Null),
+                    let extent = |state: &mut State, end: Option<Far>| {
+                        let Some(end) = end else { return Some(Value::Null) };
+                        let extent = match end {
+                            Far::Distance(q) => ExtentIn::Distance(state.parameter(&q)),
+                            Far::All {} => ExtentIn::All { back },
+                        };
+                        Some(state.put(Obj::Extent(extent)))
                     };
                     match prop {
                         "extentOne" => extent(self, one),
@@ -1289,39 +1290,38 @@ impl State {
                     "setOneSideExtent" => {
                         taper = args.get(2).cloned();
                         let turn = self.taper(args, 2)?;
-                        match (self.side(args, 0)?, direction(1)?) {
+                        match (self.far(args, 0)?, direction(1)?) {
                             (_, Direction::Both) => return Err(both_ways(args, 1)),
-                            (None, Direction::Positive) => Extent::All { direction: Direction::Positive },
+                            (Far::All {}, Direction::Positive) => Extent::All { direction: Direction::Positive },
                             // Fusion takes this and then goes along the normal all the same.
-                            (None, Direction::Negative) => {
+                            (Far::All {}, Direction::Negative) => {
                                 let wanted =
                                     "PositiveExtentDirection: Fusion ignores any other when going through everything";
                                 return Err(args.wrong(1, wanted).hint(
                                     "Use `input.setAllExtent(adsk.fusion.ExtentDirections.NegativeExtentDirection)`.",
                                 ));
                             }
-                            (Some(distance), Direction::Positive) => Extent::Distance { distance, taper: turn },
-                            (Some(distance), Direction::Negative) => {
+                            (Far::Distance(distance), Direction::Positive) => {
+                                Extent::Distance { distance, taper: turn }
+                            }
+                            (Far::Distance(distance), Direction::Negative) => {
                                 Extent::Distance { distance: negated(distance), taper: turn }
                             }
                         }
                     }
                     "setTwoSidesExtent" => {
-                        let tapers = (self.taper(args, 2)?, self.taper(args, 3)?);
-                        match (self.side(args, 0)?, self.side(args, 1)?) {
-                            (Some(one), Some(two)) => Extent::Sides {
-                                one: Side { distance: one, taper: tapers.0 },
-                                two: Side { distance: two, taper: tapers.1 },
-                            },
-                            (None, None) => Extent::All { direction: Direction::Both },
-                            _ => {
-                                return Err(needs_fusion("A distance on one side and through everything on the other"));
-                            }
+                        let one = Side { end: self.far(args, 0)?, taper: self.taper(args, 2)? };
+                        let two = Side { end: self.far(args, 1)?, taper: self.taper(args, 3)? };
+                        let upright = |side: &Side| side.end == Far::All {} && side.taper.stays_zero();
+                        if upright(&one) && upright(&two) {
+                            Extent::All { direction: Direction::Both }
+                        } else {
+                            Extent::Sides { one, two }
                         }
                     }
                     "setTwoSidesDistanceExtent" => Extent::Sides {
-                        one: Side { distance: self.quantity(args, 0, Kind::Length)?, taper: plain(ZERO) },
-                        two: Side { distance: self.quantity(args, 1, Kind::Length)?, taper: plain(ZERO) },
+                        one: Side { end: Far::Distance(self.quantity(args, 0, Kind::Length)?), taper: plain(ZERO) },
+                        two: Side { end: Far::Distance(self.quantity(args, 1, Kind::Length)?), taper: plain(ZERO) },
                     },
                     _ => return Ok(false),
                 });

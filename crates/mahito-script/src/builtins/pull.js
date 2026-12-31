@@ -351,9 +351,10 @@
       if (all(one)) return { all: { direction: read(one[1], "isPositiveDirection") === false ? "negative" : "positive" } };
       return { distance: { distance: quantity(one[1].distance), taper: taper(f.taperAngleOne) } };
     }
-    if (all(one) && all(two)) return { all: { direction: "both" } };
-    if (all(one) || all(two)) cannot("a distance on one side and through everything on the other");
-    const side = (e, angle) => ({ distance: quantity(e[1].distance), taper: taper(angle) });
+    // One that is zero now can follow a parameter.
+    const leans = [f.taperAngleOne, f.taperAngleTwo].some((angle) => angle && !/^-?[\d.]+ *(deg|rad)?$/.test(angle.expression) || (angle?.value ?? 0) !== 0);
+    if (all(one) && all(two) && !leans) return { all: { direction: "both" } };
+    const side = (e, angle) => ({ ...(all(e) ? { all: {} } : { distance: quantity(e[1].distance) }), taper: taper(angle) });
     return { sides: { one: side(one, f.taperAngleOne), two: side(two, f.taperAngleTwo) } };
   };
 

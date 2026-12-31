@@ -2605,7 +2605,7 @@ impl Work<'_> {
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
         let (plane, profiles) = self.profiles(&mut e.profiles)?;
-        self.within_reach(&e.extent)?;
+        self.within_reach(e)?;
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         // Up or down from the sketch. To both sides it has no edges in the plane of that.
         let up = match &e.extent {
@@ -2643,7 +2643,7 @@ impl Work<'_> {
                     }
                 }
                 Extent::Sides { one, two } => {
-                    let (a, b) = (self.value(&one.distance), self.value(&two.distance));
+                    let [a, b] = self.reaches_to(&plane, [one, two])?;
                     let tapers = [self.value(&one.taper), self.value(&two.taper)];
                     if tapers.iter().any(|t| t.abs() > 1e-12) {
                         shapes.extend(self.leaning(plane, &profile, [a, b], tapers)?);
@@ -2652,14 +2652,7 @@ impl Work<'_> {
                     }
                 }
                 Extent::All { direction } => {
-                    let bounds = Bounds::of(self.own().flat_map(|b| {
-                        let b = b.solid.bounds();
-                        [b.min, b.max]
-                    }));
-                    if bounds.size() == 0.0 {
-                        return Err(ModelError::model("There is no body to go through."));
-                    }
-                    let reach = bounds.size() + (bounds.centre() - plane.o).len() + 1.0;
+                    let reach = self.through(&plane)?;
                     match direction {
                         Direction::Positive => add(plane, profile, 0.0, reach, 0.0, ends([-1, 1], ways)),
                         Direction::Negative => add(behind, flipped, 0.0, reach, 0.0, ends([1, 1], ways)),

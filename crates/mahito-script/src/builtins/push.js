@@ -460,7 +460,6 @@
     fill(input);
     return list.add(input);
   };
-  const distance = (q) => F.DistanceExtentDefinition.create(amount(q));
   const inPieces = "it has a side face in pieces here, as Mahito made them up to 0.1.4, and Fusion makes one face of those";
   // What a feature does, and the bodies it keeps to. Without a list, as in an older document, Fusion chooses
   // them. It does for an empty one as well, so a join that has none but touches something is a new body there.
@@ -473,6 +472,7 @@
     const all = kept.length > 0 ? standing(f.component) : [];
     return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
   };
+  const reach = (side) => (side.distance ? F.DistanceExtentDefinition.create(amount(side.distance)) : F.ThroughAllExtentDefinition.create());
   const threadOf = (t, inside) => F.ThreadInfo.create(false, inside, t.of, t.designation, t.class, !t.left);
   const reaching = (made, { reach }) => {
     if (reach) { christen(made.threadOffset, reach.offset); christen(made.threadLength, reach.length); }
@@ -534,18 +534,19 @@
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
         } else if (symmetric) input.setSymmetricExtent(amount(symmetric.distance), symmetric.full, amount(symmetric.taper));
-        else if (sides) input.setTwoSidesExtent(distance(sides.one.distance), distance(sides.two.distance), amount(sides.one.taper), amount(sides.two.taper));
+        else if (sides) input.setTwoSidesExtent(reach(sides.one), reach(sides.two), amount(sides.one.taper), amount(sides.two.taper));
         else if (all.direction === "both") input.setTwoSidesExtent(F.ThroughAllExtentDefinition.create(), F.ThroughAllExtentDefinition.create());
         else input.setAllExtent(F.ExtentDirections[all.direction === "positive" ? "PositiveExtentDirection" : "NegativeExtentDirection"]);
         if (bodies.length > 0) input.participantBodies = bodies;
       });
       // Without a list Fusion takes what is in the way, which at the origin may be something else.
-      const made = all && bodies.length > 0 ? atOrigin(f.component, make) : make();
+      const made = (all || sides?.one.all || sides?.two.all) && bodies.length > 0 ? atOrigin(f.component, make) : make();
       if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
       if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }
       if (sides) {
-        christen(made.extentOne.distance, sides.one.distance); christen(made.taperAngleOne, sides.one.taper);
-        christen(made.extentTwo.distance, sides.two.distance); christen(made.taperAngleTwo, sides.two.taper);
+        if (sides.one.distance) christen(made.extentOne.distance, sides.one.distance);
+        if (sides.two.distance) christen(made.extentTwo.distance, sides.two.distance);
+        christen(made.taperAngleOne, sides.one.taper); christen(made.taperAngleTwo, sides.two.taper);
       }
       return made;
     },

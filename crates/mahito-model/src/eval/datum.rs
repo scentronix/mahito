@@ -142,7 +142,8 @@ fn swept_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let made = names.next().and_then(maker);
     let mirrored = names.filter(|copy| matches!(maker(copy), Some(What::Mirror(_)))).count();
     let known = match made {
-        Some(What::Extrude(_)) => mirrored < 2,
+        // Nobody has looked at those of the ways that came after these.
+        Some(What::Extrude(e)) => mirrored < 2 && !e.is_late(),
         Some(What::Revolve(_) | What::Hole(_)) => mirrored == 0,
         _ => false,
     } && face.run != V3::ZERO
@@ -392,6 +393,7 @@ impl Work<'_> {
         let solid = flat.peek().is_some() && flat.all(|f| !f.flip);
         let bent = |f: &&Face| f.surface.is_free_or_oval();
         if tapered
+            || extrude.is_late()
             || !solid
             || faces.iter().any(bent)
             || !matches!(extrude.operation, Operation::New | Operation::Join)

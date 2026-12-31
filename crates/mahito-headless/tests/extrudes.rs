@@ -351,6 +351,47 @@ fn a_taper_that_leaves_nothing_ends_in_a_point_or_a_ridge() {
     ]);
 }
 
+/// What Fusion made of it ends elsewhere, so a pull says that it is there instead of making another.
+#[test]
+fn a_pull_lists_a_body_that_goes_through_everything_on_one_side() {
+    let script = "box(-2, -2, 3, 3, 40); return make(square(), (i) => i.setTwoSidesExtent(dist(10), all()), CUT)";
+    let text = build(script).expect("it is made").0.doc.to_json();
+    for op in ["new", "join"] {
+        let older = text.replace("\"operation\": \"cut\"", &format!("\"operation\": \"{op}\""));
+        assert_ne!(older, text);
+        let model = Model::new(Document::from_json(&older).expect("it reads")).expect("it works out");
+        let (report, _) = builtin(model, "pull", Value::Null);
+        let beyond = mahito_model::exchange::beyond(&report["result"]["outline"]);
+        assert_eq!(beyond, ["Extrude2: a new body or a join that goes through everything"], "{report}");
+    }
+}
+
+#[test]
+fn one_side_goes_through_everything() {
+    const TOWER: &str =
+        "const s = sketch(); rect(s, -2, -2, 3, 3); make(prof(s), (i) => i.setTwoSidesExtent(dist(40), dist(30)));";
+    let through =
+        |sides: &str, op: &str| format!("{TOWER} return make(square(), (i) => i.setTwoSidesExtent({sides}), {op})");
+    every(&[
+        ("10 mm and all", &through("dist(10), all()", "CUT"), [171.0, 206.0], 11),
+        ("all and 10 mm", &through("all(), dist(10)", "CUT"), [170.0, 210.0], 11),
+        ("below and all", &through("dist(-10), all()", "CUT"), [173.0, 198.0], 11),
+        ("both, leaning", &through("all(), all(), deg(5), deg(-3)", "CUT"), [165.39166203, 218.44930409], 14),
+        (
+            "10 mm and all, leaning",
+            &through("dist(10), all(), deg(5), deg(2)", "CUT"),
+            [170.14234257, 207.54942121],
+            15,
+        ),
+        ("what they have in common", &through("all(), dist(10)", "INTERSECT"), [5.0, 22.0], 6),
+    ]);
+    refused(&[
+        ("NEEDS_FUSION", &through("all(), dist(10)", "NEW")),
+        ("NEEDS_FUSION", &through("all(), all()", "JOIN")),
+        ("no body to go through", "return make(square(), (i) => i.setTwoSidesExtent(all(), dist(10)), CUT)"),
+    ]);
+}
+
 /// Fusion ends such a body where the visible design does.
 #[test]
 fn a_body_goes_through_everything_on_neither_side() {
@@ -360,4 +401,20 @@ fn a_body_goes_through_everything_on_neither_side() {
         ("NEEDS_FUSION", &all("i.setTwoSidesExtent(all(), all())", "JOIN")),
         ("NEEDS_FUSION", &all("i.setTwoSidesExtent(all(), all(), deg(5), deg(5))", "NEW")),
     ]);
+}
+
+/// Zero can be a parameter that is something else later.
+#[test]
+fn a_taper_that_is_zero_for_now_is_kept() {
+    let script =
+        "const s = sketch(); rect(s, -3, -3, 3, 3); make(prof(s), (i) => i.setTwoSidesExtent(dist(20), dist(20)))
+        design.userParameters.add('tilt', value('0 deg'), 'deg', '')
+        const f = make(square(), (i) => i.setTwoSidesExtent(all(), all(), value('tilt'), value('tilt')), CUT)
+        design.userParameters.itemByName('tilt').expression = '5 deg'
+        return f";
+    let (model, bodies) = build(script).expect("it is made");
+    // Fusion's own is this wide on each side: a square of 1 that grows by 2 tan 5 degrees in 20 mm.
+    let (b, h) = (1.0 + 4.0 * 5f64.to_radians().tan(), 2.0);
+    assert!((sums(&bodies).0[0] - (144.0 - 2.0 * h / 3.0 * (1.0 + b + b * b))).abs() < 1e-8, "{bodies}");
+    assert_eq!(carried("tilt", &model), "");
 }

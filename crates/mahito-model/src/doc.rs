@@ -12,22 +12,23 @@ use crate::definition::names_long_sides;
 use crate::material::Material;
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
-use crate::units::{Kind, Units};
+use crate::units::{Kind, Units, evaluate};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it: the second
 /// with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it was moved or
-/// since when it is pinned, which they forget, the third with a list of the bodies a feature keeps to, which they leave
-/// out or read otherwise, or with copies that touch, which they make one body, the fourth with an ellipse, a spline or
-/// a curve that is held in place, for those before it to say that it needs a newer one, the fifth with materials, with
-/// where a sketch on a face or on a plane parallel to one lies, with which face a curve came or with which way a
-/// pattern goes, which they leave out, or with what is there for construction but planes parallel to an origin plane or
-/// a face, and what is built on it, a joint on a corner or on the origin of a part, a pattern or mirror of components,
-/// or of a fillet, chamfer, shell or combine, a pattern that leaves copies out, goes to both sides, along a path or has
-/// none in a row, a circle whose angle none can have, or a mirror that joins, which they do not know, or with a joint
-/// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
-/// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
-/// elsewhere, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet
-/// metal, which they cannot read. All others are of the first.
+/// since when it is pinned, which they forget, the third with a list of the bodies a feature keeps to, which they
+/// leave out or read otherwise, or with copies that touch, which they make one body, the fourth with an ellipse, a
+/// spline or a curve that is held in place, for those before it to say that it needs a newer one, the fifth with
+/// materials, with where a sketch on a face or on a plane parallel to one lies, with which face a curve came or with
+/// which way a pattern goes, which they leave out, or with what is there for construction but planes parallel to an
+/// origin plane or a face, and what is built on it, a joint on a corner or on the origin of a part, a pattern or
+/// mirror of components, or of a fillet, chamfer, shell or combine, a pattern that leaves copies out, goes to both
+/// sides, along a path or has none in a row, a circle whose angle none can have, a mirror that joins, or one of the
+/// ways to extrude and revolve that came after those, which they do not know, or with a joint that they have beside
+/// the middle of a face, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
+/// would turn round, or with a chain of joints that is driven as in Fusion, which they would put elsewhere, or with a
+/// side of several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot
+/// read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,6 +193,14 @@ pub enum What {
     /// A component placed in another.
     Occurrence(Occurrence),
     Joint(Joint),
+}
+
+impl Quantity {
+    /// Whether it is an angle of zero, whatever the parameters are.
+    pub fn stays_zero(&self) -> bool {
+        let none = &mut |_: &str| Err(String::new());
+        evaluate(&self.expression, Kind::Angle, Units::Millimetres, none).is_ok_and(|value| value == 0.0)
+    }
 }
 
 impl What {
@@ -542,14 +551,38 @@ pub enum Extent {
 impl Extent {
     /// Whether it goes through everything, on one side at least.
     pub(crate) fn is_endless(&self) -> bool {
-        matches!(self, Extent::All { .. })
+        let all = |side: &Side| side.end == Far::All {};
+        matches!(self, Extent::All { .. }) || matches!(self, Extent::Sides { one, two } if all(one) || all(two))
     }
 }
 
+impl Extrude {
+    /// Whether it has something that only the fifth format knows.
+    pub(crate) fn is_late(&self) -> bool {
+        let late = |side: &Side| !matches!(side.end, Far::Distance(_)) || !side.taper.stays_zero();
+        match &self.extent {
+            Extent::Symmetric { taper, .. } => !taper.stays_zero(),
+            Extent::Sides { one, two } => late(one) || late(two),
+            Extent::Distance { .. } | Extent::All { .. } => false,
+        }
+    }
+}
+
+/// One side of an extrusion that goes both ways.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Side {
-    pub distance: Quantity,
+    #[serde(flatten)]
+    pub end: Far,
     pub taper: Quantity,
+}
+
+/// How far something goes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Far {
+    Distance(Quantity),
+    /// Through everything.
+    All {},
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1145,6 +1178,7 @@ impl Document {
             what if what.repeated().iter().any(again) || !what.repeated_parts().is_empty() => true,
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) | What::Along(_) => true,
+            What::Extrude(e) => e.is_late(),
             What::Revolve(r) => constructed(&r.axis),
             What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
@@ -1564,9 +1598,15 @@ macro_rules! walk_quantities {
                     visit("TaperAngle", Kind::Angle, taper);
                 }
                 Extent::Sides { one, two } => {
-                    visit("AlongDistance", Kind::Length, & $($m)? one.distance);
+                    match & $($m)? one.end {
+                        Far::Distance(distance) => visit("AlongDistance", Kind::Length, distance),
+                        Far::All {} => {}
+                    }
                     visit("TaperAngle", Kind::Angle, & $($m)? one.taper);
-                    visit("AgainstDistance", Kind::Length, & $($m)? two.distance);
+                    match & $($m)? two.end {
+                        Far::Distance(distance) => visit("AgainstDistance", Kind::Length, distance),
+                        Far::All {} => {}
+                    }
                     visit("Side2TaperAngle", Kind::Angle, & $($m)? two.taper);
                 }
                 Extent::All { .. } => {}

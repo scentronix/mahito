@@ -1,14 +1,14 @@
 //! What an extrusion sweeps, from one height over its profile to another.
 
-use mahito_kernel::{Ends, Frame, Profile, Ways};
+use mahito_kernel::{Bounds, Ends, Frame, Profile, Ways};
 
 use super::{ModelError, Recipe, Result, Work, backwards};
-use crate::doc::Extent;
+use crate::doc::{Extent, Extrude, Far, Side};
 
 impl Work<'_> {
-    /// Whether the walls of an extrusion can lean as they are to.
-    pub(super) fn within_reach(&self, extent: &Extent) -> Result<()> {
-        let tapers = match extent {
+    /// Whether an extrusion can go as far, and lean as much, as it is to.
+    pub(super) fn within_reach(&self, e: &Extrude) -> Result<()> {
+        let tapers = match &e.extent {
             Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => vec![taper],
             Extent::Sides { one, two } => vec![&one.taper, &two.taper],
             Extent::All { .. } => Vec::new(),
@@ -17,6 +17,28 @@ impl Work<'_> {
             return Err(ModelError::model("A taper is less than 90 degrees, inwards or outwards."));
         }
         Ok(())
+    }
+
+    /// How far the two sides go.
+    pub(super) fn reaches_to(&self, plane: &Frame, [one, two]: [&Side; 2]) -> Result<[f64; 2]> {
+        let to = |side: &Side| match &side.end {
+            Far::Distance(distance) => Ok(self.value(distance)),
+            Far::All {} => self.through(plane),
+        };
+        Ok([to(one)?, to(two)?])
+    }
+
+    /// How far it is through everything, whichever way. A mirror or pattern can turn the feature round, so
+    /// it is not less one way than the other.
+    pub(super) fn through(&self, plane: &Frame) -> Result<f64> {
+        let bounds = Bounds::of(self.own().flat_map(|b| {
+            let b = b.solid.bounds();
+            [b.min, b.max]
+        }));
+        if bounds.size() == 0.0 {
+            return Err(ModelError::model("There is no body to go through."));
+        }
+        Ok(bounds.size() + (bounds.centre() - plane.o).len() + 1.0)
     }
 
     /// What a profile sweeps so far along its plane's normal and so far against it, leaning outwards by

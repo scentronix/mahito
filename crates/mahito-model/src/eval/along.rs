@@ -153,7 +153,7 @@ impl Work<'_> {
 
     fn goes_through(&self, id: &str) -> bool {
         self.model.doc.feature(id).is_some_and(|f| match &f.what {
-            What::Extrude(e) => matches!(e.extent, Extent::All { .. }),
+            What::Extrude(e) => e.extent.is_endless(),
             What::Hole(hole) => hole.depth.is_none(),
             _ => false,
         })
