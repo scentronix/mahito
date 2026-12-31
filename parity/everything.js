@@ -108,5 +108,4 @@ app.activeViewport.camera; app.documents.item(0).products.item(0); s.profiles.it
 for (const c of [E, oval, curve, guided]) c.geometry
 ma.interference(); ma.clearance(rod.bodies.item(0), parts[0])
 ma.inspect({ what: "summary,bodies,sketches,parameters,threads,joints,timeline,components" })
-// Without what the bodies weigh, which was not told yet when Fusion was asked.
-return ma.measure().map(({ material, mass, ...rest }) => rest)
+return ma.measure()

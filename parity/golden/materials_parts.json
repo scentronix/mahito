@@ -1,0 +1,70 @@
+[
+ {
+  "empty": [
+   true,
+   true
+  ],
+  "read": [
+   "Case heavy",
+   "Case heavy"
+  ],
+  "later": [
+   "Case light",
+   "Case light",
+   "Case light"
+  ]
+ },
+ {
+  "material": "Case light",
+  "bodies": [
+   "Case light"
+  ],
+  "mass": 0.09999999999999999,
+  "density": 99.99999999999999,
+  "centre": [
+   0.5,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case light",
+  "bodies": [
+   "Case light",
+   "Case heavy"
+  ],
+  "mass": 9.099999999999998,
+  "density": 4549.999999999999,
+  "centre": [
+   2.4780219780219785,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case light",
+  "bodies": [
+   "Case light"
+  ],
+  "mass": 9.299999999999999,
+  "density": 2325,
+  "centre": [
+   7.274193548387096,
+   0.5,
+   0.5
+  ]
+ },
+ {
+  "material": "Case middle",
+  "bodies": [
+   "Case middle"
+  ],
+  "mass": 19.4,
+  "density": 2771.428571428571,
+  "centre": [
+   0.0876288659793804,
+   0.5,
+   0.5
+  ]
+ }
+]
