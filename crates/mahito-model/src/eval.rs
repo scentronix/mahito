@@ -1617,6 +1617,7 @@ impl Work<'_> {
     }
 
     fn sketch(&mut self, s: &mut Sketch) -> Result<()> {
+        let before = s.frame.map(|axes| axes.frame());
         let frame = match (&mut s.plane, &mut s.frame) {
             (PlaneRef::Face(face), Some(axes)) => {
                 let (body, f) = self.flat_face(face)?;
@@ -1639,7 +1640,10 @@ impl Work<'_> {
             let (body, e) = self.edge(edge)?;
             found.push((c.id.clone(), body, e));
         }
-        follow(s, found.iter().filter_map(|(id, body, e)| Some((id, project(&frame, &body.brep().edges[*e])?))));
+        let mut drawn: Vec<(&String, Drawn)> =
+            found.iter().filter_map(|(id, body, e)| Some((id, project(&frame, &body.brep().edges[*e])?))).collect();
+        keep_ends(s, &mut drawn, &before.unwrap_or(frame), &frame);
+        follow(s, drawn.into_iter());
         s.lacks = found
             .iter()
             .map(|(_, body, e)| &body.brep().edges[*e])
@@ -1827,7 +1831,8 @@ impl Work<'_> {
                     profile: self.owned(profile.mapped(map, mirrored)),
                     start,
                     sweep,
-                    ends: self.ends([if angle < 0.0 && !r.symmetric { -1 } else { 1 }, 1], plane.y),
+                    // As for an extrusion: the edges on the profile run round the way it goes from there.
+                    ends: self.ends([if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1], plane.y),
                     up: V3::ZERO,
                 },
                 operation: r.operation,
@@ -2948,6 +2953,61 @@ pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Option
         }
         Drawn::Spline(_) => return None,
     })
+}
+
+/// Turns lines round that are drawn along their edges, as an edge can come to run the other way than it did: those
+/// with a point in common have to meet in it, and if they do both ways, each end goes to the place that is nearer to
+/// where it was. Curves that are round go by the lines, in `follow`.
+fn keep_ends(s: &Sketch, curves: &mut [(&String, Drawn)], before: &Frame, now: &Frame) {
+    let ends: Vec<Option<[&String; 2]>> = curves.iter().map(|(id, _)| s.curve(id)?.shape.ends()).collect();
+    let mut at: BTreeMap<&String, Vec<usize>> = BTreeMap::new();
+    for (i, ends) in ends.iter().enumerate() {
+        ends.iter().flatten().for_each(|p| at.entry(p).or_default().push(i));
+    }
+    let mut seen = vec![false; curves.len()];
+    for first in 0..curves.len() {
+        if ends[first].is_none() || std::mem::replace(&mut seen[first], true) {
+            continue;
+        }
+        let mut group = vec![first];
+        let mut next = 0;
+        while let Some(i) = group.get(next).copied() {
+            for other in ends[i].iter().flatten().flat_map(|p| &at[p]) {
+                if !std::mem::replace(&mut seen[*other], true) {
+                    group.push(*other);
+                }
+            }
+            next += 1;
+        }
+        // Which of them turn round if the first does or does not, if all then meet, and how far their ends go.
+        let ways = |turn: bool| -> Option<(Vec<bool>, f64)> {
+            let mut places: BTreeMap<&String, V2> = BTreeMap::new();
+            let mut turned = Vec::new();
+            for i in &group {
+                let ([p, q], [a, b]) = (ends[*i]?, [0.0, 1.0].map(|t| curves[*i].1.at(t)));
+                let fits = |id: &String, at: V2| places.get(id).is_none_or(|place| place.dist(at) < 1e-6);
+                let turn = if turned.is_empty() { turn } else { !(fits(p, a) && fits(q, b)) };
+                let (a, b) = if turn { (b, a) } else { (a, b) };
+                if !fits(p, a) || !fits(q, b) {
+                    return None;
+                }
+                places.extend([(p, a), (q, b)]);
+                turned.push(turn);
+            }
+            let far = places.iter().map(|(id, place)| (before.at(s.at(id)) - now.at(*place)).len()).sum();
+            Some((turned, far))
+        };
+        let turned = match (ways(false), ways(true)) {
+            (Some((_, far)), Some((turned, near))) if near < far - 1e-6 => turned,
+            (Some((turned, _)), _) | (None, Some((turned, _))) => turned,
+            (None, None) => continue,
+        };
+        for (i, _) in group.iter().zip(turned).filter(|(_, turn)| *turn) {
+            if let Drawn::Plain(Curve::Line { a, b }) = &mut curves[*i].1 {
+                std::mem::swap(a, b);
+            }
+        }
+    }
 }
 
 /// Draws curves of a sketch anew as their edges are now, which can be of another kind: a circle where the

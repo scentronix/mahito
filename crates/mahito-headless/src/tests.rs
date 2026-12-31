@@ -1891,6 +1891,70 @@ fn a_sketch_whose_face_turns_nearly_right_over_is_refused() {
     }
 }
 
+/// Edges of a partial revolve run the other way when it turns to the other side. The lines that follow them still
+/// have each end where it was on the body, for what is drawn from there, and their outlines still close.
+#[test]
+fn a_line_on_an_edge_that_turns_round_keeps_its_ends() {
+    let host = open();
+    built(
+        &host,
+        r#"const s = sketch(), a = turning(s, point(3, 0, 0), point(3.5, 0, 0), Math.PI); line(s, a.endSketchPoint, a.startSketchPoint); rect(s, 2, 2, 3, 3)
+        for (const p of s.profiles.toArray()) {
+          const input = root.features.revolveFeatures.createInput(p, root.yConstructionAxis, NEW); input.setAngleExtent(false, value("130 deg"))
+          for (const f of root.features.revolveFeatures.add(input).bodies.item(0).faces.toArray().filter(isPlane)) {
+            const on = sketch(f); extrude(prof(on), "2 mm")
+            // Two arcs of the first ring lie between the same two faces, and are taken for each other.
+            on.name = (root.features.revolveFeatures.count === 1 && f.edges.count === 4 ? "closed" : "kept") + root.sketches.count
+          }
+        }"#,
+    );
+    // How far each end is from the axis, how high, and whether it is at the start of the revolve.
+    let turned_to = |to: &str| {
+        run(
+            &host,
+            &format!(
+                "for (const f of root.features.revolveFeatures.toArray()) f.extentDefinition.angle.expression = '{to}'
+                const r = (v) => Math.round(v * 1e6) / 1e6 + 0, at = (p) => {{ const {{ x, y, z }} = p.worldGeometry; return [r(Math.hypot(x, z)), r(y), r(z) === 0 && x > 0] }}
+                const lines = root.sketches.toArray().filter((s) => s.name.startsWith('kept')).flatMap((s) => s.sketchCurves.sketchLines.toArray())
+                return [ma.issues().map((i) => i.name), lines.map((l) => [at(l.startSketchPoint), at(l.endSketchPoint)]), root.bRepBodies.toArray().map((b) => r(b.volume))]"
+            ),
+        )
+    };
+    let first = turned_to("130 deg");
+    assert_eq!((&first[0], first[2].as_array().unwrap().len()), (&json!([]), 9));
+    for to in ["-130 deg", "130 deg", "20 deg", "-20 deg"] {
+        let now = turned_to(to);
+        assert_eq!((&now[0], &now[1]), (&first[0], &first[1]), "{to}");
+    }
+}
+
+/// Mahito 0.1.4 had the edges round the start of a partial revolve run the other way. The document was made by it, with
+/// what goes by the way they run: bodies on their outline, a row along one, copies about one, and a joint on a rim.
+#[test]
+fn an_older_document_keeps_what_stands_on_a_partial_revolve() {
+    let old = Document::from_json(include_str!("older/partial_revolve.mahito")).unwrap();
+    let host = Arc::new(Headless::new(Model::new(old).unwrap(), false));
+    let said = run(
+        &host,
+        "const r = (n) => Math.round(n * 1e6) / 1e6 + 0, bodies = root.bRepBodies.toArray().map((b) => { const c = b.physicalProperties.centerOfMass; return [c.x, c.y, c.z].map(r) })
+        return [ma.issues().length, bodies, root.occurrences.item(1).transform2.asArray().map(r)]",
+    );
+    let bodies = json!([
+        [0.855314, 0.5, 1.834227],
+        [2.5, 0.5, -0.1],
+        [0.855314, 0.5, -1.834227],
+        [2.5, 0.5, 0.1],
+        [1.019906, 0.212207, -2.187195],
+        [3, 0.212207, 0.1],
+        [20.5, 0.5, 0.25],
+        [17.5, 0.5, 0.25],
+        [20.5, 0.5, 0.25],
+        [14.083082, 0.5, -14.011125]
+    ]);
+    assert_eq!(said, json!([0, bodies, [1, 0, 0, 3, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]]));
+    assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 1,"));
+}
+
 /// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own
 /// way, and a document of that time has to keep its shape.
 #[test]

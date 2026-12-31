@@ -1288,6 +1288,7 @@ impl State {
                     return Err(input.missing("angle"));
                 },
                 symmetric: flag("symmetric", false),
+                forward: true,
                 bodies: kept(self)?,
             }),
             "fusion.SweepFeatureInput" => {

@@ -16,7 +16,8 @@ use crate::units::{Kind, Units};
 /// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
 /// materials or with where a sketch on a face or on a plane parallel to one lies, which they leave out, or with what
 /// is there for construction but planes parallel to an origin plane or a face, and what is built on it, or a joint on
-/// a corner or on the origin of a part, which they do not know. All others are of the first.
+/// a corner or on the origin of a part, which they do not know, or with a revolve whose edges run as in Fusion,
+/// which they would turn round. All others are of the first.
 pub const FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,6 +460,10 @@ pub struct Revolve {
     pub angle: Quantity,
     #[serde(default)]
     pub symmetric: bool,
+    /// Whether the edges on its profile run round the way it goes from there, as in Fusion. They do not in a
+    /// document of before the fifth format, where joints, patterns and axes on them have to stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bodies: Option<Vec<String>>,
 }
@@ -832,7 +837,7 @@ impl Document {
         let newest = |what: &What| match what {
             What::Sketch(s) => s.frame.is_some(),
             What::Datum(_) => true,
-            What::Revolve(r) => constructed(&r.axis),
+            What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
             What::Rectangular(p) => std::iter::once(&p.one).chain(&p.two).any(|row| constructed(&row.axis)),
             What::Joint(j) => [&j.one, &j.two].iter().any(|end| matches!(end.on, Spot::Point(_))),

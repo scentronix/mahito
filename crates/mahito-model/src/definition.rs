@@ -191,7 +191,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {
             visit(Reference::Profiles(profiles), None)
         }
-        What::Revolve(Revolve { profiles, axis, operation: _, angle: _, symmetric: _, bodies: _ }) => {
+        What::Revolve(Revolve { profiles, axis, operation: _, angle: _, symmetric: _, forward: _, bodies: _ }) => {
             self::axis(axis, visit);
             visit(Reference::Profiles(profiles), None);
         }
