@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use mahito_kernel::{Nurbs, v2, v3};
 use mahito_model::doc::ROOT;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
@@ -26,6 +27,107 @@ pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
     run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
+/// A square turned by 30 degrees on its way up, with a rod through it if asked. No feature makes
+/// such a body yet, so it is put in the hands of a script as it is.
+fn twisted(hole: bool) -> Site {
+    use mahito_kernel::surface::Flat;
+    use mahito_kernel::{Cap, Curve, Ends, NurbsCurve, Op, Patch, Profile, Registry, combine, prism, sew};
+    let corner = |z: f64, i: usize| {
+        let turn = std::f64::consts::PI * (0.75 + 0.5 * i as f64 + z / 18.0);
+        v3(8f64.sqrt() * turn.cos(), 8f64.sqrt() * turn.sin(), z)
+    };
+    let side = |i: usize| {
+        let rows = [0.0, 3.0].map(|z| NurbsCurve::line(corner(z, i), corner(z, i + 1)));
+        let surface = Nurbs::over(&rows, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Patch { surface: Arc::new(surface), label: format!("f1:side:{i}").into() }
+    };
+    let cap =
+        |z: f64, rank: i32| Cap { plane: Flat::through(V3::Z * z, V3::Z), label: "f1:cap".into(), rank, up: V3::ZERO };
+    let mut registry = Registry::default();
+    let mut solid = sew(&mut registry, &[0, 1, 2, 3].map(side), &[cap(0.0, -1), cap(3.0, 1)]).unwrap();
+    if hole {
+        let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, 1.5), 0.5), "f2:side".into())]]);
+        let ends = Ends { start: "f2:start".into(), end: "f2:end".into(), ranks: [-1, 1], up: V3::ZERO };
+        let rod = prism(&mut registry, &Frame::new(V3::ZERO, V3::X, V3::Y), &round, -5.0, 5.0, 0.0, &ends).unwrap();
+        solid = combine(&solid, &rod, Op::Difference).unwrap();
+    }
+    Site { path: Arc::from([]), body: "f1:0".into(), brep: Arc::new(Brep::of(&solid)), own: Arc::from([]) }
+}
+
+#[test]
+fn a_free_form_face_tells_what_it_is_made_of() {
+    let host = open();
+    let site = twisted(true);
+    let mut state = host.state().clone();
+    let get = |state: &mut State, obj: &Obj, prop: &str| state.get_geometry(obj, prop).unwrap_or(Value::Null);
+    let free = (0..site.brep.faces.len()).find(|f| site.brep.surface(*f).kind() == "NurbsSurface").unwrap();
+    let surface = crate::brep::surface_of(&site.brep, free);
+    assert_eq!(state.class_name(&surface), "core.NurbsSurface");
+    for (prop, wanted) in [("surfaceType", 7.0), ("degreeU", 1.0), ("controlPointCountV", 2.0), ("propertiesU", 1.0)] {
+        assert!(matches!(get(&mut state, &surface, prop), Value::Num(n) if n == wanted), "{prop}");
+    }
+    let handle = state.register(surface).handle;
+    let class = api().find(Kind::Instance, "core.NurbsSurface").and_then(|c| api().class(c)).unwrap();
+    let none = Args { what: "getData".into(), names: &[], list: Vec::new() };
+    let Ok(Some(Value::List(data))) = state.call(handle, class, "getData", &none) else { panic!("no data") };
+    assert!(data.len() == 11 && matches!(&data[5], Value::List(points) if points.len() == 4));
+
+    let edge = (0..site.brep.edges.len()).find(|e| site.brep.edges[*e].kind() == "NurbsCurve3D").unwrap();
+    let curve = Obj::Curve(crate::brep::curve_of(&site.brep, edge).unwrap());
+    assert_eq!(state.class_name(&curve), "core.NurbsCurve3D");
+    assert!(matches!(get(&mut state, &curve, "degree"), Value::Num(3.0)));
+    assert!(matches!(get(&mut state, &curve, "isClosed"), Value::Bool(true)));
+}
+
+/// The side goes from (-2, 2) to (-2, -2) at its foot, and is turned by 30 degrees at its top, 3 cm up. The
+/// rod goes through its middle.
+#[test]
+fn a_free_form_face_is_evaluated() {
+    let host = open();
+    let site = twisted(true);
+    let mut state = host.state().clone();
+    let first =
+        |f: &usize| site.brep.surface(*f).free().is_some_and(|s| s.at(0.0, 0.0).p.dist(v3(-2.0, 2.0, 0.0)) < 1e-9);
+    let face = (0..site.brep.faces.len()).find(first).unwrap();
+    let handle = state.register(Obj::Evaluator(site, face)).handle;
+    let class = api().find(Kind::Instance, "core.SurfaceEvaluator").and_then(|c| api().class(c)).unwrap();
+    let ask = |state: &mut State, name: &str, arg: Option<Value>| {
+        let args = Args { what: name.into(), names: &[], list: arg.into_iter().collect() };
+        state.call(handle, class, name, &args).unwrap().unwrap()
+    };
+    // What comes after the `true` that says it worked.
+    let answer = |said: Value| match said {
+        Value::List(mut parts) if parts.len() == 2 && parts[0] == Value::Bool(true) => parts.remove(1),
+        other => panic!("{other:?}"),
+    };
+    let what = |state: &State, value: &Value| match value {
+        Value::Object(o) => state.at(o.handle).unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let range = ask(&mut state, "parametricRange", None);
+    assert!(matches!(what(&state, &range), Obj::Range(a, b) if a == v2(0.0, 0.0) && b == v2(1.0, 1.0)));
+    for (u, v, on) in [(0.25, 0.25, true), (0.25, 0.5, false), (1.25, 0.25, false)] {
+        let q = state.put(Obj::Point2(v2(u, v)));
+        assert_eq!(ask(&mut state, "isParameterOnFace", Some(q)), Value::Bool(on), "{u} {v}");
+    }
+    let known = [
+        (v2(0.25, 0.25), v3(-2.0580127019, 0.7165063509, 0.75)),
+        (v2(0.25, 0.5), v3(-2.1160254038, 0.4330127019, 1.5)),
+    ];
+    let asked = known.map(|(q, _)| state.put(Obj::Point2(q)));
+    let one = answer(ask(&mut state, "getPointAtParameter", Some(asked[0].clone())));
+    assert!(matches!(what(&state, &one), Obj::Point(p) if p.dist(known[0].1) < 1e-9));
+    let all = answer(ask(&mut state, "getPointsAtParameters", Some(Value::List(asked.to_vec()))));
+    let Value::List(all) = all else { panic!("{all:?}") };
+    assert_eq!(all.len(), 2);
+    for (point, (q, p)) in all.into_iter().zip(known) {
+        assert!(matches!(what(&state, &point), Obj::Point(at) if at.dist(p) < 1e-9));
+        let back = answer(ask(&mut state, "getParameterAtPoint", Some(point)));
+        assert!(matches!(what(&state, &back), Obj::Point2(at) if at.dist(q) < 1e-9));
+    }
+}
+
 /// Something of everything, and all of it returned.
 const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
@@ -39,6 +141,10 @@ fn every_member_has_code() {
     let mut problems = Vec::new();
     // Objects reached by reading properties join the queue behind those the script left.
     let mut walk = state.clone();
+    // No feature makes a free-form face yet.
+    let site = twisted(false);
+    walk.register(crate::brep::surface_of(&site.brep, 0));
+    walk.register(Obj::Range(v2(0.0, 0.0), v2(1.0, 1.0)));
     let mut next = 0;
     while next < walk.objects.len() {
         let handle = next as u32;

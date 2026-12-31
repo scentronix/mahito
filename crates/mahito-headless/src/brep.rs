@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
-use mahito_kernel::{Brep, EdgeCurve, Frame, Surface, V3, tangent_chain};
+use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
 use mahito_model::eval::{edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
@@ -146,7 +146,7 @@ impl State {
             }
             Obj::Edge(site, i) => {
                 let (site, i) = self.current_edge(site, *i)?;
-                Ok(self.get_edge(&site, i, prop))
+                self.get_edge(&site, i, prop)
             }
             Obj::Vertex(site, v) => {
                 let (site, v) = self.current_vertex(site, *v)?;
@@ -277,25 +277,12 @@ impl State {
         Some(self.put(made))
     }
 
-    fn get_edge(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {
+    fn get_edge(&mut self, site: &Site, i: usize, prop: &str) -> Got<Option<Value>> {
         let brep = site.brep.clone();
         let edge = &brep.edges[i];
         let made = match prop {
-            "length" => return Some(edge.length.into()),
-            "geometry" => Obj::Curve(match &edge.curve {
-                EdgeCurve::Line => Curve3::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
-                EdgeCurve::Circle { frame, r, .. } if edge.closed() => Curve3::Circle { frame: *frame, r: *r },
-                EdgeCurve::Circle { frame, r, start, sweep } => {
-                    Curve3::Arc { frame: *frame, r: *r, start: *start, sweep: *sweep }
-                }
-                EdgeCurve::Ellipse { frame, major, minor, .. } if edge.closed() => {
-                    Curve3::Ellipse { frame: *frame, major: *major, minor: *minor }
-                }
-                EdgeCurve::Ellipse { frame, major, minor, start, sweep } => {
-                    Curve3::EllipseArc { frame: *frame, major: *major, minor: *minor, start: *start, sweep: *sweep }
-                }
-                EdgeCurve::Free => Curve3::Free,
-            }),
+            "length" => return Ok(Some(edge.length.into())),
+            "geometry" => Obj::Curve(curve_of(&brep, i)?),
             "startVertex" => Obj::Vertex(site.clone(), edge.vertices[0] as usize),
             "endVertex" => Obj::Vertex(site.clone(), edge.vertices[1] as usize),
             "pointOnEdge" => Obj::Point(edge.middle()),
@@ -303,17 +290,17 @@ impl State {
                 let mut faces = edge.faces.to_vec();
                 faces.dedup();
                 let list = faces.into_iter().map(|f| Obj::Face(site.clone(), f as usize)).collect();
-                return Some(self.fixed("fusion.BRepFaces", list));
+                return Ok(Some(self.fixed("fusion.BRepFaces", list)));
             }
             "boundingBox" => Obj::Bounds(mahito_kernel::Bounds::of(edge.points.iter().copied())),
             "tangentiallyConnectedEdges" => {
                 let chain = tangent_chain(&brep, &[i as u32]);
                 let list = chain.into_iter().map(|e| Obj::Edge(site.clone(), e as usize)).collect();
-                return Some(self.fixed("fusion.BRepEdges", list));
+                return Ok(Some(self.fixed("fusion.BRepEdges", list)));
             }
-            _ => return self.get_shared(site, Obj::Edge(site.clone(), i), prop),
+            _ => return Ok(self.get_shared(site, Obj::Edge(site.clone(), i), prop)),
         };
-        Some(self.put(made))
+        Ok(Some(self.put(made)))
     }
 
     fn get_vertex(&mut self, site: &Site, v: usize, prop: &str) -> Option<Value> {
@@ -391,6 +378,10 @@ impl State {
                 // Python's way of handing back a success flag and the answer.
                 Some(Value::List(vec![true.into(), normal]))
             }
+            (Obj::Evaluator(site, i), _) => match site.brep.surface(*i).free() {
+                Some(s) => self.evaluate(site, *i, s, name, args)?,
+                None => return Err(crate::needs_fusion("Reading the parameters of a face that is not free-form")),
+            },
             (Obj::Body(..) | Obj::Face(..) | Obj::Edge(..), "createForAssemblyContext") => {
                 let Obj::Occurrence(path) = self.obj(args, 0, "an Occurrence")? else {
                     return Err(args.wrong(0, "an Occurrence"));
@@ -423,6 +414,45 @@ impl State {
             }
             _ => None,
         })
+    }
+
+    /// Between points of a free-form face and their parameters.
+    fn evaluate(&mut self, site: &Site, i: usize, s: &Nurbs, name: &str, args: &Args) -> Got<Option<Value>> {
+        let list = || match args.get(0) {
+            Some(Value::List(items)) => Ok(items),
+            _ => Err(args.wrong(0, "an array")),
+        };
+        let at = |state: &mut State, q: V2| state.put(Obj::Point(s.at(q.x, q.y).p));
+        let answer = match name {
+            "parametricRange" => {
+                let ((u, to_u), (v, to_v)) = (s.range(0), s.range(1));
+                return Ok(Some(self.put(Obj::Range(v2(u, v), v2(to_u, to_v)))));
+            }
+            "isParameterOnFace" => {
+                let q = self.point2(args, 0)?;
+                let inside = [q.x, q.y].iter().zip([s.range(0), s.range(1)]).all(|(t, (a, b))| (a..=b).contains(t));
+                return Ok(Some((inside && site.brep.off_face(i, s.at(q.x, q.y).p).is_some()).into()));
+            }
+            "getPointAtParameter" => {
+                let q = self.point2(args, 0)?;
+                at(self, q)
+            }
+            "getPointsAtParameters" => {
+                let mut points = Vec::new();
+                for item in list()? {
+                    let Value::Object(o) = item else { return Err(args.wrong(0, "an array of Point2D")) };
+                    let Obj::Point2(q) = *self.at(o.handle)? else { return Err(args.wrong(0, "an array of Point2D")) };
+                    points.push(at(self, q));
+                }
+                Value::List(points)
+            }
+            "getParameterAtPoint" => {
+                let foot = s.foot(self.point(args, 0)?, None);
+                self.put(Obj::Point2(v2(foot.u, foot.v)))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Value::List(vec![true.into(), answer])))
     }
 
     pub(crate) fn bodies_list(&mut self, path: Path) -> Value {
@@ -473,6 +503,28 @@ pub(crate) fn smooth_neighbours(brep: &Brep, face: usize) -> Vec<usize> {
     }
     out.remove(0);
     out
+}
+
+/// An edge's curve as the API describes it.
+pub(crate) fn curve_of(brep: &Brep, i: usize) -> Got<Curve3> {
+    let edge = &brep.edges[i];
+    Ok(match &edge.curve {
+        EdgeCurve::Line => Curve3::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
+        EdgeCurve::Circle { frame, r, .. } if edge.closed() => Curve3::Circle { frame: *frame, r: *r },
+        EdgeCurve::Circle { frame, r, start, sweep } => {
+            Curve3::Arc { frame: *frame, r: *r, start: *start, sweep: *sweep }
+        }
+        EdgeCurve::Ellipse { frame, major, minor, .. } if edge.closed() => {
+            Curve3::Ellipse { frame: *frame, major: *major, minor: *minor }
+        }
+        EdgeCurve::Ellipse { frame, major, minor, start, sweep } => {
+            Curve3::EllipseArc { frame: *frame, major: *major, minor: *minor, start: *start, sweep: *sweep }
+        }
+        EdgeCurve::Free => {
+            let curve = brep.spline(i).map_err(|e| crate::failure(e.into()))?;
+            Curve3::Spline { curve: Arc::new(curve), closed: edge.closed(), periodic: false }
+        }
+    })
 }
 
 /// A face's surface as the API describes it.

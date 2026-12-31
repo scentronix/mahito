@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use mahito_kernel::curves::Drawn;
-use mahito_kernel::{Bounds, Curve, Frame, NurbsCurve, Surface, V3, v2, v3};
+use mahito_kernel::{Bounds, Curve, Frame, Nurbs, NurbsCurve, Surface, V2, V3, v2, v3};
 use mahito_script::{Class, Failure, Value};
 
-use crate::{Args, Got, List, Obj, State, ValueIn, needs_fusion};
+use crate::{Args, Got, List, Obj, State, ValueIn};
 
 /// A curve in space.
 #[derive(Clone, Debug)]
@@ -41,8 +41,7 @@ pub(crate) enum Curve3 {
         start: f64,
         sweep: f64,
     },
-    Free,
-    /// Of a sketch. A closed one ends where it begins, and a periodic one runs on there.
+    /// A closed one ends where it begins, and a periodic one runs on there.
     Spline {
         curve: Arc<NurbsCurve>,
         closed: bool,
@@ -59,7 +58,7 @@ impl Curve3 {
             Curve3::Arc { .. } => "core.Arc3D",
             Curve3::Ellipse { .. } => "core.Ellipse3D",
             Curve3::EllipseArc { .. } => "core.EllipticalArc3D",
-            Curve3::Free | Curve3::Spline { .. } => "core.NurbsCurve3D",
+            Curve3::Spline { .. } => "core.NurbsCurve3D",
         }
     }
 
@@ -71,7 +70,7 @@ impl Curve3 {
             Curve3::Ellipse { .. } => 3.0,
             Curve3::EllipseArc { .. } => 4.0,
             Curve3::Infinite { .. } => 5.0,
-            Curve3::Free | Curve3::Spline { .. } => 6.0,
+            Curve3::Spline { .. } => 6.0,
         }
     }
 
@@ -159,6 +158,13 @@ impl State {
         }
     }
 
+    pub fn point2(&self, args: &Args, i: usize) -> Got<V2> {
+        match self.obj(args, i, "a Point2D")? {
+            Obj::Point2(p) => Ok(p),
+            _ => Err(args.wrong(i, "a Point2D")),
+        }
+    }
+
     pub fn vector(&self, args: &Args, i: usize) -> Got<V3> {
         match self.obj(args, i, "a Vector3D")? {
             Obj::Vector(p) | Obj::Point(p) => Ok(p),
@@ -213,6 +219,8 @@ impl State {
             (Obj::Matrix(m), "determinant") => return Some(determinant(m).into()),
             (Obj::Bounds(b), "minPoint") => Obj::Point(b.min),
             (Obj::Bounds(b), "maxPoint") => Obj::Point(b.max),
+            (Obj::Range(low, _), "minPoint") => Obj::Point2(*low),
+            (Obj::Range(_, high), "maxPoint") => Obj::Point2(*high),
             (Obj::Value(v), _) => {
                 return Some(match (v, prop) {
                     (ValueIn::Text(_), "valueType") => 0.0.into(),
@@ -244,10 +252,7 @@ impl State {
             (Curve3::Spline { curve, closed, periodic }, _) => {
                 return Some(match prop {
                     "controlPointCount" => (curve.points.len() as f64).into(),
-                    "controlPoints" => {
-                        let points = curve.points.iter().map(|p| Obj::Point(*p)).collect();
-                        self.put_all(points)
-                    }
+                    "controlPoints" => self.points(&curve.points),
                     "degree" => (curve.degree as f64).into(),
                     "knotCount" => (knots(curve, *periodic).len() as f64).into(),
                     "knots" => list(knots(curve, *periodic)),
@@ -296,9 +301,10 @@ impl State {
     fn get_surface(&mut self, surface: &Surface, frame: &Frame, radius: f64, prop: &str) -> Option<Value> {
         let made = match (surface, prop) {
             (_, "surfaceType") => {
-                let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus"];
+                let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "", "", "NurbsSurface"];
                 return kinds.iter().position(|k| *k == surface.kind()).map(|i| (i as f64).into());
             }
+            (Surface::Free(s), _) => return self.get_free_form(s, prop),
             (_, "origin") => Obj::Point(frame.o),
             (Surface::Plane { .. }, "normal") | (_, "axis") => Obj::Vector(frame.z),
             (Surface::Plane { .. }, "uDirection") => Obj::Vector(frame.x),
@@ -311,6 +317,59 @@ impl State {
             _ => return None,
         };
         Some(self.put(made))
+    }
+
+    fn points(&mut self, points: &[V3]) -> Value {
+        self.put_all(points.iter().map(|p| Obj::Point(*p)).collect())
+    }
+
+    fn get_free_form(&mut self, s: &Nurbs, prop: &str) -> Option<Value> {
+        // Fusion's `NurbsSurfaceProperties`: open or closed, and rational.
+        let about = |dir: usize| (if s.closed()[dir] { 2.0 } else { 1.0 }) + if s.is_rational() { 8.0 } else { 0.0 };
+        Some(match prop {
+            "degreeU" => (s.degree()[0] as f64).into(),
+            "degreeV" => (s.degree()[1] as f64).into(),
+            "controlPointCountU" => (s.count()[0] as f64).into(),
+            "controlPointCountV" => (s.count()[1] as f64).into(),
+            "controlPoints" => self.points(s.points()),
+            "knotCountU" => (s.knots()[0].len() as f64).into(),
+            "knotCountV" => (s.knots()[1].len() as f64).into(),
+            "knotsU" => list(s.knots()[0]),
+            "knotsV" => list(s.knots()[1]),
+            "propertiesU" => about(0).into(),
+            "propertiesV" => about(1).into(),
+            _ => return None,
+        })
+    }
+
+    /// Everything about a B-spline at once, and that this went well: the way Python has it.
+    fn data(&mut self, obj: &Obj) -> Option<Value> {
+        let (props, weights): (&[&str], _) = match obj {
+            Obj::Curve(Curve3::Spline { curve, .. }) => {
+                (&["controlPoints", "degree", "knots", "isRational", "weights", "isPeriodic"], &curve.weights[..])
+            }
+            Obj::Surface { surface: Surface::Free(s), .. } => (
+                &[
+                    "degreeU",
+                    "degreeV",
+                    "controlPointCountU",
+                    "controlPointCountV",
+                    "controlPoints",
+                    "knotsU",
+                    "knotsV",
+                    "weights",
+                    "propertiesU",
+                    "propertiesV",
+                ],
+                s.weights(),
+            ),
+            _ => return None,
+        };
+        let mut out = vec![true.into()];
+        for prop in props {
+            out.push(if *prop == "weights" { list(weights) } else { self.get_geometry(obj, prop)? });
+        }
+        Some(Value::List(out))
     }
 
     pub(crate) fn set_geometry(&mut self, handle: u32, obj: Obj, prop: &str, args: &Args) -> Got<bool> {
@@ -344,17 +403,8 @@ impl State {
         const DONE: Got<Option<Value>> = Ok(Some(Value::Bool(true)));
         let near = |a: V3, b: V3, t: f64| Ok(Some(Value::Bool(a.dist(b) <= t)));
         let made = match (&obj, name) {
+            (_, "getData") => return Ok(self.data(&obj)),
             (_, "copy") => obj,
-            (Obj::Curve(Curve3::Spline { curve, .. }), "getData") => {
-                // Everything at once, and that this went well: the way Python has it.
-                let mut out = vec![true.into()];
-                for prop in ["controlPoints", "degree", "knots", "isRational", "weights", "isPeriodic"] {
-                    let weights = (prop == "weights").then(|| list(&curve.weights));
-                    out.extend(weights.or_else(|| self.get_geometry(&obj, prop)));
-                }
-                return Ok(Some(Value::List(out)));
-            }
-            (Obj::Curve(Curve3::Free), "getData") => return Err(needs_fusion("The data of a free-form edge")),
             (Obj::Point(p) | Obj::Vector(p), "asArray") => return Ok(Some(list(&p.array()))),
             (Obj::Point(p), "asVector") => Obj::Vector(*p),
             (Obj::Vector(p), "asPoint") => Obj::Point(*p),
