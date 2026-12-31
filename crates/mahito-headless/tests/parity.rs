@@ -478,6 +478,30 @@ fn a_joint_with_its_first_part_pinned_is_pushed_and_pulled() {
     }
 }
 
+/// Fusion puts a copy in a turned component somewhere else than its matrix says.
+#[test]
+fn copies_in_turned_components_are_pushed_to_where_they_are() {
+    let model = build(
+        r#"const deg = Math.PI / 180
+        const at = (x, y, z, angle = 0, axis = vector(0, 0, 1)) => { const m = C.Matrix3D.create(); m.setToRotation(angle * deg, axis, point(0, 0, 0)); m.translation = vector(x, y, z); return m }
+        const part = (place, to) => {
+          const o = to.occurrences.addNewComponent(place), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return own }
+        const nest = (place, to = root) => to.occurrences.addNewComponent(place).component, SLANTED = vector(1, 2, 3)
+        const one = nest(at(0, -20, 0, 90)), two = nest(at(30, 3, 1, 25, SLANTED), one)
+        const inRoot = part(at(1, 2, 3, 40, SLANTED), root), inOne = part(at(4, 5, 6, 70), one)
+        root.occurrences.addExistingComponent(one, at(0, 50, 0, 35)) // from here on both are there twice
+        const inTwo = part(at(7, 8, 9, -50), two), copies = []
+        for (const to of [root, one, two]) for (const own of [inRoot, inOne, inTwo])
+          for (const place of [at(5, 6, 7, 10), at(9, 9, 9)]) copies.push(to.occurrences.addExistingComponent(own, place))"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let mut wrong = String::new();
+    compare("copies", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
+}
+
 /// What Fusion is not given it is not to lose without a word.
 #[test]
 fn a_push_tells_that_a_part_was_moved() {
