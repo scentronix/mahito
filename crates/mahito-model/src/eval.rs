@@ -1261,10 +1261,16 @@ pub fn origin_plane(name: &str) -> Option<Frame> {
     })
 }
 
-/// The frame a joint takes from a flat face or round edge: its normal, then the world axis Fusion
-/// picks as the second.
+/// The frame a joint takes from a flat face or round edge: its normal, and the x axis Fusion picks by that
+/// alone. Fusion tells what slants from 1e-11 on, but here that much can come from rounding.
 pub fn joint_frame(o: V3, n: V3) -> Frame {
-    let second = if n.x.abs() > 0.999_999 { V3::Z } else { V3::X };
+    let second = if n.cross(V3::X).len() < 1e-7 {
+        V3::Z
+    } else if n.dot(V3::X).abs() < 1e-7 {
+        V3::X
+    } else {
+        -V3::X
+    };
     Frame::new(o, n, second)
 }
 

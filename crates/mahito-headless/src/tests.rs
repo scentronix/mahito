@@ -312,6 +312,63 @@ fn a_line_turns_far_and_stays_on_its_side() {
     }
 }
 
+/// Parts and rigid joints for the tests below: a box with its corner in its origin, the face that looks along `n`,
+/// and the bottom of one part on the top of another.
+const JOINTED: &str = r#"
+    const CENTRE = F.JointKeyPointTypes.CenterKeyPoint, round = (x) => Math.round(x * 1e7) / 1e7 + 0
+    const put = (x, y = 0, z = 0, axis, deg) => { const m = C.Matrix3D.create(); if (axis) m.setToRotation(deg * Math.PI / 180, vector(...axis), point(0, 0, 0)); m.translation = vector(x, y, z); return m }
+    const part = (m, to = root, [x, y, z] = [3, 2, 1]) => {
+      const o = to.occurrences.addNewComponent(m), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+      rect(s, 0, 0, x, y); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(z), NEW); return o }
+    const side = (o, n) => o.bRepBodies.item(0).faces.toArray().map((f) => F.JointGeometry.createByPlanarFace(f, null, CENTRE))
+      .find((g) => { const z = g.primaryAxisVector; return Math.hypot(z.x - n[0], z.y - n[1], z.z - n[2]) < 1e-6 })
+    const joined = (one, two, set = (i) => i.setAsRigidJointMotion()) => { const i = root.joints.createInput(one, two); set(i); return root.joints.add(i) }
+    const onto = (one, two) => joined(side(one, [0, 0, -1]), side(two, [0, 0, 1]))
+    const at = (o) => { const t = o.transform2.translation; return [t.x, t.y, t.z].map(round) }
+    const rows = (o) => o.transform2.asArray().slice(0, 12).map(round)
+"#;
+
+fn jointed(host: &Arc<Headless>, script: &str) -> Json {
+    built(host, &format!("{JOINTED}\n{script}"))
+}
+
+fn near(got: &Json, want: &[f64]) -> bool {
+    let got: Vec<f64> = got.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+/// The x axis that Fusion 2707.1.38 gives a joint on something that looks along z.
+#[test]
+fn a_joint_on_a_slope_lies_as_in_fusion() {
+    for (z, x) in [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.6, 0.8], [1.0, 0.0, 0.0]),
+        ([1e-12, 0.6, 0.8], [1.0, 0.0, 0.0]),
+        ([0.9999500037496877, 0.009999500037496877, 0.0], [-0.009999500037496877, 0.9999500037496877, 0.0]),
+        ([0.99999999995, 0.0, 9.9999999995e-06], [-9.9999999995e-06, 0.0, 0.99999999995]),
+        (
+            [0.009999500037496875, 0.5999700022498125, 0.79996000299975],
+            [-0.99995000374, 0.0059997000225, 0.0079996000300],
+        ),
+        ([-0.21398024625545645, 0.8559209850218258, 0.4707565417620042], [-0.9768379877, -0.1874928959, -0.1031210928]),
+    ] {
+        let [z, x] = [z, x].map(|[x, y, z]| mahito_kernel::v3(x, y, z));
+        let frame = mahito_model::eval::joint_frame(mahito_kernel::V3::ZERO, z);
+        assert!(frame.x.dist(x) < 1e-9 && frame.y.dist(z.cross(x)) < 1e-9, "{z:?}: {frame:?}");
+    }
+    let wedge = jointed(
+        &open(),
+        r#"const w = root.occurrences.addNewComponent(put(10)), own = w.component, s = own.sketches.add(own.xZConstructionPlane)
+        const p = [[0, 0], [3, 0], [3, -1], [0, -2]].map(([x, y]) => point(x, y, 0)), a = line(s, p[0], p[1]), b = line(s, a.endSketchPoint, p[2])
+        const c = line(s, b.endSketchPoint, p[3]); line(s, c.endSketchPoint, a.startSketchPoint)
+        own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(2), NEW)
+        const base = part(put(0)); w.isGroundToParent = false
+        joined(side(w, [0.1 ** 0.5, 0, 0.9 ** 0.5]), side(base, [0, 0, 1])); return rows(w)"#,
+    );
+    let there = [-0.9486833, 0.0, 0.3162278, 2.4486833, 0.0, -1.0, 0.0, 2.0, 0.3162278, 0.0, 0.9486833, -0.8973666];
+    assert!(near(&wedge, &there), "{wedge}");
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();
