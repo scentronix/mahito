@@ -619,6 +619,7 @@ impl Model {
         let Some(at) = self.doc.position(id) else { return Ok(()) };
         self.change(at, |doc| {
             let gone = doc.timeline.remove(at);
+            doc.pin_without(&gone.id, at);
             let prefix = format!("{}:", gone.id);
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
             doc.touching.remove(&gone.id);
@@ -2482,10 +2483,14 @@ impl Work<'_> {
         out
     }
 
+    fn pinned(&self, occurrence: &str) -> bool {
+        self.model.doc.pinned(occurrence, self.model.doc.position(&self.feature).unwrap_or(0))
+    }
+
     fn held(&self, group: &[String]) -> bool {
         let end = self.model.doc.position(&self.feature).unwrap_or(0);
         self.model.doc.timeline[..end].iter().any(|f| match &f.what {
-            What::Occurrence(o) => (o.grounded || o.pinned) && group.contains(&f.id),
+            What::Occurrence(o) => (o.grounded || self.pinned(&f.id)) && group.contains(&f.id),
             What::Joint(j) if !f.suppressed => {
                 let ends = [&j.one.occurrence, &j.two.occurrence];
                 ends.iter().any(|e| e.is_none()) && ends.iter().any(|e| e.as_ref().is_some_and(|id| group.contains(id)))

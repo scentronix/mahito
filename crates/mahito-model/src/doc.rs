@@ -9,8 +9,9 @@ use crate::units::{Kind, Units};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
-/// was moved, which they forget, the third with a list of the bodies a feature keeps to, which they leave out or
-/// read otherwise, or with copies that touch, which they make one body. All others are of the first.
+/// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
+/// to, which they leave out or read otherwise, or with copies that touch, which they make one body. All others are
+/// of the first.
 pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -626,9 +627,18 @@ pub struct Occurrence {
     /// Grounded to its parent, which new parts often are without being asked.
     #[serde(default)]
     pub grounded: bool,
-    /// Pinned where it is on purpose.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pinned: bool,
+    /// Each time that it was pinned where it is, or let go, in the order of the timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<Pin>,
+}
+
+/// That an occurrence is pinned, or let go. It is a step in the timeline of its own, so it counts for the
+/// joints that come later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    /// The feature it comes after.
+    pub after: String,
+    pub on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -716,15 +726,36 @@ impl Document {
     }
 
     pub fn from_json(text: &str) -> Result<Document, String> {
-        let version = serde_json::from_str::<serde_json::Value>(text)
-            .map_err(|e| format!("It is not JSON: {e}."))?
+        let json: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("It is not JSON: {e}."))?;
+        let version = json
             .get("mahito")
             .and_then(serde_json::Value::as_u64)
             .ok_or("It is not a Mahito document: it has no \"mahito\" field.")?;
         if version > u64::from(FORMAT) {
             return Err(format!("It is in format {version}, and this Mahito reads up to {FORMAT}. Use a newer one."));
         }
-        serde_json::from_str(text).map_err(|e| format!("It does not read as a Mahito document: {e}."))
+        let mut doc: Document =
+            serde_json::from_str(text).map_err(|e| format!("It does not read as a Mahito document: {e}."))?;
+        for i in 0..doc.timeline.len() {
+            if json["timeline"][i]["pinned"] == true {
+                doc.pin_as_before(i);
+            }
+        }
+        Ok(doc)
+    }
+
+    /// The first format only says that a part is pinned, and not since when. Fusion refuses a joint whose first
+    /// part is, so it can only be after the last of those. In another component than the root it pins none, but
+    /// being grounded comes to the same.
+    fn pin_as_before(&mut self, i: usize) {
+        let id = self.timeline[i].id.clone();
+        let first = |f: &Feature| matches!(&f.what, What::Joint(j) if j.one.occurrence.as_ref() == Some(&id));
+        let last = self.timeline.iter().rposition(first).unwrap_or(i);
+        if self.timeline[i].component == ROOT {
+            self.pin(&id, last + 1, true);
+        } else if let What::Occurrence(o) = &mut self.timeline[i].what {
+            o.grounded = true;
+        }
     }
 
     /// The oldest format that says all there is in it.
@@ -732,7 +763,7 @@ impl Document {
         let of = |f: &Feature| match &f.what {
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
-            What::Occurrence(o) if o.placed.is_some() => 2,
+            What::Occurrence(o) if o.placed.is_some() || !o.pins.is_empty() => 2,
             _ => 1,
         };
         let touching = if self.touching.is_empty() { 1 } else { 3 };
@@ -893,6 +924,42 @@ impl Document {
 
     pub fn position(&self, id: &str) -> Option<usize> {
         self.timeline.iter().position(|f| f.id == id)
+    }
+
+    /// Whether an occurrence is pinned by the time there are so many features.
+    pub fn pinned(&self, occurrence: &str, count: usize) -> bool {
+        let Some(What::Occurrence(o)) = self.feature(occurrence).map(|f| &f.what) else { return false };
+        let there = o.pins.iter().filter_map(|pin| Some((self.position(&pin.after)?, pin.on)));
+        there.filter(|(at, _)| *at < count).max().is_some_and(|(_, on)| on)
+    }
+
+    /// Pins an occurrence or lets it go when there are so many features, until that changes again.
+    pub fn pin(&mut self, occurrence: &str, count: usize, on: bool) {
+        let Some(at) = self.position(occurrence).map(|own| own.max(count.saturating_sub(1))) else { return };
+        let Some(after) = self.timeline.get(at).map(|f| f.id.clone()) else { return };
+        let was = self.pinned(occurrence, at);
+        let Some(What::Occurrence(o)) = self.feature(occurrence).map(|f| &f.what) else { return };
+        let (mut pins, place) = (o.pins.clone(), |pin: &Pin| self.position(&pin.after));
+        pins.retain(|pin| pin.after != after);
+        if was != on {
+            // In a document that is still being read, the feature can be one that comes later.
+            let later = pins.iter().position(|pin| place(pin).is_none_or(|p| p > at)).unwrap_or(pins.len());
+            pins.insert(later, Pin { after, on });
+        }
+        if let Some(What::Occurrence(o)) = self.feature_mut(occurrence).map(|f| &mut f.what) {
+            o.pins = pins;
+        }
+    }
+
+    /// Has what was pinned or let go after a feature that goes come after the one before it: the last of so many.
+    pub(crate) fn pin_without(&mut self, gone: &str, count: usize) {
+        for i in 0..self.timeline.len() {
+            let Feature { id, what: What::Occurrence(o), .. } = &mut self.timeline[i] else { continue };
+            if let Some(pin) = o.pins.iter().position(|pin| pin.after == gone) {
+                let (id, on) = (id.clone(), o.pins.remove(pin).on);
+                self.pin(&id, count, on);
+            }
+        }
     }
 
     pub fn component(&self, id: &str) -> Option<&Component> {

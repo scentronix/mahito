@@ -222,7 +222,7 @@ impl State {
     fn get_occurrence(&mut self, path: &Path, prop: &str) -> Got<Option<Value>> {
         let gone = || Failure::new("LOST_REFERENCE", "The occurrence is no longer in the design.");
         let Some(id) = path.last().cloned() else { return Err(gone()) };
-        let (grounded, pinned) = self.occurrence(&id).map(|o| (o.grounded, o.pinned)).ok_or_else(gone)?;
+        let grounded = self.occurrence(&id).map(|o| o.grounded).ok_or_else(gone)?;
         let component = self.component_at(path);
         let made = match prop {
             "name" => return Ok(self.name_of(&Obj::Occurrence(path.clone())).map(Value::from)),
@@ -241,7 +241,10 @@ impl State {
             "initialTransform" => {
                 Obj::Matrix(self.occurrence(&id).map(|o| o.placed.unwrap_or(o.transform)).ok_or_else(gone)?)
             }
-            "isGrounded" => return Ok(Some(pinned.into())),
+            "isGrounded" => {
+                self.can_be_pinned(&id)?;
+                return Ok(Some(self.model.doc.pinned(&id, self.model.marker()).into()));
+            }
             "isGroundToParent" => return Ok(Some(grounded.into())),
             "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
             "timelineObject" => Obj::TimelineItem(id),
@@ -393,6 +396,9 @@ impl State {
             }
             (Obj::Occurrence(path), "transform" | "transform2" | "isGrounded" | "isGroundToParent") => {
                 let Some(id) = path.last() else { return Ok(false) };
+                if prop == "isGrounded" {
+                    self.can_be_pinned(id)?;
+                }
                 let on = args.flag(0, false);
                 let place = if prop.starts_with("transform") {
                     let place = self.rigid(args, 0)?;
@@ -403,7 +409,11 @@ impl State {
                 };
                 let at = self.model.doc.position(id).unwrap_or(end);
                 let before = self.model.clone();
+                let marker = self.model.marker();
                 self.change(at, |doc| {
+                    if prop == "isGrounded" {
+                        doc.pin(id, marker, on);
+                    }
                     if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
                         match (place, prop) {
                             (Some(place), _) => {
@@ -411,7 +421,6 @@ impl State {
                                 o.transform = place.matrix();
                                 o.placed = (placed != o.transform).then_some(placed);
                             }
-                            (None, "isGrounded") => o.pinned = on,
                             (None, "isGroundToParent") if on != o.grounded => {
                                 o.grounded = on;
                                 // It lets go of where it was moved to.
@@ -465,6 +474,12 @@ impl State {
             }
             Ok(())
         })
+    }
+
+    /// As Fusion says it.
+    fn can_be_pinned(&self, occurrence: &str) -> Got<()> {
+        let why = "isGrounded property is not available for the occurence of a sub component.";
+        if self.component_of(occurrence) == ROOT { Ok(()) } else { Err(Failure::new("MODEL_ERROR", why)) }
     }
 
     /// A placement: turned and moved, and nothing else.
@@ -554,19 +569,20 @@ impl State {
                     id
                 };
                 let others = self.model.doc.timeline.iter().filter_map(|f| match &f.what {
-                    What::Occurrence(o) if o.places == places => Some(o),
+                    What::Occurrence(o) if o.places == places => Some((f, o)),
                     _ => None,
                 });
-                let number = others.clone().map(|o| o.number).max().unwrap_or(0) + 1;
+                let number = others.clone().map(|(_, o)| o.number).max().unwrap_or(0) + 1;
                 // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
-                let grounded = others.clone().next().map_or(first, |source| source.grounded);
+                let source = others.clone().next();
+                let grounded = source.map_or(first, |(_, o)| o.grounded);
                 let what = What::Occurrence(Occurrence {
                     places,
                     number,
                     transform: place.matrix(),
                     placed: None,
                     grounded,
-                    pinned: false,
+                    pins: Vec::new(),
                 });
                 let id = self.add_feature(parent, what)?;
                 Ok(Some(self.put(Obj::Occurrence([id].into()))))

@@ -212,7 +212,10 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             }
         }
         What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _ }) => self::axis(axis, visit),
-        What::Occurrence(Occurrence { places: _, number: _, transform: _, placed: _, grounded: _, pinned: _ }) => {}
+        What::Occurrence(Occurrence { places: _, number: _, transform: _, placed: _, grounded: _, pins }) => {
+            // Which joints a pin counts for takes both documents to say.
+            pins.clear();
+        }
         What::Joint(Joint { one, two, motion: _, offset: _, angle: _, flip: _ }) => {
             for JointEnd { occurrence, on } in [one, two] {
                 match on {

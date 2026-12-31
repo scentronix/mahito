@@ -406,7 +406,6 @@
         call(made.component, outline.components.find((c) => c.id === f.places).name);
       }
       if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
-      if (f.pinned) made.isGrounded = true;
       return made;
     },
     joint(component, f) {
@@ -447,6 +446,8 @@
         made.name = `Mahito ${waiting.length}`;
         waiting.push([made, f.name]);
       } else if (f.type !== "occurrence") call(made, f.name);
+      // A pin counts for the joints after it only.
+      for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) done.get(it.id).isGrounded = pin.on;
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
       throw new Error(`${f.name} could not be rebuilt: ${e.message}`);
