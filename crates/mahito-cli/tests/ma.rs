@@ -494,6 +494,234 @@ fn files_are_written_inside_the_project() {
     assert!(out.is_file());
 }
 
+/// Takes the author into a STEP file of Mahito's own.
+fn by(author: &str, step: &str) -> String {
+    let (before, name) = step.split_once("FILE_NAME(").unwrap();
+    let after = name.split_once(';').unwrap().1;
+    format!("{before}FILE_NAME('part','2024-01-01T00:00:00',('{author}'),(''),'','','');{after}")
+}
+
+/// The part is read from its file each time, also where the design is kept: what an answer says goes by what
+/// is in the file now.
+#[test]
+fn a_part_is_imported_from_its_file() {
+    let (here, there) = (Folder::new(), Folder::new());
+    there.ma(&["new", "Motor"]);
+    make_box(&there);
+    there.ma(&[
+        "run",
+        "-e",
+        "root.partNumber = 'M-1'; root.description = 'Turns'; root.bRepBodies.item(0).name = 'Case'",
+    ]);
+    there.ma(&["export", "motor.step"]);
+    let made = there.0.join("motor.step");
+    let step = std::fs::read_to_string(&made).unwrap();
+
+    here.ma(&["new", "parts/frame"]);
+    let far = made.to_str().unwrap();
+    assert_eq!(here.fails(&["import", far, "-d", "parts/frame"])["code"], "OUTSIDE_PROJECT");
+    assert!(!here.0.join("parts/motor.step").exists());
+    let done = here.ma(&["import", far, "-d", "parts/frame", "--allow", "fs"]);
+    let told = json!({
+        "document": "frame.mahito", "component": "Motor", "part_number": "M-1", "description": "Turns", "bodies": ["Case"],
+        "changed": { "components": "+1", "occurrences": "+1", "bodies": "+1", "timeline": "+2", "added": ["Motor:1", "Base Feature1"] },
+        "issues": [], "step": 2,
+    });
+    assert_eq!(done, told);
+    let copy = here.0.join("parts/motor.step");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), step);
+    assert!(!here.0.join("parts/.gitignore").exists(), "it is nobody's but ours");
+    let label = here.ma(&["history", "-d", "parts/frame"])["steps"][1]["what"].take();
+    assert_eq!(label, "import motor.step");
+    let part = here.ma(&["inspect", "components", "-d", "parts/frame"])["components"]["items"][1].take();
+    assert_eq!(
+        (&part["name"], &part["part_number"], &part["description"], &part["file"]),
+        (&json!("Motor"), &json!("M-1"), &json!("Turns"), &json!("motor.step"))
+    );
+
+    // Kept or not, a file that is gone is told, and one that is back is used.
+    let look = || {
+        let seen = here.ma(&["measure", "-d", "parts/frame"]);
+        (seen["bodies"].as_array().unwrap().len(), seen["issues"][0]["message"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(look(), (1, String::new()));
+    std::fs::remove_file(&copy).unwrap();
+    for _ in 0..2 {
+        assert_eq!(look(), (0, "motor.step cannot be read: there is no such file.".into()));
+    }
+    std::fs::write(&copy, step.replace("CARTESIAN_POINT('',(40.", "CARTESIAN_POINT('',(41.")).unwrap();
+    assert_eq!(look(), (0, "motor.step is no longer the file that was imported.".into()));
+    std::fs::write(&copy, &step).unwrap();
+    assert_eq!(look(), (1, String::new()));
+
+    // Another with the same name is not written over, and one that cannot be read is not left there.
+    std::fs::write(&made, step.replace("'Turns'", "'Turns well'")).unwrap();
+    assert_eq!(here.fails(&["import", far, "-d", "parts/frame", "--allow", "fs"])["code"], "BAD_PARAMS");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), step);
+    // It is not in the document then, so nothing that a push does would help.
+    let wide = step.replacen("CARTESIAN_POINT('',(40.", "CARTESIAN_POINT('',(47.", 1);
+    std::fs::write(here.0.join("parts/wide.step"), wide).unwrap();
+    let refused = here.fails(&["import", "parts/wide.step", "-d", "parts/frame"]);
+    let hint = refused["hint"].as_str().unwrap();
+    assert!(hint.contains("ma fusion run") && !hint.contains("ma push"), "{refused:#}");
+    std::fs::write(there.0.join("broken.step"), "ISO-10303-21;").unwrap();
+    let broken = there.0.join("broken.step");
+    here.fails(&["import", broken.to_str().unwrap(), "-d", "parts/frame", "--allow", "fs"]);
+    assert!(!here.0.join("parts/broken.step").exists());
+    assert_eq!(here.ma(&["history", "-d", "parts/frame"])["steps"].as_array().unwrap().len(), 2);
+}
+
+/// What a supplier lets nobody pass on stays out of version control, and an export says it is in there.
+#[test]
+fn the_part_of_a_supplier_is_kept_out_of_git() {
+    let here = Folder::new();
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "box.step"]);
+    let name = "6661K82_Ball Bearing [1].STEP";
+    let step = std::fs::read_to_string(here.0.join("box.step")).unwrap();
+    let step = step.replace("DATA;\n", "DATA;\n#99999=GEOMETRIC_CURVE_SET('',());\n");
+    std::fs::write(here.0.join(name), by("McMaster-Carr", &step)).unwrap();
+    std::fs::write(here.0.join(".gitignore"), "target").unwrap();
+    let ignored = || std::fs::read_to_string(here.0.join(".gitignore")).unwrap();
+
+    let done = here.ma(&["import", name]);
+    assert_eq!((&done["part_number"], &done["description"]), (&json!("6661K82"), &json!("Ball Bearing [1]")));
+    assert_eq!((&done["kept_out_of_git"], &done["left_out"]), (&json!([name]), &json!({ name: ["curves"] })));
+    // Whoever comes later did not see that.
+    let seen = here.ma(&["inspect", "summary", "components"]);
+    assert_eq!(seen["summary"]["left_out"], json!({ name: ["curves"] }), "{seen:#}");
+    assert_eq!(seen["components"]["items"][1]["left_out"], json!(["curves"]), "{seen:#}");
+    assert_eq!(ignored(), "target\n/6661K82_Ball\\ Bearing\\ \\[1].STEP\n");
+    if let Ok(git) = Command::new("git").args(["init", "-q"]).current_dir(&here.0).status()
+        && git.success()
+    {
+        let git = Command::new("git").args(["check-ignore", "-q", name]).current_dir(&here.0).status().unwrap();
+        assert!(git.success(), "git reads it as it is meant");
+    }
+    // Once is enough.
+    assert!(here.ma(&["import", name]).get("kept_out_of_git").is_none());
+    assert_eq!(ignored().lines().count(), 2);
+    // Unless it was taken out since. A script is told the same as the command.
+    let script = "const m = app.importManager; m.importToTarget2(m.createSTEPImportOptions(ma.params.f), root).count";
+    let param = format!("f={name}");
+    std::fs::write(here.0.join(".gitignore"), "target\n").unwrap();
+    let done = here.ma(&["run", "-e", script, "--param", &param, "--probe"]);
+    assert_eq!(done["left_out"], json!({ name: ["curves"] }));
+    let done = here.ma(&["run", "-e", script, "--param", &param]);
+    assert_eq!((&done["kept_out_of_git"], &done["left_out"]), (&json!([name]), &json!({ name: ["curves"] })));
+    here.ma(&["undo"]);
+
+    let suppliers = |args: &[&str]| here.ma(args)["suppliers"].take();
+    let bearing =
+        |component: &str| json!({ "component": component, "part_number": "6661K82", "supplier": "McMaster-Carr" });
+    assert_eq!(suppliers(&["export", "all.step"]), json!([bearing("frame (1)"), bearing("frame (2)")]));
+    assert_eq!(suppliers(&["export", "one.stl", "--component", "frame (1)"]), json!([bearing("frame (1)")]));
+    std::fs::remove_file(here.0.join(name)).unwrap();
+    assert_eq!(suppliers(&["export", "all.step"]), json!(null), "it is not in there now");
+    let issues = here.ma(&["inspect", "issues"]);
+    assert!(issues["issues"].to_string().contains("It is 6661K82 from McMaster-Carr: download it there."), "{issues}");
+}
+
+/// Whose part it is goes by what is in the file, not by whether one of its name was there.
+#[test]
+fn a_part_of_a_supplier_in_the_place_of_another_is_kept_out_of_git() {
+    let here = Folder::new();
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "part.step"]);
+    let step = std::fs::read_to_string(here.0.join("part.step")).unwrap();
+    assert!(here.ma(&["import", "part.step"]).get("kept_out_of_git").is_none());
+    std::fs::write(here.0.join("part.step"), by("McMaster-Carr", &step)).unwrap();
+    let done = here.ma(&["import", "part.step"]);
+    assert_eq!(done["kept_out_of_git"], json!(["part.step"]));
+    assert!(done["notes"][0].as_str().unwrap().contains("`git rm --cached`"), "{done:#}");
+    assert_eq!(text_of(&here, ".gitignore"), "/part.step\n");
+}
+
+/// Git runs programs that the settings of a project name, and those can come from somebody else.
+#[cfg(unix)]
+#[test]
+fn an_import_does_not_run_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let here = Folder::new();
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "box.step"]);
+    let step = text_of(&here, "box.step");
+    std::fs::write(here.0.join("part.step"), by("McMaster-Carr", &step)).unwrap();
+    std::fs::create_dir(here.0.join("bin")).unwrap();
+    let git = here.0.join("bin/git");
+    std::fs::write(&git, format!("#!/bin/sh\n: > '{}'\n", here.0.join("ran").display())).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let done = here.command().env("PATH", here.0.join("bin")).args(["import", "part.step"]).output().unwrap();
+    assert!(done.status.success() && here.0.join(".gitignore").exists());
+    assert!(!here.0.join("ran").exists());
+}
+
+/// A project can come from somebody else, with a link where its `.gitignore` should be.
+#[cfg(unix)]
+#[test]
+fn a_link_leads_no_import_out_of_the_project() {
+    let (here, there) = (Folder::new(), Folder::new());
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "box.step"]);
+    let step = std::fs::read_to_string(here.0.join("box.step")).unwrap();
+    std::fs::write(here.0.join("part.step"), by("McMaster-Carr", &step)).unwrap();
+    let before = text_of(&here, "frame.mahito");
+    for (name, was) in [("notes", Some("mine\n")), ("none", None)] {
+        let out = there.0.join(name);
+        if let Some(text) = was {
+            std::fs::write(&out, text).unwrap();
+        }
+        std::os::unix::fs::symlink(&out, here.0.join(".gitignore")).unwrap();
+        for more in [&["import", "part.step"][..], &["import", "part.step", "--allow", "fs"]] {
+            assert_eq!(here.fails(more)["code"], "OUTSIDE_PROJECT");
+        }
+        assert_eq!(std::fs::read_to_string(&out).ok().as_deref(), was);
+        std::fs::remove_file(here.0.join(".gitignore")).unwrap();
+    }
+    assert_eq!(text_of(&here, "frame.mahito"), before);
+    assert_eq!(here.ma(&["import", "part.step"])["kept_out_of_git"], json!(["part.step"]));
+}
+
+/// The document can be reached through a link, and `..` from there is not where the link is.
+#[cfg(unix)]
+#[test]
+fn the_gitignore_is_beside_the_file_as_it_really_is() {
+    for (file, ignored) in [("a/part.step", "a/.gitignore"), ("part.step", ".gitignore")] {
+        let here = Folder::new();
+        std::fs::create_dir_all(here.0.join("a/b")).unwrap();
+        std::os::unix::fs::symlink("a/b", here.0.join("link")).unwrap();
+        here.ma(&["new", "link/frame"]);
+        here.ma(&["run", "-d", "link/frame", "-e", BOX]);
+        here.ma(&["export", "-d", "link/frame", "box.step"]);
+        std::fs::write(here.0.join(file), by("McMaster-Carr", &text_of(&here, "box.step"))).unwrap();
+        here.ma(&["import", file, "-d", "link/frame"]);
+        assert_eq!(text_of(&here, ignored), "/part.step\n");
+        for other in [".gitignore", "a/.gitignore", "a/b/.gitignore"] {
+            assert_eq!(here.0.join(other).exists(), other == ignored, "{file}: {other}");
+        }
+    }
+}
+
+/// Git does not follow it, so what is written there leaves nothing out.
+#[cfg(unix)]
+#[test]
+fn a_gitignore_that_is_a_link_is_not_written() {
+    let here = Folder::new();
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "box.step"]);
+    std::fs::write(here.0.join("part.step"), by("McMaster-Carr", &text_of(&here, "box.step"))).unwrap();
+    std::fs::write(here.0.join("shared"), "mine\n").unwrap();
+    std::os::unix::fs::symlink("shared", here.0.join(".gitignore")).unwrap();
+    let (before, error) = (text_of(&here, "frame.mahito"), here.fails(&["import", "part.step"]));
+    assert!(error["message"].as_str().unwrap().contains(".gitignore is a link"), "{error:#}");
+    assert_eq!((text_of(&here, "shared"), text_of(&here, "frame.mahito")), ("mine\n".into(), before));
+}
+
 #[test]
 fn a_dxf_is_of_one_flat_thing() {
     let here = Folder::new();
@@ -583,6 +811,8 @@ fn mistakes_are_explained() {
     );
     let listed = here.ma(&["describe", "adsk.fusion.FeatureOperations"]).to_string();
     assert!(listed.contains("CutFeatureOperation"), "{listed}");
+    let parameters = here.ma(&["inspect", "parameters"]);
+    assert!(parameters.get("components").is_none(), "{parameters}");
     assert!(here.ma(&["describe", "adsk.core.Point3D.create"])["signature"].as_str().unwrap().starts_with("create(x"));
     assert_eq!(here.fails(&["push"])["code"], "NOT_RUNNING");
     let mistyped = here.fails(&["measure", "plate"]);

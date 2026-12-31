@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mahito_model::Document;
+use mahito_script::policy;
 use serde_json::{Value as Json, json};
 
 use crate::Failure;
@@ -42,6 +43,44 @@ pub fn workspace(folder: &Path, inside: &str) -> Result<PathBuf, Failure> {
         write(&ignore, b"*\n")?;
     }
     Ok(path)
+}
+
+/// Has version control leave a file out, by the `.gitignore` beside it. Tells whether it did not before. A
+/// design or a link may name a place that is in none of `folders`: nothing is written there.
+pub fn ignore(file: &Path, folders: &[&Path]) -> Result<bool, Failure> {
+    // Where it really is, as `..` behind a link is not where the link is. A new one is not there yet.
+    let beside = |file: &Path| Some(file.parent()?.canonicalize().ok()?.join(file.file_name()?));
+    let file = &file.canonicalize().ok().or_else(|| beside(file)).unwrap_or_else(|| file.to_owned());
+    let name = file.file_name().and_then(|name| name.to_str()).filter(|name| !name.contains(['\n', '\r']));
+    let name = name.ok_or_else(|| {
+        Failure::new("FILE_ERROR", format!("{} has a name that no .gitignore can have.", file.display()))
+            .hint("It may not be passed on, so version control has to leave it out. Give it another name.")
+    })?;
+    // What means something in a pattern is meant as it is.
+    let escape = |c: char| if "\\*?[ ".contains(c) { format!("\\{c}") } else { c.to_string() };
+    let line = format!("/{}", name.chars().map(escape).collect::<String>());
+    let path = file.with_file_name(".gitignore");
+    let path = folders.iter().find_map(|folder| policy::inside(&path, folder).ok()).ok_or_else(|| {
+        Failure::new("OUTSIDE_PROJECT", format!("{} leads out of the project folder.", path.display()))
+            .hint("A part that may not be passed on is named in it, so it has to be a file of the project.")
+    })?;
+    let own = file.with_file_name(".gitignore");
+    if own.is_symlink() {
+        return Err(Failure::new("FILE_ERROR", format!("{} is a link, and git follows none there.", own.display()))
+            .hint("A part that may not be passed on is named in it. Put a file in its place."));
+    }
+    let mut text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.map_err(cannot("read", &path))?,
+    };
+    if text.lines().any(|known| known == line) {
+        return Ok(false);
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    write(&path, format!("{text}{line}\n").as_bytes())?;
+    Ok(true)
 }
 
 /// The documents in a folder, by name.

@@ -1071,6 +1071,14 @@ impl Document {
         self.bodies.get(id)
     }
 
+    /// The files that parts come from, each with the component it is in.
+    pub fn imports(&self) -> impl Iterator<Item = (&str, &Import)> {
+        self.timeline.iter().filter_map(|f| match &f.what {
+            What::Import(import) => Some((f.component.as_str(), import)),
+            _ => None,
+        })
+    }
+
     pub fn position(&self, id: &str) -> Option<usize> {
         self.timeline.iter().position(|f| f.id == id)
     }

@@ -1,12 +1,14 @@
 //! Commands on Mahito's own documents, for which no other program has to run.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
 use mahito_headless::{Headless, Project};
+use mahito_model::doc::{Import, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Files, Model};
-use mahito_script::{Host, Job, Options, builtins, edit, execute};
+use mahito_script::{Host, Job, Options, builtins, edit, execute, policy};
 use serde_json::{Map, Value as Json, json};
 
 use crate::context::{Context, Remembered, picture, settle, unwrap};
@@ -108,6 +110,36 @@ pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Fa
         "status" => status(context),
         "new" => new(context, &params),
         "run" => run(context, &params),
+        "import" => import(context, params["file"].as_str().unwrap_or_default()),
+        "inspect" => {
+            let (path, model) = context.open()?;
+            let mut out = context.builtin(&model, name, Json::Object(params), &name_of(&path))?;
+            // Whoever asks may not have seen the import.
+            if out.get("summary").is_some() {
+                tell_left_out(&model, &mut out["summary"], |_, _| true);
+            }
+            // Fusion's API has no word for the file a component is from.
+            for component in out.pointer_mut("/components/items").and_then(Json::as_array_mut).into_iter().flatten() {
+                let whose = model.doc.components.iter().find(|c| component["name"] == c.name);
+                if let Some((_, import)) = whose.and_then(|c| model.doc.imports().find(|(id, _)| *id == c.id)) {
+                    component["file"] = json!(import.file);
+                    let left_out = model.files().left_out(import);
+                    if !left_out.is_empty() {
+                        component["left_out"] = json!(left_out);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "export" => {
+            let (path, model) = context.open()?;
+            let mut out = context.builtin(&model, name, Json::Object(params), &name_of(&path))?;
+            let suppliers = suppliers(&model, out["component"].as_str().unwrap_or_default());
+            if !suppliers.is_empty() {
+                out["suppliers"] = json!(suppliers);
+            }
+            Ok(out)
+        }
         "undo" => travel(context, -steps()),
         "redo" => travel(context, steps()),
         "history" => {
@@ -167,17 +199,23 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
     let path = context.document()?;
     let mut store = if probe { None } else { Some(Store::open(&path)?) }; // held until the result is written
     let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
-    let headless = Arc::new(Headless::new(context.model(&path, &text)?, true));
+    let model = context.model(&path, &text)?;
+    let before: Vec<String> = model.doc.imports().map(|(component, _)| component.to_owned()).collect();
+    let headless = Arc::new(Headless::new(model, true));
     let host: Arc<dyn Host> = headless.clone();
     let mut options = context.options(params.get("params").cloned().unwrap_or(json!({})));
     options.limits = json!({ "timeout_ms": params.get("timeout_ms") });
     let mut out = settle(edit(&host, code, &options), &name_of(&path), probe, true)?;
     let model = headless.model();
+    // By the component: the file of one that was there can be another now.
+    let new = |component: &str, _: &Import| !before.iter().any(|known| known == component);
+    tell_left_out(&model, &mut out, new);
     if let Some(store) = &mut store
         && headless.modified()
     {
         let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
         let label = context.label.clone().unwrap_or_else(|| first.chars().take(60).collect());
+        keep_out(context, &path, &model.doc, &mut out, |c, import| import.supplier.is_some() && new(c, import))?;
         out["step"] = json!(store.save(&model.doc, &label)?);
         context.prepare_next(&model);
     }
@@ -186,6 +224,71 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
         out["preview"] = context.preview(&model, &view, &path)?;
     }
     Ok(out)
+}
+
+/// Imports a STEP file, and first copies one from outside the project beside the document.
+fn import(context: &Context, given: &str) -> Result<Json, Failure> {
+    let document = context.document()?;
+    let mut file = context.inside(given).map_err(|e| e.hint("With --allow fs it is copied beside the document."))?;
+    let mut copied = None;
+    if policy::inside(&file, &context.project).is_err() {
+        let beside = document.with_file_name(file.file_name().unwrap_or_default());
+        let read = |path: &Path| match path.is_file() {
+            true => std::fs::read(path).map_err(store::cannot("read", path)),
+            false => Err(Failure::new("FILE_ERROR", format!("{} is not a file.", path.display()))),
+        };
+        let bytes = read(&file)?;
+        if !beside.exists() {
+            store::write(&beside, &bytes)?;
+            copied = Some(beside.clone());
+        } else if read(&beside)? != bytes {
+            let message = format!("Another {} is beside the document already.", name_of(&beside));
+            return Err(Failure::new("BAD_PARAMS", message).hint("Give one of the two another name."));
+        }
+        file = beside;
+    }
+    const SCRIPT: &str = "const all = app.importManager
+        const { component } = all.importToTarget2(all.createSTEPImportOptions(ma.params.file), root).item(0)
+        return { component: component.name, part_number: component.partNumber, description: component.description,
+          bodies: component.bRepBodies.toArray().map((b) => b.name) }";
+    let label = context.label.clone().or_else(|| Some(format!("import {}", name_of(&file))));
+    let params = json!({ "code": SCRIPT, "params": { "file": file } });
+    let done = run(&Context { label, ..context.clone() }, params.as_object().unwrap_or(&Map::new()));
+    if let (Err(_), Some(copy)) = (&done, copied) {
+        let _ = std::fs::remove_file(copy);
+    }
+    let mut out = done?;
+    if let Json::Object(told) = out["result"].take()
+        && let Some(out) = out.as_object_mut()
+    {
+        out.retain(|key, _| !["result", "logs", "stats"].contains(&key.as_str()));
+        out.extend(told);
+    }
+    Ok(out)
+}
+
+/// The parts in a component that are made from a file of a supplier.
+fn suppliers(model: &Model, component: &str) -> Vec<Json> {
+    let doc = &model.doc;
+    let mut inside: Vec<&str> = doc.components.iter().filter(|c| c.name == component).map(|c| c.id.as_str()).collect();
+    let mut i = 0;
+    while let Some(&at) = inside.get(i) {
+        for feature in doc.timeline.iter().filter(|f| f.component == at) {
+            if let What::Occurrence(o) = &feature.what
+                && !inside.contains(&o.places.as_str())
+            {
+                inside.push(&o.places);
+            }
+        }
+        i += 1;
+    }
+    let there = |id: &str| inside.contains(&id) && model.bodies().iter().any(|b| b.component == id);
+    let of = |(id, import): (&str, &Import)| {
+        let component = doc.component(id)?;
+        let supplier = import.supplier.as_ref().filter(|_| there(id))?;
+        Some(json!({ "component": component.name, "part_number": component.part_number, "supplier": supplier }))
+    };
+    doc.imports().filter_map(of).collect()
 }
 
 fn travel(context: &Context, steps: i64) -> Result<Json, Failure> {
@@ -404,6 +507,44 @@ fn note(out: &mut Json, text: String) {
     if let Some(notes) = out["notes"].as_array_mut() {
         notes.push(json!(text));
     }
+}
+
+/// Says what imports left out, by their file.
+fn tell_left_out(model: &Model, out: &mut Json, which: impl Fn(&str, &Import) -> bool) {
+    let mut told = Map::new();
+    for (_, import) in model.doc.imports().filter(|(component, import)| which(component, import)) {
+        let left_out = model.files().left_out(import);
+        if !left_out.is_empty() {
+            told.insert(import.file.clone(), json!(left_out));
+        }
+    }
+    if !told.is_empty() {
+        out["left_out"] = json!(told);
+    }
+}
+
+/// Has version control leave out the files of imports that may not be passed on, and says which are new
+/// there. Git is not asked whether it has one already: it runs what the settings of a project name.
+fn keep_out(
+    context: &Context,
+    path: &Path,
+    doc: &Document,
+    out: &mut Json,
+    which: impl Fn(&str, &Import) -> bool,
+) -> Result<(), Failure> {
+    // Whoever names a document answers for its folder.
+    let folders = [&*context.project, path.parent().unwrap_or(path)];
+    let mut ignored = BTreeSet::new();
+    for (_, import) in doc.imports().filter(|(component, import)| which(component, import)) {
+        if store::ignore(&path.with_file_name(&import.file), &folders)? {
+            ignored.insert(&import.file);
+        }
+    }
+    if !ignored.is_empty() {
+        out["kept_out_of_git"] = json!(ignored);
+        note(out, "A file that git already has stays in it until `git rm --cached` takes it out.".into());
+    }
+    Ok(())
 }
 
 fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {

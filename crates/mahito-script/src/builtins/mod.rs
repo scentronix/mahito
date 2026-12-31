@@ -49,6 +49,14 @@ macro_rules! finding {
     };
 }
 
+/// A script that is handed `MADE_UP`: what the number looks like that Fusion makes up for a component that was
+/// given none. It is the time it was made.
+macro_rules! with_made_up {
+    ($script:literal) => {
+        concat!("((MADE_UP) => ", include_str!($script), ")(/^\\d{4}(-\\d\\d){5}-\\d{3}$/)")
+    };
+}
+
 const ALL: &[Builtin] = &[
     builtin("inspect", Mode::Read, "ma.inspect", &[]),
     builtin("measure", Mode::Read, "(params) => ({ bodies: ma.measure(params), issues: ma.issues() })", &[]),
@@ -66,7 +74,7 @@ const ALL: &[Builtin] = &[
     // The same with toolpaths, for which Fusion has to change its workspace and what is selected.
     builtin("preview.toolpaths", Mode::Probe, finding!("preview.js", cam!("toolpaths")), &[Cap::Ui]),
     builtin("push", Mode::Edit, include_str!("push.js"), &[]),
-    builtin("pull", Mode::Probe, concat!("(", include_str!("ungrouped.js"), ")(", include_str!("pull.js"), ")"), &[]),
+    builtin("pull", Mode::Probe, concat!("(", include_str!("ungrouped.js"), ")(", with_made_up!("pull.js"), ")"), &[]),
     builtin("restore", Mode::Direct, include_str!("restore.js"), &[Cap::Cloud]),
     builtin("cam.enable", Mode::Direct, cam!("enable"), &[Cap::Ui]),
     builtin("cam.generate", Mode::Direct, cam!("generate"), &[]),
@@ -82,5 +90,5 @@ pub fn find(name: &str) -> Option<&'static Builtin> {
 
 /// The scripts any other script can call, as `ma.inspect(...)`.
 pub(crate) fn library() -> &'static str {
-    include_str!("report.js").trim_end()
+    with_made_up!("report.js")
 }

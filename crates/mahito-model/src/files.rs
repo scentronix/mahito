@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mahito_kernel::{KernelError, step};
 
-use crate::doc::{Component, Document, Import, What};
+use crate::doc::{Component, Document, Import};
 use crate::eval::ModelError;
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -107,9 +107,8 @@ impl Files {
 
     /// What a document works out to depends on besides its text: what is in its files now.
     pub fn state(&self, doc: &Document) -> String {
-        let imports = doc.timeline.iter().filter_map(|f| if let What::Import(i) = &f.what { Some(i) } else { None });
         let sum = |i: &Import| self.seen(&i.file, false).map_or("-".into(), |content| content.sum.clone());
-        imports.map(|i| format!("{}\n", sum(i))).collect()
+        doc.imports().map(|(_, i)| format!("{}\n", sum(i))).collect()
     }
 
     /// Looks at a file that is to be imported.

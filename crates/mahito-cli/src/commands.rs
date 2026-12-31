@@ -213,6 +213,19 @@ pub const COMMANDS: &[Command] = &[
         ],
     },
     Command {
+        name: "import",
+        places: &[Document],
+        summary: "Bring in a STEP file as one part, with all its bodies.",
+        details: "The document names the file and reads the part from it each time, so the file has to stay as it \
+                  is, in the project folder. One from elsewhere is copied beside the document, with --allow fs. \
+                  Faces that are flat, cylindrical, conical, spherical or toroidal can be read, others are \
+                  refused. What else is in the file is left out, and `left_out` names it, here and in `ma inspect`. \
+                  The part number and the description come from a name such as `6661K82_Ball Bearing.STEP`, or \
+                  else from the file; a script can set both, as partNumber and description of the component.",
+        params: &[param("file", Kind::Text, "The STEP file.").subject().required()],
+        examples: &["import parts/motor.step", "import '~/Downloads/6661K82_Ball Bearing.STEP' --allow fs"],
+    },
+    Command {
         name: "inspect",
         places: BOTH,
         summary: "Describe the design: components, bodies, materials, sketches, construction, parameters, threads, joints, timeline, issues.",
@@ -295,7 +308,7 @@ pub const COMMANDS: &[Command] = &[
         details: "Mahito's own modeller writes step, stl and 3mf, and dxf, which Fusion does not. Fusion also writes f3d (its own archive, with the \
                   timeline), iges, sat, smt, obj and usdz: `ma push` first, then `ma fusion export`. `issues` lists the \
                   features with a warning or an error. The file is written all the same, without those that have \
-                  an error.",
+                  an error. `suppliers` names the parts in it that are made from a supplier's file.",
         params: &[
             param("out", Kind::Text, "The file to write, inside the project folder.").subject().required(),
             param("format", Kind::Text, "The format, if the file's name does not say it.")

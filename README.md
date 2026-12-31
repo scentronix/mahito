@@ -182,6 +182,7 @@ The add-in has not been tried in a Fusion on Windows.
 | `ma guide` | The documentation: start, scripting, recipes, fusion, cam, confinement |
 | `ma run plate.js` | Run a script against the document in this folder |
 | `ma run plate.js --param width=60 --probe` | Try it with another width, and keep nothing |
+| `ma import motor.step` | Bring in a STEP file as one part, with all its bodies |
 | `ma inspect bodies,parameters` | Describe what is in it |
 | `ma preview --view all` | Take a picture: front, top, right and iso in one, with a scale |
 | `ma diff --preview` | Say what the last step did to the shape, with a picture of it |

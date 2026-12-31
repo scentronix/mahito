@@ -147,6 +147,11 @@
     return out;
   };
 
+  const numbered = (c) => {
+    const number = text(read(c, "partNumber")), about = text(read(c, "description"));
+    return { ...(number && !MADE_UP.test(number) ? { part_number: number } : {}), ...(about ? { description: about } : {}) };
+  };
+
   const joint = (j) => {
     const motion = read(j, "jointMotion");
     const out = {
@@ -253,7 +258,7 @@
       ...listing(components(), limit, (c) => ({
         name: read(c, "name"), root: c.equals(design.rootComponent), bodies: count(read(c, "bRepBodies")),
         sketches: count(read(c, "sketches")), joints: count(read(c, "joints")),
-        children: list(read(c, "occurrences")).slice(0, 50).map((o) => read(o, "name")),
+        children: list(read(c, "occurrences")).slice(0, 50).map((o) => read(o, "name")), ...numbered(c),
       })),
       occurrences: listing(list(read(design, "rootComponent", "allOccurrences")), limit, (o) => ({
         path: read(o, "fullPathName"), component: read(o, "component", "name"), visible: read(o, "isLightBulbOn") ?? true,
