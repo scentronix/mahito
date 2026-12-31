@@ -858,7 +858,7 @@ fn aimed(ring: &Ring, row: &Row, angle: f64, long: f64) -> Row {
 mod tests {
     use super::*;
     use crate::brep::Edge;
-    use crate::{Brep, Registry, Solid, sew};
+    use crate::{Brep, Registry, Solid, Ways, sew};
 
     fn named(curves: impl IntoIterator<Item = Curve>) -> Loop {
         curves.into_iter().enumerate().map(|(i, c)| (c, format!("side:{i}").into())).collect()
@@ -910,7 +910,7 @@ mod tests {
     }
 
     fn try_solid(sections: &[Section], leave: [Leave; 2], closed: bool) -> Result<Solid> {
-        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
+        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
         let (patches, caps) = loft(sections, leave, closed, &ends)?;
         sew(&mut Registry::default(), &patches, &caps)
     }
@@ -1285,7 +1285,7 @@ mod tests {
             let b = Brep::of(&try_solid(&ring, [Leave::Free; 2], true).unwrap());
             b.check_measures().unwrap();
             let ends =
-                Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
+                Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
             let (patches, _) = loft(&ring, [Leave::Free; 2], true, &ends).unwrap();
             let volume = patches.iter().map(|patch| below(&patch.surface)).sum::<f64>().abs();
             assert!((b.volume - volume).abs() < 1e-8 * volume, "{} for {volume}", b.volume);

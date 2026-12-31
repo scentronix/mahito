@@ -7,7 +7,7 @@
 
 use crate::boolean::{Op, combine};
 use crate::brep::{Brep, Edge, EdgeCurve, edges_at};
-use crate::build::{Curve, Ends, Profile, Registry, arc_points, revolve, sphere_patch, swept};
+use crate::build::{Curve, Ends, Profile, Registry, Ways, arc_points, revolve, sphere_patch, swept};
 use crate::math::{Frame, V2, V3, least_step, v2, v3};
 use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
@@ -724,7 +724,7 @@ fn corner_label(label: &Label) -> Label {
 
 /// The blend of one edge, between its two stops.
 fn sweep(registry: &mut Registry, plan: &Planned) -> Result<Solid> {
-    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2], up: V3::ZERO, against: Vec::new() };
+    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2], ways: Ways::RANKS, up: V3::ZERO };
     let track = &plan.track;
     let Some((_, turn)) = track.round else {
         let at = |i: usize| {

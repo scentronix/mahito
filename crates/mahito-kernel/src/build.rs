@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 
 use crate::arrange;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
-use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid};
+use crate::solid::{Back, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
 
 /// Facets round a full turn. A multiple of 8, so quarter and eighth turns fall on facet edges.
@@ -524,6 +524,24 @@ pub(crate) fn check_profile(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+/// Which way the edges run that sides have with the start.
+#[derive(Clone, Debug)]
+pub enum Ways {
+    /// All by the ranks, and those round the holes of a taper and of a sweep not as in Fusion: as up to 0.1.4.
+    Old,
+    /// Those of these sides counter-clockwise round the start or not, whatever the ranks say. All others by them.
+    Settled(Vec<(Label, bool)>),
+}
+
+impl Ways {
+    /// All by the ranks.
+    pub const RANKS: Ways = Ways::Settled(Vec::new());
+
+    pub(crate) fn settled(&self) -> &[(Label, bool)] {
+        if let Ways::Settled(sides) = self { sides } else { &[] }
+    }
+}
+
 /// Labels for the two ends of an extrusion or a partial revolution.
 #[derive(Clone, Debug)]
 pub struct Ends {
@@ -531,22 +549,42 @@ pub struct Ends {
     pub end: Label,
     /// Their ranks, where the sides have 0.
     pub ranks: [i32; 2],
+    pub ways: Ways,
     /// The way y points in the sketch the profile is from, which it does on an end in that plane too.
     pub up: V3,
-    /// The sides whose edge with the start runs the other way than the ranks say.
-    pub against: Vec<Label>,
 }
 
 impl Ends {
-    /// Notes on the sides which of them have an edge that runs the other way.
-    pub fn note(&self, solid: &mut Solid) {
-        // A side of a sweep also has the name of a piece of the path.
-        let is = |face: &Label, side: &Label| {
-            face.strip_prefix(&**side).is_some_and(|on| on.is_empty() || on.starts_with(':'))
-        };
-        for face in solid.faces.iter_mut().filter(|f| self.against.iter().any(|side| is(&f.label, side))) {
-            face.against = Some(self.start.clone());
+    /// Tells the sides which way their edges with the start run.
+    pub(crate) fn note(&self, faces: &mut [Face]) {
+        let Some(start) = faces.iter().find(|f| f.label == self.start) else { return };
+        let Surface::Plane { o, .. } = start.surface else { return };
+        let flat = Flat::through(o, start.normal(o));
+        for (label, left) in self.ways.settled() {
+            faces.iter_mut().filter(|f| f.label == *label).for_each(|f| f.settled = Some((flat, *left)));
         }
+    }
+}
+
+/// Tells the sides of a sweep that comes back into the plane it began in where the edges at its two ends are. `rings`
+/// has the points of the profile there.
+pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings: [&[V3]; 2]) {
+    let Some((flat, _)) = faces.iter().find_map(|f| f.settled) else { return };
+    if rings[1].iter().any(|p| flat.dist(*p).abs() > WELD) {
+        return;
+    }
+    let mut base = 0;
+    for points in outline {
+        for i in 0..points.len() {
+            let face = &mut faces[points[i].1];
+            if face.settled.is_some() {
+                let back = face.back.get_or_insert(Back { start: Vec::new(), end: Vec::new(), left: true });
+                for (edge, ring) in [&mut back.start, &mut back.end].into_iter().zip(rings) {
+                    edge.extend([ring[base + i], ring[base + (i + 1) % points.len()]]);
+                }
+            }
+        }
+        base += points.len();
     }
 }
 
@@ -557,6 +595,7 @@ fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face>
     for (face, rank) in faces[sides..].iter_mut().zip(ends.ranks) {
         face.rank = rank;
     }
+    ends.note(&mut faces);
     faces
 }
 
@@ -719,7 +758,13 @@ fn tapered(
     }
     facets.push(Facet::new(Flat::through(plane.point(v3(0.0, 0.0, from)), -plane.z), low_loops, caps));
     facets.push(Facet::new(Flat::through(plane.point(v3(0.0, 0.0, to)), plane.z), high_loops, caps + 1));
-    let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
+    let mut faces = ranked(faces, caps as usize, ends, plane.z);
+    if let Ways::Settled(_) = ends.ways {
+        // Fusion makes a hole as if it took a body of its own away.
+        let outside = profile.loops.first().map_or(0, Vec::len);
+        faces[outside..caps as usize].iter_mut().for_each(|f| (f.rank, f.settled) = (2 * ends.ranks[0], None));
+    }
+    let solid = Solid { points: pool.points, facets, faces };
     solid.check()?;
     Ok(solid)
 }
@@ -903,7 +948,12 @@ pub fn revolve(
         ranks: if turning.dot(axis.z) < 0.0 { [ends.ranks[1], ends.ranks[0]] } else { ends.ranks },
         ..ends.clone()
     };
-    let faces = ranked(faces, sides, &ends, turning);
+    let mut faces = ranked(faces, sides, &ends, turning);
+    if !full {
+        let ring = |k: usize| -> Vec<V3> { rings[k].iter().flatten().map(|&v| pool.points[v as usize]).collect() };
+        let (low, high) = (ring(0), ring(steps));
+        note_back(&mut faces, &outline, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] });
+    }
     let solid = Solid { points: pool.points, facets, faces }.dissolve();
     solid.check()?;
     Ok(solid)

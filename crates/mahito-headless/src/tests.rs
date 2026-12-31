@@ -27,12 +27,14 @@ pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
     run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
-/// A document as Mahito up to 0.1.4 would have it, which made a side of each piece.
+/// A document as Mahito up to 0.1.4 would have it, which made a side of each piece, and had edges run otherwise.
 pub(crate) fn as_in_0_1_4(text: &str) -> Document {
     let mut old: Json = serde_json::from_str(text).unwrap();
     old["mahito"] = json!(1);
     for feature in old["timeline"].as_array_mut().unwrap() {
-        feature.as_object_mut().unwrap().remove("joined");
+        for new in ["joined", "forward"] {
+            feature.as_object_mut().unwrap().remove(new);
+        }
     }
     Document::from_json(&old.to_string()).unwrap()
 }
@@ -1193,9 +1195,9 @@ fn picked_profiles_are_followed_one_by_one() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The arcs round the ends of an extrusion all turn the way the sketch faces, also where several
-/// profiles are picked, but for those of holes. Two circles of radius 10 that overlap by as much, with
-/// a hole of radius 2 where they do.
+/// The arcs round the ends of an extrusion all turn the way the sketch faces, also where several profiles are picked,
+/// but for those of holes, and at the far end those that go inward. Two circles of radius 10 that overlap by as much,
+/// with a hole of radius 2 where they do. The sums are what Fusion gave for this script.
 #[test]
 fn arcs_of_an_outline_turn_one_way() {
     let sums = built(
@@ -1211,9 +1213,9 @@ fn arcs_of_an_outline_turn_one_way() {
         }
         return sums"#,
     );
-    // In thirds of a turn at both ends: an outer arc is two, one between the circles is one.
+    // In thirds of a turn at both ends: an outer arc is two, one between the circles is one, or none if it goes inward.
     let third = 4.0 / 3.0;
-    let wanted = [third, 2.0 * third - 0.8, 2.0 * third, 4.0 * third - 0.8, 4.0 * third];
+    let wanted = [2.0 * third, 2.0 * third - 0.8, 2.0 * third, 4.0 * third - 0.8, 4.0 * third];
     for (i, wanted) in wanted.into_iter().enumerate() {
         assert_eq!(sums[i][0], 1, "{sums}");
         assert!((sums[i][1].as_f64().unwrap() - wanted).abs() < 1e-6, "{i}: {sums}");
@@ -1612,7 +1614,7 @@ fn a_sweep_has_the_parameters_fusion_gives_it() {
 }
 
 /// The edges of a mirrored sweep run as those of the first do in the mirror, those of its hole too. The
-/// outer ones Fusion measured.
+/// sums are what Fusion gave for this script.
 #[test]
 fn a_mirrored_sweep_runs_as_in_a_mirror() {
     let sums = built(
@@ -2380,17 +2382,140 @@ fn sides_of_an_older_document_do_not_become_one() {
     assert_eq!([24, 20, 24].map(|k| at(&host, k)), [bent.clone(), json!([[12], ["Sketch2", "Extrude2"]]), bent]);
 }
 
-/// What needs the fifth format: sides that are one, or a name of such a side. Not lines that only nearly go on, or
-/// that go on in the sketch but not round a profile that is used.
+/// What was put on edges of an older document stays there, though they run the other way in a new one, as in Fusion.
+/// The places are those 0.1.4 gave.
 #[test]
-fn only_joined_sides_need_the_fifth_format() {
+fn what_is_on_an_edge_of_an_older_document_stays() {
+    let host = open();
+    built(
+        &host,
+        r#"const turn = (b, e) => { const l = root.features.circularPatternFeatures, i = l.createInput(collection([b]), e); i.quantity = value("2"); i.totalAngle = value("50 deg"); l.add(i) }
+        const s = sketch(), P = [[0, 0], [0, 4], [4, 4], [4, 0]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))); P.forEach((p, i) => line(s, p, P[(i + 1) % 4]))
+        const b = extrude(prof(s), 1).bodies.item(0)
+        turn(box(5, 1, 6, 2, "5 mm").bodies.item(0), b.edges.toArray().find((e) => isLine(e) && ends(e).every((p) => p.x > 3.9 && p.z < 1e-6)))
+        const put = (x, draw, make, rim) => {
+          const place = (y) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, y, 0); return root.occurrences.addNewComponent(m) }
+          const one = place(10), c = one.component, t = c.sketches.add(c.xYConstructionPlane); draw(t)
+          make(c, t.profiles.toArray().sort((p, q) => q.profileLoops.count - p.profileLoops.count || area(q) - area(p))[0])
+          const two = place(20), pin = two.component, u = pin.sketches.add(pin.xYConstructionPlane); circle(u, 0.3, 0, 0.2); pin.features.extrudeFeatures.addSimple(prof(u), value("4 mm"), NEW)
+          const low = (o, r) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().find((e) => !isLine(e) && Math.abs(e.geometry.center.z) < 1e-6 && Math.abs(e.geometry.radius - r) < 1e-6), F.JointKeyPointTypes.CenterKeyPoint)
+          const i = root.joints.createInput(low(two, 0.2), low(one, rim)); i.setAsRigidJointMotion(); root.joints.add(i)
+        }
+        const up = (taper) => (c, p) => { const l = c.features.extrudeFeatures, i = l.createInput(p, NEW); i.setDistanceExtent(false, value(1)); i.taperAngle = value(taper); l.add(i) }
+        const pipe = (c, p) => { const t = c.sketches.add(c.xZConstructionPlane), at = (z) => t.modelToSketchSpace(point(0, 0, z)), l = c.features.sweepFeatures; l.add(l.createInput(p, c.features.createPath(line(t, at(0), at(3)), true), NEW)) }
+        put(0, (s) => { rect(s, -2, -2, 2, 2); circle(s, 0, 0, 1) }, up("5 deg"), 1)
+        put(10, (s) => { circle(s, 0, 0, 1); circle(s, 0, 0, 0.6) }, pipe, 0.6)
+        put(20, (s) => { rect(s, -2, -2, 2, 2); circle(s, 2, 0, 0.7) }, up("0 deg"), 0.7)"#,
+    );
+    let at = |host: &Arc<Headless>| {
+        run(
+            host,
+            "const z = (b) => Math.round(b.physicalProperties.centerOfMass.z * 1e5) / 1e5
+            return [root.bRepBodies.toArray(), root.occurrences.toArray().map((o) => o.bRepBodies.item(0))].map((l) => l.map(z))",
+        )
+    };
+    let text = host.model().doc.to_json();
+    let old = Arc::new(Headless::new(Model::new(as_in_0_1_4(&text)).unwrap(), false));
+    assert_eq!(at(&old), json!([[0.5, 0.25, -0.98837], [0.51178, -0.2, 1.5, 0.2, 0.5, -0.2]]));
+    assert_eq!(at(&host), json!([[0.5, 0.25, 1.30976], [0.51178, 0.2, 1.5, -0.2, 0.5, 0.2]]));
+    let text = old.model().doc.to_json();
+    assert!(text.starts_with("{\n  \"mahito\": 1,") && !text.contains("\"forward\""));
+}
+
+/// A circle that was a hole when the feature was made has its edge run as one where it comes over the rim, and one from
+/// the rim as it was drawn where it becomes a hole. The numbers are Fusion's.
+#[test]
+fn an_edge_runs_on_when_its_curve_crosses_the_rim() {
+    let said = built(
+        &open(),
+        r#"const out = []
+        const ways = { up: (p) => extrude(p, 1), down: (p) => extrude(p, -1), sweep: (p) => { const t = sketch(XZ), at = (z) => t.modelToSketchSpace(point(0, 0, z)); return sweep(p, line(t, at(0), at(2))) } }
+        for (const make of Object.values(ways)) for (const steps of [[2, 4, 2], [4, 2, 4]]) {
+          const s = sketch(); rect(s, 0, 0, 4, 3); const c = circle(s, steps[0], 1.5, 0.5)
+          const f = make(s.profiles.toArray().sort((p, q) => area(q) - area(p))[0])
+          out.push(steps.map((x) => {
+            c.centerSketchPoint.move(C.Vector3D.create(x - c.centerSketchPoint.geometry.x, 0, 0))
+            return f.bodies.item(0).edges.toArray().filter((e) => !isLine(e) && Math.abs(e.geometry.center.z) < 1e-6).map((e) => e.geometry.normal.z)
+          }))
+        }
+        return out"#,
+    );
+    let (hole, rim) = (json!([[-1.0], [-1.0], [-1.0]]), json!([[1.0], [1.0], [1.0]]));
+    let said: Vec<Vec<Vec<f64>>> = serde_json::from_value(said).unwrap();
+    assert_eq!(json!(said), json!([hole, rim, hole, rim, hole, rim]));
+}
+
+/// What needs the fifth format: edges that run another way than up to 0.1.4, sides that are one, or a name of such a
+/// side. Not lines that only nearly go on, or that go on in the sketch but not round a profile that is used.
+#[test]
+fn what_needs_the_fifth_format() {
     let front = "const at = (bend, y) => { const s = sketch(), p = [[0, 0], [3, bend], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
           p.forEach((a, i) => line(s, a, p[(i + 1) % 5])); return [p[1], extrude(prof(s), 1).bodies.item(0)] }";
     let apart = "const [mid, b] = at(0), f = fillet(b.edges.toArray().filter((e) => ends(e).every((p) => p.y < 0.1 && p.z > 0.99)), 0.1)
         f.timelineObject.isSuppressed = true; mid.move(C.Vector3D.create(0, -0.3, 0))";
-    let divided = "const s = sketch(); [[0, 0, 3, 0], [3, 0, 6, 0], [6, 0, 6, 4], [6, 4, 0, 4], [0, 4, 0, 0], [1, 0, 1, 4], [5, 0, 5, 4]].forEach(([a, b, c, d]) => line(s, point(a, b, 0), point(c, d, 0)))
+    let divided = "const s = sketch(); [[0, 0, 3, 0], [3, 0, 6, 0], [6, 0, 6, 4], [6, 4, 0, 4], [0, 4, 0, 0], [1, 0, 1, 4], [5, 4, 5, 0]].forEach(([a, b, c, d]) => line(s, point(a, b, 0), point(c, d, 0)))
         s.profiles.toArray().filter((p) => p.areaProperties().area < 5).forEach((p) => extrude(p, 1))";
-    for (format, script) in [(5, "at(0)"), (1, "at(1e-9)"), (5, apart), (1, divided)] {
+    let clockwise =
+        "const s = sketch(), p = [[0, 0], [0, 4], [6, 4], [6, 0]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        p.forEach((a, i) => line(s, a, p[(i + 1) % 4])); extrude(prof(s), 1)";
+    let hole = |taper: u8| {
+        format!(
+            "const s = sketch(); rect(s, 0, 0, 6, 4); circle(s, 3, 2, 1); const l = root.features.extrudeFeatures
+            const i = l.createInput(s.profiles.toArray().sort((p, q) => area(q) - area(p))[0], NEW)
+            i.setDistanceExtent(false, value(1)); i.taperAngle = value('{taper} deg'); l.add(i)"
+        )
+    };
+    let to = |set: &str| {
+        clockwise.replace(
+            "extrude(prof(s), 1)",
+            &format!("const l = root.features.extrudeFeatures, i = l.createInput(prof(s), NEW); {set}; l.add(i)"),
+        )
+    };
+    let (symmetric, sides) =
+        (to("i.setSymmetricExtent(value(1), true)"), to("i.setTwoSidesDistanceExtent(value(1), value(2))"));
+    let cut = format!("box(-1, -1, 7, 5, 2); {}", clockwise.replace("extrude(prof(s), 1)", "extrude(prof(s), 1, CUT)"));
+    let pipe = |path: &str| {
+        format!(
+            "const s = facing((s, at) => {{ circle(s, ...at(0, 0), 0.4); circle(s, ...at(0, 0), 0.3) }}), x = (a, b) => line(sketch(), point(a, 0, 0), point(b, 0, 0))
+            sweep(s.profiles.toArray().find((p) => p.profileLoops.count === 2), {path})"
+        )
+    };
+    let (along, against, through, bent) = (pipe("x(0, 3)"), pipe("x(0, -3)"), pipe("x(-2, 3)"), pipe("elbow()"));
+    let turned = |both: bool, angle: &str| {
+        format!(
+            "const s = sketch(); rect(s, 1, 0, 3, 3); const l = root.features.revolveFeatures, i = l.createInput(prof(s), root.yConstructionAxis, NEW)
+            i.setAngleExtent({both}, value('{angle} deg')); l.add(i)"
+        )
+    };
+    let (part, full, both) = (turned(false, "90"), turned(false, "360"), turned(true, "50"));
+    let down = "const s = sketch(); rect(s, 0, 0, 4, 3); const l = root.features.extrudeFeatures, i = l.createInput(prof(s), NEW)
+        i.setDistanceExtent(false, value(-1)); i.taperAngle = value('5 deg'); l.add(i)";
+    let flush = cut.replace("CUT", "INTERSECT");
+    let edges = [
+        // What is joined in one plane ran by the body it was joined to.
+        (5, "box(0, 0, 4, 3, 2); box(3, 1, 6, 2, 1, JOIN)"),
+        (3, "box(0, 0, 4, 3, 2); const s = layer(2); circle(s, 2, 1.5, 1); extrude(prof(s), 1, JOIN)"),
+        (
+            5,
+            "box(0, 0, 4, 3, 2); box(3, 1, 6, 2, 1); const c = root.features.combineFeatures; c.add(c.createInput(body(0), collection([body(1)])))",
+        ),
+        (5, down),
+        (3, &flush),
+        (5, &part),
+        (1, &full),
+        (1, &both),
+        (5, clockwise),
+        (1, &symmetric),
+        (1, &sides),
+        (3, &cut),
+        (1, &hole(0)),
+        (5, &hole(5)),
+        (5, &along),
+        (1, &against),
+        (1, &through),
+        (1, &bent),
+    ];
+    for (format, script) in [(5, "at(0)"), (1, "at(1e-9)"), (5, apart), (1, divided)].into_iter().chain(edges) {
         let host = open();
         built(
             &host,
@@ -2401,6 +2526,32 @@ fn only_joined_sides_need_the_fifth_format() {
         );
         let text = host.model().doc.to_json();
         assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{script}: {}", &text[..20]);
+    }
+    // What is suppressed or fails needs it if it would when it is there. Of a join that is taken for granted.
+    let suppressed = "design.timeline.item(design.timeline.count - 1).isSuppressed = true";
+    let steep = |script: &str| {
+        let given = script.replace("value('5 deg')", "value('t')");
+        format!(
+            "design.userParameters.add('t', value('5 deg'), 'deg', ''); {given}
+            design.userParameters.itemByName('t').expression = '-85 deg'"
+        )
+    };
+    let up = down.replace("value(-1)", "value(1)");
+    let missed = format!("{cut}; design.timeline.item(1).isSuppressed = true");
+    let gone = "const s = sketch(), c = circle(s, 0, 0, 1); extrude(prof(s), 1); c.deleteMe()";
+    let (level, leaning) = (hole(0), hole(5));
+    let asleep = [(1, "box(0, 0, 4, 3, 2)"), (5, clockwise), (1, &symmetric), (1, &sides), (3, &cut), (1, &level)];
+    let asleep = asleep.into_iter().chain([(5, leaning.as_str()), (5, &part), (1, &full), (1, &both), (5, &along)]);
+    let asleep = asleep.chain([(1, against.as_str()), (1, &bent), (5, edges[0].1), (5, down)]);
+    let asleep = asleep.map(|(format, script)| (format, format!("{script}; {suppressed}")));
+    let fails = [(5, steep(down)), (1, steep(&up)), (3, missed), (1, gone.to_owned())];
+    for (format, script) in asleep.chain(fails) {
+        let host = open();
+        built(&host, &script);
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{script}: {}", &text[..20]);
+        let fails = host.model().first_issue().is_some();
+        assert_eq!(fails, !script.ends_with(suppressed), "{script}");
     }
 }
 

@@ -52,6 +52,12 @@ pub struct Face {
     /// Where a side face was swept to: along a line, or about an axis by the right hand. The
     /// edges between two sides run the same way. Zero where that is for the other side to say.
     pub run: V3,
+    /// The plane a side face was swept from, as the end in it looks, and whether its edge there runs
+    /// counter-clockwise round that end, whatever the ranks say. Only where [`crate::Ways`] settles that, or where it
+    /// follows from the edge of another side.
+    pub settled: Option<(Flat, bool)>,
+    /// If it comes back into that plane, how to tell the two edges it has there apart.
+    pub back: Option<Back>,
     /// Points where an edge of it ends though no other face meets there: round a sharp corner of a
     /// sweep Fusion has two halves of an ellipse.
     pub halves: Vec<V3>,
@@ -60,13 +66,46 @@ pub struct Face {
     /// Of a cylinder it is where Fusion begins to count angles, seen from the axis, or zero if that is
     /// not known.
     pub up: V3,
-    /// The face it has an edge with that runs the other way than the ranks say.
-    pub against: Option<Label>,
+}
+
+/// The edges of a side with the start and with the end of what it was swept from, where both are in one plane. A face
+/// there can be a part of the two at once when something was joined, so its name does not tell which of them it is.
+#[derive(Clone, Debug)]
+pub struct Back {
+    /// Along each of them, two points for every straight piece.
+    pub start: Vec<V3>,
+    pub end: Vec<V3>,
+    /// Whether the one with the end runs counter-clockwise round that, as in Fusion unless it is reflected.
+    pub left: bool,
+}
+
+impl Back {
+    /// Whether an edge that goes through a point is the one with the end.
+    pub(crate) fn is_end(&self, p: V3) -> bool {
+        let far = |edge: &[V3]| {
+            let to = |&[a, b]: &[V3; 2]| {
+                let d = b - a;
+                p.dist(a + d * ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0))
+            };
+            edge.as_chunks().0.iter().map(to).fold(f64::MAX, f64::min)
+        };
+        far(&self.end) < far(&self.start)
+    }
 }
 
 impl Face {
     pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
-        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new(), up: V3::ZERO, against: None }
+        Face {
+            surface,
+            flip,
+            label,
+            rank: 0,
+            run: V3::ZERO,
+            settled: None,
+            back: None,
+            halves: Vec::new(),
+            up: V3::ZERO,
+        }
     }
 
     /// The direction out of the solid at `p`.
@@ -350,12 +389,30 @@ impl Solid {
                 .map(|f| {
                     let rank = if mirrored { -f.rank } else { f.rank };
                     let halves = f.halves.iter().map(|&p| by.point(p)).collect();
+                    let settled = f.settled.map(|(flat, left)| {
+                        (Flat::through(by.point(flat.n * flat.d), by.dir(flat.n)), left != mirrored)
+                    });
+                    let points = |edge: &[V3]| edge.iter().map(|&p| by.point(p)).collect();
+                    let back = f.back.as_ref().map(|back| Back {
+                        start: points(&back.start),
+                        end: points(&back.end),
+                        left: back.left != mirrored,
+                    });
                     // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
                     let up = match f.surface {
                         Surface::Plane { n, .. } => by.dir(f.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
                         _ => by.dir(f.up),
                     };
-                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), halves, up, ..f.clone() }
+                    Face {
+                        surface: f.surface.moved(by),
+                        rank,
+                        run: by.dir(f.run),
+                        settled,
+                        back,
+                        halves,
+                        up,
+                        ..f.clone()
+                    }
                 })
                 .collect(),
         }

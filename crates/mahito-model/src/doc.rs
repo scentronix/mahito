@@ -19,9 +19,9 @@ use crate::units::{Kind, Units};
 /// the fifth with materials, with where a sketch on a face or on a plane parallel to one lies, with which face a curve
 /// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
 /// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
-/// which they do not know, or with a revolve or a curve from a file whose edges run as in Fusion, which they would turn
-/// round, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet metal,
-/// which they cannot read. All others are of the first.
+/// which they do not know, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
+/// would turn round, or with a side of several curves that is one face, which they would cut up, and the sixth with
+/// sheet metal, which they cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +130,11 @@ pub struct Feature {
     pub component: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
+    /// Whether an edge of a body it made or changed runs another way than up to 0.1.4 because its profile says so, as
+    /// was found when it was last worked out. Of one that is suppressed or fails, whether that may be so. What other
+    /// changes since then turned round does not count, as in a mirror or where a join makes two ends one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub otherwise: bool,
     #[serde(flatten)]
     pub what: What,
 }
@@ -199,6 +204,16 @@ impl What {
             | What::Revolve(Revolve { profiles, joined, .. })
             | What::Sweep(Sweep { profiles, joined, .. }) => Some((profiles, *joined)),
             _ => None,
+        }
+    }
+
+    /// Whether it has edges that run as in Fusion: see [`Extrude::forward`].
+    pub(crate) fn is_forward(&self) -> bool {
+        match self {
+            What::Extrude(Extrude { forward, .. })
+            | What::Revolve(Revolve { forward, .. })
+            | What::Sweep(Sweep { forward, .. }) => *forward,
+            _ => false,
         }
     }
 
@@ -456,6 +471,10 @@ pub struct Extrude {
     /// a feature that was made up to 0.1.4 have a side each, for what stands on them to stay as it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined: bool,
+    /// Whether the edges on its profile run as in Fusion. Those of a feature that was made up to 0.1.4 do not all, and
+    /// joints, patterns and axes on them have to stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -504,8 +523,7 @@ pub struct Revolve {
     pub angle: Quantity,
     #[serde(default)]
     pub symmetric: bool,
-    /// Whether the edges on its profile run round the way it goes from there, as in Fusion. They do not in a
-    /// document of before the fifth format, where joints, patterns and axes on them have to stay as they were.
+    /// As for an extrusion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,6 +559,9 @@ pub struct Sweep {
     /// As for an extrusion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined: bool,
+    /// As for an extrusion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -977,7 +998,7 @@ impl Document {
         let newest = |what: &What| match what {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) => true,
-            What::Revolve(r) => r.forward || constructed(&r.axis),
+            What::Revolve(r) => constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
             What::Rectangular(p) => p.rows().any(|row| row.way != Way::Drawn || constructed(&row.axis)),
             What::Joint(j) => [&j.one, &j.two].iter().any(|end| matches!(end.on, Spot::Point(_))),
@@ -985,7 +1006,7 @@ impl Document {
         };
         let of = |f: &Feature| match &f.what {
             What::Sheet(_) => 6,
-            what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) => 5,
+            what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) || f.otherwise => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.fixed || c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,

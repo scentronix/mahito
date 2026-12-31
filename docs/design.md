@@ -22,8 +22,10 @@ silicon).
 A document holds what a person would say about a design: parameters, sketches with their constraints, a
 timeline of features with expressions in it, components, joints. No geometry but where a sketch lies on
 a face, or on a plane that can tilt and is not across a curve, which depends on where that was before,
-and which way a row goes along an edge: all the rest is worked out from it. So it is small, it can be
-read and compared as text, and it can be built again somewhere else, which is what `push` does.
+and which way a row goes along an edge: all the rest is worked out from it. Only whether an edge runs
+another way than up to 0.1.4 is written down as well (`otherwise`), for the format to follow from the
+document alone. So it is small, it can be read and compared as text, and it can be built again
+somewhere else, which is what `push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -245,12 +247,12 @@ of its features. Some of what all that settled:
   wrong half without a rule.
 - What comes from an SVG file is fixed, and shows no more than its ends and centres: an ellipse has no axes, and
   a spline of one Bézier curve no control points. Its circles and arcs run to the right, about a normal that
-  looks away. So does the edge that a feature leaves in the plane of the sketch where one is in the outline, but
-  not where it is in a hole: a joint on it looks the other way than on a drawn one. A script draws such an arc
-  with `addByCenterStartEnd`, and turns a circle over with `Sketch.move`, as a push does. It can draw such a
-  spline as a `SketchFixedSpline` only, and fix neither that nor its ends. One whose ends meet has no ends then:
-  asking for them is an error. A push puts a fixed point there. An end of one that meets an end of another curve
-  can stay a point of its own: `merge` ties the two with a coincident constraint, and a pull makes them one
+  looks away. In an outline the edge that a feature leaves in the plane of the sketch goes by that, so that a
+  joint on it looks the other way than on a drawn one, but in a hole it runs as that of any other. A script draws
+  such an arc with `addByCenterStartEnd`, and turns a circle over with `Sketch.move`, as a push does. It can draw
+  such a spline as a `SketchFixedSpline` only, and fix neither that nor its ends. One whose ends meet has no ends
+  then: asking for them is an error. A push puts a fixed point there. An end of one that meets an end of another
+  curve can stay a point of its own: `merge` ties the two with a coincident constraint, and a pull makes them one
   again.
 - Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
@@ -462,11 +464,31 @@ of its features. Some of what all that settled:
   on the curve, and goes along it with the plane. There x is the `uDirection` whichever way the plane looks.
 - What hangs on a sketch point that `move` moves stays behind in Fusion until all is computed. In Mahito it goes
   along at once.
-- An edge of an extrusion goes the way it was drawn on the side of the sketch, and round the outside at the
-  other end, whatever is cut from the body or joined to it later. The edges of a cut have no such rule.
-- The edges round the start of a partial revolve run as those of an extrusion: round the way it goes from there,
-  the straight ones as well. An older document has them the other way and keeps that. Of a symmetric one Fusion
-  turns one edge round, along the inner arc of a rectangle, and Mahito does not.
+- In the plane of its sketch an edge of an extrusion, a partial revolve, a sweep or a base flange runs as its curve
+  was drawn: a line from its start to its end, an arc to the left, and the other way once a line of an outline has
+  turned round. It does so whatever is cut from the body or joined to it later, and turns along in a copy or a
+  mirror. The edges of a hole run round it with the body on their left, however they were drawn: on their right in
+  an extrusion that goes up with a taper, and in a sweep that sets off the way the sketch looks, unless its path is
+  of one piece, or of lines only with right angles between them or with nothing round in the profile. At the other
+  end all go round the outside, also where that is in the plane of the sketch again, as after half a turn, and is
+  one face with the start because of what was joined to it. The edges of a cut have no such rule, nor do those of
+  an intersection in a plane that the body it is made with ends in: they keep to that body. Of the edges a shell
+  makes inside, arcs and circles run as those outside that they are the wall's thickness from. Straight ones always
+  go one way in Fusion, and in Mahito they run as those outside too, which is the same over a side that was drawn
+  clockwise. The edge round a boss that is joined onto a face does not go by how the boss was drawn, but runs with
+  that face on its left.
+- The edge on the axis of a partial revolve, where its two ends meet, runs as its line was drawn as well, also if the
+  revolve is symmetric.
+- Which of the two an edge is, is settled when the feature is made: a circle that was a hole then and comes over the
+  rim later still runs as a hole, and one from the rim that becomes a hole as it was drawn. A push or a pull makes the
+  feature anew, so there it can run the other way. Of a feature from several profiles that touch, Mahito does not
+  know what a curve on the rim was drawn as once it is a hole.
+- A document of up to 0.1.4 keeps its edges the way they ran there, for its joints, patterns and planes to stay.
+- What has no rule we know runs by its faces in Mahito, and can differ. Of a feature to both sides or a symmetric
+  one Fusion turns an edge of each outline round. A side of lines that were drawn against each other goes either
+  way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but for
+  ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where something is joined
+  below the sketch, and the straight ones inside a shell at the far end.
 - A plane at an angle contains its line, also when that slants to the plane it is measured from.
 - An angle given as a number is rounded to 0.1 degree, and one given as text is not. `push` sends text.
 - Two planes that cross have two planes halfway. Fusion takes the one between the normal of the first and the

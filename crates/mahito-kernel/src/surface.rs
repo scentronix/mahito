@@ -595,6 +595,11 @@ impl Flat {
         self.n.dot(p) - self.d
     }
 
+    /// Whether the two are in one plane and look the same way.
+    pub fn is_level(&self, other: &Flat) -> bool {
+        self.n.dot(other.n) > 1.0 - 1e-9 && (self.d - other.d).abs() < WELD
+    }
+
     pub fn flipped(&self) -> Flat {
         Flat { n: -self.n, d: -self.d }
     }
