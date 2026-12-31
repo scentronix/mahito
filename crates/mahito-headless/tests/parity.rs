@@ -54,10 +54,76 @@ fn compare(path: &str, got: &Value, want: &Value, near: f64, out: &mut String) {
     }
 }
 
+/// Has each body that `measure` tells of say in which call it did, for `in_order`.
+const IN_STEPS: &str = r#"
+let _step = 0
+const measure = () => { _step += 1; const step = _step; return measured().map((body) => ({ ...body, step })) }
+"#;
+
+/// `measure` sorts bodies by volume. Of several with the same volume the last bit would decide, so those are
+/// taken in the order in which they lie nearest to the ones wanted. All others stay where they are, and so does
+/// a body of another call, or a case could mix up its steps.
+fn in_order(got: &Value, want: &Value) -> Value {
+    let (Value::Array(got), Value::Array(want)) = (got, want) else { return got.clone() };
+    let mut list = got.clone();
+    let same = |a: &Value, b: &Value| match (a["volume"].as_f64(), b["volume"].as_f64()) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+        _ => false,
+    };
+    let apart = |a: &Value, b: &Value| -> f64 {
+        let at = |b: &Value, i: usize| b["centre"][i].as_f64().unwrap_or(0.0);
+        (0..3).map(|i| (at(a, i) - at(b, i)).powi(2)).sum::<f64>().sqrt()
+    };
+    for i in 0..if list.len() == want.len() { want.len() } else { 0 } {
+        let here = apart(&list[i], &want[i]);
+        let together = |k: usize| !list[i]["step"].is_null() && list[k]["step"] == list[i]["step"];
+        let run =
+            (i + 1..want.len()).take_while(|k| together(*k) && same(&want[*k], &want[i]) && same(&list[*k], &list[i]));
+        let nearest = run.min_by(|a, b| apart(&list[*a], &want[i]).total_cmp(&apart(&list[*b], &want[i])));
+        if let Some(k) = nearest.filter(|k| apart(&list[*k], &want[i]) < here - 1e-6) {
+            list.swap(i, k);
+        }
+    }
+    Value::Array(list)
+}
+
+/// A result as the case gives it in Fusion.
+fn without_steps(value: &mut Value) {
+    match value {
+        Value::Array(list) => list.iter_mut().for_each(without_steps),
+        Value::Object(map) => {
+            map.remove("step");
+            map.values_mut().for_each(without_steps);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn only_bodies_of_the_same_volume_change_places() {
+    let body = |volume: f64, x: f64, step: u32| json!({ "volume": volume, "centre": [x, 0, 0], "step": step });
+    let (one, other) = (body(2.0, 1.0, 1), body(2.0 + 1e-12, 3.0, 1));
+    let want = json!([body(5.0, 5.0, 1), one, other, body(1.0, 7.0, 1), body(1.0, 8.0, 2)]);
+    let swapped = |i: usize, j: usize| {
+        let mut list = want.clone();
+        list.as_array_mut().unwrap().swap(i, j);
+        list
+    };
+    assert_eq!(in_order(&swapped(1, 2), &want), want);
+    // Of another volume, and in another step.
+    for (i, j) in [(0, 1), (0, 3), (2, 3)] {
+        assert_eq!(in_order(&swapped(i, j), &want), swapped(i, j), "{i} and {j}");
+    }
+    let steps = json!([body(1.0, 8.0, 1), body(1.0, 7.0, 2)]);
+    assert_eq!(in_order(&steps, &json!([body(1.0, 7.0, 1), body(1.0, 8.0, 2)])), steps);
+}
+
 /// Runs every case and hands its name, model and report to `check`, which answers what is wrong.
 fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
     let shared = std::fs::read_to_string(folder.join("lib.js")).expect("parity/lib.js");
+    assert_eq!(shared.matches("const measure = ").count(), 1);
+    let shared = shared.replace("const measure = ", "const measured = ") + IN_STEPS;
     let mut cases: Vec<_> = std::fs::read_dir(folder.join("cases"))
         .expect("parity/cases")
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -101,7 +167,9 @@ fn shapes_agree_with_fusions() {
         let golden: Value = serde_json::from_str(&golden).unwrap_or_default();
         let free = golden.to_string().contains("NurbsCurve3D");
         let mut wrong = String::new();
-        compare(name, result, &golden, if free { FREE_FORM } else { 1e-6 }, &mut wrong);
+        let mut result = in_order(result, &golden);
+        without_steps(&mut result);
+        compare(name, &result, &golden, if free { FREE_FORM } else { 1e-6 }, &mut wrong);
         wrong
     });
 }
