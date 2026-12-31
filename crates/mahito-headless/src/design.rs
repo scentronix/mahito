@@ -559,7 +559,7 @@ impl State {
                     return Err(Failure::new("MODEL_ERROR", "There is no body to export."));
                 }
                 let bytes = if kind == "step" {
-                    export::step(&self.products(&what)?).into_bytes()
+                    export::step(&self.products(&what)?).map_err(|e| crate::failure(e.into()))?.into_bytes()
                 } else {
                     let parts = if refinement == 1 { whole } else { self.refined(refinement, &what)? };
                     if kind == "stl" {
