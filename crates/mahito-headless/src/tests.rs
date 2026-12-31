@@ -1397,6 +1397,37 @@ fn a_mirrored_sweep_runs_as_in_a_mirror() {
     assert_eq!(sums, json!([[[1, 1], [1, -1]], [[-1, 1], [-1, -1]]]));
 }
 
+/// The round edges of a mirrored feature run as those of the first do in the mirror. The first pin over YZ and
+/// the ring over XY are as Fusion 2707.1.38 has them.
+#[test]
+fn mirrored_edges_run_as_in_a_mirror() {
+    let said = built(
+        &open(),
+        r#"
+        const leaning = (r, d, deg) => { const s = sketch(); circle(s, 3, 2, r); const i = root.features.extrudeFeatures.createInput(prof(s), NEW)
+          i.setOneSideExtent(F.DistanceExtentDefinition.create(value(d)), F.ExtentDirections.PositiveExtentDirection, value(deg)); return root.features.extrudeFeatures.add(i) }
+        const turned = (deg) => { const s = sketch(XZ), a = s.modelToSketchSpace(point(3, 0, 5)), b = s.modelToSketchSpace(point(4, 0, 6)); rect(s, a.x, a.y, b.x, b.y)
+          const i = root.features.revolveFeatures.createInput(prof(s), root.zConstructionAxis, NEW); i.setAngleExtent(false, value(deg)); return root.features.revolveFeatures.add(i) }
+        const makes = { pin: () => rod(3, 2, 0.5, "5 mm"), down: () => rod(3, 2, 0.5, "-5 mm"), leaning: () => leaning(0.5, "5 mm", "10 deg"), part: () => turned("90 deg"), ring: () => turned("360 deg") }
+        const out = {}, near = (v) => v.map((x) => Math.round(x * 1e6) / 1e6 + 0)
+        for (const [name, make] of Object.entries(makes)) for (const [axis, plane] of [YZ, XZ, XY].entries()) {
+          const one = make(), m = mirrors(one, plane), [a, b] = [one, m].map((f) => turns(f.bodies.item(0)))
+          out[`${name} ${axis}`] = [near(a.map((v, i) => i === axis ? v : -v)), near(b), near(a)]
+          m.deleteMe(); one.deleteMe()
+        }
+        function mirrors(f, plane) { const list = root.features.mirrorFeatures; return list.add(list.createInput(collection([f]), plane)) }
+        return out"#,
+    );
+    let said = said.as_object().unwrap();
+    assert_eq!(said.len(), 15);
+    for (what, ways) in said {
+        assert_eq!(ways[0], ways[1], "{what}");
+    }
+    let round = (std::f64::consts::TAU * 1e6).round() / 1e6;
+    assert_eq!(said["pin 0"][1], json!([0, 0, -round]));
+    assert_eq!(said["part 2"][1], json!([0, 0, 21.991149]));
+}
+
 /// The edges a sweep went along can be gone, by itself or by what came after it. Its path stays what
 /// it was, until the sweep has none to go along.
 #[test]

@@ -258,10 +258,14 @@ impl Recipe {
                 (moved, profile.clone())
             }
         };
+        // The edges of a reflection run as those of what it reflects do in the mirror. Those of a turned
+        // one do so by turning the other way.
+        let swapped = |e: Ends| if mirrored { Ends { ranks: e.ranks.map(|rank| -rank), ..e } } else { e };
         match self {
             Recipe::Prism { plane, profile, from, to, taper, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
-                Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends: ends(e) }
+                let ends = swapped(ends(e));
+                Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends }
             }
             Recipe::Turned { axis, profile, start, sweep, ends: e } => {
                 let moved = by.then(axis);
@@ -276,9 +280,7 @@ impl Recipe {
             }
             Recipe::Swept { plane, profile, path, at, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
-                // The edges of a reflection run as those of what it reflects do in the mirror.
-                let ranks = if mirrored { e.ranks.map(|rank| -rank) } else { e.ranks };
-                let ends = Ends { ranks, ..ends(e) };
+                let ends = swapped(ends(e));
                 // The names in the path come last in the labels of the sides.
                 Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
             }
