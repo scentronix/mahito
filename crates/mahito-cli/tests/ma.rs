@@ -1460,7 +1460,9 @@ const plate = (plane, name) => { const s = root.sketches.add(plane); s.sketchCur
 plate(root.xYConstructionPlane, 'low')
 const level = root.constructionPlanes.createInput(); level.setByOffset(root.xYConstructionPlane, value(1))
 const high = plate(root.constructionPlanes.add(level), 'high')
-const s = root.sketches.add(high.faces.toArray().find((f) => f.centroid.z > 1.99)), holes = root.features.holeFeatures
+// Not on the face, where a sketch needs a newer format by itself.
+const top = root.constructionPlanes.createInput(); top.setByOffset(root.xYConstructionPlane, value(2))
+const s = root.sketches.add(root.constructionPlanes.add(top)), holes = root.features.holeFeatures
 const input = holes.createSimpleInput(value('10 mm')); input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(2, 2, 2))))
 input.setAllExtent(F.ExtentDirections.PositiveExtentDirection); input.participantBodies = [high]; holes.add(input)";
     here.ma(&["run", "-e", script]);

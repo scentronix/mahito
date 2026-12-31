@@ -19,10 +19,11 @@ silicon).
 
 ## The document is the source
 
-A document holds what a person would say about a design: parameters, sketches with their constraints,
-a timeline of features with expressions in it, components, joints. No geometry: all of that is worked
-out from it. So it is small, it can be read and compared as text, and it can be built again somewhere
-else, which is what `push` does.
+A document holds what a person would say about a design: parameters, sketches with their constraints, a
+timeline of features with expressions in it, components, joints. No geometry but where a sketch on a
+face lies, which depends on what the face was before: all the rest is worked out from it. So it is
+small, it can be read and compared as text, and it can be built again somewhere else, which is what
+`push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -304,6 +305,18 @@ of its features. Some of what all that settled:
 - A closed group of the timeline is one step, for `count`, `markerPosition` and the `index` of what comes after it, and
   what is in it has no `index`. An open one has none itself. Taking a run back closes no group that it opened,
   and opens one in which it turned a step on. Fusion's own STEP import makes a closed one.
+- The axes of a sketch on a face depend on how the face was made. The sides of an extrusion have y the way it
+  was extruded, also where they are walls of a cut, and a face in the plane of a sketch has that sketch's y.
+  Most others have Y upwards, or X if they look within 30 degrees of Y. A mirrored or patterned face takes its
+  axes along. The kernel's `Face::up` holds that direction.
+- They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
+  it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
+  jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
+  each sketch on a face. One from before that has none, and keeps the axes Mahito gave it then.
+- A face that turns nearly right over can leave its sketch the other way round. That was seen at 167 and 170
+  degrees, not up to 120, with nothing measured between those, and it depends on the turns on the way. So over
+  160 degrees such a sketch is refused, unless its y stays as it was, as on an upright side that turns about Z.
+  It keeps the axes it had, and when the face comes back it lies as if that had never turned.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

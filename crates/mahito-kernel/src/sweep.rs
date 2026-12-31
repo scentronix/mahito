@@ -596,6 +596,9 @@ pub fn sweep(
         let holes = profile.loops.iter().enumerate().flat_map(|(k, l)| l.iter().map(move |_| k > 0));
         for ((curve, label), hole) in profile.curves().zip(holes) {
             let label: Label = format!("{label}:{name}").into();
+            // Where a corner is before the piece, it begins in the plane half way round that.
+            let before = (i + n - 1) % n;
+            let from = if corners[before] { pieces[before].heading(1.0) } else { V3::ZERO };
             let mut face = match &halves[i] {
                 None => Face { run: starts[i].z, ..side(&starts[i], curve, &label) },
                 Some((axis, _)) => {
@@ -603,6 +606,7 @@ pub fn sweep(
                     Face { run: axis.z, ..turned(axis, &half, &label) }
                 }
             };
+            face.up = from + pieces[i].heading(0.0);
             if let Curve::Arc { c, r, .. } = *curve
                 && curve.is_circle()
             {
@@ -641,7 +645,12 @@ pub fn sweep(
         }
     }
 
-    let tube = Tube { outline: &outline, rings: &rings, faces: &faces, same: &same, sides };
+    // A path that sets out from the profile round a bend carries its axes along to the other end.
+    let begins = at < WELD && off == 0.0;
+    let carried = begins && matches!(pieces[0], Leg::Arc { .. });
+    let last = leaves(n - 1, &starts[n - 1]).dir(starts[0].local_dir(ends.up));
+    let ups = [if begins { ends.up } else { V3::ZERO }, if carried { last } else { V3::ZERO }];
+    let tube = Tube { outline: &outline, rings: &rings, faces: &faces, same: &same, sides, ups };
     let (pairs, ends) = (conflicts(path, &pieces, &spans, &tube)?, (!path.closed).then_some(ends));
     let solid = if pairs.is_empty() {
         tube.part(0, &spans, ends)?.dissolve()
@@ -696,6 +705,8 @@ struct Tube<'a> {
     /// For each of them, the one it is a part of.
     same: &'a [u32],
     sides: usize,
+    /// The way y points in a sketch on either end, see `Face::up`.
+    ups: [V3; 2],
 }
 
 impl Tube<'_> {
@@ -723,8 +734,8 @@ impl Tube<'_> {
             }
         }
         if let Some(ends) = ends {
-            let caps = [(low, &ends.start, true), (high, &ends.end, false)];
-            for ((ring, label, back), rank) in caps.into_iter().zip(ends.ranks) {
+            let caps = [(low, &ends.start, true, self.ups[0]), (high, &ends.end, false, self.ups[1])];
+            for ((ring, label, back, up), rank) in caps.into_iter().zip(ends.ranks) {
                 let flat = if back { self.rings[ring].flat.flipped() } else { self.rings[ring].flat };
                 let mut rest = &ids[ring - low][..];
                 let mut loops = Vec::new();
@@ -735,7 +746,7 @@ impl Tube<'_> {
                 }
                 facets.push(Facet { flat, loops, face: faces.len() as u32 });
                 let surface = Surface::Plane { o: flat.n * flat.d, n: flat.n };
-                faces.push(Face { rank, ..Face::new(surface, false, label.clone()) });
+                faces.push(Face { rank, up, ..Face::new(surface, false, label.clone()) });
             }
         }
         let solid = Solid { points: pool.points, facets, faces };
@@ -748,7 +759,7 @@ impl Tube<'_> {
     fn united(&self, spans: &[(usize, usize)], cuts: &[usize], ends: Option<&Ends>) -> Result<Solid> {
         let mut parts = Vec::new();
         for w in cuts.windows(2) {
-            let mut own = Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0] };
+            let mut own = Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], up: V3::ZERO };
             if let Some(ends) = ends {
                 if w[0] == 0 {
                     (own.start, own.ranks[0]) = (ends.start.clone(), ends.ranks[0]);
@@ -779,7 +790,7 @@ fn into_itself() -> KernelError {
 fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube) -> Result<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     let n = pieces.len();
-    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0] };
+    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], up: V3::ZERO };
     let bounds: Vec<Bounds> =
         spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();
     let wide = |i: usize| matches!(pieces[i], Leg::Arc { sweep, .. } if sweep > PI + SMOOTH);

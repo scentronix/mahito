@@ -441,6 +441,8 @@ pub struct Ends {
     pub end: Label,
     /// Their ranks, where the sides have 0.
     pub ranks: [i32; 2],
+    /// The way y points in the sketch the profile is from, which it does on an end in that plane too.
+    pub up: V3,
 }
 
 /// Ranks the faces of a sweep and tells its sides where they were swept to. The two ends, if it
@@ -495,7 +497,8 @@ pub fn swept(
     let caps = faces.len() as u32;
     for (flat, label, out) in [(base, &ends.start, -1.0), (top, &ends.end, 1.0)] {
         let n = flat.n * (out * flat.n.dot(plane.z).signum());
-        faces.push(Face::new(Surface::Plane { o: flat.n * flat.d, n }, false, label.clone()));
+        let up = if flat.dist(plane.o).abs() < WELD { ends.up } else { V3::ZERO };
+        faces.push(Face { up, ..Face::new(Surface::Plane { o: flat.n * flat.d, n }, false, label.clone()) });
     }
     let mut pool = Pool::default();
     let mut facets = Vec::new();
@@ -530,7 +533,7 @@ pub(crate) fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
         }
         Curve::Arc { c, r, sweep, .. } => (Surface::Cylinder { o: plane.at(c), axis: plane.z, r }, sweep < 0.0),
     };
-    Face::new(surface, flip, label.clone())
+    Face { up: plane.z, ..Face::new(surface, flip, label.clone()) }
 }
 
 fn tapered(
@@ -575,16 +578,12 @@ fn tapered(
                     (Surface::Cone { o: apex, axis, half: slope.abs().atan() }, sweep < 0.0)
                 }
             };
-            Face::new(surface, flip, label.clone())
+            Face { up: plane.z, ..Face::new(surface, flip, label.clone()) }
         })
-        .chain([
-            Face::new(
-                Surface::Plane { o: plane.at(v2(0.0, 0.0)) + plane.z * from, n: -plane.z },
-                false,
-                ends.start.clone(),
-            ),
-            Face::new(Surface::Plane { o: plane.at(v2(0.0, 0.0)) + plane.z * to, n: plane.z }, false, ends.end.clone()),
-        ])
+        .chain([(from, -plane.z, &ends.start), (to, plane.z, &ends.end)].map(|(height, n, label)| {
+            let up = if height.abs() < WELD { ends.up } else { V3::ZERO };
+            Face { up, ..Face::new(Surface::Plane { o: plane.o + plane.z * height, n }, false, label.clone()) }
+        }))
         .collect();
     let caps = faces.len() as u32 - 2;
     let mut pool = Pool::default();
@@ -775,15 +774,16 @@ pub fn revolve(
         }
     }
     if !full {
-        for (ring, angle, label, out) in
-            [(&rings[0], angles[0], first, -1.0), (&rings[steps], angles[steps], last, 1.0)]
-        {
+        let caps = [(0, start, first, -1.0), (steps, start + sweep, last, 1.0)];
+        for (k, at, label, out) in caps {
+            let (ring, angle) = (&rings[k], angles[k]);
             let (s, c) = angle.sin_cos();
             let n = axis.dir(v3(-s, c, 0.0)) * out;
             let loops =
                 ring.iter().map(|l| if out < 0.0 { l.clone() } else { l.iter().rev().copied().collect() }).collect();
             let face = faces.len() as u32;
-            faces.push(Face::new(Surface::Plane { o: axis.o, n }, false, label.clone()));
+            let up = if at.abs() < 1e-9 { ends.up } else { V3::ZERO };
+            faces.push(Face { up, ..Face::new(Surface::Plane { o: axis.o, n }, false, label.clone()) });
             facets.push(Facet { flat: Flat::through(axis.o, n), loops, face });
         }
     }

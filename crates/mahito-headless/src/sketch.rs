@@ -5,6 +5,7 @@ use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
 use mahito_model::doc::{PlaneRef, Quantity, What};
 use mahito_model::eval::{Role, draw_face, project, shape_of};
+use mahito_model::place::Axes;
 use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, Shape, Sketch, Unmet};
 use mahito_script::{Failure, Value};
 
@@ -545,15 +546,17 @@ impl State {
                     .ok_or_else(|| args.wrong(0, "a flat face or a construction plane"))??;
                 let mut sketch = Sketch::new(plane.clone());
                 sketch.edges = matches!(plane, PlaneRef::Face(_)).then_some(name == "add");
-                if let (PlaneRef::Face(r), "add") = (&plane, name)
+                if let PlaneRef::Face(r) = &plane
                     && let Some(Obj::Face(site, i)) = self.face_obj(r, component)
                 {
                     if !site.brep.surface(i).is_plane() {
                         return Err(Failure::new("MODEL_ERROR", "A sketch needs a flat face."));
                     }
-                    let at = site.brep.faces[i].inside;
-                    let frame = mahito_model::eval::sketch_frame(at, site.brep.normal(i, at));
-                    draw_face(&mut sketch, &frame, &site.brep, i);
+                    let axes = Axes::new(&site.brep, i);
+                    sketch.frame = Some(axes);
+                    if name == "add" {
+                        draw_face(&mut sketch, &axes.frame(), &site.brep, i);
+                    }
                 }
                 let id = self.add_feature(component, What::Sketch(sketch))?;
                 Ok(Some(self.put(Obj::Sketch(id))))

@@ -13,7 +13,7 @@ use crate::units::{Kind, Units};
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
 /// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
-/// materials, which they leave out. All others are of the first.
+/// materials or with where a sketch on a face lies, which they leave out. All others are of the first.
 pub const FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -791,6 +791,7 @@ impl Document {
             return 5; // Whatever is not of steel is of one of them.
         }
         let of = |f: &Feature| match &f.what {
+            What::Sketch(s) if s.frame.is_some() => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
