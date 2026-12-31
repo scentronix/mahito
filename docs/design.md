@@ -56,7 +56,8 @@ surface: a plane, cylinder, cone, sphere or torus.
 
 - **Booleans work on facets.** Cutting triangles by triangles has few cases, and all of them can be
   got right. Which side a piece is on is decided per connected patch, by winding number, so a near miss
-  cannot tear a solid open. A result that does not close is an error, never a solid.
+  cannot tear a solid open. A result that does not close is an error, never a solid. To make it close,
+  points up to 0.16 µm apart may become one, if no wall is lost by it. The exact surfaces stay as they are.
 - **Everything reported is computed from the surfaces.** Edges are where two surfaces meet; volumes,
   areas and centres are integrals over the exact faces. The volume of a cylinder is π r² h to the last
   digits, whatever its facets are. So is the distance between two bodies. What they have in common is a

@@ -218,8 +218,27 @@ fn a_cavity_stays_with_its_solid() {
 /// 20 m from the origin, rounding in a product of two coordinates is as large as what is measured here.
 #[test]
 fn small_things_far_away_measure_the_same() {
+    let corner = [v2(0.0, 0.0), v2(2e-6, 0.0), v2(0.0, 5e-5)];
+    let area = |x: f64, y: f64| crate::arrange::signed_area(corner.iter().map(|&p| p + v2(x, y)));
+    assert!((area(-1899.0, 899.0) / area(0.0, 0.0) - 1.0).abs() < 1e-6);
     let volume = |at: V3| cuboid(at, at + v3(0.001, 0.001, 0.001)).facet_volume();
     assert!((volume(v3(1400.0, -1900.0, 700.0)) / 1e-9 - 1.0).abs() < 1e-6);
+}
+
+/// What two rods of the same size leave of one another, down to where their surfaces are one.
+#[test]
+fn a_crescent_is_right_or_refused() {
+    let registry = &mut Registry::default();
+    for (r, by) in [(1.0, 1.2e-5), (1.0, 1.5e-5), (5.0, 1.2e-5), (5.0, 1.5e-5), (5.0, 2e-5), (5.0, 3e-5), (5.0, 1e-4)] {
+        let (rod, tool) = (rod(registry, 0.0, 0.0, r, 0.0, 1.0), rod(registry, by, 0.0, r, 0.0, 1.0));
+        match combine(&rod, &tool, Op::Difference) {
+            Ok(left) => {
+                let volume = Brep::of(&left).volume;
+                assert!((volume / (2.0 * r * by) - 1.0).abs() < 1e-3, "{volume} is left of {r} cm, {by} cm beside it");
+            }
+            Err(e) => assert!(by < 2.5e-5, "{e}: {r} cm, {by} cm beside it"),
+        }
+    }
 }
 
 #[test]
