@@ -217,6 +217,37 @@ impl Solid {
     /// The facets as triangles, each with the facet it is of. They share points the way the
     /// facets do, so the mesh is closed when the solid is.
     pub fn triangles(&self) -> Vec<([u32; 3], u32)> {
+        let mut out = self.cut_up();
+        // Two facets with three corners in common can both cut off that corner. The two triangles lie on
+        // each other with nothing between them, and their edges would each be there four times.
+        let lowest_first = |[a, b, c]: [u32; 3]| match a.min(b).min(c) {
+            low if low == a => [a, b, c],
+            low if low == b => [b, c, a],
+            _ => [c, a, b],
+        };
+        const NONE: usize = usize::MAX;
+        // The last triangle with each point as its lowest, and for each triangle the one before it.
+        let (mut last, mut before) = (vec![NONE; self.points.len()], vec![NONE; out.len()]);
+        let mut gone = vec![false; out.len()];
+        for i in 0..out.len() {
+            let [a, b, c] = lowest_first(out[i].0);
+            let mut other = last[a as usize];
+            while other != NONE && (gone[other] || lowest_first(out[other].0) != [a, c, b]) {
+                other = before[other];
+            }
+            if other != NONE {
+                (gone[i], gone[other]) = (true, true);
+            } else {
+                before[i] = std::mem::replace(&mut last[a as usize], i);
+            }
+        }
+        let mut gone = gone.into_iter();
+        out.retain(|_| gone.next() != Some(true));
+        out
+    }
+
+    /// Every facet as triangles, each with the facet it is of.
+    fn cut_up(&self) -> Vec<([u32; 3], u32)> {
         let mut out = Vec::with_capacity(self.facets.len() * 2);
         for (i, facet) in self.facets.iter().enumerate() {
             if let [ring] = &facet.loops[..]
@@ -519,7 +550,7 @@ impl Solid {
         let off = |f: &Facet| f.loops.iter().flatten().any(|&v| f.flat.dist(self.points[v as usize]).abs() > 1e-7);
         let bent: Vec<bool> = self.facets.iter().map(off).collect();
         let mut pieces = Vec::new();
-        for (t, i) in self.triangles().into_iter().filter(|(_, i)| bent[*i as usize]) {
+        for (t, i) in self.cut_up().into_iter().filter(|(_, i)| bent[*i as usize]) {
             let ([a, b, c], old) = (t.map(|v| self.points[v as usize]), &self.facets[i as usize]);
             let n = (b - a).cross(c - a);
             let flat = if n.len() > 1e-12 { Flat::through(a, n) } else { old.flat };

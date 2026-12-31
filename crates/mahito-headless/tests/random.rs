@@ -49,6 +49,9 @@ const FEW: &[(u64, &str)] = &[
     (735, "a join that leaves two facets on one another"),
     (437, "a cut 0.1 µm from a corner, 20 m from the origin"),
     (975, "a cone's tip that just touches a rod"),
+    (87, "slivers that turn inside out in the mesh"),
+    (46, "a sliver that makes the box too large"),
+    (98, "two facets that cut off the same corner of the mesh"),
     (75, "a hollow inside, which no face outside leads to"),
 ];
 
@@ -75,31 +78,11 @@ const KNOWN: &[(&str, &[Sign], &[u64])] = &[
     (
         "a flat face folds over itself in the mesh, or the mesh stays open there",
         &[Sign::Mesh],
-        &[
-            63, 87, 98, 169, 232, 287, 484, 517, 546, 572, 675, 697, 715, 843, 936, 999, 1039, 1046, 1060, 1105, 1158,
-            1190, 1192, 1258, 1336, 1358, 1363, 1422, 1480, 1497, 1540, 1576, 1632, 1635, 1669, 1713, 1755, 1847, 1894,
-            1975, 1999, 2026, 2071, 2092, 2133, 2185, 2341, 2359, 2373, 2390, 2428, 2435, 2516, 2526, 2620, 2656, 2672,
-            2731, 2769, 2846, 2896, 2911, 3009, 3047, 3050, 3158,
-        ],
+        &[63, 517, 675, 843, 999, 1258, 1576, 1847, 1894, 2390, 2620, 2896],
     ),
-    (
-        "the bounding box reaches past the body, by up to 0.07 mm",
-        &[Sign::Box],
-        &[
-            46, 453, 584, 585, 838, 841, 1192, 1258, 1315, 1329, 1497, 1799, 2024, 2123, 2390, 2397, 2409, 2493, 2581,
-            2636, 2656, 2738, 2751, 3009, 3047, 3061,
-        ],
-    ),
-    (
-        "two cuts divide the same shape into other faces in the other order, or one leaves a film",
-        &[Sign::Order],
-        &[791, 3040],
-    ),
-    (
-        "the area along a free-form edge is off by up to 1 in 15 000",
-        &[Sign::Area],
-        &[682, 1336, 1497, 1904, 2277, 2896, 3040],
-    ),
+    ("the bounding box reaches past the body, by up to 0.02 mm", &[Sign::Box], &[838, 1258, 2390, 2409, 2636]),
+    ("two cuts divide the same shape into other faces in the other order", &[Sign::Order], &[791]),
+    ("the area along a free-form edge is off by up to 1 in 15 000", &[Sign::Area], &[682, 1336, 1904, 2277, 2896]),
 ];
 
 /// How near two volumes in cm³ or areas in cm² have to be that are the same by reason. The parts are a
