@@ -303,51 +303,83 @@ impl State {
         let path: Path = end.occurrence.iter().cloned().collect();
         let component = self.component_at(&path);
         let bodies = self.model.bodies().iter().filter(|b| b.component == component);
-        let hit = match &end.on {
-            Spot::Face(r) => find_face(bodies, r).map(|(b, f)| (b.id.clone(), f)),
-            Spot::Edge(r) => find_edge(bodies, r).map(|(b, e)| (b.id.clone(), e)),
+        let entity = match &end.on {
+            Spot::Face(r) => match find_face(bodies, r).map(|(b, f)| (b.id.clone(), f)) {
+                Some((body, f)) => Obj::Face(self.site(&path, &body)?, f),
+                None => return Ok(None),
+            },
+            Spot::Edge(r) => match find_edge(bodies, r).map(|(b, e)| (b.id.clone(), e)) {
+                Some((body, e)) => Obj::Edge(self.site(&path, &body)?, e),
+                None => return Ok(None),
+            },
+            Spot::Point(r) => match self.point_obj(r, &component) {
+                Some(Obj::Vertex(site, v)) => Obj::Vertex(self.site(&path, &site.body)?, v),
+                Some(Obj::Place(_, id)) => Obj::Place(path, id),
+                Some(Obj::OriginPoint(_, component)) => Obj::OriginPoint(path, component),
+                _ => return Ok(None),
+            },
         };
-        let Some((body, i)) = hit else { return Ok(None) };
-        let site = self.site(&path, &body)?;
-        Ok(match end.on {
-            Spot::Face(_) => self.joint_side(Obj::Face(site, i)).ok(),
-            Spot::Edge(_) => self.joint_side(Obj::Edge(site, i)).ok(),
-        })
+        Ok(self.joint_side(entity).ok())
     }
 
-    /// The joint frame on a face or edge.
+    /// The joint frame on a face, an edge or a point.
     fn joint_side(&mut self, entity: Obj) -> Got<Side> {
-        let (Obj::Face(site, _) | Obj::Edge(site, _)) = &entity else {
-            return Err(needs_fusion("A joint on anything but a flat face or a round edge"));
+        let anything = || needs_fusion("A joint on anything but a flat face, a round edge or a point");
+        let (path, home) = match &entity {
+            Obj::Face(site, _) | Obj::Edge(site, _) | Obj::Vertex(site, _) => {
+                (site.path.clone(), self.home(&site.body))
+            }
+            Obj::Place(path, id) => (path.clone(), self.component_of(id)),
+            Obj::OriginPoint(path, component) => (path.clone(), component.clone()),
+            _ => return Err(anything()),
         };
-        let occurrence = match &*site.path {
-            [] if self.home(&site.body) == ROOT => None,
+        let occurrence = match &*path {
+            [] if home == ROOT => None,
             [one] => Some(one.clone()),
             [] => {
-                return Err(Failure::new("TYPE_ERROR", "The face or edge has to be seen through its occurrence.")
-                    .hint("Take it from occurrence.bRepBodies, and not from component.bRepBodies."));
+                return Err(Failure::new("TYPE_ERROR", "What a joint is on has to be seen through its occurrence.")
+                    .hint("Take it from occurrence.bRepBodies, and not from component.bRepBodies, or use its createForAssemblyContext(occurrence)."));
             }
             _ => return Err(needs_fusion("A joint to a part inside a subassembly")),
         };
-        let (on, spot) = match &entity {
+        // The point is where it is in the assembly, but the axes are as they are in the part:
+        // that is how Fusion tells them, and what it lines up.
+        let place = self.frame_at(&path);
+        let square = |spot: Option<(V3, V3)>| {
+            let (o, n) = spot.ok_or_else(anything)?;
+            Ok::<_, Failure>(joint_frame(o, place.inverse().dir(n)))
+        };
+        let point = |o: V3| Frame { o, ..Frame::WORLD };
+        let (on, frame) = match &entity {
             Obj::Face(site, f) => {
                 let (site, f) = self.current_face(site, *f)?;
-                (Spot::Face(self.face_of(&site, f)), face_spot(&site.brep, f))
+                (Spot::Face(self.face_of(&site, f)), square(face_spot(&site.brep, f))?)
             }
             Obj::Edge(site, e) => {
                 let (site, e) = self.current_edge(site, *e)?;
-                (Spot::Edge(self.edge_of(&site, e)), edge_spot(&site.brep, e))
+                (Spot::Edge(self.edge_of(&site, e)), square(edge_spot(&site.brep, e))?)
             }
-            _ => return Err(needs_fusion("A joint there")),
+            Obj::Vertex(site, v) => {
+                let (site, v) = self.current_vertex(site, *v)?;
+                (Spot::Point(self.point_ref(&entity)?), point(site.brep.vertices[v]))
+            }
+            Obj::Place(_, id) => (Spot::Point(self.point_ref(&entity)?), point(place.point(self.frame_of(id)?.o))),
+            _ => (Spot::Point(self.point_ref(&entity)?), point(place.o)),
         };
-        let (o, n) = spot.ok_or_else(|| needs_fusion("A joint on anything but a flat face or a round edge"))?;
-        // The point is where it is in the assembly, but the axes are as they are in the part:
-        // that is how Fusion tells them, and what it lines up.
-        let frame = joint_frame(o, self.frame_at(&site.path).inverse().dir(n));
         Ok(Side { end: JointEnd { occurrence, on }, frame, entity: Box::new(entity) })
     }
 
     pub(crate) fn joint_geometry(&mut self, name: &str, args: &Args) -> Got<Option<Value>> {
+        if name == "createByPoint" {
+            let wanted = "a BRepVertex or a ConstructionPoint";
+            let entity = self.obj(args, 0, wanted)?;
+            let side = match &entity {
+                Obj::Vertex(..) | Obj::Place(..) | Obj::OriginPoint(..) => self.joint_side(entity)?,
+                Obj::SketchPoint(..) => return Err(needs_fusion("A joint on a sketch point")),
+                _ => return Err(args.wrong(0, wanted)),
+            };
+            return Ok(Some(self.put(Obj::JointSide(side))));
+        }
         let (entity, key) = match name {
             "createByPlanarFace" => {
                 if args.get(1).is_some() {

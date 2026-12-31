@@ -921,9 +921,12 @@ impl State {
             | Obj::Curve(_)
             | Obj::Group(_)
             | Obj::Surface { .. } => self.call_geometry(handle, obj, name, args),
-            Obj::Component(_) | Obj::Body(..) | Obj::Face(..) | Obj::Edge(..) | Obj::Evaluator(..) => {
-                self.call_brep(&obj, name, args)
-            }
+            Obj::Component(_)
+            | Obj::Body(..)
+            | Obj::Face(..)
+            | Obj::Edge(..)
+            | Obj::Vertex(..)
+            | Obj::Evaluator(..) => self.call_brep(&obj, name, args),
             Obj::Occurrence(_) | Obj::List(List::Occurrences(_) | List::Joints(_)) => {
                 self.call_assembly(&obj, name, args)
             }

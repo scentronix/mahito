@@ -396,6 +396,16 @@ impl Work<'_> {
             PointRef::Feature(id) => self.constructed(id, "Point").map(|frame| frame.o),
         }
     }
+
+    /// Where a joint on a point is, in the component the point is in. Its axes are that component's.
+    pub(super) fn joint_point(&self, component: &str, r: &mut PointRef) -> Result<V3> {
+        match r {
+            PointRef::Origin(_) => Ok(V3::ZERO),
+            PointRef::Sketch(_) => Err(ModelError::needs_fusion("A joint on a point of a sketch")),
+            PointRef::Vertex(vertex) => corner(self.step.bodies.iter().filter(|b| b.component == component), vertex),
+            PointRef::Feature(id) => self.constructed(id, "Point").map(|frame| frame.o),
+        }
+    }
 }
 
 impl Round {

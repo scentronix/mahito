@@ -287,6 +287,15 @@ impl State {
     // --- reading ---------------------------------------------------------------------------
 
     pub(crate) fn get_construction(&mut self, obj: &Obj, prop: &str) -> Got<Option<Value>> {
+        if let (Obj::Place(path, _) | Obj::OriginPoint(path, _), "assemblyContext" | "nativeObject") = (obj, prop) {
+            let made = match (obj, prop) {
+                _ if path.is_empty() => return Ok(Some(Value::Null)),
+                (_, "assemblyContext") => Obj::Occurrence(path.clone()),
+                (Obj::Place(_, id), _) => Obj::Place(no_path(), id.clone()),
+                (_, _) => Obj::OriginPoint(no_path(), self.component_at(path)),
+            };
+            return Ok(Some(self.put(made)));
+        }
         let made = match obj {
             Obj::OriginPlane(c, _) | Obj::OriginAxis(c, _) | Obj::OriginPoint(_, c) => match prop {
                 "name" => return Ok(Some(self.name_of(obj).unwrap_or_else(|| "O".into()).into())),
@@ -413,6 +422,18 @@ impl State {
                 self.site(&no_path(), &id).ok().map(|site| Obj::Vertex(site, v))
             }
         }
+    }
+
+    /// A construction point as an occurrence of its component has it.
+    pub(crate) fn placed_point(&mut self, point: &Obj, args: &Args) -> Got<Value> {
+        let wanted = "an occurrence of the component it belongs to";
+        let Obj::Occurrence(path) = self.obj(args, 0, wanted)? else { return Err(args.wrong(0, wanted)) };
+        let there = self.component_at(&path);
+        Ok(match point {
+            Obj::Place(_, id) if self.component_of(id) == there => self.put(Obj::Place(path, id.clone())),
+            Obj::OriginPoint(_, component) if *component == there => self.put(Obj::OriginPoint(path, there)),
+            _ => return Err(args.wrong(0, wanted)),
+        })
     }
 }
 
@@ -897,5 +918,26 @@ mod tests {
             [[[2.5, 2.75, 0], [0, 0, 1], x], [[3.5472136, 1.7736068, 0], [0, 0, 1], x]],
         ]);
         near("said", &said, &wanted);
+    }
+
+    /// A joint puts the points together, with the axes of each part along those of the other.
+    #[test]
+    fn a_joint_goes_on_points() {
+        let said = made(
+            r#"
+            const place = (x) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, 0, 0); return m }
+            const part = (x) => { const o = root.occurrences.addNewComponent(place(x)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+              rect(s, 0, 0, 2, 1); own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW); return o }
+            const [one, two] = [part(5), part(9)], own = two.component, middle = own.constructionPoints.createInput()
+            middle.setByThreePlanes(own.xYConstructionPlane, own.xZConstructionPlane, own.yZConstructionPlane); const q = own.constructionPoints.add(middle)
+            const corner = vertex(one.component.bRepBodies.item(0), 2, 1, 1).createForAssemblyContext(one)
+            const input = root.joints.createInput(F.JointGeometry.createByPoint(q.createForAssemblyContext(two)), F.JointGeometry.createByPoint(corner)); input.setAsRigidJointMotion()
+            const j = root.joints.add(input), at = () => xyz(two.transform2.translation), out = [at(), j.geometryOrOriginTwo.entityOne.objectType]
+            one.component.features.extrudeFeatures.item(0).extentOne.distance.expression = "30 mm"; out.push(at())
+            const three = part(20), origin = three.component.originConstructionPoint.createForAssemblyContext(three), before = xyz(origin.geometry)
+            const onto = root.joints.createInput(F.JointGeometry.createByPoint(origin), F.JointGeometry.createByPoint(corner)); onto.setAsRigidJointMotion(); root.joints.add(onto)
+            return [...out, before, xyz(origin.geometry), origin.nativeObject.equals(three.component.originConstructionPoint)]"#,
+        );
+        near("joint", &said, &json!([[7, 1, 1], "adsk::fusion::BRepVertex", [7, 1, 3], [20, 0, 0], [7, 1, 3], true]));
     }
 }

@@ -270,6 +270,12 @@ impl State {
                             .1;
                     Obj::Edge(own, e)
                 }
+                Obj::Vertex(_, v) => {
+                    let own = self.site(&no_path(), &site.body).ok()?;
+                    let at = self.frame_at(&site.path).inverse().point(site.brep.vertices[v]);
+                    let v = nearest(&own.brep.vertices, at)?;
+                    Obj::Vertex(own, v)
+                }
                 _ => return None,
             },
             _ => return None,
@@ -309,7 +315,6 @@ impl State {
             (0..brep.edges.len()).filter(|e| brep.edges[*e].vertices.contains(&(v as u32))).collect();
         let made = match prop {
             "geometry" => Obj::Point(brep.vertices[v]),
-            "body" => Obj::Body(site.path.clone(), site.body.clone()),
             "edges" => {
                 let list = edges.into_iter().map(|e| Obj::Edge(site.clone(), e)).collect();
                 return Some(self.fixed("fusion.BRepEdges", list));
@@ -321,7 +326,7 @@ impl State {
                 let list = faces.into_iter().map(|f| Obj::Face(site.clone(), f as usize)).collect();
                 return Some(self.fixed("fusion.BRepFaces", list));
             }
-            _ => return None,
+            _ => return self.get_shared(site, Obj::Vertex(site.clone(), v), prop),
         };
         Some(self.put(made))
     }
@@ -382,13 +387,13 @@ impl State {
                 Some(s) => self.evaluate(site, *i, s, name, args)?,
                 None => return Err(crate::needs_fusion("Reading the parameters of a face that is not free-form")),
             },
-            (Obj::Body(..) | Obj::Face(..) | Obj::Edge(..), "createForAssemblyContext") => {
+            (Obj::Body(..) | Obj::Face(..) | Obj::Edge(..) | Obj::Vertex(..), "createForAssemblyContext") => {
                 let Obj::Occurrence(path) = self.obj(args, 0, "an Occurrence")? else {
                     return Err(args.wrong(0, "an Occurrence"));
                 };
                 let body = match obj {
                     Obj::Body(_, body) => body.clone(),
-                    Obj::Face(site, _) | Obj::Edge(site, _) => site.body.clone(),
+                    Obj::Face(site, _) | Obj::Edge(site, _) | Obj::Vertex(site, _) => site.body.clone(),
                     _ => return Ok(None),
                 };
                 if self.home(&body) != self.component_at(&path) {
@@ -407,6 +412,12 @@ impl State {
                         let near = |e: &usize| edges[*e].middle().dist(middle);
                         let e = (0..edges.len()).min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(i);
                         Obj::Edge(placed, e)
+                    }
+                    Obj::Vertex(site, v) => {
+                        let (site, v) = self.current_vertex(site, *v)?;
+                        let at = self.frame_at(&path).point(site.brep.vertices[v]);
+                        let v = nearest(&placed.brep.vertices, at).unwrap_or(v);
+                        Obj::Vertex(placed, v)
                     }
                     _ => Obj::Body(path, body),
                 };
@@ -476,6 +487,11 @@ pub(crate) fn containment(brep: &Brep, p: V3) -> f64 {
 /// A moved solid keeps its faces in order, so a face has one number in every placement.
 fn find_in(_: &Brep, i: usize) -> usize {
     i
+}
+
+/// Corners can come in another order.
+fn nearest(corners: &[V3], at: V3) -> Option<usize> {
+    (0..corners.len()).min_by(|a, b| corners[*a].dist(at).total_cmp(&corners[*b].dist(at)))
 }
 
 fn native(site: &Site) -> Site {

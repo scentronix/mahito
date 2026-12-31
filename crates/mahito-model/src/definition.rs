@@ -244,6 +244,10 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 match on {
                     Spot::Face(face) => visit(Reference::Face(face), occurrence.as_deref()),
                     Spot::Edge(edge) => visit(Reference::Edge(edge), occurrence.as_deref()),
+                    Spot::Point(PointRef::Vertex(vertex)) => {
+                        visit(Reference::Vertex(vertex), occurrence.as_deref());
+                    }
+                    Spot::Point(PointRef::Origin(_) | PointRef::Sketch(_) | PointRef::Feature(_)) => {}
                 }
             }
         }
