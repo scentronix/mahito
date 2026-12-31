@@ -478,6 +478,17 @@ fn a_joint_with_its_first_part_pinned_is_pushed_and_pulled() {
     }
 }
 
+/// What Fusion is not given it is not to lose without a word.
+#[test]
+fn a_push_tells_that_a_part_was_moved() {
+    let model = build(
+        "const [, o] = [0, 1].map(() => root.occurrences.addNewComponent(C.Matrix3D.create())), m = C.Matrix3D.create()
+         m.translation = vector(4, 0, 0); o.transform2 = m",
+    );
+    let note = "Component2:1: put where it is now. Where it was before that was left out, so grounding does not bring it back there";
+    assert_eq!(pushed(&model).0["result"]["notes"], json!([note]));
+}
+
 /// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.
 #[test]
 fn documents_can_be_read_back_feature_by_feature() {

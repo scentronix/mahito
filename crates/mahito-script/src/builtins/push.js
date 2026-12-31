@@ -463,6 +463,8 @@
   }
   for (const [parameter, expression] of later) parameter.expression = expression;
   for (const [made, name] of waiting) call(made, name);
+  const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
+  if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
   const misnamed = outline.bodies.map((body) => [bodyAt(body), body.name]).filter(([made, name]) => made.name !== name);
   misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
