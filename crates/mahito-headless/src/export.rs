@@ -3,8 +3,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use mahito_kernel::surface::settle;
-use mahito_kernel::{Bounds, Brep, Edge, EdgeCurve, Frame, Nurbs, Surface, V3};
+use mahito_kernel::{Bounds, Brep, EdgeCurve, Frame, Nurbs, NurbsCurve, Result, Surface, V3};
 
 use crate::pack::zip;
 
@@ -209,8 +208,9 @@ impl Step {
         self.add(format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
     }
 
-    fn curve(&mut self, brep: &Brep, edge: &Edge) -> usize {
-        match &edge.curve {
+    fn curve(&mut self, brep: &Brep, e: usize) -> Result<usize> {
+        let edge = &brep.edges[e];
+        Ok(match &edge.curve {
             EdgeCurve::Line => {
                 let (a, b) = (edge.points[0], edge.points[edge.points.len() - 1]);
                 let (p, d) = (self.point(a), self.direction((b - a).unit()));
@@ -225,43 +225,23 @@ impl Step {
                 let at = self.placement(frame);
                 self.add(format!("ELLIPSE('',#{at},{},{})", real(major * MM), real(minor * MM)))
             }
-            EdgeCurve::Free => self.spline(brep, edge),
-        }
+            EdgeCurve::Free => self.spline(&brep.spline(e)?, edge.closed()),
+        })
     }
 
-    /// Where two surfaces meet in no simpler curve: a cubic through exact points of both, with
-    /// the exact direction at each.
-    fn spline(&mut self, brep: &Brep, edge: &Edge) -> usize {
-        let sides = edge.faces.map(|f| brep.surface(f as usize));
-        let mut points = Vec::new();
-        for w in edge.points.windows(2) {
-            points.extend([w[0], settle(w[0].lerp(w[1], 0.5), &sides)]);
-        }
-        points.push(edge.points[edge.points.len() - 1]);
-        let n = points.len();
-        let along = |i: usize| {
-            let step = points[(i + 1).min(n - 1)] - points[i.saturating_sub(1)];
-            let d = sides[0].normal(points[i]).cross(sides[1].normal(points[i]));
-            // Surfaces that touch there without crossing give no direction of their own.
-            if d.len() < 1e-6 { step.unit() } else { d.unit() * d.dot(step).signum() }
-        };
-        let (mut control, mut knots) = (vec![points[0]], vec![0.0]);
-        for i in 0..n - 1 {
-            let h = points[i].dist(points[i + 1]);
-            control.extend([points[i] + along(i) * (h / 3.0), points[i + 1] - along(i + 1) * (h / 3.0)]);
-            knots.push(knots[i] + h * MM);
-        }
-        control.push(points[n - 1]);
-        let control: Vec<usize> = control.into_iter().map(|p| self.point(p)).collect();
-        let times: Vec<&str> = (0..n).map(|i| if i == 0 || i == n - 1 { "4" } else { "2" }).collect();
-        let knots: Vec<String> = knots.into_iter().map(real).collect();
-        self.add(format!(
-            "B_SPLINE_CURVE_WITH_KNOTS('',3,{},.UNSPECIFIED.,{},.F.,({}),({}),.UNSPECIFIED.)",
-            refs(&control),
-            if edge.closed() { ".T." } else { ".F." },
-            times.join(","),
-            knots.join(",")
-        ))
+    fn spline(&mut self, curve: &NurbsCurve, closed: bool) -> usize {
+        let control: Vec<usize> = curve.points.iter().map(|p| self.point(*p)).collect();
+        let (times, knots) = multiplicities(&curve.knots);
+        let shape = format!("{},{},.UNSPECIFIED.,{},.F.", curve.degree, refs(&control), logical(closed));
+        self.add(if curve.is_rational() {
+            format!(
+                "(BOUNDED_CURVE()B_SPLINE_CURVE({shape})B_SPLINE_CURVE_WITH_KNOTS({times},{knots},.UNSPECIFIED.)CURVE()\
+                 GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE({})REPRESENTATION_ITEM(''))",
+                reals(&curve.weights)
+            )
+        } else {
+            format!("B_SPLINE_CURVE_WITH_KNOTS('',{shape},{times},{knots},.UNSPECIFIED.)")
+        })
     }
 
     fn free_form(&mut self, s: &Nurbs) -> usize {
@@ -319,7 +299,7 @@ impl Step {
         }
     }
 
-    fn body(&mut self, part: &Part) -> usize {
+    fn body(&mut self, part: &Part) -> Result<usize> {
         let brep = &*part.brep;
         let vertices: Vec<usize> = brep
             .vertices
@@ -332,12 +312,13 @@ impl Step {
         let edges: Vec<usize> = brep
             .edges
             .iter()
-            .map(|e| {
-                let curve = self.curve(brep, e);
+            .enumerate()
+            .map(|(i, e)| {
+                let curve = self.curve(brep, i)?;
                 let [a, b] = e.vertices.map(|v| vertices[v as usize]);
-                self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)"))
+                Ok(self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         let faces: Vec<usize> = (0..brep.faces.len()).map(|f| self.face(brep, f, &edges)).collect();
         // Faces that hang together by their edges make a shell: the outside, or a hollow in it.
         let mut shells = mahito_kernel::solid::Sets::new(faces.len());
@@ -363,11 +344,11 @@ impl Step {
         let outer = closed.remove(0);
         let name = quoted(&part.name);
         if closed.is_empty() {
-            return self.add(format!("MANIFOLD_SOLID_BREP({name},#{outer})"));
+            return Ok(self.add(format!("MANIFOLD_SOLID_BREP({name},#{outer})")));
         }
         let hollows: Vec<usize> =
             closed.into_iter().map(|s| self.add(format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))).collect();
-        self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows)))
+        Ok(self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows))))
     }
 
     fn face(&mut self, brep: &Brep, f: usize, edges: &[usize]) -> usize {
@@ -410,7 +391,7 @@ impl Step {
 
 /// The exact shape as an AP214 file: products with their bodies, placed in one another. The
 /// first product is the whole.
-pub fn step(products: &[Product]) -> String {
+pub fn step(products: &[Product]) -> Result<String> {
     let mut s = Step::default();
     let app = s.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
     s.add(format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
@@ -434,7 +415,7 @@ pub fn step(products: &[Product]) -> String {
         let definition = s.add(format!("PRODUCT_DEFINITION('design','',#{version},#{part_context})"));
         let origin = s.placement(&Frame::WORLD);
         let places: Vec<usize> = product.children.iter().map(|(_, at, _)| s.placement(at)).collect();
-        let bodies: Vec<usize> = product.bodies.iter().map(|b| s.body(b)).collect();
+        let bodies: Vec<usize> = product.bodies.iter().map(|b| s.body(b)).collect::<Result<_>>()?;
         let kind = if bodies.is_empty() { "SHAPE_REPRESENTATION" } else { "ADVANCED_BREP_SHAPE_REPRESENTATION" };
         let items: Vec<usize> = std::iter::once(origin).chain(places.iter().copied()).chain(bodies).collect();
         let shape = s.add(format!("{kind}({name},{},#{context})", refs(&items)));
@@ -457,14 +438,14 @@ pub fn step(products: &[Product]) -> String {
         }
     }
     let name = quoted(products.first().map_or("", |p| &p.name));
-    format!(
+    Ok(format!(
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Mahito model'),'2;1');\n\
          FILE_NAME({name},'{}',(''),(''),'Mahito {}','Mahito','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 3 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
         mahito_script::now(),
         env!("CARGO_PKG_VERSION"),
         s.out
-    )
+    ))
 }
 
 /// The box round several parts.
