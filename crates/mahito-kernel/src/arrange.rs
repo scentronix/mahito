@@ -96,9 +96,9 @@ pub fn interior_point(loops: &[Vec<V2>]) -> Option<V2> {
     best.map(|(_, p)| p)
 }
 
-/// The bounded regions of an arrangement. The segments must meet only at their ends and be
-/// distinct; ones that bound nothing (dangling ends) are ignored.
-pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
+/// Every way round along the segments that keeps to the left, with the area in it: below zero for the
+/// outside of what hangs together.
+fn cycles(points: &[V2], segments: &[(u32, u32)]) -> Vec<(f64, Vec<u32>)> {
     let mut degree = vec![0u32; points.len()];
     let mut around: Vec<Vec<u32>> = vec![Vec::new(); points.len()];
     for (s, &(a, b)) in segments.iter().enumerate() {
@@ -147,7 +147,7 @@ pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
 
     // Each half edge has its region on the left: at its end, turn as far left as possible.
     let mut seen = vec![false; segments.len() * 2];
-    let (mut outers, mut holes) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
     for start in 0..segments.len() as u32 * 2 {
         if seen[start as usize] || dead[(start / 2) as usize] {
             continue;
@@ -165,7 +165,16 @@ pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
                 break;
             }
         }
-        let area = signed_area(cycle.iter().map(|&v| points[v as usize]));
+        out.push((signed_area(cycle.iter().map(|&v| points[v as usize])), cycle));
+    }
+    out
+}
+
+/// The bounded regions of an arrangement. The segments must meet only at their ends and be
+/// distinct; ones that bound nothing (dangling ends) are ignored.
+pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
+    let (mut outers, mut holes) = (Vec::new(), Vec::new());
+    for (area, cycle) in cycles(points, segments) {
         if area > 0.0 {
             outers.push((area, cycle));
         } else {
@@ -198,6 +207,57 @@ pub fn regions(points: &[V2], segments: &[(u32, u32)]) -> Vec<Region> {
         }
     }
     out
+}
+
+/// Whether an arrangement has all the regions that its segments bound, by Euler's count. It has not if some
+/// cross without a point there, or if one is inside out that is wider than `room`.
+pub fn adds_up(points: &[V2], segments: &[(u32, u32)], room: f64) -> bool {
+    let mut part: Vec<usize> = (0..points.len()).collect();
+    let root = |part: &mut Vec<usize>, v: u32| {
+        let mut v = v as usize;
+        while part[v] != v {
+            part[v] = part[part[v]];
+            v = part[v];
+        }
+        v
+    };
+    let mut closed = 0;
+    for &(a, b) in segments {
+        let (a, b) = (root(&mut part, a), root(&mut part, b));
+        // Each that joins what was joined already closes one more.
+        closed += usize::from(a == b);
+        part[a] = b;
+    }
+    let mut outside: Vec<(usize, f64, bool)> = Vec::new();
+    for (area, cycle) in cycles(points, segments) {
+        if area > 0.0 {
+            closed = closed.wrapping_sub(1);
+            continue;
+        }
+        let ends = cycle.iter().zip(cycle.iter().cycle().skip(1));
+        let round: f64 = ends.map(|(a, b)| points[*a as usize].dist(points[*b as usize])).sum();
+        outside.push((root(&mut part, cycle[0]), area, -area < room * round));
+    }
+    // Of what hangs together the largest is the outside.
+    outside.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    let inner = outside.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| w[1].2);
+    inner.clone().all(|thin| thin) && closed == inner.count()
+}
+
+/// Whether no region lies in another by more than `room`.
+pub fn apart(points: &[V2], regions: &[Region], room: f64) -> bool {
+    let shapes: Vec<Vec<Vec<V2>>> =
+        regions.iter().map(|r| r.loops().map(|l| l.iter().map(|&v| points[v as usize]).collect()).collect()).collect();
+    let within: Vec<Option<V2>> = shapes.iter().map(|loops| interior_point(loops)).collect();
+    shapes.iter().enumerate().all(|(i, loops)| {
+        let (min, max) = box_round(&loops[0]);
+        let round = || loops.iter().map(Vec::as_slice);
+        let mut others = within.iter().enumerate().filter(|(k, _)| *k != i).filter_map(|(_, p)| *p);
+        others.all(|p| {
+            let near = min.x <= p.x && p.x <= max.x && min.y <= p.y && p.y <= max.y;
+            !near || !inside(p, round()) || near_boundary(p, round(), room)
+        })
+    })
 }
 
 /// The least and the greatest coordinates of some points.
@@ -361,6 +421,36 @@ pub fn triangulate(points: &[V2], region: &Region) -> Vec<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_region_in_another_is_not_apart_from_it() {
+        let square = |at: f64, r: f64| [v2(at - r, -r), v2(at + r, -r), v2(at + r, r), v2(at - r, r)];
+        let points: Vec<V2> = square(0.0, 2.0).into_iter().chain(square(0.0, 1.0)).chain(square(4.0, 2.0)).collect();
+        let region = |at: u32, holes: Vec<Vec<u32>>| Region { outer: (at..at + 4).collect(), holes };
+        assert!(apart(
+            &points,
+            &[region(0, vec![vec![7, 6, 5, 4]]), region(4, Vec::new()), region(8, Vec::new())],
+            1e-6
+        ));
+        assert!(!apart(&points, &[region(0, Vec::new()), region(4, Vec::new())], 1e-6));
+    }
+
+    #[test]
+    fn a_crossing_without_a_point_does_not_add_up() {
+        let mut points = vec![v2(0.0, 0.0), v2(2.0, 0.0), v2(2.0, 2.0), v2(0.0, 2.0)];
+        let mut segments = vec![(0, 1), (1, 2), (2, 3), (0, 3), (0, 2)];
+        let up = |points: &[V2], segments: &[(u32, u32)]| adds_up(points, segments, 1e-6);
+        assert!(up(&points, &segments));
+        segments.push((1, 3));
+        assert!(!up(&points, &segments));
+        points.push(v2(1.0, 1.0));
+        segments.splice(4.., [(0, 4), (2, 4), (1, 4), (3, 4)]);
+        assert!(up(&points, &segments));
+        // One apart from the others, and one that ends nowhere.
+        points.extend([v2(5.0, 0.0), v2(6.0, 0.0), v2(5.0, 1.0), v2(9.0, 9.0)]);
+        segments.extend([(5, 6), (6, 7), (5, 7), (7, 8)]);
+        assert!(up(&points, &segments));
+    }
 
     #[test]
     fn nested_squares_make_a_ring_and_a_core() {
