@@ -495,12 +495,19 @@ impl Model {
         full[..count].last()
     }
 
-    /// The same model with every circle divided into this many facets, for a finer or coarser mesh.
-    pub fn dividing(&self, turn: usize) -> Result<Model> {
+    /// The same model with every circle divided into this many facets, for a finer or coarser mesh. With
+    /// it the features that work out here and not there: the component each is in, and why.
+    pub fn dividing(&self, turn: usize) -> Result<(Model, Vec<(String, ModelError)>)> {
         let mut model = Model { registry: Registry::dividing(turn), ..Model::unsettled(self.doc.clone()) };
         model.marker = self.marker;
         model.update(0)?;
-        Ok(model)
+        let steps = self.steps.iter().zip(&model.steps).zip(&self.doc.timeline);
+        let lost = steps
+            .take(self.marker.unwrap_or(usize::MAX))
+            .filter(|((usual, _), _)| usual.issue.is_none())
+            .filter_map(|((_, step), feature)| Some((feature.component.clone(), step.issue.clone()?)))
+            .collect();
+        Ok((model, lost))
     }
 
     /// Changes the document and works out what follows, from the first feature the change can

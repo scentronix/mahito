@@ -429,10 +429,12 @@ fn misses(part: &Part) -> bool {
 /// What a model measures does not depend on how fine its facets are.
 fn measures_the_same_when_finer(model: &Model, came: &mut Came) {
     let total = |m: &Model| m.bodies().iter().fold((0.0, 0.0), |(v, a), b| (v + b.brep().volume, a + b.brep().area));
-    let fine = model.dividing(FINE).and_then(|fine| fine.first_issue().cloned().map_or(Ok(fine), Err));
+    let fine = model.dividing(FINE).and_then(|(fine, lost)| match lost.into_iter().next() {
+        Some((_, why)) => Err(why),
+        None => Ok(fine),
+    });
     match fine {
-        // The model goes on without a feature that fails, and so does what is exported from it.
-        Err(e) => came.wrong(Sign::Volume, format!("a fine mesh is without {e}")),
+        Err(e) => came.wrong(Sign::Volume, format!("with finer facets, {e}")),
         Ok(fine) => {
             let (here, there) = (total(model), total(&fine));
             came.differ(Sign::Volume, "volume, and that with finer facets", here.0, there.0, NEAR);

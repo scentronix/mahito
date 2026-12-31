@@ -1,15 +1,15 @@
 //! The document itself: the application round it, its parameters, timeline, view and exports.
 
-use mahito_kernel::V3;
-use mahito_model::ModelError;
+use mahito_kernel::{Frame, V3};
 use mahito_model::doc::{Parameter, PathRef, ROOT, What};
 use mahito_model::units::{self, Kind, Units};
+use mahito_model::{Model, ModelError};
 use mahito_script::{Failure, Value};
 
 use crate::brep::no_path;
 use crate::export::{self, Part, Product};
 use crate::render::{self, Scene, View};
-use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
+use crate::{Args, Got, List, Obj, State, ValueIn, needs_fusion};
 
 /// Fusion's `DistanceUnits`, in its order.
 const DISTANCES: [Option<Units>; 6] = [
@@ -559,8 +559,7 @@ impl State {
                 let bytes = if kind == "step" {
                     export::step(&self.products(&what)?).into_bytes()
                 } else {
-                    let turn = export::fineness(refinement);
-                    let parts = if refinement == 1 { whole } else { self.finer(turn, |s| s.parts(&what))? };
+                    let parts = if refinement == 1 { whole } else { self.refined(refinement, &what)? };
                     if kind == "stl" {
                         export::stl(&parts, binary)
                     } else {
@@ -590,13 +589,57 @@ impl State {
         Ok(list.into_iter().map(|(path, id, brep)| Part { name: name(self, &path, &id), brep }).collect())
     }
 
-    /// Looks at the model with its round faces cut finer or coarser.
-    fn finer<T>(&mut self, turn: usize, look: impl FnOnce(&mut State) -> Got<T>) -> Got<T> {
+    /// Where something that is to be exported and everything in it stand, each with its component.
+    fn spots(&self, what: &Obj) -> Vec<(crate::Path, String, Frame)> {
+        let (path, component) = match what {
+            Obj::Component(id) => (no_path(), id.clone()),
+            Obj::Occurrence(path) => (path.clone(), self.component_at(path)),
+            Obj::Body(path, id) => (path.clone(), self.home(id)),
+            _ => return Vec::new(),
+        };
+        let mut out = vec![(path.clone(), component.clone())];
+        if !matches!(what, Obj::Body(..)) {
+            let mut below = Vec::new();
+            self.descendants(&component, &path, &mut below);
+            out.extend(below.into_iter().map(|path| (path.clone(), self.component_at(&path))));
+        }
+        out.into_iter().map(|(path, component)| (path.clone(), component, self.frame_at(&path))).collect()
+    }
+
+    /// The bodies of what is to be exported with their round faces cut finer or coarser. An error if one of
+    /// them is without a feature then, or stands elsewhere.
+    fn refined(&mut self, refinement: usize, what: &Obj) -> Got<Vec<Part>> {
+        let name = if refinement == 0 { "MeshRefinementHigh" } else { "MeshRefinementLow" };
+        let fails = |usual: Failure| {
+            let mut hint = "Nothing was written. Change that feature, or export with `MeshRefinementMedium`, \
+                            which has the facets that the design was made with."
+                .to_owned();
+            if let Some(more) = usual.hint {
+                hint = format!("{hint} {more}");
+            }
+            Failure::new(usual.code, format!("With {name}, {}", usual.message)).hint(hint)
+        };
         let marker = self.model.marker();
-        let mut model = self.model.dividing(turn).map_err(failure)?;
+        let (mut model, lost) =
+            self.model.dividing(export::fineness(refinement)).map_err(|e| fails(crate::failure(e)))?;
         model.roll_to(marker);
+        let spots = self.spots(what);
         let usual = std::mem::replace(&mut self.model, model);
-        let out = look(self);
+        let has_bodies = |model: &Model, id: &str| model.bodies().iter().any(|b| b.component == id);
+        let made = |id: &str| has_bodies(&usual, id) || has_bodies(&self.model, id);
+        let counts = |id: &str| spots.iter().any(|(_, component, _)| component == id) && made(id);
+        // A joint can have lost what it was on, so that a part is left where it was, or goes elsewhere.
+        let moved = |(path, component, frame): &(crate::Path, String, Frame)| {
+            made(component) && !self.frame_at(path).near(frame, 1e-6)
+        };
+        let out = if let Some((_, why)) = lost.iter().find(|(id, _)| counts(id)) {
+            Err(fails(crate::failure(why.clone())))
+        } else if spots.iter().any(moved) {
+            let why = lost.first().map(|(_, why)| crate::failure(why.clone()));
+            Err(fails(why.unwrap_or_else(|| Failure::new("MODEL_ERROR", "a joint puts a part elsewhere."))))
+        } else {
+            self.parts(what)
+        };
         self.model = usual;
         out
     }
