@@ -16,6 +16,7 @@ use crate::doc::{
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, made_by};
 use crate::material::{Material, STEEL, STEEL_DENSITY};
+use crate::place::Axes;
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
 use crate::units::{Kind, Units, names};
 use mahito_kernel::curves::Drawn;
@@ -226,7 +227,7 @@ impl Model {
             }
             it["name"] = json!(self.doc.feature_name(feature));
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
-                it["frame"] = json!({ "o": frame.o.array(), "x": frame.x.array(), "y": frame.y.array() });
+                it["frame"] = json!(Axes::of(&frame));
             }
             if let What::Sketch(sketch) = &feature.what {
                 for (i, entity) in sketch.curves.iter().enumerate() {
@@ -442,16 +443,24 @@ impl Model {
             feature.name.clear(); // It goes by its component's.
         }
         if let (What::Sketch(sketch), Some(frame)) = (&mut feature.what, frame) {
-            let theirs = Frame::new(
-                vector(&frame["o"])?,
-                vector(&frame["x"])?.cross(vector(&frame["y"])?),
-                vector(&frame["x"])?,
-            );
             if !as_drawn(sketch, &curves)? {
                 return Err(ModelError::needs_fusion(&format!("A {BENT}")));
             }
-            let ours = self.plane_of(&component, &mut sketch.plane)?;
-            turn(sketch, &theirs, &ours, &feature.name, notes)?;
+            let theirs: Axes = serde_json::from_value(frame).map_err(bad)?;
+            let theirs = theirs.frame();
+            let mut ours = self.plane_of(&component, &mut sketch.plane)?;
+            if let PlaneRef::Face(_) = sketch.plane {
+                // It has the axes it has there, and only looks out of the body for sure.
+                let turned = theirs.z.dot(ours.z) < 0.0;
+                sketch.frame = Some(Axes::of(&if turned { Frame { y: -theirs.y, ..theirs } } else { theirs }));
+                ours = if turned { Frame::new(theirs.o, ours.z, theirs.x) } else { ours };
+                on_plane(&theirs, &ours)?;
+                if turned {
+                    turn(sketch, &theirs, &ours, &feature.name, notes)?;
+                }
+            } else {
+                turn(sketch, &theirs, &ours, &feature.name, notes)?;
+            }
         }
         if let (What::Thread(t), Some(axes)) = (&mut feature.what, axes)
             && t.thread.reach.is_some()
@@ -539,12 +548,18 @@ fn as_drawn(sketch: &mut Sketch, told: &Json) -> Result<bool> {
     Ok(true)
 }
 
-/// Reads a sketch drawn in one frame in another of the same plane. Programs lay a sketch's axes
-/// out differently, so level may become upright.
-fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut Vec<String>) -> Result<()> {
+/// Whether two frames lie in one plane.
+fn on_plane(from: &Frame, to: &Frame) -> Result<()> {
     if to.local(from.o).z.abs() > 1e-5 || from.z.dot(to.z).abs() < 1.0 - 1e-9 {
         return Err(ModelError::new("LOST_REFERENCE", "The sketch is not on the plane it says it is on."));
     }
+    Ok(())
+}
+
+/// Reads a sketch drawn in one frame in another of the same plane. Programs lay a sketch's axes
+/// out differently, so level may become upright.
+fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut Vec<String>) -> Result<()> {
+    on_plane(from, to)?;
     let map = |p: [f64; 2]| {
         let q = to.flat(from.at(v2(p[0], p[1])));
         [q.x + 0.0, q.y + 0.0] // not -0
@@ -601,8 +616,8 @@ fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut V
         let gone = kept - sketch.constraints.len() - sketch.dimensions.len();
         if gone > 0 {
             notes.push(format!(
-                "{name}: {gone} horizontal or vertical constraints and dimensions were left out. The sketch is on a \
-                 tilted plane, where Mahito and Fusion lay the sketch's axes out differently."
+                "{name}: {gone} horizontal or vertical constraints and dimensions were left out, because the axes \
+                 of the sketch here slant to those it has in Fusion."
             ));
         }
     }

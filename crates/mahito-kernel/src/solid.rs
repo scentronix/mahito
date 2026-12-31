@@ -55,17 +55,32 @@ pub struct Face {
     /// Points where an edge of it ends though no other face meets there: round a sharp corner of a
     /// sweep Fusion has two halves of an ellipse.
     pub halves: Vec<V3>,
+    /// The way y points in a sketch on it, as near as that can be in its plane, if it is flat. Zero
+    /// where only the normal decides, see [`Face::sketch_y`]. A cut that turns the face round leaves it.
+    pub up: V3,
 }
 
 impl Face {
     pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
-        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new() }
+        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new(), up: V3::ZERO }
     }
 
     /// The direction out of the solid at `p`.
     pub fn normal(&self, p: V3) -> V3 {
         let n = self.surface.normal(p);
         if self.flip { -n } else { n }
+    }
+
+    /// The way y points in a sketch on it, leaned into its plane: with nothing else to go by that is
+    /// the world's y, or its x where the normal is less than 30 degrees from y.
+    pub fn sketch_y(&self, n: V3) -> V3 {
+        if self.up.cross(n).len() > 1e-9 {
+            self.up
+        } else if n.y.abs() > 0.75f64.sqrt() {
+            V3::X
+        } else {
+            V3::Y
+        }
     }
 }
 
@@ -318,7 +333,12 @@ impl Solid {
                 .map(|f| {
                     let rank = if mirrored { -f.rank } else { f.rank };
                     let halves = f.halves.iter().map(|&p| by.point(p)).collect();
-                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), halves, ..f.clone() }
+                    // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
+                    let up = match f.surface {
+                        Surface::Plane { n, .. } => by.dir(f.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
+                        _ => V3::ZERO,
+                    };
+                    Face { surface: f.surface.moved(by), rank, run: by.dir(f.run), halves, up, ..f.clone() }
                 })
                 .collect(),
         }

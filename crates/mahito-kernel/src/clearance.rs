@@ -795,7 +795,7 @@ pub(crate) mod tests {
     use crate::*;
 
     fn ends() -> Ends {
-        Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1] }
+        Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO }
     }
 
     pub fn cuboid(min: V3, max: V3) -> Solid {

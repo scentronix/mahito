@@ -12,6 +12,7 @@ pub mod eval;
 pub mod exchange;
 mod keep;
 pub mod material;
+pub mod place;
 pub mod sketch;
 pub mod thread;
 pub mod units;

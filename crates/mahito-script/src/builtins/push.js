@@ -140,7 +140,9 @@
       if (known === undefined) points.set(id, end);
       else if (!known.equals(end)) known.merge(end);
     };
-    if (far(xyz(zero), xyz(sketch.originPoint.geometry)) < 1e-6) points.set("p0", sketch.originPoint);
+    // On a face that turned, the origin is not where a new sketch has it.
+    const home = far(xyz(zero), xyz(sketch.originPoint.geometry)) < 1e-6;
+    if (home) points.set("p0", sketch.originPoint);
     else keep("p0", sketch.sketchPoints.add(zero));
     const flat = (p) => [p.geometry.x, p.geometry.y];
     const closer = (id, a, b) => far(flat(a), xyz(at(where.get(id))).slice(0, 2)) <= far(flat(b), xyz(at(where.get(id))).slice(0, 2));
@@ -208,7 +210,7 @@
     for (const p of shown) {
       if (pulled.has(p.id) && !points.has(p.id)) continue; // comes with its handle
       if (!points.has(p.id)) points.set(p.id, sketch.sketchPoints.add(at(p.at)));
-      if (p.fixed && p.id !== "p0") points.get(p.id).isFixed = true;
+      if (p.fixed && !(home && p.id === "p0")) points.get(p.id).isFixed = true;
     }
     sketch.isComputeDeferred = false;
     for (const c of f.curves) if (c.closed) curves.get(c.id).isClosed = true;
@@ -272,7 +274,7 @@
     }
     for (const { made, q } of placed) christen(made.parameter, q, false);
     if (tilted > 0) {
-      notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out. The sketch is on a tilted plane, where Mahito and Fusion lay the sketch's axes out differently.`);
+      notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out, because the axes of a new sketch there slant to those it has here.`);
     }
     // A tangent pulls as hard as the curve ran when it was made, and the points may have moved since.
     for (const c of f.curves.filter((c) => c.control)) {

@@ -144,8 +144,9 @@ impl Reference<'_> {
 /// has said whether it follows from something else.
 fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match what {
-        What::Sketch(Sketch { plane, points, curves, constraints: _, dimensions, edges, lacks, next }) => {
+        What::Sketch(Sketch { plane, frame, points, curves, constraints: _, dimensions, edges, lacks, next }) => {
             self::plane(plane, visit);
+            *frame = None;
             let follows =
                 curves.iter().filter(|c| c.projected.is_some()).flat_map(|c| c.shape.points().into_iter().cloned());
             let follows: Vec<String> = follows.collect();

@@ -218,6 +218,8 @@ pub(crate) enum Recipe {
         start: f64,
         sweep: f64,
         ends: Ends,
+        /// The way y points in a sketch on its flat sides, see `Face::up`.
+        up: V3,
     },
     /// `at` is how far along the path the profile is.
     Swept {
@@ -235,8 +237,12 @@ impl Recipe {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
                 prism(registry, plane, profile, *from, *to, *taper, ends)?
             }
-            Recipe::Turned { axis, profile, start, sweep, ends } => {
-                revolve(registry, axis, profile, *start, *sweep, ends)?
+            Recipe::Turned { axis, profile, start, sweep, ends, up } => {
+                let mut solid = revolve(registry, axis, profile, *start, *sweep, ends)?;
+                if *up != V3::ZERO {
+                    solid.faces.iter_mut().for_each(|face| face.up = *up);
+                }
+                solid
             }
             Recipe::Swept { plane, profile, path, at, ends } => sweep(registry, plane, profile, path, *at, ends)?,
         })
@@ -246,7 +252,9 @@ impl Recipe {
     fn moved(&self, by: &Frame, suffix: &str) -> Recipe {
         let mirrored = by.is_mirrored();
         let mark = |l: &mahito_kernel::Label| -> mahito_kernel::Label { format!("{l}{suffix}").into() };
-        let ends = |e: &Ends| Ends { start: mark(&e.start), end: mark(&e.end), ranks: e.ranks };
+        // As for a face, see `Solid::moved`.
+        let up = |up: V3| by.dir(up) * if mirrored { -1.0 } else { 1.0 };
+        let ends = |e: &Ends| Ends { start: mark(&e.start), end: mark(&e.end), ranks: e.ranks, up: up(e.up) };
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
         };
@@ -268,7 +276,7 @@ impl Recipe {
                 let ends = swapped(ends(e));
                 Recipe::Prism { plane, profile: relabel(profile), from: *from, to: *to, taper: *taper, ends }
             }
-            Recipe::Turned { axis, profile, start, sweep, ends: e } => {
+            Recipe::Turned { axis, profile, start, sweep, ends: e, up: own } => {
                 let moved = by.then(axis);
                 let (axis, sign) = if mirrored { (Frame { y: -moved.y, ..moved }, -1.0) } else { (moved, 1.0) };
                 Recipe::Turned {
@@ -277,6 +285,7 @@ impl Recipe {
                     start: sign * start,
                     sweep: sign * sweep,
                     ends: ends(e),
+                    up: up(*own),
                 }
             }
             Recipe::Swept { plane, profile, path, at, ends: e } => {
@@ -1267,8 +1276,8 @@ fn renew_edge(r: &mut EdgeRef, now: EdgeRef) {
     }
 }
 
-/// The frame of a sketch on a plane with this normal, laid out as Fusion lays out its own.
-pub fn sketch_frame(on: V3, n: V3) -> Frame {
+/// The frame of a plane with this normal. A sketch on a face in a document without its axes has it too.
+fn sketch_frame(on: V3, n: V3) -> Frame {
     let o = n * n.dot(on);
     // Upright planes read with z up; level ones with x to the right.
     let x = if n.cross(V3::Z).len() > 1e-9 { V3::Z.cross(n) } else { V3::Y.cross(n) };
@@ -1430,7 +1439,12 @@ impl Work<'_> {
         })
     }
 
-    /// A plane as a sketch would lie in it.
+    fn flat_face(&self, r: &mut FaceRef) -> Result<(Arc<Body>, usize)> {
+        let (body, f) = self.face(r)?;
+        if body.brep().surface(f).is_plane() { Ok((body, f)) } else { Err(ModelError::model("That face is not flat.")) }
+    }
+
+    /// A plane, with axes as Mahito always laid them out. See [`Axes`](crate::place::Axes) for Fusion's.
     pub(crate) fn plane(&self, r: &mut PlaneRef) -> Result<Frame> {
         match r {
             PlaneRef::Origin(name) => {
@@ -1438,11 +1452,8 @@ impl Work<'_> {
             }
             PlaneRef::Feature(id) => self.feature_frame(id),
             PlaneRef::Face(face) => {
-                let (body, f) = self.face(face)?;
+                let (body, f) = self.flat_face(face)?;
                 let brep = body.brep();
-                if !brep.surface(f).is_plane() {
-                    return Err(ModelError::model("That face is not flat."));
-                }
                 let at = brep.faces[f].inside;
                 Ok(sketch_frame(at, brep.normal(f, at)))
             }
@@ -1556,7 +1567,16 @@ impl Work<'_> {
     }
 
     fn sketch(&mut self, s: &mut Sketch) -> Result<()> {
-        let frame = self.plane(&mut s.plane)?;
+        let frame = match (&mut s.plane, &mut s.frame) {
+            (PlaneRef::Face(face), Some(axes)) => {
+                let (body, f) = self.flat_face(face)?;
+                *axes = axes
+                    .followed(body.brep(), f)
+                    .ok_or_else(|| ModelError::needs_fusion("A sketch on a face that has turned nearly right over"))?;
+                axes.frame()
+            }
+            (plane, _) => self.plane(plane)?,
+        };
         // Projected curves follow their edges.
         let mut found = Vec::new();
         for c in &mut s.curves {
@@ -1644,8 +1664,8 @@ impl Work<'_> {
 
     /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
     /// from what it makes: see `Face::rank`.
-    fn ends(&self, ranks: [i32; 2]) -> Ends {
-        Ends { start: self.label("start"), end: self.label("end"), ranks }
+    fn ends(&self, ranks: [i32; 2], up: V3) -> Ends {
+        Ends { start: self.label("start"), end: self.label("end"), ranks, up }
     }
 
     /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`.
@@ -1660,7 +1680,7 @@ impl Work<'_> {
         let mut tools = Vec::new();
         for profile in profiles {
             let profile = self.owned(profile);
-            let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks });
+            let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, plane.y);
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
                 tools.push(Tool {
                     shape: Recipe::Prism { plane, profile, from, to, taper, ends },
@@ -1752,7 +1772,8 @@ impl Work<'_> {
                     profile: self.owned(profile.mapped(map, mirrored)),
                     start,
                     sweep,
-                    ends: self.ends([if angle < 0.0 && !r.symmetric { -1 } else { 1 }, 1]),
+                    ends: self.ends([if angle < 0.0 && !r.symmetric { -1 } else { 1 }, 1], plane.y),
+                    up: V3::ZERO,
                 },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
@@ -1858,7 +1879,7 @@ impl Work<'_> {
                 profile: self.owned(profile),
                 path: path.clone(),
                 at,
-                ends: self.ends([if forward { -1 } else { 1 }, 1]),
+                ends: self.ends([if forward { -1 } else { 1 }, 1], plane.y),
             },
             operation: s.operation,
             bodies: s.bodies.clone(),
@@ -1920,6 +1941,15 @@ impl Work<'_> {
         let flat = through || (tip - std::f64::consts::PI).abs() < 1e-9;
         outline.push((v2(0.0, if flat { depth } else { depth + radius / (tip * 0.5).tan() }), "axis"));
         outline.push((v2(0.0, 0.0), "mouth"));
+        // Fusion lays a sketch on the floor of a hole by the axis the hole is nearest to.
+        let [x, y, z] = frame.z.array().map(f64::abs);
+        let up = if z > x.max(y) - 1e-9 {
+            -V3::Y
+        } else if y > x - 1e-9 {
+            -V3::X
+        } else {
+            -V3::Z
+        };
         let mut tools = Vec::new();
         for id in &h.points {
             let sketch =
@@ -1941,7 +1971,8 @@ impl Work<'_> {
                     profile: Profile::new(vec![curves]),
                     start: 0.0,
                     sweep: std::f64::consts::TAU,
-                    ends: self.ends([1, 1]),
+                    ends: self.ends([1, 1], V3::ZERO),
+                    up,
                 },
                 operation: Operation::Cut,
                 bodies: h.bodies.clone(),

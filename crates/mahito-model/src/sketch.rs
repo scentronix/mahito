@@ -11,11 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::doc::{EdgeRef, PlaneRef, ProfileRef, Quantity};
 use crate::eval::ModelError;
+use crate::place::Axes;
 use crate::units::Kind;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sketch {
     pub plane: PlaneRef,
+    /// Where it lies, if it is on a face. Missing on any other plane, which alone says it, and in a document
+    /// of an older Mahito, which had rules of its own for the axes on a face. The sketch keeps to those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Axes>,
     /// The first point is the origin, which never moves.
     pub points: Vec<Point>,
     pub curves: Vec<Entity>,
@@ -244,6 +249,7 @@ impl Sketch {
     pub fn new(plane: PlaneRef) -> Sketch {
         Sketch {
             plane,
+            frame: None,
             points: vec![origin()],
             curves: Vec::new(),
             constraints: Vec::new(),

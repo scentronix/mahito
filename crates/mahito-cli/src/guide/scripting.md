@@ -101,7 +101,7 @@ face's edges along, so it has a profile outside your circle as well as the one i
   way only, without a word. Mahito refuses it.
 - A partial revolution starts towards the sketch's normal, whichever way its axis was drawn.
 - `sketch.modelToSketchSpace(p)` turns a point of the model into one of the sketch. On the origin's
-  XZ plane, the sketch's y is the model's -Z.
+  XZ plane, the sketch's y is the model's -Z. On a face, the axes depend on how the face was made.
 
 ## Materials
 

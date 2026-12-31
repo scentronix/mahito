@@ -1668,10 +1668,10 @@ fn a_thread_turns_the_way_its_input_says() {
     assert_eq!(said, json!([[true, true, true], [true, false, false], plain, false]));
 }
 
-/// The first Mahitos read a tapped hole as a plain one, so they have to refuse the document. They refuse a
-/// thread feature by themselves.
+/// The first Mahitos read a tapped hole as a plain one and lose where a sketch lies on a face, so they have to
+/// refuse the document. They refuse a thread feature by themselves.
 #[test]
-fn a_tapped_hole_needs_the_second_format() {
+fn a_document_needs_the_format_of_what_is_in_it() {
     let host = open();
     let format = || {
         let text = host.model().doc.to_json();
@@ -1684,7 +1684,8 @@ fn a_tapped_hole_needs_the_second_format() {
     );
     assert_eq!(format(), 1);
     let hole = r#"
-        const s = sketch(flat(body(), "z", true)), input = root.features.holeFeatures.createSimpleInput(value("4.2 mm"))
+        const planes = root.constructionPlanes, top = planes.createInput(); top.setByOffset(root.xYConstructionPlane, value("30 mm"))
+        const s = sketch(planes.add(top)), input = root.features.holeFeatures.createSimpleInput(value("4.2 mm"))
         input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm")); input.setToTappedHole(screw("M5x0.8", "6H", true))
         root.features.holeFeatures.add(input)"#;
     built(&host, hole);
@@ -1696,6 +1697,111 @@ fn a_tapped_hole_needs_the_second_format() {
     assert!(doc.to_json().starts_with("{\n  \"mahito\": 2,"));
     built(&host, "root.features.holeFeatures.item(0).deleteMe()");
     assert_eq!(format(), 1);
+    built(&host, r#"sketch(flat(body(), "z", true))"#);
+    assert_eq!(format(), 5);
+}
+
+/// As Fusion 2707.1.38 measured them: the axes of a sketch are settled when it is made. A face that turns
+/// takes the sketch along to its middle, and it does not go back when the face does.
+#[test]
+fn a_sketch_on_a_face_goes_along_with_it() {
+    let host = open();
+    built(
+        &host,
+        r#"
+        const lean = (d, taper) => { design.userParameters.add(d, value("20 mm"), "mm", ""); design.userParameters.add(taper, value("0 deg"), "deg", "") }
+        lean("high", "taper")
+        const drawn = (points) => { const s = sketch(), first = line(s, point(...points[0]), point(...points[1])); let last = first
+          for (const p of points.slice(2)) last = line(s, last.endSketchPoint, point(...p))
+          line(s, last.endSketchPoint, first.startSketchPoint); return prof(s) }
+        const made = (points, taper) => { const input = root.features.extrudeFeatures.createInput(drawn(points), NEW)
+          input.setOneSideExtent(F.DistanceExtentDefinition.create(value(taper ? "20 mm" : "high")), F.ExtentDirections.PositiveExtentDirection, value(taper ? "taper" : "0 deg"))
+          return root.features.extrudeFeatures.add(input).bodies.item(0) }
+        const on = (b, x, y, z) => root.sketches.addWithoutEdges(b.faces.toArray().find((f) => f.centroid.distanceTo(point(x, y, z)) < 1e-6))
+        on(made([[1, 1, 0], [5, 2, 0], [2, 4, 0]], true), 3, 1.5, 1).name = "slope"
+        on(made([[10, 0, 0], [14, 0, 0], [14, 3, 0], [10, 3, 0]], false), 12, 0, 1).name = "side""#,
+    );
+    let seen = |host: &Arc<Headless>, change: &str| {
+        run(host, &format!("{change}; const r = (p) => [p.x, p.y, p.z].map((v) => Math.round(v * 1e6) / 1e6 + 0)
+            return ['slope', 'side'].map((n) => {{ const s = root.sketches.itemByName(n); return [r(s.xDirection), r(s.yDirection), r(s.origin)] }})"))
+    };
+    let set = |name: &str, to: &str| format!("design.userParameters.itemByName('{name}').expression = '{to}'");
+    let (along, side) = (json!([0.970143, 0.242536, 0]), json!([[1, 0, 0], [0, 0, 1], [0, 0, 0]]));
+    let slope = |seen: &Json, origin: Json| {
+        assert_eq!((&seen[0][0], &seen[0][2]), (&along, &origin));
+        assert_eq!(seen[1], side);
+    };
+    slope(&seen(&host, ""), json!([-0.176471, 0.705882, 0]));
+    slope(&seen(&host, &set("taper", "15 deg")), json!([3.179073, 1.268573, 1]));
+    // Read back from its text it is where it was left.
+    let text = host.model().doc.to_json();
+    let host = Arc::new(Headless::new(Model::new(Document::from_json(&text).unwrap()).unwrap(), false));
+    slope(&seen(&host, ""), json!([3.179073, 1.268573, 1]));
+    slope(&seen(&host, &set("taper", "0 deg")), json!([3, 1.5, 1]));
+    // A new sketch on this side would have its x the other way now.
+    slope(&seen(&host, &set("high", "-20 mm")), json!([3, 1.5, 1]));
+}
+
+/// Which way round Fusion lays it then depends on the turns it made on the way there, which a document cannot
+/// tell. The side of a copy here, that turns by the angle of its pattern. An upright one keeps the y of its sketch,
+/// and then it is known.
+#[test]
+fn a_sketch_whose_face_turns_nearly_right_over_is_refused() {
+    for (taper, y) in [("5 deg", json!(0.996195)), ("0 deg", json!(1))] {
+        let host = open();
+        built(
+        &host,
+        &r#"
+        design.userParameters.add("turn", value("10 deg"), "deg", "")
+        const s = sketch(); rect(s, 5, 0, 6, 1); const input = root.features.extrudeFeatures.createInput(prof(s), NEW), list = root.features.circularPatternFeatures
+        input.setOneSideExtent(F.DistanceExtentDefinition.create(value("10 mm")), F.ExtentDirections.PositiveExtentDirection, value("TAPER"))
+        const copies = list.createInput(collection([root.features.extrudeFeatures.add(input).bodies.item(0)]), root.zConstructionAxis)
+        copies.quantity = value("2"); copies.totalAngle = value("turn"); list.add(copies)
+        root.sketches.addWithoutEdges(root.bRepBodies.item(1).faces.toArray().find((f) => isPlane(f) && f.geometry.normal.x > 0.9))"#.replace("TAPER", taper),
+    );
+        let turned = |to: &str| {
+            let script = "const s = root.sketches.item(1); return [s.xDirection.z, s.yDirection.z].map((v) => Math.round(v * 1e6) / 1e6 + 0)";
+            let set = format!(
+                "design.userParameters.itemByName('turn').expression = '{to}'; const [issue] = ma.issues(); if (issue) return issue.message; {script}"
+            );
+            run(&host, &set)
+        };
+        let known = json!([0, y]);
+        assert_eq!(turned("160 deg"), known);
+        let refused =
+            json!("A sketch on a face that has turned nearly right over is not something Mahito's own kernel can do.");
+        assert_eq!(turned("-30 deg"), if taper == "5 deg" { refused } else { known.clone() }, "{taper}");
+        assert_eq!(turned("60 deg"), known);
+    }
+}
+
+/// Before the fifth format Mahito laid out the axes on a face in its own way, and a document of that time
+/// has to keep its shape.
+#[test]
+fn an_older_document_keeps_the_axes_it_had() {
+    let host = open();
+    built(
+        &host,
+        r#"const side = box(0, 0, 3, 2, "-10 mm").bodies.item(0).faces.toArray().find((f) => f.centroid.x > 2.9)
+        const s = root.sketches.addWithoutEdges(side); circle(s, 0.3, 0.7, 0.1); extrude(prof(s), "2 mm")"#,
+    );
+    let pin = |host: &Arc<Headless>| {
+        run(
+            host,
+            "const c = root.bRepBodies.item(1).physicalProperties.centerOfMass; return [c.x, c.y, c.z].map((v) => Math.round(v * 1e6) / 1e6)",
+        )
+    };
+    assert_eq!(pin(&host), json!([3.1, -0.3, -0.7]));
+    let mut old: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+    old["mahito"] = json!(1);
+    for feature in old["timeline"].as_array_mut().unwrap() {
+        feature.as_object_mut().unwrap().remove("frame");
+    }
+    let old = Document::from_json(&old.to_string()).unwrap();
+    let back = Arc::new(Headless::new(Model::new(old.clone()).unwrap(), false));
+    assert_eq!(pin(&back), json!([3.1, 0.3, 0.7]));
+    assert_eq!(back.model().doc.to_json(), old.to_json());
+    assert!(old.to_json().contains("\"mahito\": 1"));
 }
 
 /// The first Mahitos cut all a hole meets, so one with a list of bodies needs a format they refuse.
@@ -1709,7 +1815,9 @@ fn a_hole_keeps_its_bodies() {
         const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
         const on = sketch(root.constructionPlanes.add(level)); rect(on, 0, 0, 4, 4)
         const high = extrude(prof(on), "10 mm").bodies.item(0); high.name = "high"
-        const s = sketch(flat(high, "z", true)), holes = root.features.holeFeatures
+        // Not on the face, where a sketch needs a newer format by itself.
+        const top = root.constructionPlanes.createInput(); top.setByOffset(XY, value("20 mm"))
+        const s = sketch(root.constructionPlanes.add(top)), holes = root.features.holeFeatures
         const input = holes.createSimpleInput(value("10 mm"))
         input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(2, 2, 2))))
         input.setAllExtent(F.ExtentDirections.PositiveExtentDirection); input.participantBodies = [high]

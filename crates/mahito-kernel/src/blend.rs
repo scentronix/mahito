@@ -415,7 +415,7 @@ impl Blending {
         let top = brep.solid.faces.iter().map(|f| f.rank).max().unwrap_or(0);
         for face in &mut out.faces {
             if let Some((_, rank)) = self.ranks.iter().find(|(label, _)| *label == face.label) {
-                (face.rank, face.run) = (top + rank, V3::ZERO);
+                (face.rank, face.run, face.up) = (top + rank, V3::ZERO, V3::ZERO);
             }
         }
         Ok(out)
@@ -721,7 +721,7 @@ fn corner_label(label: &Label) -> Label {
 
 /// The blend of one edge, between its two stops.
 fn sweep(registry: &mut Registry, plan: &Planned) -> Result<Solid> {
-    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2] };
+    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2], up: V3::ZERO };
     let track = &plan.track;
     let Some((_, turn)) = track.round else {
         let at = |i: usize| {

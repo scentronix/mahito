@@ -457,6 +457,67 @@ fn a_pull_reads_what_is_suppressed_along_with_something_else() {
     }
 }
 
+/// A sketch on a face that was changed in Fusion lies there in a way that nothing else tells.
+#[test]
+fn a_pulled_sketch_has_the_axes_it_had_there() {
+    let model = build(
+        r#"const s = root.sketches.addWithoutEdges(flat(box(0, 0, 3, 2, "10 mm").bodies.item(0), "x", true))
+        circle(s, 0.3, 0.7, 0.1)"#,
+    );
+    let mut outline = model.outline();
+    let theirs = json!({ "o": [3.0, 1.0, 0.5], "x": [0.0, 0.0, 1.0], "y": [0.0, -1.0, 0.0] });
+    outline["timeline"][2]["frame"] = theirs.clone();
+    let (back, notes) = Model::from_outline(&outline).expect("the outline reads");
+    assert_eq!((&back.outline()["timeline"][2]["frame"], notes.len()), (&theirs, 0));
+    let host: Arc<dyn Host> = Arc::new(Headless::new(back, false));
+    let script = "const c = root.sketches.item(1).sketchCurves.sketchCircles.item(0).worldGeometry.center; return [c.x, c.y, c.z]";
+    let there = execute(&host, Job::Script(script), &Options::default())["result"].take();
+    let mut wrong = String::new();
+    compare("circle", &there, &json!([3.0, 0.3, 0.8]), 1e-9, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A new sketch there has other axes than one that turned along with its face.
+#[test]
+fn a_push_says_why_it_leaves_constraints_out() {
+    let model = build(
+        r#"const list = root.features.circularPatternFeatures, input = list.createInput(collection([box(5, 0, 7, 1, "10 mm").bodies.item(0)]), root.zConstructionAxis)
+        input.quantity = value("3"); const copies = list.add(input), s = root.sketches.addWithoutEdges(flat(root.bRepBodies.item(1), "z", true))
+        const l = line(s, point(1, 1, 0), point(2, 2, 0)), O = F.DimensionOrientations
+        for (const way of [O.HorizontalDimensionOrientation, O.VerticalDimensionOrientation]) s.sketchDimensions.addDistanceDimension(l.startSketchPoint, l.endSketchPoint, way, point(3, 1, 0))
+        copies.quantity.expression = "5""#,
+    );
+    let (report, _) = pushed(&model);
+    let said = "Sketch2: 2 horizontal or vertical constraints and dimensions were left out, because the axes of a new sketch there slant to those it has here.";
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([said])));
+}
+
+/// The origin of a sketch goes to the middle of a face that turns. A new sketch has it elsewhere, so what is
+/// drawn from the old one needs a point that stays there.
+#[test]
+fn a_sketch_with_its_origin_elsewhere_is_pushed_with_it() {
+    let model = build(
+        r#"const s = sketch(); rect(s, 1, 1, 4, 3)
+        const input = root.features.extrudeFeatures.createInput(prof(s), NEW), D = F.ExtentDirections.PositiveExtentDirection
+        input.setOneSideExtent(F.DistanceExtentDefinition.create(value("20 mm")), D, value("0 deg"))
+        const e = root.features.extrudeFeatures.add(input), t = root.sketches.addWithoutEdges(flat(e.bodies.item(0), "x", true))
+        t.sketchCurves.sketchCircles.addByCenterRadius(t.originPoint, 0.1)
+        e.taperAngleOne.expression = "10 deg"; extrude(prof(t), "2 mm")"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let seen = |headless: Headless| {
+        let host: Arc<dyn Host> = Arc::new(headless);
+        let script =
+            "const p = root.sketches.item(1).sketchCurves.sketchCircles.item(0).centerSketchPoint, c = p.worldGeometry
+            return [[c.x, c.y, c.z], p.isFixed || p.equals(root.sketches.item(1).originPoint)]";
+        execute(&host, Job::Script(script), &Options::default())["result"].take()
+    };
+    let mut wrong = String::new();
+    compare("centre", &seen(there), &seen(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
 #[test]
 fn names_arrive_as_they_are() {
