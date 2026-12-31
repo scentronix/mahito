@@ -384,6 +384,112 @@ fn a_push_misses_no_suppressed_feature_that_names_another() {
     }
 }
 
+/// A mirror turns the axis of a face over, and not what its ends are called.
+#[test]
+fn a_thread_on_a_mirrored_rod_keeps_its_end() {
+    let model = build(
+        r#"
+        const list = root.features.mirrorFeatures, screwed = screw("M10x1.5", "6g", false)
+        for (const low of [false, true]) {
+          const shaft = rod(5, low ? 20 : 0, 0.5, "20 mm").bodies.item(0), image = list.add(list.createInput(collection([shaft]), YZ)).bodies.item(0)
+          for (const b of [shaft, image]) thread(barrel(b, 0.5), screwed, "5 mm", "0 mm", low)
+        }"#,
+    );
+    let (_, there) = pushed(&model);
+    let ends = |model: &Model| {
+        let all =
+            model.doc.timeline.iter().filter_map(|f| if let What::Thread(t) = &f.what { Some(t.end) } else { None });
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&there.model()), ends(&model));
+    let host: Arc<dyn Host> = Arc::new(there);
+    let from = execute(&host, Job::Script("return ma.threads().map((t) => t.from[2])"), &Options::default());
+    assert_eq!(from["result"], json!([1, 1, -1, -1]));
+    let pull = builtins::find("pull").expect("pull is a built-in script");
+    let report = execute(&host, Job::Builtin(pull), &Options::default());
+    let (back, _) = Model::from_outline(&report["result"]["outline"]).unwrap();
+    assert_eq!(ends(&back), ends(&model));
+}
+
+/// Fusion turns about a cone the way it was made. A pattern of an older document that does not is pushed with its
+/// angle below zero.
+#[test]
+fn an_older_pattern_about_a_cone_keeps_its_way_when_pushed() {
+    let script = r#"
+        const s = sketch(); circle(s, 0, 0, 1); const list = root.features.extrudeFeatures, i = list.createInput(prof(s), NEW)
+        i.setOneSideExtent(F.DistanceExtentDefinition.create(value("20 mm")), F.ExtentDirections.PositiveExtentDirection, value("-10 deg"))
+        const wall = list.add(i).sideFaces.item(0), rings = root.features.circularPatternFeatures
+        const turn = rings.createInput(collection([box(4, 0, 5, 1, "3 mm").bodies.item(0)]), wall); turn.quantity = value("3"); turn.totalAngle = value("ANGLE"); rings.add(turn)"#;
+    for angle in ["90 deg", "360 deg"] {
+        let mut doc = build(&script.replace("ANGLE", angle)).doc;
+        for feature in &mut doc.timeline {
+            if let What::Circular(p) = &mut feature.what {
+                p.forward = false;
+            }
+        }
+        let model = Model::new(doc).unwrap();
+        let (report, there) = pushed(&model);
+        let told = notes(&report);
+        let turned = told.iter().filter(|note| note.contains("Fusion turns the other way")).count();
+        // All the way round it comes to the same.
+        assert_eq!((told.len(), turned), if angle == "90 deg" { (1, 1) } else { (0, 0) }, "{told:?}");
+        let places = |model: &Model| {
+            let mut all: Vec<_> = model.bodies().iter().map(|b| b.brep().centre).collect();
+            all.sort_by(|a, b| a.y.total_cmp(&b.y));
+            all
+        };
+        let (here, there) = (places(&model), places(&there.model()));
+        assert!(here[0].y < -1.0 && here.iter().zip(&there).all(|(a, b)| a.dist(*b) < 1e-9), "{here:?} {there:?}");
+    }
+}
+
+/// No rule says which way Fusion turns about a chamfer of a rod that goes both ways, so what it says itself counts.
+#[test]
+fn a_part_of_a_turn_about_a_chamfer_goes_only_as_it_was_read() {
+    let ring = |angle: &str| {
+        format!(
+            r#"
+            const s = sketch(); circle(s, 0, 0, 1); const both = root.features.extrudeFeatures.createInput(prof(s), NEW); both.setSymmetricExtent(value("20 mm"), true)
+            const b = root.features.extrudeFeatures.add(both).bodies.item(0), list = root.features.chamferFeatures, i = list.createInput2()
+            i.chamferEdgeSets.addEqualDistanceChamferEdgeSet(collection([b.edges.toArray().find((e) => e.pointOnEdge.z > 0)]), value("3 mm"), false); list.add(i)
+            const rim = b.faces.toArray().find((f) => f.geometry.surfaceType === C.SurfaceTypes.ConeSurfaceType), rings = root.features.circularPatternFeatures
+            const turn = rings.createInput(collection([box(4, 0, 5, 1, "3 mm").bodies.item(0)]), rim); turn.quantity = value("3"); turn.totalAngle = value("{angle}")
+            try {{ rings.add(turn) }} catch (e) {{ if (e.code !== "NEEDS_FUSION") throw e }}"#
+        )
+    };
+    assert_eq!(build(&ring("90 deg")).bodies().len(), 2);
+    let whole = build(&ring("360 deg"));
+    assert_eq!(whole.bodies().len(), 4);
+    let mut doc = whole.doc;
+    let last = doc.timeline.len() - 1;
+    let What::Circular(p) = &mut doc.timeline[last].what else { panic!("no pattern") };
+    p.angle.expression = "90 deg".into();
+    assert_eq!(Model::new(doc.clone()).unwrap().first_issue().map(|why| why.code), Some("NEEDS_FUSION"));
+    let What::Circular(p) = &mut doc.timeline[last].what else { panic!("no pattern") };
+    p.forward = false;
+    let mut outline = Model::new(doc).unwrap().outline();
+    // Mahito can only play Fusion where it knows the way itself.
+    let mut known = build(
+        r#"
+        const rings = root.features.circularPatternFeatures, wall = rod(0, 0, 1, "20 mm").sideFaces.item(0)
+        const turn = rings.createInput(collection([box(4, 0, 5, 1, "3 mm").bodies.item(0)]), wall); turn.totalAngle = value("90 deg"); rings.add(turn)"#,
+    )
+    .outline();
+    let last_known = known["timeline"].as_array().unwrap().len() - 1;
+    known["timeline"][last_known]["course"] = outline["timeline"][last]["course"].clone();
+    let told = notes(&push(&known).0);
+    assert!(
+        told.len() == 1 && told[0].contains("Mahito does not know which way Fusion turns about its face"),
+        "{told:?}"
+    );
+
+    outline["timeline"][last]["way"] = json!([0, 0, -1]);
+    let (back, _) = Model::from_outline(&outline).unwrap();
+    assert!(back.bodies()[2].brep().centre.y < -1.0);
+    outline["timeline"][last]["way"] = json!([0, 0, 1]);
+    assert_eq!(Model::from_outline(&outline).err().map(|why| why.code), Some("NEEDS_FUSION"));
+}
+
 /// A profile that is several by the time it is pushed goes there as all of them.
 #[test]
 fn a_divided_profile_is_pushed_whole() {

@@ -131,8 +131,9 @@ pub struct Feature {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
     /// Whether an edge of a body it made or changed runs another way than up to 0.1.4 because its profile says so, as
-    /// was found when it was last worked out. Of one that is suppressed or fails, whether that may be so. What other
-    /// changes since then turned round does not count, as in a mirror or where a join makes two ends one.
+    /// was found when it was last worked out, or whether its copies turn another way about a round face. Of one that is
+    /// suppressed or fails, whether that may be so. What other changes since then turned round does not count, as in a
+    /// mirror or where a join makes two ends one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otherwise: bool,
     #[serde(flatten)]
@@ -207,12 +208,13 @@ impl What {
         }
     }
 
-    /// Whether it has edges that run as in Fusion: see [`Extrude::forward`].
+    /// Whether its edges run, or its copies turn, as in Fusion: see [`Extrude::forward`] and [`Circular::forward`].
     pub(crate) fn is_forward(&self) -> bool {
         match self {
             What::Extrude(Extrude { forward, .. })
             | What::Revolve(Revolve { forward, .. })
-            | What::Sweep(Sweep { forward, .. }) => *forward,
+            | What::Sweep(Sweep { forward, .. })
+            | What::Circular(Circular { forward, .. }) => *forward,
             _ => false,
         }
     }
@@ -804,6 +806,10 @@ pub struct Circular {
     pub angle: Quantity,
     #[serde(default)]
     pub symmetric: bool,
+    /// Whether it turns about a round face by the rules that are known of Fusion. One of up to 0.1.4 goes away from the
+    /// tip of a cone, for one, and its copies have to stay where they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

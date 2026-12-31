@@ -16,7 +16,7 @@ use crate::doc::{
     ProfileRef, ROOT, Rectangular, Revolve, Sweep, Threaded, Through, Way, What,
 };
 use crate::eval::{
-    Body, Course, Model, ModelError, borders, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by,
+    Body, Course, Model, ModelError, axis_way, borders, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by,
     vertex_ref,
 };
 use crate::material::{Material, STEEL, STEEL_DENSITY};
@@ -277,6 +277,14 @@ impl Model {
             }
             if self.doc.long_sides(&feature.what) == Some(false) {
                 it["in_pieces"] = json!(true);
+            }
+            if let What::Circular(p) = &feature.what
+                && let AxisRef::Face(face) = &p.axis
+                && !p.forward
+                && let Some((body, f)) = find_face(before.iter(), face)
+            {
+                let ways = axis_way(self, body.brep(), f).zip(axis_of(before.iter(), face));
+                it["course"] = json!({ "against": ways.map(|(there, here)| there.dot(here) < 0.0) });
             }
             if let What::Datum(_) = feature.what {
                 it["makes"] = json!(feature.what.word());
@@ -542,7 +550,7 @@ impl Model {
         })?;
         let sheet = given["type"] == "sheet"; // What that makes is its own.
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
-        let (frame, axes, unlisted) = (take("frame"), take("axes"), take("unlisted"));
+        let (frame, axes, unlisted, way) = (take("frame"), take("axes"), take("unlisted"), take("way"));
         take("along");
         if !sheet {
             take("makes");
@@ -577,6 +585,15 @@ impl Model {
                     row.way = self.way_along(&component, edge, serde_json::from_value(read).map_err(bad)?)?;
                 }
             }
+        }
+        // About a round face it turns by the rules, where these say what Fusion does.
+        if let (What::Circular(p), Some(way)) = (&mut feature.what, way)
+            && let AxisRef::Face(face) = &p.axis
+            && let Some((body, f)) = find_face(self.bodies().iter(), face)
+        {
+            let way = vector(&way)?;
+            let same = |ours: Option<V3>| ours.is_some_and(|d| d.dot(way) > 0.0);
+            p.forward = same(axis_way(self, body.brep(), f)) || !same(axis_of(self.bodies().iter(), face));
         }
         if let What::Occurrence(_) = feature.what {
             feature.name.clear(); // It goes by its component's.

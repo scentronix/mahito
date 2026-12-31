@@ -1,7 +1,7 @@
 // Reading a design: what `ma inspect` and `ma measure` answer, and the digest an edit's report is
 // made from. Works on any host with the API's shape, and on a design in any state: whatever does
 // not apply is left out, because one odd object must not cost the whole report.
-(() => {
+({ highEnd }) => {
   const H = __mh;
   const nothing = (v) => v === undefined || v === null;
   const read = (target, ...path) => {
@@ -204,7 +204,7 @@
 
   // A tapped hole's thread is a feature of its own there, that goes by the hole.
   const threads = () => components().flatMap((c) => list(read(c, "features", "threadFeatures")).map((t) => {
-    const info = read(t, "threadInfo"), hole = read(t, "hole", "name"), axis = read(list(read(t, "faces"))[0], "geometry", "axis");
+    const info = read(t, "threadInfo"), hole = read(t, "hole", "name"), face = list(read(t, "faces"))[0];
     const out = {
       name: read(t, "name"), component: read(c, "name"), ...(hole === undefined ? {} : { hole }),
       type: read(info, "threadType"), designation: read(info, "threadDesignation"), class: read(info, "threadClass"),
@@ -214,7 +214,7 @@
     if (out.full_length) return out;
     out.length = round(read(t, "threadLength", "value")); out.offset = round(read(t, "threadOffset", "value"));
     // The way out of the end it starts at. A hole's is always at the top.
-    if (hole === undefined && axis !== undefined) out.from = [axis.x, axis.y, axis.z].map((v) => round(read(t, "threadLocation") === 1 ? -v : v) + 0);
+    if (hole === undefined && face !== undefined) out.from = highEnd(face).map((v) => round(read(t, "threadLocation") === 1 ? -v : v) + 0);
     return out;
   }));
 
@@ -801,4 +801,4 @@
   }
 
   return { inspect, measure, threads, construction, interference, clearance, digest, changes, issues };
-})()
+}

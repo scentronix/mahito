@@ -3,7 +3,7 @@
 // from, so whoever runs it throws the changes away afterwards.
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time. `sheet_pull.js` reads sheet metal.
-(params, S, { read, xyz, heading }, sheets) => {
+(params, S, { read, xyz, heading, highEnd }, sheets) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
@@ -472,7 +472,7 @@
       const faces = list(f.inputCylindricalFaces).map(native), info = f.threadInfo;
       if (faces.some((it) => !it.body.parentComponent.equals(component))) cannot("a thread on a face of another component");
       return {
-        type: "thread", faces: faces.map(face), axes: faces.map((it) => xyz(it.geometry.axis)), thread: thread(info, f), inside: info.isInternal,
+        type: "thread", faces: faces.map(face), axes: faces.map(highEnd), thread: thread(info, f), inside: info.isInternal,
         end: f.threadLocation === F.ThreadLocations.LowEndThreadLocation ? "low" : "high",
       };
     },
@@ -524,7 +524,8 @@
     },
     CircularPatternFeature(component, f) {
       if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
-      return { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
+      const it = { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
+      return it.axis.face ? { ...it, way: xyz(native(f.axis).geometry.axis) } : it;
     },
     Occurrence(component, f) {
       if (read(f, "isReferencedComponent")) cannot("a component linked from another file");
