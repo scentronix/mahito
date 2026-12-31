@@ -131,11 +131,35 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     }
     let range = |faces: &[Face]| faces.iter().fold((0, 0), |(low, high), f| (low.min(f.rank), high.max(f.rank)));
     let ((low, high), (least, most)) = (range(first), range(second));
-    let shift = if op == Op::Intersection { high + 1 - least } else { low - 1 - most };
+    // Where an end of one solid is all of an end of the other, the edge round it is the one both had.
+    let gone = |pieces: &[Piece], kinds: &[Kind], works: &[Work]| {
+        let mut gone: FxMap<u32, bool> = FxMap::default();
+        for (piece, kind) in pieces.iter().zip(kinds) {
+            *gone.entry(works[piece.work as usize].face).or_insert(true) &= *kind == Kind::Opposite;
+        }
+        gone.into_iter().filter(|(_, all)| *all).map(|(face, _)| face).min()
+    };
+    let joined = gone(&pieces_a, &kinds_a, &fa).filter(|_| op == Op::Union && gone(&pieces_b, &kinds_b, &fb).is_some());
+    // The second solid takes the place of that end there, so it is over the sides if the end was.
+    let over = op == Op::Intersection || joined.is_some_and(|end| outranks(a, end));
+    let shift = if over { high + 1 - least } else { low - 1 - most };
     second.iter_mut().for_each(|f| f.rank += shift);
     mend(&mut out);
     out.check()?;
     Ok(out)
+}
+
+/// Whether a face has a higher rank than one it shares an edge with.
+fn outranks(solid: &Solid, face: u32) -> bool {
+    let edges = |facet: &Facet| -> Vec<(u32, u32)> {
+        let around = |l: &Vec<u32>| (0..l.len()).map(|i| (l[i], l[(i + 1) % l.len()])).collect::<Vec<_>>();
+        facet.loops.iter().flat_map(around).collect()
+    };
+    let (own, others): (Vec<&Facet>, Vec<&Facet>) = solid.facets.iter().partition(|f| f.face == face);
+    let own: FxMap<(u32, u32), ()> = own.into_iter().flat_map(edges).map(|(a, b)| ((b, a), ())).collect();
+    let rank = |face: u32| solid.faces[face as usize].rank;
+    let beside = |f: &&Facet| edges(f).iter().any(|edge| own.contains_key(edge));
+    others.into_iter().filter(beside).any(|f| rank(face) > rank(f.face))
 }
 
 /// The union of solids that come one after the other: to the last bit what [`combine`] makes of them
