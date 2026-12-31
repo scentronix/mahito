@@ -225,6 +225,76 @@ fn small_things_far_away_measure_the_same() {
     assert!((volume(v3(1400.0, -1900.0, 700.0)) / 1e-9 - 1.0).abs() < 1e-6);
 }
 
+/// The furthest point of an edge is hardly ever a point of its facets.
+#[test]
+fn a_box_holds_the_bulge_of_an_edge() {
+    let registry = &mut Registry::default();
+    let turn = |axis: V3, degrees: f64| Frame::rotation(V3::ZERO, axis, degrees.to_radians());
+    // A rod cut off along a slope of 30 degrees that looks between two of its facets.
+    let (sin, cos) = 2.5f64.to_radians().sin_cos();
+    let slope = cuboid(v3(-5.0, -5.0, 0.0), v3(5.0, 5.0, 5.0)).moved(&turn(v3(cos, sin, 0.0), 30.0));
+    let b = Brep::of(&combine(&rod(registry, 0.0, 0.0, 1.0, -2.0, 2.0), &slope, Op::Difference).unwrap());
+    assert!(b.edges.iter().any(|e| e.kind() == "Ellipse3D"));
+    assert!((b.bounds.max.z - 30f64.to_radians().tan()).abs() < 1e-12, "{}", b.bounds.max.z);
+    // What is left of a thin rod that stands on a thick one: lowest where it is widest.
+    let thin = rod(registry, 0.0, 0.0, 0.5, 0.0, 3.0).moved(&turn(V3::Z, 2.5));
+    let thick = rod(registry, 0.0, 0.0, 1.0, -3.0, 3.0).moved(&turn(V3::Y, 90.0));
+    let b = Brep::of(&combine(&thin, &thick, Op::Difference).unwrap());
+    assert!(b.edges.iter().any(|e| e.kind() == "NurbsCurve3D"));
+    assert!((b.bounds.min.z - 0.75f64.sqrt()).abs() < 1e-12, "{}", b.bounds.min.z);
+}
+
+/// The wall between a ball and the rod it is cut out of is thinner than the height of a facet, so that
+/// facets cross where the surfaces do not. There is no curve to follow there.
+/// Where an edge turns just before its end, there is no point of a facet past the turn.
+#[test]
+fn a_box_holds_an_edge_that_turns_near_its_end() {
+    let registry = &mut Registry::default();
+    let half = vec![
+        (Curve::Arc { c: v2(0.0, 0.0), r: 8.2, start: -PI / 2.0, sweep: PI }, label("arc")),
+        (Curve::Line { a: v2(0.0, 8.2), b: v2(0.0, -8.2) }, label("axis")),
+    ];
+    let ball = revolve(registry, &Frame::WORLD, &Profile::new(vec![half]), 0.0, TAU, &ends()).unwrap();
+    let hollow = combine(&rod(registry, 2.5715, 1.5451, 5.0, -10.0, 0.0), &ball, Op::Difference).unwrap();
+    // The end is a degree past the highest point of the edge.
+    let frame = Frame::translation(v3(9.592650, -10.567020, 0.0)).then(&Frame::rotation(V3::ZERO, V3::Z, 0.525344));
+    let slab = cuboid(v3(-14.0, -14.0, -20.0), v3(14.0, 14.0, 20.0)).moved(&frame);
+    let b = Brep::of(&combine(&hollow, &slab, Op::Difference).unwrap());
+    close(b.bounds.max.z, -(8.2f64.powi(2) - (2.5715f64.hypot(1.5451) + 5.0).powi(2)).sqrt());
+}
+
+/// Across its hole a ring faces the way that its far side does, and an edge there turns more than once.
+#[test]
+fn the_box_of_half_a_ring_ends_at_the_cut() {
+    let registry = &mut Registry::default();
+    let ring = Profile::new(vec![disc(1.5, 0.0, 0.9)]);
+    let ring = revolve(registry, &Frame::WORLD, &ring, 0.0, TAU, &ends()).unwrap();
+    for turns in [[(V3::X, 0.15), (V3::Z, 0.04)], [(V3::Y, 0.2), (V3::X, 0.7)]] {
+        let [first, second] = turns.map(|(axis, by)| Frame::rotation(V3::ZERO, axis, by));
+        let slab = cuboid(v3(-5.0, -5.0, -5.0), v3(5.0, 0.0, 5.0));
+        let half = combine(&ring.moved(&first.then(&second)), &slab, Op::Difference).unwrap();
+        assert!(Brep::of(&half).bounds.min.y.abs() < 1e-9, "{turns:?}");
+    }
+}
+
+#[test]
+fn a_box_ends_where_surfaces_nearly_touch() {
+    let registry = &mut Registry::default();
+    let half = Profile::new(vec![vec![
+        (Curve::Arc { c: v2(0.0, 0.0), r: 2.0, start: -PI / 2.0, sweep: PI }, label("arc")),
+        (Curve::Line { a: v2(0.0, 2.0), b: v2(0.0, -2.0) }, label("axis")),
+    ]]);
+    let rod = rod(registry, 0.0, 0.0, 2.0005, -3.0, 3.0);
+    for i in 0..12 {
+        let (y, x) = (0.1 * f64::from(i)).sin_cos();
+        let across = Frame { o: V3::ZERO, x: v3(-y, x, 0.0), y: V3::Z, z: v3(x, y, 0.0) };
+        let ball = revolve(registry, &across, &half, 0.0, TAU, &ends()).unwrap();
+        let Ok(left) = combine(&rod, &ball, Op::Difference) else { continue };
+        let b = Brep::of(&left).bounds;
+        assert!(b.min.z == -3.0 && b.max.z == 3.0, "turned {i} tenths: {b:?}");
+    }
+}
+
 /// What two rods of the same size leave of one another, down to where their surfaces are one.
 #[test]
 fn a_crescent_is_right_or_refused() {
