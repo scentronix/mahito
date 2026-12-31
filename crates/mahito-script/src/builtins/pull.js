@@ -35,6 +35,8 @@
   const profile = (p) => {
     if (kind(p) !== "Profile") cannot(`a profile that is a ${words(kind(p))}`);
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
+    const free = (loop) => list(loop.profileCurves).some((c) => FREE[kind(c.sketchEntity)] !== undefined);
+    if (drawn.get(idOf(from))?.free && list(p.profileLoops).some(free)) cannot("a body with an ellipse or a spline in its profile");
     return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
   };
   const profiles = (feature) => { const p = feature.profile; return (kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p]).map(profile); };
@@ -90,6 +92,9 @@
     EqualConstraint: ["equal", "curveOne", "curveTwo"], ConcentricConstraint: ["concentric", "entityOne", "entityTwo"],
     MidPointConstraint: ["midpoint", "point", "midPointCurve"], SymmetryConstraint: ["symmetry", "entityOne", "entityTwo", "symmetryLine"],
   };
+  // The curves that are more than lines, circles and arcs, and what Mahito can hold them with.
+  const FREE = { SketchEllipse: "ellipse", SketchEllipticalArc: "ellipsearc", SketchFittedSpline: "spline", SketchControlPointSpline: "controlspline" };
+  const HELD = ["coincident", "concentric", "tangent", "symmetry", "midpoint"];
   const drawn = new Map();
 
   // Finds the id of an entity again. Most are alone where they are, and only the others have to be
@@ -104,12 +109,16 @@
       },
     };
   };
+  const through = (c) => list(kind(c) === "SketchFittedSpline" ? c.fitPoints : c.controlPoints);
   const spot = (p) => `${Math.round(p.x * 1e6) + 0},${Math.round(p.y * 1e6) + 0}`;
   const shapeKey = (c) => {
     const what = kind(c);
     if (what === "SketchLine") return `line ${spot(c.startSketchPoint.geometry)} ${spot(c.endSketchPoint.geometry)}`;
     if (what === "SketchCircle") return `circle ${spot(c.centerSketchPoint.geometry)} ${Math.round(c.radius * 1e6)}`;
     if (what === "SketchArc") return `arc ${spot(c.centerSketchPoint.geometry)} ${spot(c.startSketchPoint.geometry)} ${spot(c.endSketchPoint.geometry)}`;
+    if (what === "SketchEllipse") return `ellipse ${spot(c.centerSketchPoint.geometry)} ${spot(c.majorAxis)} ${Math.round(c.minorAxisRadius * 1e6)}`;
+    if (what === "SketchEllipticalArc") return `ellipsearc ${[c.centerSketchPoint, c.startSketchPoint, c.endSketchPoint].map((p) => spot(p.geometry)).join(" ")}`;
+    if (FREE[what]) return `${FREE[what]} ${through(c).map((p) => spot(p.geometry)).join(" ")}`;
     return undefined;
   };
 
@@ -143,18 +152,54 @@
       seen.add(spot(p.geometry), p, id);
     }
     const pin = (id) => { const p = points.find((q) => q.id === id); if (p) p.fixed = true; };
-    for (const c of list(s.sketchCurves)) {
+    // What an ellipse is made of holds together by itself, and so does a spline with its tangent handles.
+    const own = [], handles = new Map();
+    const free = (it, c) => {
+      const line = (l) => { if (curve(l) === undefined) take(l); return curve(l); };
+      const flat = (p) => [p.geometry.x, p.geometry.y], less = (a, b) => [a[0] - b[0], a[1] - b[1]], cross = (a, b) => a[0] * b[1] - a[1] * b[0];
+      if (it.shape === "ellipse") {
+        const axes = [c.majorAxisLine, c.minorAxisLine], middle = flat(c.centerSketchPoint), { x, y } = c.majorAxis;
+        if (axes.some((l) => kind(l) !== "SketchLine")) cannot("an ellipse without its axes in a sketch");
+        const [[a, b], [l, r]] = axes.map((l) => [l.startSketchPoint, l.endSketchPoint]);
+        const [back, ahead] = far(flat(b), middle.map((v, i) => v + [x, y][i])) < far(flat(a), middle.map((v, i) => v + [x, y][i])) ? [a, b] : [b, a];
+        it.major = less(flat(ahead), middle); it.minor = c.minorAxisRadius;
+        it.ends = [back, ahead, ...(cross(it.major, less(flat(l), middle)) > 0 ? [l, r] : [r, l])].map(point);
+        own.push([[it.id, ...axes.map(line)], [it.centre, ...it.ends]]);
+      } else if (it.shape === "ellipsearc") {
+        const { normal, majorAxis: { x, y }, majorRadius: long, minorRadius, startAngle: from } = c.geometry, size = Math.hypot(x, y);
+        it.major = [x * long / size, y * long / size]; it.minor = normal.z < 0 ? -minorRadius : minorRadius;
+        // From its start it goes the way of the second axis.
+        const first = [x, y].map((v, i) => flat(c.centerSketchPoint)[i] + v / size * long * Math.cos(from) + [-y, x][i] / size * it.minor * Math.sin(from));
+        if (far(flat(c.endSketchPoint), first) < far(flat(c.startSketchPoint), first)) [it.start, it.end] = [it.end, it.start];
+      } else {
+        const points = through(c), tried = (name, p) => { try { return c[name](p) ?? undefined; } catch { return undefined; } };
+        it.points = points.map(point);
+        it.control = [...c.geometry.controlPoints].map((p) => [p.x, p.y]);
+        if (it.shape === "controlspline") { it.degree = c.degree; list(c.controlFrameLines).forEach(line); } else if (c.isClosed) it.closed = true;
+        if (it.shape === "spline") points.forEach((p, i) => {
+          const handle = tried("getTangentHandle", p);
+          if (tried("getCurvatureHandle", p)) cannot("a spline with a curvature handle in a sketch");
+          if (handle === undefined) return;
+          if (c.isClosed || (i > 0 && i < points.length - 1)) cannot("a tangent handle anywhere but at an end of a spline");
+          handles.set(line(handle), it.id);
+          curves.find((l) => l.id === line(handle)).construction = true; // for no profile to have it in it
+        });
+      }
+      if (c.isReference) [it.centre, it.start, it.end, ...(it.ends ?? it.points ?? [])].forEach(pin);
+    };
+    const take = (c) => {
       const key = shapeKey(c);
       if (key === undefined) cannot(`a ${words(kind(c)).replace("sketch ", "")} in a sketch`);
-      const it = { id: `c${next++}`, shape: key.slice(0, key.indexOf(" ")) };
-      if (it.shape !== "line") it.centre = point(c.centerSketchPoint);
-      if (it.shape !== "circle") { it.start = point(c.startSketchPoint); it.end = point(c.endSketchPoint); } else it.radius = c.radius;
+      const it = { id: `c${next++}`, shape: key.slice(0, key.indexOf(" ")) }, plain = FREE[kind(c)] === undefined;
+      if (it.shape !== "line" && !it.shape.endsWith("spline")) it.centre = point(c.centerSketchPoint);
+      if (it.shape === "circle") it.radius = c.radius;
+      if (["line", "arc", "ellipsearc"].includes(it.shape)) { it.start = point(c.startSketchPoint); it.end = point(c.endSketchPoint); }
       if (c.isConstruction) it.construction = true;
       if (c.isReference) {
         const from = read(c, "referencedEntity");
         // Edges of a face projected as a whole only tell the face.
         const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => covers(c, s.modelToSketchSpace(e.pointOnEdge))) : from;
-        if (kind(source) === "BRepEdge") it.projected = edge(source);
+        if (plain && kind(source) === "BRepEdge") it.projected = edge(source);
         else {
           [it.centre, it.start, it.end].forEach(pin);
           notes.push(`${s.name}: a projected curve is kept as a plain one that is held in place`);
@@ -162,8 +207,19 @@
       }
       curves.push(it);
       seen.add(key, c, it.id);
-    }
+      return () => { if (!plain) free(it, c); };
+    };
+    // Lines that belong to another curve are among the rest, but for the handles.
+    list(s.sketchCurves).map(take).forEach((rest) => rest());
     const entity = (e) => (kind(e) === "SketchPoint" ? point(e) : shapeKey(e) && curve(e));
+    const shape = (id) => curves.find((c) => c.id === id)?.shape, bent = (id) => Object.values(FREE).includes(shape(id));
+    // Whether Mahito can hold these with each other, where one of them is an ellipse or a spline.
+    const holds = (rule, on) => {
+      const those = on.filter(bent), spline = those.some((id) => shape(id) === "spline"), others = on.filter((id) => !bent(id)).map(shape);
+      if (those.length === 0) return true;
+      if (rule === "tangent") return those.length === 1 && shape(those[0]) !== "controlspline" && (!spline || others.every((o) => o === "line" || o === "arc"));
+      return HELD.includes(rule);
+    };
     const left = (what) => notes.push(`${s.name}: ${what} was left out`);
     for (const k of list(s.geometricConstraints)) {
       const what = kind(k);
@@ -175,7 +231,10 @@
         continue;
       }
       const [rule, ...parts] = RULES[what] ?? [], on = parts.map((name) => read(k, name)).map((e) => e && entity(e));
-      if (rule === undefined || on.includes(undefined)) left(`a ${words(what)}`);
+      if (own.some(([of, points]) => rule === "coincident" && points.includes(on[0]) && of.includes(on[1]))) continue;
+      const spline = rule === "midpoint" && handles.get(on[1]);
+      if (spline) constraints.push({ id: `k${next++}`, rule: "handle", on: [...on, spline] });
+      else if (rule === undefined || on.includes(undefined) || !holds(rule, on)) left(`a ${words(what)}`);
       else constraints.push({ id: `k${next++}`, rule, on });
     }
     for (const d of list(s.sketchDimensions)) {
@@ -185,13 +244,14 @@
         SketchLinearDimension: [["distance", "distancex", "distancey"][read(d, "orientation") ?? 0], "entityOne", "entityTwo"],
         SketchOffsetDimension: ["offset", "line", "entityTwo"], SketchRadialDimension: ["radius", "entity"],
         SketchDiameterDimension: ["diameter", "entity"], SketchAngularDimension: ["angle", "lineOne", "lineTwo"],
+        SketchEllipseMajorRadiusDimension: ["majorradius", "ellipse"], SketchEllipseMinorRadiusDimension: ["minorradius", "ellipse"],
       }[what] ?? [];
       const on = parts.map((name) => read(d, name)).map((e) => e && entity(e));
-      const told = measure !== undefined && !on.includes(undefined) && (!measure.startsWith("distance") || on.every((id) => id.startsWith("p")));
+      const told = measure !== undefined && !on.includes(undefined) && (!measure.startsWith("distance") || on.every((id) => id.startsWith("p"))) && (measure.endsWith("orradius") || !on.some(bent));
       if (told) dimensions.push({ value: quantity(d.parameter), measure, on, text });
       else left(`a ${words(what)} (${d.parameter.name})`);
     }
-    drawn.set(idOf(s), { point, curve });
+    drawn.set(idOf(s), { point, curve, free: curves.some((c) => bent(c.id)) });
     const { origin: o, xDirection: xs, yDirection: ys } = s;
     return { type: "sketch", plane, points, curves, constraints, dimensions, next, frame: { o: xyz(o), x: xyz(xs), y: xyz(ys) } };
   }

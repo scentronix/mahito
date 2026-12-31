@@ -25,9 +25,9 @@ after `ma pull`, so pull before you go on. A document with an error among its `i
 
 `pull` reads a design feature by feature, also one that was never Mahito's. It goes into the document
 it was pushed from, as one step for `ma undo`; into the one named with `-d`; or into a new one. If
-the design has something Mahito's own modeller does not have (a loft, a spline, a sheet metal part),
-it is refused with a list, and the design can only be worked on in Fusion. What the person changed by
-hand and Mahito can represent comes along.
+the design has something Mahito's own modeller does not have (a loft, a body with a spline in its
+profile, a sheet metal part), it is refused with a list, and the design can only be worked on in
+Fusion. What the person changed by hand and Mahito can represent comes along.
 
 A pull does not take your own work away. If there is something in the document that is not as it was
 last pushed or pulled, whichever way the document was named, or if what Mahito makes of the design is

@@ -4,6 +4,8 @@
 //! features, each holding expressions and references and no geometry. A [`Model`] is a document
 //! together with what it evaluates to.
 
+#[cfg(test)]
+mod curve_tests;
 pub mod definition;
 pub mod doc;
 pub mod eval;

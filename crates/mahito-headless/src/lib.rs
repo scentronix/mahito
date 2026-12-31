@@ -7,6 +7,8 @@
 mod api;
 mod assembly;
 mod brep;
+#[cfg(test)]
+mod curve_tests;
 mod design;
 mod export;
 mod features;
@@ -135,7 +137,8 @@ pub(crate) enum Obj {
     },
     Region {
         area: f64,
-        perimeter: f64,
+        /// None if an ellipse or a spline is round it.
+        perimeter: Option<f64>,
         centre: V3,
     },
     Material,
@@ -475,15 +478,15 @@ impl State {
     }
 
     /// The closed regions of a sketch.
-    pub fn found(&mut self, sketch: &str) -> Vec<Arc<Found>> {
+    pub fn found(&mut self, sketch: &str) -> Got<Vec<Arc<Found>>> {
         if let Some((revision, found)) = self.profiles.get(sketch)
             && *revision == self.revision
         {
-            return found.clone();
+            return Ok(found.clone());
         }
-        let found: Vec<Arc<Found>> = self.model.profiles(sketch).into_iter().map(Arc::new).collect();
+        let found: Vec<Arc<Found>> = self.model.profiles(sketch).map_err(failure)?.into_iter().map(Arc::new).collect();
         self.profiles.insert(sketch.to_owned(), (self.revision, found.clone()));
-        found
+        Ok(found)
     }
 
     // --- what an object is -----------------------------------------------------------------
@@ -734,7 +737,15 @@ impl State {
             | Obj::Curve(_)
             | Obj::Surface { .. }
             | Obj::Mass { .. }
-            | Obj::Region { .. } => Ok(self.get_geometry(&obj, prop)),
+            | Obj::Region { .. } => {
+                let got = self.get_geometry(&obj, prop);
+                match obj {
+                    // The curve of an edge between two free surfaces: drawn, but not kept as numbers.
+                    Obj::Curve(Curve3::Free) if got.is_none() => Err(needs_fusion("The data of a free-form edge")),
+                    Obj::Region { perimeter: None, .. } if prop == "perimeter" => Err(sketch::free_profile()),
+                    _ => Ok(got),
+                }
+            }
             Obj::Measured(_) | Obj::Suspects(_) | Obj::Overlap(..) | Obj::Loose(_) => self.get_measured(&obj, prop),
             Obj::Material => Ok(match prop {
                 "name" => Some(brep::MATERIAL.into()),
@@ -863,6 +874,7 @@ impl State {
             | Obj::Point2(_)
             | Obj::Matrix(_)
             | Obj::Bounds(_)
+            | Obj::Curve(_)
             | Obj::Group(_)
             | Obj::Surface { .. } => self.call_geometry(handle, obj, name, args),
             Obj::Component(_) | Obj::Body(..) | Obj::Face(..) | Obj::Edge(..) | Obj::Evaluator(..) => {

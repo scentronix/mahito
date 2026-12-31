@@ -1,20 +1,53 @@
 //! Points, vectors, matrices, curves, surfaces and collections: the values the API trades in.
 
-use mahito_kernel::{Bounds, Curve, Frame, Surface, V3, v2, v3};
+use std::sync::Arc;
+
+use mahito_kernel::curves::Drawn;
+use mahito_kernel::{Bounds, Curve, Frame, NurbsCurve, Surface, V3, v2, v3};
 use mahito_script::{Class, Failure, Value};
 
-use crate::{Args, Got, List, Obj, State, ValueIn};
+use crate::{Args, Got, List, Obj, State, ValueIn, needs_fusion};
 
 /// A curve in space.
 #[derive(Clone, Debug)]
 pub(crate) enum Curve3 {
-    Line { a: V3, b: V3 },
-    Infinite { o: V3, d: V3 },
-    Circle { frame: Frame, r: f64 },
-    Arc { frame: Frame, r: f64, start: f64, sweep: f64 },
-    Ellipse { frame: Frame, major: f64, minor: f64 },
-    EllipseArc { frame: Frame, major: f64, minor: f64, start: f64, sweep: f64 },
+    Line {
+        a: V3,
+        b: V3,
+    },
+    Infinite {
+        o: V3,
+        d: V3,
+    },
+    Circle {
+        frame: Frame,
+        r: f64,
+    },
+    Arc {
+        frame: Frame,
+        r: f64,
+        start: f64,
+        sweep: f64,
+    },
+    Ellipse {
+        frame: Frame,
+        major: f64,
+        minor: f64,
+    },
+    EllipseArc {
+        frame: Frame,
+        major: f64,
+        minor: f64,
+        start: f64,
+        sweep: f64,
+    },
     Free,
+    /// Of a sketch. A closed one ends where it begins, and a periodic one runs on there.
+    Spline {
+        curve: Arc<NurbsCurve>,
+        closed: bool,
+        periodic: bool,
+    },
 }
 
 impl Curve3 {
@@ -26,7 +59,7 @@ impl Curve3 {
             Curve3::Arc { .. } => "core.Arc3D",
             Curve3::Ellipse { .. } => "core.Ellipse3D",
             Curve3::EllipseArc { .. } => "core.EllipticalArc3D",
-            Curve3::Free => "core.NurbsCurve3D",
+            Curve3::Free | Curve3::Spline { .. } => "core.NurbsCurve3D",
         }
     }
 
@@ -38,12 +71,34 @@ impl Curve3 {
             Curve3::Ellipse { .. } => 3.0,
             Curve3::EllipseArc { .. } => 4.0,
             Curve3::Infinite { .. } => 5.0,
-            Curve3::Free => 6.0,
+            Curve3::Free | Curve3::Spline { .. } => 6.0,
         }
     }
 
     /// A sketch's curve, in the plane given.
-    pub fn drawn(plane: &Frame, curve: &Curve) -> Curve3 {
+    pub fn drawn(plane: &Frame, curve: &Drawn) -> Curve3 {
+        let curve = match curve {
+            Drawn::Plain(curve) => curve,
+            Drawn::Oval(o) => {
+                let whole = o.sweep > std::f64::consts::TAU - 1e-12;
+                // Fusion has an ellipse go round the other way than an arc of one.
+                let left = (o.minor > 0.0) != whole;
+                let z = if left { plane.z } else { -plane.z };
+                let frame = Frame::new(plane.at(o.c), z, plane.at(o.c + o.major) - plane.at(o.c));
+                let (major, minor) = (o.major.len(), o.minor.abs());
+                return if whole {
+                    Curve3::Ellipse { frame, major, minor }
+                } else {
+                    Curve3::EllipseArc { frame, major, minor, start: o.start, sweep: o.sweep }
+                };
+            }
+            Drawn::Spline(s) => {
+                let points: Vec<V3> = s.points.iter().map(|p| plane.point(*p)).collect();
+                let closed = points[0].dist(points[points.len() - 1]) < 1e-9;
+                let curve = NurbsCurve { points, ..s.clone() };
+                return Curve3::Spline { curve: Arc::new(curve), closed, periodic: false };
+            }
+        };
         match *curve {
             Curve::Line { a, b } => Curve3::Line { a: plane.at(a), b: plane.at(b) },
             Curve::Arc { c, r, start, sweep } => {
@@ -52,6 +107,12 @@ impl Curve3 {
             }
         }
     }
+}
+
+/// The knots of a B-spline as Fusion tells them: of a periodic one without those that only repeat.
+fn knots(curve: &NurbsCurve, periodic: bool) -> &[f64] {
+    let all = &curve.knots;
+    if periodic { &all[1..all.len() - curve.degree] } else { all }
 }
 
 fn list(values: &[f64]) -> Value {
@@ -169,7 +230,7 @@ impl State {
             (Obj::Mass { centre, .. }, "centerOfMass") | (Obj::Region { centre, .. }, "centroid") => {
                 Obj::Point(*centre)
             }
-            (Obj::Region { perimeter, .. }, "perimeter") => return Some((*perimeter).into()),
+            (Obj::Region { perimeter, .. }, "perimeter") => return perimeter.map(Value::from),
             (Obj::Curve(curve), "curveType") => return Some(curve.kind().into()),
             (Obj::Curve(curve), _) => return self.get_curve(curve, prop),
             (Obj::Surface { surface, frame, radius }, _) => return self.get_surface(surface, frame, *radius, prop),
@@ -180,6 +241,22 @@ impl State {
 
     fn get_curve(&mut self, curve: &Curve3, prop: &str) -> Option<Value> {
         let made = match (curve, prop) {
+            (Curve3::Spline { curve, closed, periodic }, _) => {
+                return Some(match prop {
+                    "controlPointCount" => (curve.points.len() as f64).into(),
+                    "controlPoints" => {
+                        let points = curve.points.iter().map(|p| Obj::Point(*p)).collect();
+                        self.put_all(points)
+                    }
+                    "degree" => (curve.degree as f64).into(),
+                    "knotCount" => (knots(curve, *periodic).len() as f64).into(),
+                    "knots" => list(knots(curve, *periodic)),
+                    "isRational" => curve.is_rational().into(),
+                    "isClosed" => (*closed).into(),
+                    "isPeriodic" => (*periodic).into(),
+                    _ => return None,
+                });
+            }
             (Curve3::Line { a, .. }, "startPoint") => Obj::Point(*a),
             (Curve3::Line { b, .. }, "endPoint") => Obj::Point(*b),
             (Curve3::Infinite { o, .. }, "origin") => Obj::Point(*o),
@@ -268,6 +345,16 @@ impl State {
         let near = |a: V3, b: V3, t: f64| Ok(Some(Value::Bool(a.dist(b) <= t)));
         let made = match (&obj, name) {
             (_, "copy") => obj,
+            (Obj::Curve(Curve3::Spline { curve, .. }), "getData") => {
+                // Everything at once, and that this went well: the way Python has it.
+                let mut out = vec![true.into()];
+                for prop in ["controlPoints", "degree", "knots", "isRational", "weights", "isPeriodic"] {
+                    let weights = (prop == "weights").then(|| list(&curve.weights));
+                    out.extend(weights.or_else(|| self.get_geometry(&obj, prop)));
+                }
+                return Ok(Some(Value::List(out)));
+            }
+            (Obj::Curve(Curve3::Free), "getData") => return Err(needs_fusion("The data of a free-form edge")),
             (Obj::Point(p) | Obj::Vector(p), "asArray") => return Ok(Some(list(&p.array()))),
             (Obj::Point(p), "asVector") => Obj::Vector(*p),
             (Obj::Vector(p), "asPoint") => Obj::Point(*p),

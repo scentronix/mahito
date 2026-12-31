@@ -1,10 +1,11 @@
 //! Sketches: their curves, points, constraints, dimensions and profiles.
 
+use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
 use mahito_model::doc::{PlaneRef, Quantity, What};
 use mahito_model::eval::{draw_face, project};
-use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Rule, Shape, Sketch};
+use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Rule, Shape, Sketch, Unmet};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
@@ -41,6 +42,10 @@ impl State {
         match self.model.doc.sketch(sketch).and_then(|s| s.curve(curve)).map(|c| &c.shape) {
             Some(Shape::Circle { .. }) => "fusion.SketchCircle",
             Some(Shape::Arc { .. }) => "fusion.SketchArc",
+            Some(Shape::Ellipse { .. }) => "fusion.SketchEllipse",
+            Some(Shape::EllipseArc { .. }) => "fusion.SketchEllipticalArc",
+            Some(Shape::Spline { .. }) => "fusion.SketchFittedSpline",
+            Some(Shape::ControlSpline { .. }) => "fusion.SketchControlPointSpline",
             _ => "fusion.SketchLine",
         }
     }
@@ -48,7 +53,7 @@ impl State {
     pub(crate) fn constraint_class(&self, sketch: &str, id: &str) -> &'static str {
         let rule =
             self.model.doc.sketch(sketch).and_then(|s| s.constraints.iter().find(|c| c.id == id)).map(|c| c.rule);
-        CONSTRAINTS.iter().find(|(_, r, _, _)| Some(*r) == rule).map_or(POLYGON, |c| c.2)
+        CONSTRAINTS.iter().find(|(_, r, _, _)| Some(*r) == rule.map(shown_rule)).map_or(POLYGON, |c| c.2)
     }
 
     fn dimension<'a>(&'a self, sketch: &str, name: &str) -> Option<&'a Dimension> {
@@ -61,6 +66,8 @@ impl State {
             Some(Measure::Radius) => "fusion.SketchRadialDimension",
             Some(Measure::Diameter) => "fusion.SketchDiameterDimension",
             Some(Measure::Angle) => "fusion.SketchAngularDimension",
+            Some(Measure::MajorRadius) => "fusion.SketchEllipseMajorRadiusDimension",
+            Some(Measure::MinorRadius) => "fusion.SketchEllipseMinorRadiusDimension",
             _ => "fusion.SketchLinearDimension",
         }
     }
@@ -76,7 +83,11 @@ impl State {
                             | ("fusion.SketchLines", Shape::Line { .. })
                             | ("fusion.SketchCircles", Shape::Circle { .. })
                             | ("fusion.SketchArcs", Shape::Arc { .. })
-                    )
+                            | ("fusion.SketchEllipses", Shape::Ellipse { .. })
+                            | ("fusion.SketchEllipticalArcs", Shape::EllipseArc { .. })
+                            | ("fusion.SketchFittedSplines", Shape::Spline { .. })
+                            | ("fusion.SketchControlPointSplines", Shape::ControlSpline { .. })
+                    ) && !s.is_handle(&c.id)
                 };
                 s.curves.iter().filter(fits).map(|c| Obj::SketchCurve(id.clone(), c.id.clone())).collect()
             }
@@ -89,7 +100,7 @@ impl State {
             List::Dimensions(id) => {
                 self.sketch(id)?.dimensions.iter().map(|d| Obj::Dimension(id.clone(), d.value.name.clone())).collect()
             }
-            List::Profiles(id) => self.found(id).into_iter().map(|f| Obj::Profile(id.clone(), f)).collect(),
+            List::Profiles(id) => self.found(id)?.into_iter().map(|f| Obj::Profile(id.clone(), f)).collect(),
             _ => Vec::new(),
         })
     }
@@ -121,7 +132,18 @@ impl State {
 
     /// Where a curve is to start or end: at a point of the sketch, or at a new one.
     fn spot(&self, args: &Args, i: usize, sketch: &str) -> Got<Spot> {
-        match self.obj(args, i, "a Point3D or a SketchPoint")? {
+        let obj = self.obj(args, i, "a Point3D or a SketchPoint")?;
+        self.spot_of(obj, args, i, sketch)
+    }
+
+    /// The same for each point in a list.
+    fn all_spots(&mut self, args: &Args, sketch: &str) -> Got<Vec<Spot>> {
+        let wanted = "Point3D or SketchPoint objects";
+        self.objs(args, 0, wanted)?.into_iter().map(|obj| self.spot_of(obj, args, 0, sketch)).collect()
+    }
+
+    fn spot_of(&self, obj: Obj, args: &Args, i: usize, sketch: &str) -> Got<Spot> {
+        match obj {
             Obj::SketchPoint(s, id) if s == sketch => Ok(Spot { at: self.sketch(sketch)?.at(&id), id: Some(id) }),
             Obj::Point(p) if p.z.abs() < 1e-6 => Ok(Spot { at: v2(p.x, p.y), id: None }),
             Obj::Point(_) => Err(needs_fusion("A sketch curve that leaves its plane")
@@ -196,15 +218,66 @@ impl State {
                 let curve = sketch.geometry(entity);
                 let point = |id: &String| Obj::SketchPoint(s.clone(), id.clone());
                 let made = match (prop, &entity.shape) {
-                    ("isConstruction", _) => return Ok(Some(entity.construction.into())),
+                    // No profile has a handle in it, which is what the document says by calling it that.
+                    ("isConstruction", _) => {
+                        return Ok(Some((entity.construction && !sketch.is_handle(id)).into()));
+                    }
                     ("length", _) => return Ok(Some(curve.len().into())),
-                    ("geometry", _) => Obj::Curve(shown(&Frame::WORLD, &curve)),
-                    ("worldGeometry", _) => Obj::Curve(shown(&self.frame_of(s)?, &curve)),
-                    ("startSketchPoint", Shape::Line { start, .. } | Shape::Arc { start, .. }) => point(start),
-                    ("endSketchPoint", Shape::Line { end, .. } | Shape::Arc { end, .. }) => point(end),
-                    ("centerSketchPoint", Shape::Circle { centre, .. } | Shape::Arc { centre, .. }) => point(centre),
+                    ("geometry" | "worldGeometry", shape) => {
+                        let plane = if prop == "geometry" { Frame::WORLD } else { self.frame_of(s)? };
+                        let mut curve = shown(&plane, &curve);
+                        if let Curve3::Spline { periodic, .. } = &mut curve {
+                            *periodic = matches!(shape, Shape::Spline { closed: true, .. });
+                        }
+                        Obj::Curve(curve)
+                    }
+                    ("startSketchPoint" | "endSketchPoint", Shape::Spline { points, closed: true }) => {
+                        point(&points[0])
+                    }
+                    ("startSketchPoint" | "endSketchPoint", shape) => {
+                        let Some([start, end]) = shape.ends() else { return Ok(None) };
+                        point(if prop == "startSketchPoint" { start } else { end })
+                    }
+                    (
+                        "centerSketchPoint",
+                        Shape::Circle { centre, .. }
+                        | Shape::Arc { centre, .. }
+                        | Shape::Ellipse { centre, .. }
+                        | Shape::EllipseArc { centre, .. },
+                    ) => point(centre),
+                    ("majorAxis", Shape::Ellipse { major, .. } | Shape::EllipseArc { major, .. }) => {
+                        Obj::Vector(v3(major[0], major[1], 0.0))
+                    }
+                    ("majorAxisRadius", Shape::Ellipse { major, .. } | Shape::EllipseArc { major, .. }) => {
+                        return Ok(Some(v2(major[0], major[1]).len().into()));
+                    }
+                    ("minorAxisRadius", Shape::Ellipse { minor, .. } | Shape::EllipseArc { minor, .. }) => {
+                        return Ok(Some(minor.abs().into()));
+                    }
+                    ("majorAxisLine" | "minorAxisLine", _) => {
+                        let lines = sketch.lines_of(id);
+                        let line = lines.get(usize::from(prop == "minorAxisLine")).cloned();
+                        return Ok(Some(line.map_or(Value::Null, |l| self.put(Obj::SketchCurve(s.clone(), l)))));
+                    }
+                    (
+                        "fitPoints" | "controlPoints",
+                        Shape::Spline { points, .. } | Shape::ControlSpline { points, .. },
+                    ) => {
+                        let points = points.iter().map(point).collect();
+                        return Ok(Some(match prop {
+                            "fitPoints" => self.fixed("core.ObjectCollection", points),
+                            _ => self.put_all(points),
+                        }));
+                    }
+                    ("controlFrameLines", _) => {
+                        let lines = sketch.lines_of(id).into_iter().map(|l| Obj::SketchCurve(s.clone(), l)).collect();
+                        return Ok(Some(self.put_all(lines)));
+                    }
+                    ("isControlFrameDisplayed", _) => return Ok(Some(true.into())),
+                    ("isClosed", Shape::Spline { closed, .. }) => return Ok(Some((*closed).into())),
+                    ("degree", Shape::ControlSpline { degree, .. }) => return Ok(Some((*degree as f64).into())),
                     ("radius" | "area", _) => {
-                        let Curve::Arc { r, .. } = curve else { return Ok(None) };
+                        let Some(Curve::Arc { r, .. }) = curve.plain() else { return Ok(None) };
                         return Ok(Some(if prop == "area" { std::f64::consts::PI * r * r } else { r }.into()));
                     }
                     ("referencedEntity", _) => {
@@ -227,7 +300,7 @@ impl State {
                     let points = c.on.iter().map(|id| Obj::SketchPoint(s.clone(), id.clone())).collect();
                     return Ok(Some(self.put_all(points)));
                 }
-                let names = CONSTRAINTS.iter().find(|(_, r, _, _)| *r == c.rule).map_or(&[][..], |c| c.3);
+                let names = CONSTRAINTS.iter().find(|(_, r, _, _)| *r == shown_rule(c.rule)).map_or(&[][..], |c| c.3);
                 let on = names.iter().position(|n| *n == prop).and_then(|i| c.on.get(i));
                 Ok(on.map(|id| self.named(s, id)))
             }
@@ -235,14 +308,19 @@ impl State {
             Obj::Profile(s, found) => {
                 let made = match prop {
                     "parentSketch" => Obj::Sketch(s.clone()),
+                    "profileLoops" if found.is_free() => return Err(free_profile()),
                     "profileLoops" => {
                         let loops = 0..found.profile.loops.len();
                         let loops = loops.map(|l| Obj::ProfileLoop(s.clone(), found.clone(), l)).collect();
                         return Ok(Some(self.fixed("fusion.ProfileLoops", loops)));
                     }
                     "boundingBox" => {
-                        let points = found.profile.curves().flat_map(|(c, _)| spread(c)).map(|p| v3(p.x, p.y, 0.0));
-                        Obj::Bounds(Bounds::of(points))
+                        let points: Vec<V2> = if found.is_free() {
+                            found.round.iter().flatten().flat_map(|(s, _)| s.spread()).collect()
+                        } else {
+                            found.profile.curves().flat_map(|(c, _)| spread(&(*c).into())).collect()
+                        };
+                        Obj::Bounds(Bounds::of(points.into_iter().map(|p| v3(p.x, p.y, 0.0))))
                     }
                     _ => return Ok(None),
                 };
@@ -260,7 +338,7 @@ impl State {
             }),
             Obj::ProfileCurve(s, found, l, c) => {
                 let (curve, label) = &found.profile.loops[*l][*c];
-                let shape = shown(&Frame::WORLD, curve);
+                let shape = shown(&Frame::WORLD, &(*curve).into());
                 Ok(match prop {
                     "geometry" => Some(self.put(Obj::Curve(shape))),
                     "geometryType" => {
@@ -280,6 +358,10 @@ impl State {
                     "sketchLines" => "fusion.SketchLines",
                     "sketchCircles" => "fusion.SketchCircles",
                     "sketchArcs" => "fusion.SketchArcs",
+                    "sketchEllipses" => "fusion.SketchEllipses",
+                    "sketchEllipticalArcs" => "fusion.SketchEllipticalArcs",
+                    "sketchFittedSplines" => "fusion.SketchFittedSplines",
+                    "sketchControlPointSplines" => "fusion.SketchControlPointSplines",
                     _ => return Ok(None),
                 };
                 Ok(Some(self.put(Obj::List(List::Curves(s.clone(), class)))))
@@ -334,7 +416,7 @@ impl State {
                 }
                 .into(),
             ),
-            "entityOne" | "line" | "lineOne" | "entity" => d.on.first().map(|id| self.named(s, id)),
+            "entityOne" | "line" | "lineOne" | "entity" | "ellipse" => d.on.first().map(|id| self.named(s, id)),
             "entityTwo" | "lineTwo" => d.on.get(1).map(|id| self.named(s, id)),
             _ => None,
         })
@@ -388,7 +470,7 @@ impl State {
             // Sketches are only worked out when something needs them, so there is nothing to defer.
             (Obj::Sketch(_), "isComputeDeferred") => {}
             (Obj::SketchCurve(s, id), "isConstruction") => {
-                let on = args.flag(0, false);
+                let on = args.flag(0, false) || self.sketch(s)?.is_handle(id);
                 self.edit(s, false, |s| {
                     if let Some(c) = s.curves.iter_mut().find(|c| c.id == *id) {
                         c.construction = on;
@@ -405,6 +487,23 @@ impl State {
                         s.curves.iter_mut().find(|c| c.id == *id).map(|c| &mut c.shape)
                     {
                         *radius = to;
+                    }
+                })?;
+            }
+            (Obj::SketchCurve(s, id), "isClosed") => {
+                let on = args.flag(0, false);
+                let sketch = self.sketch(s)?;
+                if on && sketch.curve(id).is_some_and(|c| c.shape.points().len() < 3) {
+                    return Err(Failure::new("MODEL_ERROR", "A closed spline needs three points or more."));
+                }
+                if on && sketch.pulls(id) != [None; 2] {
+                    return Err(needs_fusion("Closing a spline with a tangent at an end"));
+                }
+                self.edit(s, false, |s| {
+                    if let Some(Shape::Spline { closed, .. }) =
+                        s.curves.iter_mut().find(|c| c.id == *id).map(|c| &mut c.shape)
+                    {
+                        *closed = on;
                     }
                 })?;
             }
@@ -464,11 +563,11 @@ impl State {
             (Obj::Sketch(id), "project") => self.project(id, args).map(Some),
             (Obj::SketchPoint(s, id), "move") => {
                 let by = self.vector(args, 0)?;
-                self.edit(s, false, |s| {
-                    if let Some(p) = s.points.iter_mut().find(|p| p.id == *id && !p.fixed) {
-                        p.at = [p.at[0] + by.x, p.at[1] + by.y];
-                    }
-                })?;
+                let sketch = self.sketch(s)?;
+                if let Some(why) = follows(sketch, id) {
+                    return Err(why);
+                }
+                self.edit(s, false, |s| s.shift(id, v2(by.x, by.y)))?;
                 Ok(Some(true.into()))
             }
             (Obj::SketchPoint(s, id), "merge") => {
@@ -476,19 +575,38 @@ impl State {
                 if self.sketch(s)?.point(&gone).is_none_or(|p| p.id == *id || p.id == "p0") {
                     return Err(args.wrong(0, "another point than this one and the origin"));
                 }
-                self.edit(s, false, |s| s.merge(id, &gone))?;
+                let sketch = self.sketch(s)?;
+                let by = sketch.at(id) - sketch.at(&gone);
+                if let (true, Some(why)) = (by.len() > 1e-6, follows(sketch, &gone)) {
+                    return Err(why);
+                }
+                self.edit(s, false, |s| {
+                    // Only the other point counts by now, so what hangs on this one goes there.
+                    s.points.iter_mut().filter(|p| p.id == gone).for_each(|p| p.fixed = false);
+                    s.shift(&gone, by);
+                    s.merge(id, &gone);
+                })?;
                 Ok(Some(true.into()))
             }
             (
                 Obj::SketchPoint(s, id) | Obj::SketchCurve(s, id) | Obj::Constraint(s, id) | Obj::Dimension(s, id),
                 "deleteMe",
             ) => {
+                self.deletable(s, id)?;
                 self.edit(s, false, |s| s.remove(id))?;
                 Ok(Some(true.into()))
             }
+            (Obj::SketchCurve(s, id), "getTangentHandle" | "activateTangentHandle") => {
+                let point = self.part(args, 0, s, "a SketchPoint of the spline")?;
+                let line = match self.sketch(s)?.handle_at(id, &point) {
+                    None if name == "activateTangentHandle" => Some(self.handle(s, id, point)?),
+                    line => line,
+                };
+                Ok(Some(line.map_or(Value::Null, |l| self.put(Obj::SketchCurve(s.clone(), l)))))
+            }
             (Obj::Profile(_, found), "areaProperties") => {
-                let perimeter = found.profile.curves().map(|(c, _)| c.len()).sum();
-                let (area, c) = (found.profile.area(), found.centroid());
+                let perimeter = (!found.is_free()).then(|| found.profile.curves().map(|(c, _)| c.len()).sum());
+                let (area, c) = (found.area(), found.centroid());
                 // In the sketch's own space, as Fusion has it.
                 Ok(Some(self.put(Obj::Region { area, perimeter, centre: v3(c.x, c.y, 0.0) })))
             }
@@ -502,6 +620,70 @@ impl State {
             (Obj::List(List::Dimensions(s)), _) => self.measure(s, name, args),
             _ => Ok(None),
         }
+    }
+
+    /// Refuses to delete what belongs to an ellipse or a spline.
+    fn deletable(&self, s: &str, id: &str) -> Got<()> {
+        let sketch = self.sketch(s)?;
+        let own = |c: &Entity| c.shape.is_free() && c.shape.points().iter().any(|p| *p == id);
+        if sketch.curves.iter().any(own) {
+            return Err(needs_fusion("Deleting a point of an ellipse or a spline"));
+        }
+        if sketch.curves.iter().any(|c| sketch.lines_of(&c.id).iter().any(|l| l == id)) && !sketch.is_handle(id) {
+            return Err(needs_fusion("Deleting an axis of an ellipse or the frame of a spline"));
+        }
+        if sketch.constraints.iter().any(|k| k.id == id && k.rule == Rule::Handle) {
+            return Err(needs_fusion("Taking a tangent handle off its point").hint("Delete the handle's line."));
+        }
+        Ok(())
+    }
+
+    /// Switches on the tangent handle at an end of a spline, which leaves the curve as it is.
+    fn handle(&mut self, s: &str, spline: &str, point: String) -> Got<String> {
+        let sketch = self.sketch(s)?;
+        let ends = sketch.curve(spline).and_then(|c| c.shape.ends());
+        let Some(last) = ends.and_then(|ends| ends.iter().position(|p| **p == point)).map(|i| i == 1) else {
+            return Err(needs_fusion("A tangent handle anywhere but at an end of a spline"));
+        };
+        if sketch.pulls(spline).contains(&Some(false)) {
+            return Err(needs_fusion("A tangent handle on a spline that is tangent to another curve"));
+        }
+        let fitted = sketch.fitted(spline).ok_or_else(|| Failure::new("LOST_REFERENCE", "The spline is gone."))?;
+        let reach = fitted.handle().ok_or_else(|| {
+            needs_fusion("A tangent handle on a spline with more than three points")
+                .hint("geometricConstraints.addTangent(line, spline) turns an end as well: draw a line from it.")
+        })?;
+        let pull = fitted.pull(last).map_err(|e| crate::failure(e.into()))?;
+        let half = pull.along * (pull.strength * reach);
+        self.edit(s, false, |s| {
+            let at = s.at(&point);
+            let (start, end) = (s.add_point(at - half), s.add_point(at + half));
+            let line = s.add_curve(Shape::Line { start, end });
+            if let Some(c) = s.curves.last_mut() {
+                c.construction = true;
+            }
+            let (id, on) = (s.fresh("k"), vec![point, line.clone(), spline.to_owned()]);
+            s.constraints.push(Constraint { id, rule: Rule::Handle, on, strength: Some(1.0 / reach) });
+            line
+        })
+    }
+
+    /// An ellipse with its axes, or an arc of one from one point to another.
+    fn oval(&mut self, s: &str, centre: Spot, oval: Oval, ends: Option<[Spot; 2]>) -> Got<String> {
+        self.edit(s, true, |s| {
+            let (centre, major) = (centre.place(s), [oval.major.x, oval.major.y]);
+            if let Some(ends) = ends {
+                let [start, end] = ends.map(|p| p.place(s));
+                return s.add_curve(Shape::EllipseArc { centre, start, end, major, minor: oval.minor });
+            }
+            let across = oval.across();
+            let ends = [-oval.major, oval.major, across, -across].map(|d| s.add_point(oval.c + d));
+            let id = s.add_curve(Shape::Ellipse { centre, ends: ends.clone(), major, minor: oval.minor });
+            let [a, b, c, d] = ends;
+            frame(s, &[a, b]);
+            frame(s, &[c, d]);
+            id
+        })
     }
 
     fn draw(&mut self, s: &str, class: &str, name: &str, args: &Args) -> Got<Option<Value>> {
@@ -551,7 +733,7 @@ impl State {
                     let start = |id: &String| s.curve(id).map(|c| c.shape.points()[0].clone());
                     let on = ids.iter().filter_map(start).collect();
                     let id = s.fresh("k");
-                    s.constraints.push(Constraint { id, rule: Rule::Polygon, on });
+                    s.constraints.push(Constraint { id, rule: Rule::Polygon, on, strength: None });
                 })?;
                 return Ok(Some(self.lines(s, ids)));
             }
@@ -572,6 +754,78 @@ impl State {
                 self.edit(s, true, |s| {
                     let centre = s.add_point(c);
                     s.add_curve(Shape::Circle { centre, radius })
+                })?
+            }
+            ("fusion.SketchEllipses", "add") => {
+                let (centre, a, b) = (self.spot(args, 0, s)?, self.spot(args, 1, s)?, self.spot(args, 2, s)?);
+                if a.id.is_some() || b.id.is_some() {
+                    return Err(needs_fusion("An ellipse through points the sketch has")
+                        .hint("Give Point3D objects, and hold the ellipse with constraints."));
+                }
+                let (c, major) = (centre.at, a.at - centre.at);
+                let d = b.at - c;
+                let (along, off) = (d.dot(major.unit()) / major.len(), d.cross(major.unit()).abs());
+                // Close to it, rounding alone would make an ellipse of kilometres.
+                if major.len() < 1e-6 || off < 1e-6 || along.abs() > 1.0 - 1e-9 {
+                    return Err(args.wrong(2, "beside the first axis and nearer the middle than its end"));
+                }
+                let minor = off / (1.0 - along * along).sqrt();
+                self.oval(s, centre, Oval { c, major, minor, start: 0.0, sweep: 0.0 }, None)?
+            }
+            ("fusion.SketchEllipticalArcs", "addByAngle" | "addByEndPoints") => {
+                let (centre, u, v) = (self.spot(args, 0, s)?, self.vector(args, 1)?, self.vector(args, 2)?);
+                if u.len() < 1e-6 || u.z.abs() > 1e-6 {
+                    return Err(args.wrong(1, "a vector in the sketch's plane, as long as the radius"));
+                }
+                if v.len() < 1e-6 || v.z.abs() > 1e-6 || u.unit().dot(v.unit()).abs() > 1e-6 {
+                    return Err(args.wrong(2, "a vector across the first axis, as long as the other radius"));
+                }
+                let major = v2(u.x, u.y);
+                let minor = v.len() * major.cross(v2(v.x, v.y)).signum();
+                let turn = std::f64::consts::TAU;
+                let mut oval = Oval { c: centre.at, major, minor, start: 0.0, sweep: turn };
+                let ends = if name == "addByAngle" {
+                    let (start, sweep) = (args.num(3)?, args.num(4)?);
+                    if sweep.abs() < 1e-9 || sweep.abs() >= turn - 1e-9 {
+                        return Err(args.wrong(4, "an angle above zero and under a full turn, in radians"));
+                    }
+                    // Either way it is the same arc, from its first end.
+                    (oval.start, oval.sweep) = (start + sweep.min(0.0), sweep.abs());
+                    [Drawn::Oval(oval).at(0.0), Drawn::Oval(oval).at(1.0)].map(Spot::from)
+                } else {
+                    let ends = [self.spot(args, 3, s)?, self.spot(args, 4, s)?];
+                    if let Some(i) = ends.iter().position(|p| Drawn::Oval(oval).off(p.at).abs() > 1e-6) {
+                        return Err(args.wrong(3 + i, "a point on the ellipse"));
+                    }
+                    if ends[0].at.dist(ends[1].at) < 1e-6 {
+                        return Err(args.wrong(4, "another point than the start"));
+                    }
+                    ends
+                };
+                self.oval(s, centre, oval, Some(ends))?
+            }
+            ("fusion.SketchFittedSplines", "add") => {
+                let points = self.all_spots(args, s)?;
+                let at = points.iter().map(|p| p.at).collect();
+                mahito_kernel::Fitted::new(at, false).curve().map_err(|e| crate::failure(e.into()))?;
+                self.edit(s, true, |s| {
+                    let points = points.into_iter().map(|p| p.place(s)).collect();
+                    s.add_curve(Shape::Spline { points, closed: false })
+                })?
+            }
+            ("fusion.SketchControlPointSplines", "add") => {
+                let (points, degree) = (self.all_spots(args, s)?, args.index(1)?);
+                if points.len() < 2 || points.windows(2).any(|w| w[0].at.dist(w[1].at) < 1e-6) {
+                    return Err(args.wrong(0, "two points or more, each away from the one before it"));
+                }
+                if degree != 3 && degree != 5 {
+                    return Err(args.wrong(1, "3 or 5"));
+                }
+                self.edit(s, true, |s| {
+                    let points: Vec<String> = points.into_iter().map(|p| p.place(s)).collect();
+                    let id = s.add_curve(Shape::ControlSpline { points: points.clone(), degree });
+                    frame(s, &points);
+                    id
                 })?
             }
             ("fusion.SketchArcs", "addByCenterStartSweep") => {
@@ -691,7 +945,8 @@ impl State {
             let arc = s.add_curve(Shape::Arc { centre: centre_id, start, end });
             for line in [&one.0, &two.0] {
                 let id = s.fresh("k");
-                s.constraints.push(Constraint { id, rule: Rule::Tangent, on: vec![line.clone(), arc.clone()] });
+                let on = vec![line.clone(), arc.clone()];
+                s.constraints.push(Constraint { id, rule: Rule::Tangent, on, strength: None });
             }
             arc
         })
@@ -730,6 +985,9 @@ impl State {
     }
 
     fn constrain(&mut self, s: &str, name: &str, args: &Args) -> Got<Option<Value>> {
+        if name == "addPerpendicular2" {
+            return Err(needs_fusion("A line across a curve").hint("Two lines take addPerpendicular."));
+        }
         let (rule, on) = if name == "addPolygon" {
             (&Rule::Polygon, self.corners(s, args)?)
         } else {
@@ -738,16 +996,58 @@ impl State {
             (rule, on.collect::<Got<Vec<_>>>()?)
         };
         let sketch = self.sketch(s)?;
+        let shape = |id: &String| sketch.curve(id).map(|c| &c.shape);
+        let free = |id: &&String| shape(id).is_some_and(Shape::is_free);
+        let spline = on.iter().find(|id| shape(id).is_some_and(Shape::is_spline)).cloned();
+        if *rule == Rule::Perpendicular && on.iter().any(|id| free(&id)) {
+            return Err(needs_fusion("A line across an ellipse"));
+        }
+        if *rule == Rule::Tangent && on.iter().filter(free).count() == 2 {
+            return Err(needs_fusion("A tangent between two ellipses or splines"));
+        }
+        if let (Rule::Tangent, Some(spline)) = (rule, &spline) {
+            return self.pull(s, spline, on).map(Some);
+        }
+        if *rule == Rule::Symmetry && on.iter().any(|id| sketch.pulls(id) != [None; 2]) {
+            return Err(needs_fusion("Symmetry of a spline with a tangent at an end"));
+        }
         let mut with = sketch.clone();
-        with.constraints.push(Constraint { id: String::new(), rule: *rule, on: on.clone() });
-        with.adds_to(sketch, &self.dimension_values(sketch)).map_err(|e| Failure::new("MODEL_ERROR", e))?;
+        with.constraints.push(Constraint { id: String::new(), rule: *rule, on: on.clone(), strength: None });
+        with.adds_to(sketch, &self.dimension_values(sketch)).map_err(unsolved)?;
         let rule = *rule;
         let id = self.edit(s, false, |s| {
             let id = s.fresh("k");
-            s.constraints.push(Constraint { id: id.clone(), rule, on });
+            s.constraints.push(Constraint { id: id.clone(), rule, on, strength: None });
             id
         })?;
         Ok(Some(self.put(Obj::Constraint(s.to_owned(), id))))
+    }
+
+    /// Makes an end of a spline run along a line or an arc.
+    fn pull(&mut self, s: &str, spline: &str, on: Vec<String>) -> Got<Value> {
+        let sketch = self.sketch(s)?;
+        if !matches!(sketch.curve(spline).map(|c| &c.shape), Some(Shape::Spline { .. })) {
+            return Err(needs_fusion("A tangent at an end of a control point spline"));
+        }
+        let mut drawn = sketch.clone();
+        let id = drawn.fresh("k");
+        drawn.pull(id.clone(), on.clone(), spline).map_err(|e| Failure::new("MODEL_ERROR", e))?;
+        let ends = |id: &String| drawn.curve(id).and_then(|c| c.shape.ends());
+        let both = on.iter().filter_map(ends).collect::<Vec<_>>();
+        if let [[a, b], [c, d]] = both[..]
+            && ((a == c && b == d) || (a == d && b == c))
+        {
+            return Err(needs_fusion("A tangent between two curves that share both ends"));
+        }
+        let pulls = sketch.pulls(spline);
+        if pulls.contains(&Some(true)) {
+            return Err(needs_fusion("A tangent on a spline with a tangent handle"));
+        }
+        if drawn.pulls(spline).iter().flatten().count() == pulls.iter().flatten().count() {
+            return Err(Failure::new("MODEL_ERROR", "The spline is tangent to another curve at that end."));
+        }
+        self.edit(s, false, |s| *s = drawn)?;
+        Ok(self.put(Obj::Constraint(s.to_owned(), id)))
     }
 
     fn measure(&mut self, s: &str, name: &str, args: &Args) -> Got<Option<Value>> {
@@ -765,6 +1065,14 @@ impl State {
             "addRadialDimension" => (Measure::Radius, vec![one(self, 0)?], 1),
             "addDiameterDimension" => (Measure::Diameter, vec![one(self, 0)?], 1),
             "addAngularDimension" => (Measure::Angle, vec![one(self, 0)?, one(self, 1)?], 2),
+            "addEllipseMajorRadiusDimension" | "addEllipseMinorRadiusDimension" => {
+                let ellipse = one(self, 0)?;
+                if !matches!(self.sketch(s)?.curve(&ellipse).map(|c| &c.shape), Some(Shape::Ellipse { .. })) {
+                    return Err(args.wrong(0, "a SketchEllipse"));
+                }
+                let major = name == "addEllipseMajorRadiusDimension";
+                (if major { Measure::MajorRadius } else { Measure::MinorRadius }, vec![ellipse], 1)
+            }
             _ => return Ok(None),
         };
         if !args.flag(text + 1, true) {
@@ -790,7 +1098,7 @@ impl State {
         with.dimensions.push(new.clone());
         let mut values = self.dimension_values(sketch);
         values.push(now);
-        with.adds_to(sketch, &values).map_err(|e| Failure::new("MODEL_ERROR", e))?;
+        with.adds_to(sketch, &values).map_err(unsolved)?;
         let own = s.to_owned();
         let name = self.change_of(s, |doc| {
             let mut what = What::Sketch(Sketch { dimensions: vec![new], ..Sketch::new(PlaneRef::Origin("XY".into())) });
@@ -891,6 +1199,53 @@ fn ring(s: &mut Sketch, corners: Vec<Spot>) -> Vec<String> {
     (0..n).map(|i| s.add_curve(Shape::Line { start: points[i].clone(), end: points[(i + 1) % n].clone() })).collect()
 }
 
+/// Construction lines from point to point, as they come with a curve.
+fn frame(s: &mut Sketch, points: &[String]) {
+    for w in points.windows(2) {
+        s.add_curve(Shape::Line { start: w[0].clone(), end: w[1].clone() });
+        if let Some(c) = s.curves.last_mut() {
+            c.construction = true;
+        }
+    }
+}
+
+/// Refuses to move a point that an ellipse goes by. How Fusion shapes an ellipse after one is not known.
+fn follows(sketch: &Sketch, point: &str) -> Option<Failure> {
+    let fixed = |id: &str| sketch.point(id).is_some_and(|p| p.fixed);
+    sketch.curves.iter().find_map(|c| match &c.shape {
+        Shape::Ellipse { ends, .. } if ends.iter().any(|p| p == point) => Some(
+            needs_fusion("Moving an end of an ellipse's axis")
+                .hint("Move its centre, give it a radius with a dimension, or draw it anew."),
+        ),
+        Shape::Ellipse { centre, ends, .. } if centre == point && ends.iter().any(|p| fixed(p)) && !fixed(point) => {
+            Some(
+                needs_fusion("Moving an ellipse with an end of an axis that is fixed")
+                    .hint("Let go of that end first with isFixed = false."),
+            )
+        }
+        shape @ Shape::EllipseArc { .. } if shape.points().iter().any(|p| *p == point) => {
+            Some(needs_fusion("Moving a point of an elliptical arc").hint("Delete the arc and draw it anew."))
+        }
+        _ => None,
+    })
+}
+
+/// Why a rule cannot be added.
+fn unsolved(Unmet { error, hint }: Unmet) -> Failure {
+    let failure = crate::failure(error);
+    if let Some(hint) = hint { failure.hint(hint) } else { failure }
+}
+
+pub(crate) fn free_profile() -> Failure {
+    needs_fusion("The outline of a profile with an ellipse or a spline round it")
+        .hint("What is known of it is its boundingBox, and its area and centroid from areaProperties().")
+}
+
+/// The rule that Fusion shows for one of ours.
+fn shown_rule(rule: Rule) -> Rule {
+    if rule == Rule::Handle { Rule::Midpoint } else { rule }
+}
+
 /// The centre and radius of the circle through three points.
 fn round(a: V2, b: V2, c: V2) -> Got<(V2, f64)> {
     let (u, v) = (b - a, c - a);
@@ -903,7 +1258,7 @@ fn round(a: V2, b: V2, c: V2) -> Got<(V2, f64)> {
 }
 
 /// A sketch curve as the API shows it: an arc's angles are counted from where it starts.
-fn shown(plane: &Frame, curve: &Curve) -> Curve3 {
+fn shown(plane: &Frame, curve: &Drawn) -> Curve3 {
     match Curve3::drawn(plane, curve) {
         Curve3::Arc { frame, r, start, sweep } => {
             let x = frame.dir(v3(start.cos(), start.sin(), 0.0));
@@ -914,8 +1269,9 @@ fn shown(plane: &Frame, curve: &Curve) -> Curve3 {
 }
 
 /// Points of a curve whose bounds are its bounds, nearly enough for an arc.
-fn spread(curve: &Curve) -> Vec<V2> {
-    match curve {
+fn spread(curve: &Drawn) -> Vec<V2> {
+    let Some(curve) = curve.plain() else { return curve.spread() };
+    match &curve {
         Curve::Line { a, b } => vec![*a, *b],
         Curve::Arc { c, r, start, sweep } => {
             let quarter = std::f64::consts::FRAC_PI_2;

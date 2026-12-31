@@ -674,6 +674,22 @@ fn a_diff_says_what_happened() {
         root.sketches.itemByName('hole').sketchCurves.sketchCircles.addByCenterRadius(point(20, 0, 0), 1)"
     ));
     assert_eq!(more["sketches"]["changed"], json!([{ "name": "hole", "changed": ["curves", "points"] }]));
+
+    let curves = "root.sketches.itemByName('free').sketchCurves";
+    after(
+        "const s = root.sketches.add(root.xYConstructionPlane), c = s.sketchCurves; s.name = 'free'
+        c.sketchEllipticalArcs.addByAngle(point(0, 0, 0), adsk.core.Vector3D.create(3, 0, 0), adsk.core.Vector3D.create(0, 1, 0), 0, 1)
+        c.sketchEllipses.add(point(0, 9, 0), point(3, 9, 0), point(0, 10, 0))
+        c.sketchFittedSplines.add(collection([point(0, 20, 0), point(1, 21, 0), point(3, 20, 0)]))",
+    );
+    for (edit, what) in [
+        ("sketchEllipses.item(0).centerSketchPoint.move(adsk.core.Vector3D.create(1, 0, 0))", "points"),
+        ("sketchFittedSplines.item(0).fitPoints.item(1).move(adsk.core.Vector3D.create(0, 1, 0))", "points"),
+        ("sketchFittedSplines.item(0).isClosed = true", "curves"),
+    ] {
+        let edited = after(&format!("{curves}.{edit}"));
+        assert_eq!(edited["sketches"]["changed"], json!([{ "name": "free", "changed": [what] }]), "{edit}");
+    }
 }
 
 /// Boxes and cylinders on the ground, for the operations 1 cut, 3 new body.

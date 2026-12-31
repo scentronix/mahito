@@ -165,7 +165,25 @@ of its features. Some of what all that settled:
   between two of the profiles. One that has no such piece left is lost, and the feature goes on without
   it. If all of them are, each is what its own curves still bound on the sides it was on: all of a circle
   whose other half was left out by a line, once that line is gone.
+- A fitted spline is of degree 5 with five spans between two points, and of all such curves the one that
+  bends the least. The numbers in that, in `fitted.rs`, are lengths too, so a spline does not scale with
+  its points.
+- A tangent at the end of a spline pulls as hard as the curve ran there when the tangent was made, and
+  keeps to that when points move. Of two, both get the mean. Fusion does not tell how hard, so the document
+  keeps it and `pull` reads it off the control points. `push` says so if a tangent made anew pulls otherwise.
 - A point in the middle of a circle that is put on it goes to the left.
+- A point put on an ellipse or a spline goes to where the curve is nearest, and the curve stays. From the
+  middle of an ellipse that is the side its second axis points to. A dimension from end to end of an
+  ellipse's axis keeps its first end, one for a radius changes only that, and an ellipse with its centre fixed
+  turns when its axis gets a direction. Where anything else takes an ellipse or an elliptical arc follows no
+  rule that was found, and is refused: to touch a line, one of 3 by 1.5 turned by 6.6 degrees and shifted by
+  8 mm where 7 mm straight up would do. So is a line that is made perpendicular to an ellipse.
+- Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
+  1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
+  meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and
+  an arc of it typed in to a few decimals. Where the regions still don't add up it gives none, and says so.
+- A tangent handle at an inner point of a spline, a curvature handle and a smooth constraint change the
+  curve by a rule that was not found. A spline whose control points are not those Mahito finds is refused.
 - A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for
   each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
 - A name that is taken gets the lowest number that is free: `lid (1)`. Sketches, planes, joints and

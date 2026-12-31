@@ -130,7 +130,9 @@ fn first_difference(name: &str, was: &str, is: &str) -> String {
 fn documents_can_be_rebuilt_feature_by_feature() {
     every_case(|name, host, _| {
         let (report, there) = pushed(&host.model());
-        if report["ok"] != true || report["result"]["notes"] != json!([]) {
+        // What a push has to say of that one is in `a_push_tells_which_splines_run_otherwise`.
+        let notes = if name == "splines_drawn" { &json!([]) } else { &report["result"]["notes"] };
+        if report["ok"] != true || *notes != json!([]) {
             return format!("{name}: {} {}\n", report["error"], report["result"]["notes"]);
         }
         let mut wrong = String::new();
@@ -139,13 +141,32 @@ fn documents_can_be_rebuilt_feature_by_feature() {
     });
 }
 
+/// Two splines of that case have points that moved after their tangents were made. A tangent that is made anew
+/// pulls as the curve runs now. All others come out as they are.
+#[test]
+fn a_push_tells_which_splines_run_otherwise() {
+    let model = build(include_str!("../../../parity/cases/splines_drawn.js"));
+    let (report, _) = pushed(&model);
+    let otherwise = |by: &str| {
+        format!(
+            "Sketch1: a spline runs up to {by} mm otherwise there, because its tangents pull as if they were made now"
+        )
+    };
+    assert_eq!(report["result"]["notes"], json!([otherwise("19"), otherwise("1.9")]));
+}
+
 /// Rebuilds a document in an empty one. Returns what the script says, and what came of it.
 fn pushed(model: &Model) -> (Value, Headless) {
-    let empty = Model::new(Document::new(&model.doc.name, Units::Millimetres)).expect("an empty document evaluates");
+    push(&model.outline())
+}
+
+fn push(outline: &Value) -> (Value, Headless) {
+    let name = outline["name"].as_str().expect("a name");
+    let empty = Model::new(Document::new(name, Units::Millimetres)).expect("an empty document evaluates");
     let headless = Arc::new(Headless::new(empty, false));
     let host: Arc<dyn Host> = headless.clone();
     let push = builtins::find("push").expect("push is a built-in script");
-    let options = Options { params: json!({ "outline": model.outline() }), ..Options::default() };
+    let options = Options { params: json!({ "outline": outline }), ..Options::default() };
     let report = execute(&host, Job::Builtin(push), &options);
     (report, Headless::new(headless.model(), false))
 }
@@ -768,4 +789,170 @@ fn a_thread_keeps_its_end_and_an_unknown_one_is_told() {
     outline["timeline"][last]["thread"]["designation"] = json!("M10x1.12");
     let beyond = mahito_model::exchange::beyond(&outline);
     assert!(beyond.len() == 1 && beyond[0].starts_with("Thread1: Mahito has no thread 'M10x1.12'"), "{beyond:?}");
+}
+
+/// Ellipses and splines, with what holds them, and a body beside them.
+const CURVES: &str = r#"
+    const s = sketch(XZ), c = s.sketchCurves, k = s.geometricConstraints, d = s.sketchDimensions, p = (x, y) => point(x, y, 0)
+    const e = c.sketchEllipses.add(p(2, 3), p(5, 4), p(1.8, 4.5)), turned = c.sketchEllipses.add(p(-4, 3), p(-4, 5), p(-4.5, 3))
+    d.addEllipseMajorRadiusDimension(e, p(3, 6)); d.addEllipseMinorRadiusDimension(e, p(3, 7)).parameter.name = "narrow"
+    k.addTangent(line(s, p(-4.5, 0), p(-4.5, 6)), turned); k.addVertical(turned.majorAxisLine); k.addCoincident(s.sketchPoints.add(p(2, 5)), e)
+    c.sketchEllipticalArcs.addByAngle(p(9, 0), vector(3, 1, 0), vector(-0.5, 1.5, 0), 0.5, 1.2)
+    const back = c.sketchEllipticalArcs.addByAngle(p(9, 5), vector(3, 0, 0), vector(0, -1, 0), 0.5, 4)
+    line(s, back.startSketchPoint, back.endSketchPoint)
+    const f = c.sketchFittedSplines.add(collection([p(0, -5), p(1, -3), p(4, -4), p(6, -2)]))
+    k.addTangent(line(s, f.endSketchPoint, p(8, -1.5)), f)
+    k.addTangent(f, c.sketchArcs.addByCenterStartSweep(p(-1, -5), f.startSketchPoint, -1))
+    c.sketchFittedSplines.add(collection([p(0, -9), p(2, -8), p(3, -10)])).isClosed = true
+    const g = c.sketchFittedSplines.add(collection([p(5, -9), p(6, -8), p(8, -9)])), h = g.activateTangentHandle(g.startSketchPoint)
+    h.endSketchPoint.move(vector(0.3, 0.2, 0)); g.activateTangentHandle(g.endSketchPoint); k.addHorizontal(h)
+    const steered = c.sketchControlPointSplines.add([p(0, -14), p(1, -12), p(3, -14), p(4, -12), p(4, -10)], F.SplineDegrees.SplineDegreeThree)
+    d.addDistanceDimension(steered.controlPoints[0], steered.controlPoints[2], F.DimensionOrientations.HorizontalDimensionOrientation, p(1, -15))
+    c.sketchControlPointSplines.add([p(0, -20), p(1, -18), p(3, -20), p(4, -18), p(4, -16), p(6, -17), p(7, -19)], F.SplineDegrees.SplineDegreeFive)
+    circle(s, -9, 0, 1); extrude(s.profiles.toArray().find((q) => Math.abs(q.boundingBox.minPoint.x + 10) < 1e-6), "5 mm")
+"#;
+
+/// A pull is refused with a list of what the document cannot hold: here a body from a profile with an ellipse
+/// in it, which Mahito cannot make, so it is one from a circle that says so, and a spline that something else
+/// bends.
+#[test]
+fn a_pull_lists_the_bodies_and_splines_it_cannot_hold() {
+    let host: Arc<dyn Host> = Arc::new(Headless::new(build(CURVES), false));
+    let pull = builtins::find("pull").expect("pull is a built-in script").source;
+    let code = format!(
+        r#"{AS_FUSION}
+        const fusion = asFusion({{}}), items = Array.from({{ length: fusion.timeline.count }}, (_, i) => fusion.timeline.item(i))
+        const {{ objectType, parentComponent, operation, profile: round }} = items[1].entity, sketchEntity = round.parentSketch.sketchCurves.sketchEllipses.item(0)
+        const profile = {{ objectType: round.objectType, parentSketch: round.parentSketch, areaProperties: () => round.areaProperties(), profileLoops: [{{ profileCurves: [{{ sketchEntity }}] }}] }}
+        items[1] = {{ name: "Extrude1", isSuppressed: false, rollTo: items[1].rollTo, entity: {{ objectType, parentComponent, operation, profile }} }}
+        const timeline = {{ count: items.length, item: (i) => items[i], markerPosition: items.length }}
+        return ((design) => ({pull})())({{ ...fusion, timeline }})"#
+    );
+    let mut report = execute(&host, Job::Script(&code), &Options::default());
+    let told = json!(["Extrude1: a body with an ellipse or a spline in its profile"]);
+    assert_eq!(report["result"]["beyond"], told, "{}", report["error"]);
+    let mut outline = report["result"]["outline"].take();
+    assert_eq!(mahito_model::exchange::beyond(&outline), [""; 0]);
+    let curves = outline["timeline"][0]["curves"].as_array_mut().expect("curves");
+    let control = curves.iter_mut().find_map(|c| c.get_mut("control")).expect("a spline");
+    control[2][0] = json!(control[2][0].as_f64().expect("a number") + 0.01);
+    let bent = ["Sketch1: a spline that is drawn by more than its points and the tangents at its ends"];
+    assert_eq!(mahito_model::exchange::beyond(&outline), bent);
+}
+
+/// Where the curves of the first sketch run, and what of it is held.
+fn run_of_curves(model: Model) -> Value {
+    let script = r#"
+        const s = design.rootComponent.sketches.item(0), P = (p) => [p.x, p.y, p.z], W = (p) => P(p.worldGeometry), near = (a) => a.map((n) => Math.round(n * 1e6) + 0).join()
+        const sorted = (list) => list.sort((a, b) => near(a.flat()).localeCompare(near(b.flat())))
+        const c = s.sketchCurves, ends = (e) => sorted([W(e.startSketchPoint), W(e.endSketchPoint)])
+        const oval = (e) => [W(e.centerSketchPoint), P(e.worldGeometry.majorAxis), [e.majorAxisRadius, e.minorAxisRadius, e.length]]
+        return {
+          lines: sorted(c.sketchLines.toArray().map(ends)), ellipses: sorted(c.sketchEllipses.toArray().map(oval)),
+          arcs: sorted(c.sketchEllipticalArcs.toArray().map((e) => [...oval(e), ...ends(e)])),
+          splines: sorted([...c.sketchFittedSplines.toArray(), ...c.sketchControlPointSplines.toArray()].map((e) => e.worldGeometry.controlPoints.map(P))),
+          handles: c.sketchFittedSplines.toArray().map((e) => e.isClosed ? [] : [e.startSketchPoint, e.endSketchPoint].map((p) => e.getTangentHandle(p)).map((h) => h && [ends(h), h.isConstruction])),
+          kinds: s.geometricConstraints.toArray().map((k) => k.objectType).sort(), points: s.sketchPoints.count,
+          dimensions: s.sketchDimensions.toArray().map((d) => [d.objectType, d.parameter.name, d.parameter.value]), curves: c.count, profiles: s.profiles.count,
+        }"#;
+    let host: Arc<dyn Host> = Arc::new(Headless::new(model, false));
+    let report = execute(&host, Job::Script(script), &Options::default());
+    assert!(report["ok"] == true, "{}", report["error"]);
+    report["result"].clone()
+}
+
+/// An outline as a program tells it that looks at the sketches from the other side.
+fn from_behind(outline: &Value) -> Value {
+    let mut outline = outline.clone();
+    let less = |v: &mut Value| *v = json!(-v.as_f64().expect("a number"));
+    for sketch in outline["timeline"].as_array_mut().expect("a timeline").iter_mut().filter(|f| f["type"] == "sketch") {
+        sketch["frame"]["y"].as_array_mut().expect("a way").iter_mut().for_each(less);
+        for (list, key) in [("points", "at"), ("dimensions", "text"), ("curves", "major")] {
+            sketch[list]
+                .as_array_mut()
+                .expect(list)
+                .iter_mut()
+                .filter(|it| it.get(key).is_some())
+                .for_each(|it| less(&mut it[key][1]));
+        }
+        for curve in sketch["curves"].as_array_mut().expect("curves") {
+            for p in curve.get_mut("control").and_then(Value::as_array_mut).into_iter().flatten() {
+                less(&mut p[1]);
+            }
+            match curve["shape"].as_str() {
+                Some("ellipse") => curve["ends"].as_array_mut().expect("ends").swap(2, 3),
+                Some("ellipsearc") => less(&mut curve["minor"]),
+                Some("arc") => {
+                    let (start, end) = (curve["start"].take(), curve["end"].take());
+                    (curve["start"], curve["end"]) = (end, start);
+                }
+                _ => {}
+            }
+        }
+    }
+    outline
+}
+
+/// The point is put on the spline as it runs with its tangent, whichever of the two was drawn first.
+#[test]
+fn a_point_on_a_spline_stays_there_when_it_is_pushed() {
+    let model = build(
+        "const s = sketch(), c = s.sketchCurves, k = s.geometricConstraints, p = (x, y) => point(x, y, 0)
+        const f = c.sketchFittedSplines.add(collection([p(0, -5), p(1, -3), p(4, -4), p(6, -2), p(7, -6)])); f.isConstruction = true
+        const q = s.sketchPoints.add(p(3, -3)); k.addCoincident(q, f); k.addTangent(line(s, p(9, -6), f.endSketchPoint), f)
+        c.sketchCircles.addByCenterRadius(q, 0.2); extrude(s.profiles.item(0), '5 mm')",
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let mut wrong = String::new();
+    compare("push", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The strengths of tangents are not in a design of Fusion, but its curves tell them.
+#[test]
+fn ellipses_and_splines_go_there_and_back() {
+    let model = build(CURVES);
+    let (mut wrong, wanted) = (String::new(), run_of_curves(model.clone()));
+    assert_eq!(wanted["splines"].as_array().map(Vec::len), Some(5));
+    let (outline, behind) = (model.outline(), from_behind(&model.outline()));
+    let (back, notes) = Model::from_outline(&outline).expect("the outline reads");
+    assert_eq!(notes, [""; 0]);
+    wrong += &first_difference("outline", &model.doc.to_json(), &back.doc.to_json());
+    let (back, notes) = Model::from_outline(&behind).expect("the outline reads from behind");
+    assert_eq!(notes, [""; 0]);
+    compare("behind", &run_of_curves(back), &wanted, 1e-9, &mut wrong);
+
+    for (name, outline) in [("push", &outline), ("push from behind", &behind)] {
+        let there = push(outline);
+        assert_eq!((&there.0["error"], &there.0["result"]["notes"]), (&json!(null), &json!([])), "{name}");
+        compare(name, &run_of_curves(there.1.model()), &wanted, 1e-9, &mut wrong);
+        compare(name, &facts(there.1), &facts(Headless::new(model.clone(), false)), 1e-9, &mut wrong);
+    }
+
+    let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+    let report = execute(&host, Job::Builtin(builtins::find("pull").expect("pull")), &Options::default());
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    assert_eq!(report["result"]["beyond"], json!([]));
+    let (back, notes) = Model::from_outline(&report["result"]["outline"]).expect("what is pulled reads");
+    assert_eq!(notes, [""; 0]);
+    compare("pull", &run_of_curves(back.clone()), &wanted, 1e-9, &mut wrong);
+    // And they go on in the same way.
+    let changed = |model: &Model| {
+        let headless = Arc::new(Headless::new(model.clone(), false));
+        let host: Arc<dyn Host> = headless.clone();
+        let script = "design.allParameters.itemByName('narrow').value = 1.2; const c = design.rootComponent.sketches.item(0).sketchCurves
+            c.sketchFittedSplines.item(0).fitPoints.item(1).move(vector(0.4, 0.3, 0)); c.sketchFittedSplines.item(2).fitPoints.item(1).move(vector(0.4, 0.3, 0))";
+        let report = execute(&host, Job::Script(script), &Options::default());
+        assert!(report["ok"] == true, "{}", report["error"]);
+        headless.model()
+    };
+    compare("changed", &run_of_curves(changed(&back)), &run_of_curves(changed(&model)), 1e-7, &mut wrong);
+    assert!(wrong.is_empty(), "{wrong}");
+
+    // A curve that something else has shaped is not taken for one of these.
+    let mut other = outline.clone();
+    let curves = other["timeline"][0]["curves"].as_array_mut().expect("curves");
+    curves.iter_mut().find(|c| c["shape"] == "spline").expect("a spline")["control"][7][0] = json!(1.0);
+    assert_eq!(Model::from_outline(&other).err().map(|e| e.code), Some("NEEDS_FUSION"));
 }

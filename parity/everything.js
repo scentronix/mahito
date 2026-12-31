@@ -20,6 +20,12 @@ tk.addHorizontalPoints(l2.startSketchPoint, l3.startSketchPoint); tk.addVertical
 td.addDiameterDimension(c1, P(10, 2, 0)); td.addRadialDimension(c3, P(16, 2, 0)); td.addAngularDimension(l1, axis, P(19, 2, 0))
 T.sketchLines.addScribedPolygon(P(30, 0, 0), 6, 0, 1, true)
 T.sketchArcs.addByCenterStartSweep(P(40, 0, 0), P(41, 0, 0), 1)
+// ellipses and splines, which no body is made of
+const bent = root.sketches.add(root.xYConstructionPlane), { sketchEllipses: ellipses, sketchEllipticalArcs: ovals, sketchFittedSplines: fitted, sketchControlPointSplines: steered } = bent.sketchCurves
+const E = ellipses.add(P(2, -30, 0), P(5, -30, 0), P(2, -28.5, 0)), oval = ovals.addByAngle(P(9, -30, 0), C.Vector3D.create(3, 0, 0), C.Vector3D.create(0, 1, 0), 0.5, 1.2)
+bent.sketchDimensions.addEllipseMajorRadiusDimension(E, P(1, -28, 0)); bent.sketchDimensions.addEllipseMinorRadiusDimension(E, P(1, -28, 0))
+const curve = fitted.add(all(P(0, -35, 0), P(1, -34, 0), P(3, -35, 0))), pull = curve.activateTangentHandle(curve.endSketchPoint)
+const guided = steered.add([P(0, -39, 0), P(1, -38, 0), P(3, -39, 0), P(4, -38, 0)], F.SplineDegrees.SplineDegreeThree)
 
 // one of every feature
 const make = (kind, ...args) => { const list = features[kind], input = list.createInput(...args.slice(0, -1)); args.at(-1)(input); return list.add(input) }
@@ -99,6 +105,7 @@ const box = root.boundingBox, stl = design.exportManager.createSTLExportOptions(
 features.shellFeatures.createInput(all(rod.bodies.item(0)), true); features.combineFeatures.createInput(lean.bodies.item(0), all(rod.bodies.item(0)))
 F.ThroughAllExtentDefinition.create(); C.Point2D.create(1, 2); C.Plane.create(P(0, 0, 0), C.Vector3D.create(0, 0, 1))
 app.activeViewport.camera; app.documents.item(0).products.item(0); s.profiles.item(0).areaProperties()
+for (const c of [E, oval, curve, guided]) c.geometry
 ma.interference(); ma.clearance(rod.bodies.item(0), parts[0])
 ma.inspect({ what: "summary,bodies,sketches,parameters,threads,joints,timeline,components" })
 return ma.measure()

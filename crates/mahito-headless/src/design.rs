@@ -716,7 +716,14 @@ impl State {
                 let plane = self.frame_at(path).then(&frame);
                 for c in sketch.curves.iter().filter(|c| c.projected.is_none()) {
                     let curve = sketch.geometry(c);
-                    let n = if matches!(curve, mahito_kernel::Curve::Line { .. }) { 1 } else { 90 };
+                    let n = match curve.plain() {
+                        None => {
+                            out.push(curve.stops().into_iter().map(|t| plane.at(curve.at(t))).collect());
+                            continue;
+                        }
+                        Some(mahito_kernel::Curve::Line { .. }) => 1,
+                        Some(_) => 90,
+                    };
                     out.push((0..=n).map(|i| plane.at(curve.at(f64::from(i) / f64::from(n)))).collect());
                 }
             }

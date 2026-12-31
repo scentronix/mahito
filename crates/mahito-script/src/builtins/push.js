@@ -91,7 +91,9 @@
   const profileAt = ({ sketch, centre, area }) => {
     const { sketch: drawing } = sketches.get(sketch);
     const miss = (p) => {
-      const props = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy);
+      let props;
+      // Mahito does not measure one with a spline or an ellipse round it, and then it is another.
+      try { props = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy); } catch { return Infinity; }
       return far(xyz(drawing.sketchToModelSpace(props.centroid)), centre) + Math.sqrt(Math.abs(props.area - area));
     };
     const found = drawing.profiles.toArray().map((p) => [miss(p), p]).sort((a, b) => a[0] - b[0])[0];
@@ -118,6 +120,9 @@
     parallel: "Parallel", perpendicular: "Perpendicular", collinear: "Collinear", tangent: "Tangent", equal: "Equal",
     concentric: "Concentric", midpoint: "MidPoint", symmetry: "Symmetry",
   };
+  // The lines that come with a curve, as pairs of their ends: the axes of an ellipse and the frame of a spline.
+  const comesWith = (c) => (c.shape === "ellipse" ? [c.ends.slice(0, 2), c.ends.slice(2)]
+    : c.shape === "controlspline" ? c.points.slice(1).map((p, i) => [c.points[i], p]) : []);
   const TURNED = { Horizontal: "Vertical", Vertical: "Horizontal", HorizontalPoints: "VerticalPoints", VerticalPoints: "HorizontalPoints" };
 
   function draw(component, f) {
@@ -127,7 +132,7 @@
     const level = Math.abs(right[0]) > 1 - 1e-9, upright = Math.abs(right[1]) > 1 - 1e-9;
     const flipped = right[0] * up[1] - right[1] * up[0] < 0;
     const where = new Map(f.points.map((p) => [p.id, p.at])), points = new Map(), curves = new Map(), lines = new Map();
-    const { sketchLines, sketchCircles, sketchArcs } = sketch.sketchCurves;
+    const { sketchLines, sketchCircles, sketchArcs, sketchEllipses, sketchEllipticalArcs, sketchFittedSplines, sketchControlPointSplines } = sketch.sketchCurves;
     const pick = (id) => points.get(id) ?? at(where.get(id));
     // A curve ends in the point it was given, or in one of its own that then has to become that one.
     const keep = (id, end) => {
@@ -140,14 +145,39 @@
     const flat = (p) => [p.geometry.x, p.geometry.y];
     const closer = (id, a, b) => far(flat(a), xyz(at(where.get(id))).slice(0, 2)) <= far(flat(b), xyz(at(where.get(id))).slice(0, 2));
 
+    // A way in the sketch, and the second axis of an ellipse.
+    const toward = ([u, v]) => vector(...add(right.map((n) => n * u), up, v)), across = ({ major: [u, v], minor }) => [-v, u].map((n) => n * minor / Math.hypot(u, v));
+    const ended = (id, line, start, end) => {
+      const [a, b] = [line.startSketchPoint, line.endSketchPoint], [s, e] = closer(start, a, b) ? [a, b] : [b, a];
+      keep(start, s); keep(end, e);
+      if (id !== undefined) { lines.set(id, line); curves.set(id, line); }
+    };
+    // Which line of the document each of those is that come by themselves.
+    const handles = (f.constraints ?? []).filter((k) => k.rule === "handle"), brought = new Map(), own = new Set(handles.map((k) => k.on[1]));
+    for (const c of f.curves) {
+      brought.set(c.id, comesWith(c).map((ends) => {
+        const those = f.curves.filter((l) => l.shape === "line" && ends.includes(l.start) && ends.includes(l.end));
+        const line = those.find((l) => l.construction) ?? those[0];
+        if (line) own.add(line.id);
+        return [line, ...ends];
+      }));
+    }
+
     // Fusion gives nothing back for a projection while it puts off computing the sketch.
     const projected = new Map(f.curves.filter((c) => c.projected).map((c) => [c.id, sketch.project(edgeAt(c.projected)).item(0)]));
     sketch.isComputeDeferred = true;
-    for (const c of f.curves) {
+    for (const c of f.curves.filter((c) => !own.has(c.id))) {
       let made;
       if (c.projected) made = projected.get(c.id);
       else if (c.shape === "line") made = sketchLines.addByTwoPoints(pick(c.start), pick(c.end));
       else if (c.shape === "circle") made = sketchCircles.addByCenterRadius(pick(c.centre), c.radius);
+      else if (c.shape === "ellipse") {
+        const middle = where.get(c.centre);
+        made = sketchEllipses.add(pick(c.centre), at(add(middle, c.major)), at(add(middle, across(c))));
+      } else if (c.shape === "ellipsearc") {
+        made = sketchEllipticalArcs.addByEndPoints(pick(c.centre), toward(c.major), toward(across(c)), pick(c.start), pick(c.end));
+      } else if (c.shape === "spline") made = sketchFittedSplines.add(collection(c.points.map(pick)));
+      else if (c.shape === "controlspline") made = sketchControlPointSplines.add(c.points.map(pick), c.degree);
       else {
         const [from, to] = flipped ? [c.end, c.start] : [c.start, c.end], turn = (id) => {
           const [a, b] = [xyz(at(where.get(id))), xyz(at(where.get(c.centre)))];
@@ -156,29 +186,47 @@
         const sweep = (((turn(to) - turn(from)) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
         made = sketchArcs.addByCenterStartSweep(pick(c.centre), pick(from), sweep);
       }
-      if (c.shape === "line") {
-        const [a, b] = [made.startSketchPoint, made.endSketchPoint], [s, e] = closer(c.start, a, b) ? [a, b] : [b, a];
-        keep(c.start, s); keep(c.end, e);
-        lines.set(c.id, made);
-      } else {
-        keep(c.centre, made.centerSketchPoint);
-        if (c.shape === "arc") {
-          const [a, b] = [made.startSketchPoint, made.endSketchPoint], [s, e] = closer(c.start, a, b) ? [a, b] : [b, a];
-          keep(c.start, s); keep(c.end, e);
-        }
+      if (c.centre !== undefined) keep(c.centre, made.centerSketchPoint);
+      if (c.start !== undefined) ended(undefined, made, c.start, c.end);
+      if (c.shape === "line") lines.set(c.id, made);
+      if (c.points) {
+        const through = c.shape === "spline" ? made.fitPoints.toArray() : [...made.controlPoints];
+        c.points.forEach((id, i) => keep(id, through[i]));
       }
+      const guides = c.shape === "ellipse" ? [made.majorAxisLine, made.minorAxisLine] : c.shape === "controlspline" ? [...made.controlFrameLines] : [];
+      guides.forEach((line, i) => {
+        const [drawn, start, end] = brought.get(c.id)[i];
+        ended(drawn?.id, line, start, end);
+        if (drawn && !drawn.construction) line.isConstruction = false;
+      });
       if (c.construction) made.isConstruction = true;
       curves.set(c.id, made);
     }
+    const pulled = new Set(handles.flatMap((k) => { const l = f.curves.find((c) => c.id === k.on[1]); return [l.start, l.end]; }));
     for (const p of f.points) {
+      if (pulled.has(p.id) && !points.has(p.id)) continue; // comes with its handle
       if (!points.has(p.id)) points.set(p.id, sketch.sketchPoints.add(at(p.at)));
       if (p.fixed && p.id !== "p0") points.get(p.id).isFixed = true;
     }
     sketch.isComputeDeferred = false;
+    for (const c of f.curves) if (c.closed) curves.get(c.id).isClosed = true;
+    for (const { on: [point, line, spline] } of handles) {
+      const { points: through } = f.curves.find((c) => c.id === spline), made = curves.get(spline);
+      const handle = made.activateTangentHandle(made.fitPoints.item(through.indexOf(point))), { start, end } = f.curves.find((c) => c.id === line);
+      // It comes as long as the curve wants it. The other end goes round with the one that is moved.
+      const [a, b] = [flat(handle.endSketchPoint), xyz(at(where.get(end)))];
+      handle.endSketchPoint.move(vector(b[0] - a[0], b[1] - a[1], 0));
+      ended(line, handle, start, end);
+      for (const id of [start, end]) if (f.points.find((p) => p.id === id).fixed) points.get(id).isFixed = true;
+    }
 
     const entity = (id) => curves.get(id) ?? points.get(id), rules = sketch.geometricConstraints;
+    // A spline has to run as it will before anything is held to it.
+    const bends = ({ rule, on }) => rule === "tangent" && f.curves.some((c) => c.shape === "spline" && on.includes(c.id));
+    const all = f.constraints ?? [], ordered = [...all.filter(bends), ...all.filter((k) => !bends(k))];
     let tilted = 0;
-    for (const { rule, on } of f.constraints ?? []) {
+    for (const { rule, on } of ordered) {
+      if (rule === "handle") continue;
       try {
         if (rule === "polygon") {
           const round = f.curves.filter((c) => c.shape === "line" && on.includes(c.start) && on.includes(c.end));
@@ -206,6 +254,8 @@
         if (measure === "offset") return dimensions.addOffsetDimension(one, two, words);
         if (measure === "radius") return dimensions.addRadialDimension(one, words);
         if (measure === "diameter") return dimensions.addDiameterDimension(one, words);
+        if (measure === "majorradius") return dimensions.addEllipseMajorRadiusDimension(one, words);
+        if (measure === "minorradius") return dimensions.addEllipseMinorRadiusDimension(one, words);
         return dimensions.addAngularDimension(one, two, corner(one, two, q.value));
       };
       placed.push({ q, measured, made: measured(), below: q.value < 0 });
@@ -222,6 +272,13 @@
     if (tilted > 0) {
       notes.push(`${f.name}: ${tilted} horizontal or vertical constraints and dimensions were left out. The sketch is on a tilted plane, where Mahito and Fusion lay the sketch's axes out differently.`);
     }
+    // A tangent pulls as hard as the curve ran when it was made, and the points may have moved since.
+    for (const c of f.curves.filter((c) => c.control)) {
+      const there = [...curves.get(c.id).geometry.controlPoints], off = Math.max(...c.control.map((p, i) => far(xyz(there[i]), xyz(at(p)))));
+      if (off > 1e-6) notes.push(`${f.name}: a spline runs up to ${(off * 10).toPrecision(2)} mm otherwise there, because its tangents pull as if they were made now`);
+    }
+    const off = Math.max(...f.points.map((p) => far(flat(points.get(p.id)), xyz(at(p.at)).slice(0, 2))));
+    if (off > 1e-6) notes.push(`${f.name}: a point is ${(off * 10).toPrecision(2)} mm from where Mahito has it`);
     sketches.set(f.id, { sketch, lines, points, curves });
     return sketch;
   }
