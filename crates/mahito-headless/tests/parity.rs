@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mahito_headless::Headless;
-use mahito_model::doc::{Motion, What};
+use mahito_model::doc::{Motion, Operation, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -955,4 +955,209 @@ fn ellipses_and_splines_go_there_and_back() {
     let curves = other["timeline"][0]["curves"].as_array_mut().expect("curves");
     curves.iter_mut().find(|c| c["shape"] == "spline").expect("a spline")["control"][7][0] = json!(1.0);
     assert_eq!(Model::from_outline(&other).err().map(|e| e.code), Some("NEEDS_FUSION"));
+}
+
+/// Every body arrives with its material, in Fusion and back, whatever the person has there by themselves.
+#[test]
+fn materials_go_there_and_back() {
+    let model = build(
+        r#"const listed = (name) => app.materialLibraries.itemByName("Mahito").materials.itemByName(name)
+        const part = (into) => into.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component
+        const cube = (c, x = 0) => { const s = c.sketches.add(c.xYConstructionPlane); rect(s, x, 0, x + 1, 1); return c.features.extrudeFeatures.addSimple(prof(s), value("1 cm"), NEW).bodies.item(0) }
+        const outer = part(root), inner = part(outer), resin = design.materials.addByCopy(listed("PLA"), "Resin")
+        resin.materialProperties.itemById("structural_Density").value = 1180.25
+        outer.material = listed("PLA"); inner.material = resin
+        cube(root); cube(outer); cube(inner); cube(inner, 2).material = listed("Steel"); cube(outer, 2).material = listed("Oak")"#,
+    );
+    let was = facts(Headless::new(model.clone(), false));
+    let materials = |of: &Value| {
+        let bodies = of["bodies"].as_array().into_iter().flatten();
+        bodies.map(|b| b["material"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(materials(&was), ["Steel", "PLA", "Oak", "Resin", "Steel"]);
+    let run = |there: &Arc<Headless>, job: Job| {
+        let report = execute(&(there.clone() as Arc<dyn Host>), job, &Options::default());
+        assert_eq!(report["ok"], true, "{report}");
+        report["result"].clone()
+    };
+    // A person whose bodies are made of something else, and who has another 'PLA'.
+    let mut theirs = Document::new("Untitled", Units::Millimetres);
+    theirs.add_material("PLA", 999.0).unwrap();
+    theirs.add_material("Resin", 1180.25).unwrap();
+    theirs.make_in("root", "PLA");
+    let there = Arc::new(Headless::new(Model::new(theirs).unwrap(), false));
+    let options = Options { params: json!({ "outline": model.outline() }), ..Options::default() };
+    let push = Job::Builtin(builtins::find("push").expect("push is a built-in script"));
+    let pushed = execute(&(there.clone() as Arc<dyn Host>), push, &options);
+    let note = "PLA: the material is called PLA (1) there, because there is another PLA";
+    assert_eq!((&pushed["error"], &pushed["result"]["notes"]), (&Value::Null, &json!([note])));
+    // One that has the name and the density is taken as it is.
+    let names = run(&there, Job::Script("return design.materials.toArray().map((m) => m.name)"));
+    assert_eq!(names, json!(["Steel", "PLA", "Resin", "PLA (1)", "Oak"]));
+    let now = facts(Headless::new(there.model(), false));
+    assert_eq!(materials(&now), ["Steel", "PLA (1)", "Oak", "Resin", "Steel"]);
+    // What comes next in a component is made of what it was given, there as here.
+    assert_eq!(
+        there.model().doc.components.iter().map(|c| c.material.clone()).collect::<Vec<_>>(),
+        [None, Some("PLA (1)".to_owned()), Some("Resin".to_owned())]
+    );
+    let pulled = run(&there, Job::Builtin(builtins::find("pull").expect("pull is a built-in script")));
+    assert_eq!((&pulled["notes"], &pulled["beyond"]), (&json!([]), &json!([])));
+    let (back, _) = Model::from_outline(&pulled["outline"]).expect("the outline reads");
+    let mut wrong = String::new();
+    compare("back", &facts(Headless::new(back, false)), &now, 1e-9, &mut wrong);
+    let masses = |of: &Value| of["bodies"].as_array().unwrap().iter().map(|b| b["mass"].clone()).collect::<Value>();
+    compare("mass", &masses(&now), &masses(&was), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
+}
+
+/// A body that is joined into another or cut away whole is of what it was once that is suppressed, on either side.
+#[test]
+fn a_body_that_ends_in_another_comes_back_as_it_was() {
+    let model = build(
+        r#"const listed = (name) => app.materialLibraries.itemByName("Mahito").materials.itemByName(name)
+        const block = (c, x, w, op = NEW, y = 0) => {
+          const s = c.sketches.add(c.xYConstructionPlane); rect(s, x, y, x + w, y + 1)
+          return c.features.extrudeFeatures.addSimple(prof(s), value("1 cm"), op)
+        }
+        const cube = (c, x, material, w = 1) => { const f = block(c, x, w); if (material) f.bodies.item(0).material = listed(material); return f }
+        const combine = (c, one, two) => {
+          const list = c.features.combineFeatures, input = list.createInput(one.bodies.item(0), collection([two.bodies.item(0)]))
+          input.operation = JOIN; list.add(input)
+        }
+        // In the root nothing is given, so new bodies are of steel there, and in the part of PLA.
+        const lid = root.occurrences.addNewComponent(C.Matrix3D.create()).component; lid.material = listed("PLA")
+        for (const [c, materials] of [[root, ["Oak", "Copper", "Brass", null, "Lead"]], [lid, [null, null, "Oak", "Steel", null]]]) {
+          cube(c, 0, materials[0]); cube(c, 2, materials[1]); block(c, 0.5, 2, JOIN)
+          const target = cube(c, 5, materials[2]), tool = cube(c, 5.5, materials[3])
+          combine(c, target, tool)
+          cube(c, 9, materials[4]); block(c, 8.5, 2, CUT)
+        }
+        // A tie on a post may take the rail too, which only its copies reach. There the copy of the post ends at once.
+        const rail = block(root, 23, 7, NEW, 2), post = cube(root, 20, "Oak"); rail.bodies.item(0).material = listed("Copper")
+        const s = sketch(); rect(s, 20.2, 0.5, 20.8, 2.5)
+        const input = root.features.extrudeFeatures.createInput(prof(s), JOIN); input.setDistanceExtent(false, value("1 cm"))
+        input.participantBodies = [post, rail].map((f) => f.bodies.item(0)); const tie = root.features.extrudeFeatures.add(input)
+        const rows = root.features.rectangularPatternFeatures, spacing = F.PatternDistanceType.SpacingPatternDistanceType
+        rows.add(rows.createInput(collection([post, tie]), root.xConstructionAxis, value("3"), value("3 cm"), spacing))"#,
+    );
+    let suppressed = |mut model: Model| {
+        let ends = |f: &str| f.starts_with("Combine") || f.starts_with("Extrude");
+        let all: Vec<String> = model.doc.timeline.iter().filter(|f| ends(&f.name)).map(|f| f.id.clone()).collect();
+        for id in all {
+            let joins = |doc: &Document| match &doc.feature(&id).unwrap().what {
+                What::Extrude(e) => e.operation != Operation::New,
+                _ => true,
+            };
+            if joins(&model.doc) {
+                let off = |doc: &mut Document| {
+                    doc.feature_mut(&id).unwrap().suppressed = true;
+                    Ok(())
+                };
+                model.change(0, off).unwrap();
+            }
+        }
+        let all = facts(Headless::new(model, false))["bodies"].take();
+        all.as_array().unwrap().iter().map(|b| b["material"].clone()).collect::<Value>()
+    };
+    let was = suppressed(model.clone());
+    let wanted = ["Oak", "Copper", "Brass", "Steel", "Lead", "Copper", "Oak", "PLA", "PLA", "Oak", "Steel", "PLA"];
+    assert_eq!(was, json!(wanted));
+
+    let (read, notes) = Model::from_outline(&model.outline()).expect("the outline reads");
+    assert_eq!((&read.doc.made_of, &notes[..]), (&model.doc.made_of, &[][..]));
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&Value::Null, &json!([])));
+    assert_eq!(there.model().doc.made_of, model.doc.made_of);
+    assert_eq!(suppressed(there.model()), was);
+    let (back, notes) = there_and_back(&model, "");
+    assert_eq!((&back.made_of, notes), (&model.doc.made_of, json!([])));
+    assert_eq!(suppressed(Model::new(back).unwrap()), was);
+}
+
+/// Pushes a model, changes it there with a script, and pulls it: the document, and what the pull notes.
+fn there_and_back(model: &Model, change: &str) -> (Document, Value) {
+    // Attributes as Fusion has them on the design and on every component.
+    let script = {
+        let [push, pull] = ["push", "pull"].map(|name| builtins::find(name).unwrap().source.trim_end());
+        format!(
+            r#"const kept = new Map(), key = (of, ...rest) => [of.equals(design) ? "design" : of.id, ...rest].join()
+            const own = (of) => ({{
+              add: (group, name, value) => kept.set(key(of, group, name), {{ value }}),
+              itemByName: (group, name) => kept.get(key(of, group, name)) ?? null,
+            }})
+            for (const of of [design, root]) Object.defineProperty(Object.getPrototypeOf(of), "attributes", {{ get() {{ return own(this) }} }});
+            ({push})(ma.params); {change}
+            return ({pull})()"#
+        )
+    };
+    let options = Options {
+        params: json!({ "outline": model.outline(), "stamp": { "document": "it", "content": "1" } }),
+        ..Options::default()
+    };
+    let host: Arc<dyn Host> =
+        Arc::new(Headless::new(Model::new(Document::new("Untitled", Units::Millimetres)).unwrap(), false));
+    let mut report = execute(&host, Job::Script(&script), &options);
+    assert_eq!((&report["error"], &report["result"]["beyond"]), (&Value::Null, &json!([])), "{report:#}");
+    let (back, _) = Model::from_outline(&report["result"]["outline"].take()).expect("the outline reads");
+    (back.doc, report["result"]["notes"].take())
+}
+
+/// New bodies in it are of the steel it had here, also where Fusion has another.
+#[test]
+fn a_steel_of_another_density_comes_back() {
+    let model = build("design.materials.item(0).materialProperties.itemById('structural_Density').value = 7800");
+    let (back, notes) = there_and_back(&model, "");
+    let steel = back.material_in("root");
+    assert_eq!((back.density(steel), notes), (Some(7800.0), json!([])), "{steel}");
+}
+
+/// What Fusion does not tell by itself, or what no body shows, comes back too: a push notes it there.
+#[test]
+fn materials_without_a_body_come_back() {
+    let model = build(
+        r#"const listed = app.materialLibraries.itemByName("Mahito").materials
+        const own = (name, density) => { const m = design.materials.addByCopy(listed.item(0), name); m.materialProperties.itemById("structural_Density").value = density; return m }
+        const part = () => root.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component
+        const a = part(), empty = part(); own("Unused", 1500); own("PLA", 1240)
+        a.material = listed.itemByName("PLA"); empty.material = own("Resin", 1180)"#,
+    );
+    let pulled = |change: &str| there_and_back(&model, change);
+    let given = |doc: &Document| doc.components.iter().map(|c| c.material.clone()).collect::<Vec<_>>();
+    let sorted = |doc: &Document| {
+        let mut all: Vec<_> = doc.all_materials().into_iter().map(|m| (m.name, m.density.to_string())).collect();
+        all.sort();
+        all
+    };
+    let (back, notes) = pulled("");
+    assert_eq!((given(&back), sorted(&back), notes), (given(&model.doc), sorted(&model.doc), json!([])));
+    // What is suppressed there is on no list of bodies.
+    let (_, notes) = pulled(
+        r#"const cube = (x) => {
+          const s = root.sketches.add(root.xYConstructionPlane)
+          s.sketchCurves.sketchCircles.addByCenterRadius(adsk.core.Point3D.create(x, 0, 0), 1)
+          return root.features.extrudeFeatures.addSimple(s.profiles.item(0), adsk.core.ValueInput.createByString("1 cm"), 3)
+        }
+        const [one, two, three] = [0, 3, 6].map(cube)
+        for (const f of [one, two]) f.bodies.item(0).material = design.materials.itemByName("PLA")
+        const all = adsk.core.ObjectCollection.create(); all.add(one)
+        const mirrors = root.features.mirrorFeatures, mirror = mirrors.add(mirrors.createInput(all, root.yZConstructionPlane))
+        for (const f of [two, three, mirror]) f.isSuppressed = true"#,
+    );
+    assert_eq!(notes, json!(["Body2: it is suppressed, and that it is made of PLA was left out"]));
+    // Somebody gave it another there.
+    let (back, notes) = pulled(
+        r#"const lid = root.occurrences.item(0).component, s = lid.sketches.add(lid.xYConstructionPlane)
+        s.sketchCurves.sketchCircles.addByCenterRadius(adsk.core.Point3D.create(0, 0, 0), 1)
+        lid.features.extrudeFeatures.addSimple(s.profiles.item(0), adsk.core.ValueInput.createByString("1 cm"), 3)
+        lid.material = app.materialLibraries.itemByName("Mahito").materials.itemByName("Oak")"#,
+    );
+    assert_eq!(given(&back), given(&model.doc));
+    assert_eq!(notes, json!(["Component1: none of its bodies is of PLA, but new ones will be, as when it was pushed"]));
+    // Somebody took it away there.
+    let (back, notes) = pulled(
+        "root.occurrences.item(1).component.material = design.materials.item(0); design.materials.itemByName('Resin').deleteMe()",
+    );
+    assert_eq!(given(&back), [None, Some("PLA".to_owned()), None]);
+    assert_eq!(notes, json!(["Component2: new bodies in it were to be of Resin, which is not in the design any more"]));
 }

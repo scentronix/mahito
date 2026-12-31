@@ -445,6 +445,13 @@
 
   // Fusion suppresses a feature along with what it is made on or a body on its list, and says the same of both.
   const asleep = Array.from({ length: end }, (_, i) => i).filter((i) => timeline.item(i).isSuppressed);
+  // What nothing is said of is Mahito's steel, and only another material has to be read.
+  const dense = (m) => read(read(m, "materialProperties")?.itemById("structural_Density"), "value");
+  const several = list(read(design, "materials")).some((m) => m.name !== "Steel" || Math.abs(dense(m) - 7850) > 0.01);
+  const sleeping = [], ending = [];
+  // What makes a feature of these keeps every body there is.
+  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer"];
+  const full = (component) => list(component.bRepBodies).filter((b) => b.faces.count > 0);
   const steps = [], parts = [], called = (item) => read(item.entity, "name") ?? item.name;
   // What was pinned or let go since the last step. Fusion only lets parts in the root itself be asked.
   const pins = () => {
@@ -478,6 +485,26 @@
       const known = what === "Occurrence" && steps.some((step) => step.places === it.places && step.number === it.number);
       if (!known) steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...(woken.length > 0 ? { along: called(timeline.item(woken[0])) } : {}), ...it });
       if (what === "Occurrence" && !known) parts.push([steps.at(-1), entity]);
+      if (!off && several && it.operation !== "new" && !KEEPS.includes(it.type)) {
+        // A body that it joins into another or takes away can only be seen before it. A copy can go the same way at
+        // once, and is then of what the original is.
+        const named = (bodies) => bodies.map((b) => b.name), before = named(full(component));
+        const copied = it.what?.features ? list(entity.inputEntities).flatMap((e) => named(list(read(e, "bodies")))) : [];
+        item.rollTo(false);
+        const after = named(full(component)), told = before.filter((name) => copied.includes(name) || !after.includes(name));
+        if (told.length > 0) {
+          item.rollTo(true);
+          for (const b of full(component)) if (told.includes(b.name)) ending.push([steps.at(-1), { ...body(b), name: b.name }, read(native(b), "material")]);
+        }
+      }
+      if (off && several) {
+        // What it makes has its material only while it is there.
+        item.rollTo(false);
+        const made = list(read(entity, "bodies")), copied = list(read(entity, "inputEntities")).flatMap((e) => (kind(e) === "BRepBody" ? [e] : list(read(e, "bodies"))));
+        const from = [...made, ...copied].map((b) => b.name);
+        for (const b of made) sleeping.push({ component: ids.get(component.id), name: b.name, of: read(native(b), "material"), from });
+        item.rollTo(what !== "Occurrence");
+      }
       for (const k of off ? [...woken, i] : []) if (!timeline.item(k).isSuppressed) timeline.item(k).isSuppressed = true;
       if (what === "Occurrence") pins();
     } catch (e) {
@@ -489,31 +516,67 @@
   pins();
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
-  const standing = list(design.allComponents).filter((c) => ids.has(c.id)).flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0));
-  const bodies = standing.map((b) => ({ ...body(b), name: b.name }));
-  // What a document cannot say yet is told in one note for all it concerns. Mahito makes everything of the
-  // steel a new design has. Its id says which that is, whatever a translated Fusion calls it.
-  const names = standing.map((b) => b.name), otherMaterials = new Map();
-  for (const b of standing) {
-    const material = read(b, "material"), id = read(material, "id");
-    if (id === undefined || id === "PrismMaterial-018") continue;
-    if (!otherMaterials.has(id)) otherMaterials.set(id, { material: material.name, bodies: [] });
-    const alone = names.indexOf(b.name) === names.lastIndexOf(b.name);
-    otherMaterials.get(id).bodies.push(alone ? b.name : `${b.name} of ${b.parentComponent.name}`);
+  const inside = list(design.allComponents).filter((c) => ids.has(c.id));
+  const standing = inside.flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0));
+  const noted = (of, name) => read(read(of, "attributes")?.itemByName("Mahito", name), "value") ?? null;
+  // Only the name and the density of a material count here. Two can have one name there, but not here.
+  const materials = [], entered = new Map();
+  const material = (m) => {
+    const value = dense(m);
+    if (!(value > 0)) return undefined;
+    const density = `${Number(value.toPrecision(12))} kg/m^3`, key = `${m.name} ${density}`;
+    if (!entered.has(key)) {
+      const taken = (name) => materials.some((other) => other.name === name);
+      let name = m.name;
+      for (let n = 1; taken(name); n += 1) name = `${m.name} (${n})`;
+      if (name !== m.name) notes.push(`${m.name}: there are two such materials, and the one of ${density} is called ${name}`);
+      materials.push({ name, density });
+      entered.set(key, name);
+    }
+    return entered.get(key);
+  };
+  const made = (it, m) => {
+    const of = material(m);
+    if (of === undefined) beyond.push(`${it.name}: a material without a density${m ? `, ${m.name}` : ""}`);
+    return { ...it, material: of };
+  };
+  const bodies = standing.map((b) => made({ ...body(b), name: b.name }, read(native(b), "material")));
+  for (const [step, it, m] of ending) (step.ends ??= []).push(made(it, m));
+  // Fusion does not tell what a component was given for new bodies, but the push that made it did.
+  const owned = list(read(design, "materials"));
+  for (const c of inside) {
+    const name = noted(c, "material"), found = owned.find((m) => m.name === name), of = found && material(found);
+    if (!name) continue;
+    if (!of) {
+      const why = found ? "has no density above zero" : "is not in the design any more";
+      notes.push(`${c.name}: new bodies in it were to be of ${name}, which ${why}`);
+      continue;
+    }
+    const id = ids.get(c.id), own = bodies.filter((b) => b.component === id);
+    components.find((known) => known.id === id).material = of;
+    if (own.length > 0 && own.every((b) => b.material !== of)) notes.push(`${c.name}: none of its bodies is of ${of}, but new ones will be, as when it was pushed`);
   }
-  if (otherMaterials.size > 0) {
-    const each = [...otherMaterials.values()].map(({ material, bodies }) => `${material}: ${bodies.join(", ")}`);
-    notes.push(`Materials were left out, it is all steel in the document. ${each.join("; ")}`);
+  // A body that is not there now will be of what it is cut or copied from, or of what its component was given.
+  for (const { component, name, of, from } of sleeping) {
+    const there = bodies.filter((b) => b.component === component);
+    if (there.some((b) => b.name === name)) continue;
+    const sources = there.filter((b) => from.includes(b.name)).map((b) => b.material);
+    const next = sources.length > 0 ? sources : [components.find((c) => c.id === component).material];
+    const same = next.every((other) => (other === undefined ? Math.abs(dense(of) - 7850) < 0.01 : material(of) === other));
+    if (!same) notes.push(`${name}: it is suppressed, and that it is made of ${read(of, "name") ?? "nothing"} was left out`);
+  }
+  // Also what nothing is made of.
+  for (const m of owned) {
+    if (material(m) === undefined) notes.push(`${m.name}: nothing is made of this material and it has no density, so it was left out`);
   }
   if (jointsWithLimits.length > 0) {
     const whose = jointsWithLimits.length > 1 ? "their limits or rest positions" : "its limits or rest position";
     notes.push(`${jointsWithLimits.join(", ")}: ${whose} were left out`);
   }
   const units = design.fusionUnitsManager.defaultLengthUnits;
-  const stamped = (name) => read(read(design, "attributes")?.itemByName("Mahito", name), "value") ?? null;
-  const stamp = stamped("document") && { document: stamped("document"), content: stamped("content") };
+  const stamp = noted(design, "document") && { document: noted(design, "document"), content: noted(design, "content") };
   return {
-    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, bodies },
+    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, materials, bodies },
     design: root.id, notes, beyond, ...(stamp ? { stamp } : {}),
   };
 }

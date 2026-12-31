@@ -12,7 +12,7 @@ use mahito_model::units::{names, renamed};
 use mahito_model::{Definition, Document, Model};
 use serde_json::{Map, Value as Json, json};
 
-use crate::compare::{alone, same_body, same_material};
+use crate::compare::{alone, near_density, same_body, same_material};
 
 /// A document at one of its steps.
 pub struct Side {
@@ -530,7 +530,7 @@ fn materials(before: &Document, after: &Document, pulled: bool) -> Option<Json> 
     for m in after.all_materials() {
         match before.density(&m.name) {
             None => lists.set("added", &m.name, of(m.density)),
-            Some(was) if was != m.density => {
+            Some(was) if !near_density(was, m.density) => {
                 lists.set("changed", &m.name, format!("{} -> {}", of(was), of(m.density)));
             }
             Some(_) => lists.same += 1,

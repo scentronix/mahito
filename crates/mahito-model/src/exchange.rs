@@ -14,7 +14,8 @@ use crate::doc::{
     Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
     Quantity, ROOT, Revolve, Sweep, Threaded, What,
 };
-use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
+use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, made_by};
+use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
 use crate::units::{Kind, Units, names};
 use mahito_kernel::curves::Drawn;
@@ -80,6 +81,11 @@ pub fn beyond(outline: &Json) -> Vec<String> {
 /// What Fusion can do more to a spline than Mahito knows of.
 const BENT: &str = "spline that is drawn by more than its points and the tangents at its ends";
 
+/// The note on a body that could not be found just before the feature it ends in.
+fn left_out(body: &str, feature: &str, material: &str) -> String {
+    format!("{body}: it goes into {feature}, and that it is made of {material} was left out")
+}
+
 fn vector(json: &Json) -> Result<V3> {
     serde_json::from_value::<[f64; 3]>(json.clone()).map(V3::from).map_err(|_| bad("a point is three numbers"))
 }
@@ -127,11 +133,24 @@ impl LeftOut {
 }
 
 impl Model {
+    /// The bodies that are not there as what makes them is suppressed, and what they are made of, if that is
+    /// not Fusion's steel. An outline does not tell of them.
+    pub fn asleep(&self) -> Vec<(&str, &str)> {
+        let doc = &self.doc;
+        let suppressed = |id: &str| id.split(':').next().and_then(|f| doc.feature(f)).is_some_and(|f| f.suppressed);
+        let own = |material: &str| material != STEEL || doc.density(STEEL) != Some(STEEL_DENSITY);
+        let gone = |id: &str| doc.copies.get(id).is_some_and(String::is_empty);
+        let away = doc.bodies.iter().filter(|(id, _)| suppressed(id) && !gone(id) && self.body(id).is_none());
+        away.map(|(id, name)| (&**name, doc.material_of(id))).filter(|(_, material)| own(material)).collect()
+    }
+
     /// The document, with everything it refers to told by where it is.
     pub fn outline(&self) -> Json {
         let mut out = serde_json::to_value(&self.doc).unwrap_or_default();
-        // They follow from the names.
-        out.as_object_mut().and_then(|map| map.remove("counters"));
+        // They follow from the names, and what a body is made of is told with it.
+        for key in ["counters", "made_of", "copies"] {
+            out.as_object_mut().and_then(|map| map.remove(key));
+        }
         for p in out.get_mut("parameters").and_then(Json::as_array_mut).into_iter().flatten() {
             p["value"] = json!(self.value(p["name"].as_str().unwrap_or_default()).map(|(v, _)| v));
         }
@@ -216,18 +235,38 @@ impl Model {
                     }
                 }
             }
+            let ends = self.ending(i);
+            if !ends.is_empty() {
+                it["ends"] = json!(ends);
+            }
             out["timeline"][i] = it;
         }
-        out["bodies"] = self
-            .bodies()
-            .iter()
-            .map(|b| {
-                let mut body = place(b);
-                body["name"] = json!(self.doc.bodies.get(&b.id));
-                body
-            })
-            .collect();
+        out["materials"] = json!(self.doc.all_materials());
+        out["bodies"] = self.bodies().iter().map(|b| self.made(b)).collect();
         out
+    }
+
+    /// The bodies whose material has to be told just before a feature: those that it joins into another or takes
+    /// away whole, which come back as they were when it is suppressed, and those that the features it repeats made,
+    /// as a copy can go the same way at once.
+    fn ending(&self, i: usize) -> Vec<Json> {
+        let doc = &self.doc;
+        if doc.materials.is_empty() {
+            return Vec::new(); // It is all steel.
+        }
+        let (before, after) = (self.bodies_after(i), self.bodies_after(i + 1));
+        let Feature { what, suppressed, .. } = &doc.timeline[i];
+        let copied = |b: &Body| !suppressed && what.repeated().iter().any(|id| made_by(id, &b.id));
+        let ends = before.iter().filter(|b| copied(b) || !after.iter().any(|a| a.id == b.id));
+        ends.map(|b| self.made(b)).collect()
+    }
+
+    /// A body, with its name and what it is made of.
+    fn made(&self, b: &Body) -> Json {
+        let mut body = place(b);
+        body["name"] = json!(self.doc.bodies.get(&b.id));
+        body["material"] = json!(self.doc.material_of(&b.id));
+        body
     }
 
     /// Whether a body of its own that a feature made touches one that was there. It counts as if while the feature
@@ -271,7 +310,10 @@ impl Model {
         if components.first().is_none_or(|c| c.id != ROOT) {
             return Err(bad("the first component is not the root"));
         }
-        let mut doc = Document { components, ..Document::new(outline["name"].as_str().unwrap_or("design"), units) };
+        let materials: Vec<Material> = serde_json::from_value(read("materials")).map_err(bad)?;
+        let empty = Document::new(outline["name"].as_str().unwrap_or("design"), units);
+        let mut doc = Document { components, materials, ..empty };
+        doc.drop_steel();
         // A parameter may use a dimension of a feature that is still to come, so until everything
         // is there each stands for its value.
         for (p, given) in parameters.iter().zip(read("parameters").as_array().into_iter().flatten()) {
@@ -286,7 +328,8 @@ impl Model {
         let mut model = Model::new(doc)?;
         let mut notes = Vec::new();
         let mut left: Vec<LeftOut> = Vec::new();
-        for given in read("timeline").as_array().into_iter().flatten() {
+        for given in read("timeline").as_array_mut().into_iter().flatten() {
+            let ends = given.as_object_mut().and_then(|map| map.remove("ends"));
             let name = given["name"].as_str().unwrap_or_default().to_owned();
             let named = |e: ModelError| ModelError { feature: e.feature.or_else(|| Some(name.clone())), ..e };
             let along = given["along"].as_str();
@@ -305,6 +348,14 @@ impl Model {
                 left.push(gone);
                 continue;
             };
+            // Now, for the copies this feature makes of them.
+            for body in ends.iter().filter_map(Json::as_array).flatten() {
+                let (material, told) = (body["material"].as_str().unwrap_or(STEEL), body["name"].as_str());
+                match model.body_at(&feature.component, body).map(|found| found.id.clone()) {
+                    Ok(id) => model.doc.make_of(&id, material),
+                    Err(_) => notes.push(left_out(told.unwrap_or("A body"), &name, material)),
+                }
+            }
             let id = feature.id.clone();
             model.edit(&id, |doc| {
                 doc.timeline.push(feature);
@@ -330,10 +381,16 @@ impl Model {
         }
         for body in read("bodies").as_array().into_iter().flatten() {
             let component = body["component"].as_str().unwrap_or(ROOT);
-            if let (Ok(found), Some(name)) = (model.body_at(component, body), body["name"].as_str()) {
-                let id = found.id.clone();
+            let Ok(id) = model.body_at(component, body).map(|found| found.id.clone()) else { continue };
+            if let Some(material) = body["material"].as_str() {
+                model.doc.make_of(&id, material);
+            }
+            if let Some(name) = body["name"].as_str() {
                 model.doc.bodies.insert(id, name.to_owned());
             }
+        }
+        if let Some(name) = model.doc.unknown_material() {
+            return Err(bad(format!("'{name}' is not in its materials")));
         }
         model.doc.number();
         Ok((model, notes))

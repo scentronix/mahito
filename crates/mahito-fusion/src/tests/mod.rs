@@ -1008,15 +1008,29 @@ fn python_loads_the_module() {
 
 // --- pull ------------------------------------------------------------------------------------------
 
-#[test]
-fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
-    let fusion = Fusion::new();
+/// Has the design of `plates.py` open.
+fn open_plates(bare: bool) {
     let design = Python::attach(|py| {
         let code = c_str(include_str!("plates.py"));
         let made = PyModule::from_code(py, &code, c"plates.py", c"plates").unwrap();
-        made.call_method0("design").unwrap().unbind()
+        made.call_method1("design", (bare,)).unwrap().unbind()
     });
     fake::with(|world| world.design = Some(design));
+}
+
+/// Also with a material that has no density, and a body that has no material.
+#[test]
+fn a_run_that_changes_nothing_says_so() {
+    let fusion = Fusion::new();
+    open_plates(true);
+    let done = fusion.ma(&["run", "-e", "return design.materials.count"]);
+    assert_eq!((&done["result"], &done["changed"]), (&json!(5), &json!({})), "{done:#}");
+}
+
+#[test]
+fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
+    let fusion = Fusion::new();
+    open_plates(false);
     let pulled = fusion.builtin("pull");
     assert_eq!(pulled["beyond"], json!([]), "{pulled:#}");
     let hole = &pulled["outline"]["timeline"][1];
@@ -1024,8 +1038,16 @@ fn a_pull_reads_the_bodies_of_a_hole_and_tells_what_it_leaves_out() {
     assert_eq!(
         pulled["notes"],
         json!([
-            "Materials were left out, it is all steel in the document. Aluminum AlSi10Mg: low of two plates; ABS Plastic: peg, low of lid",
+            "two plates: new bodies in it were to be of Gel, which has no density above zero",
+            "Gel: nothing is made of this material and it has no density, so it was left out",
             "Revolute 1, Slider 2: their limits or rest positions were left out",
         ])
     );
+    let of = |list: &str, key: &str| {
+        pulled["outline"][list].as_array().unwrap().iter().map(|m| m[key].clone()).collect::<Json>()
+    };
+    assert_eq!(of("bodies", "material"), json!(["Aluminum AlSi10Mg", "Stahl", "ABS Plastic", "ABS Plastic"]));
+    assert_eq!(of("components", "material"), json!([null, "ABS Plastic"]));
+    assert_eq!(of("materials", "name"), json!(["Aluminum AlSi10Mg", "Stahl", "ABS Plastic", "Resin"]));
+    assert_eq!(of("materials", "density")[3], "1180.5 kg/m^3");
 }

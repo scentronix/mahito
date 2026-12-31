@@ -188,15 +188,18 @@ impl What {
         }
     }
 
-    /// Whether it repeats what other features did.
-    pub(crate) fn repeats(&self) -> bool {
+    /// The features whose doing it repeats.
+    pub(crate) fn repeated(&self) -> &[String] {
         let (What::Mirror(Mirror { what, .. })
         | What::Rectangular(Rectangular { what, .. })
         | What::Circular(Circular { what, .. })) = self
         else {
-            return false;
+            return &[];
         };
-        matches!(what, Repeated::Features(_))
+        match what {
+            Repeated::Features(ids) => ids,
+            Repeated::Bodies(_) => &[],
+        }
     }
 
     /// Everything that names a body.

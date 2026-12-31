@@ -301,6 +301,9 @@ fn push(context: &Context) -> Result<Json, Failure> {
         "document": name_of(&path), "session": session, "in_fusion": made["document"],
         "features": pushed["features"], "notes": pushed["notes"],
     });
+    for (name, material) in model.asleep() {
+        note(&mut out, format!("{name}: it is suppressed, and that it is made of {material} was left out"));
+    }
     compare_with_fusion(&there, &model, &mut out)?;
     Ok(out)
 }

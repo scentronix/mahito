@@ -523,6 +523,38 @@
     },
   };
 
+  // One that is there with that name and density will do, wherever it comes from. Any other is a copy, so
+  // that nothing depends on what libraries a person has.
+  const dense = (m) => m.materialProperties.itemById("structural_Density")?.value;
+  const isOf = (m, { name, density }) => m.name === name && Math.abs(dense(m) - parseFloat(density)) <= 1e-9 * parseFloat(density);
+  const wanted = new Map(outline.materials.map((m) => [m.name, m])), found = new Map();
+  const material = (name) => {
+    if (found.has(name)) return found.get(name);
+    const all = design.materials.toArray(), want = wanted.get(name);
+    let made = all.find((m) => isOf(m, want));
+    if (made === undefined) {
+      const free = [name, ...all.map((_, i) => `${name} (${i + 1})`)].find((n) => all.every((m) => m.name !== n));
+      if (free !== name) notes.push(`${name}: the material is called ${free} there, because there is another ${name}`);
+      made = design.materials.addByCopy(all.find((m) => dense(m) !== undefined), free);
+      made.materialProperties.itemById("structural_Density").value = parseFloat(want.density);
+      if ("description" in made) made.description = "Mahito: only the name and the density count";
+    }
+    found.set(name, made);
+    return made;
+  };
+  // A body that a feature joins into another or takes away can only be given its material before that.
+  const ending = [];
+  const give = (made, name) => { if (!isOf(made.material, wanted.get(name))) made.material = material(name); };
+  const leave = (body, f) => {
+    try {
+      const made = bodyAt(body);
+      give(made, body.material);
+      ending.push([body, made.name]);
+    } catch {
+      notes.push(`${body.name}: it goes into ${f.name}, and that it is made of ${body.material} was left out`);
+    }
+  };
+
   // Fusion numbers a name that is taken. A document can still hold one twice: Mahito did not always
   // number them, and neither program does with the names it gives new features itself.
   const call = (made, name) => {
@@ -536,6 +568,7 @@
 
   for (const f of outline.timeline) {
     try {
+      for (const body of f.ends ?? []) leave(body, f);
       const made = MAKE[f.type](components.get(f.component), f);
       done.set(f.id, made);
       if (yields(f) && taken.has(`${f.component} ${f.name}`)) {
@@ -555,10 +588,35 @@
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
-  const misnamed = outline.bodies.map((body) => [bodyAt(body), body.name]).filter(([made, name]) => made.name !== name);
+  const arrived = outline.bodies.map((body) => [bodyAt(body), body]);
+  const misnamed = arrived.map(([made, { name }]) => [made, name]).filter(([made, name]) => made.name !== name);
   misnamed.forEach(([made], i) => { made.name = `Mahito ${i}`; });
   for (const [made, name] of misnamed) call(made, name);
+
+  // --- materials -------------------------------------------------------------------------------
+
+  const steel = "Steel";
+  for (const name of wanted.keys()) if (name !== steel) material(name); // also those that nothing is made of
+  // What a component is given goes to all that is in it, so the outer ones come first and the bodies last.
+  const placed = outline.timeline.filter((f) => f.type === "occurrence");
+  const depth = (id) => Math.max(0, ...placed.filter((f) => f.places === id).map((f) => 1 + depth(f.component)));
+  const otherSteel = !isOf(design.materials.item(0), wanted.get(steel));
+  if (outline.components.some((c) => c.material) || otherSteel) {
+    const inward = outline.components.filter((c) => components.has(c.id)).map((c) => [depth(c.id), c]).sort((a, b) => a[0] - b[0]);
+    for (const [, c] of inward) components.get(c.id).material = material(c.material ?? steel);
+  }
+  for (const [made, body] of arrived) give(made, body.material);
+  // One that was cut away whole is still there, empty, so what its component was given went to it too.
+  for (const [{ component, material: name }, own] of ending) {
+    const empty = components.get(component).bRepBodies.toArray().find((b) => b.faces.count === 0 && b.name === own);
+    if (empty) give(empty, name);
+  }
+
   // Which document this is, and what was in it, for the pull that brings it back.
   for (const [name, text] of Object.entries(stamp ?? {})) design.attributes.add("Mahito", name, text);
+  // And what each component was given, which Fusion does not tell again.
+  for (const c of stamp ? outline.components.filter((c) => (c.material || otherSteel) && components.has(c.id)) : []) {
+    components.get(c.id).attributes.add("Mahito", "material", material(c.material ?? steel).name);
+  }
   return { features: outline.timeline.length, notes };
 }

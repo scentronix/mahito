@@ -1511,6 +1511,78 @@ fn one_of_everything_is_the_same_there() {
     assert_eq!(line, &json!(["Thread1: its length is 2 here and 1.5 in Fusion."]));
 }
 
+#[test]
+fn a_material_is_seen_everywhere() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "box"]);
+    make_box(&here);
+    let was = text_of(&here, "box.mahito");
+    let to = |name: &str| {
+        format!("root.material = app.materialLibraries.itemByName('Mahito').materials.itemByName('{name}')")
+    };
+    let done = here.ma(&["run", "-e", &to("PLA")]);
+    let changed = json!({ "materials": { "PLA": "added, 1240 kg/m³" }, "made_of": { "Body1": "Steel -> PLA" } });
+    assert!(done["step"].is_number());
+    assert_eq!(done["changed"], changed);
+    let back = json!({ "materials": { "PLA": "removed" }, "made_of": { "Body1": "PLA -> Steel" } });
+    assert_eq!(here.ma(&["undo"])["changed"], back);
+    assert_eq!(here.ma(&["redo"])["changed"], changed);
+    let of = |json: &Json| (json["material"].clone(), json["mass_kg"].as_f64().map(|m| (m * 1e9).round() / 1e9));
+    let (steel, plastic) = ((json!("Steel"), Some(0.0628)), (json!("PLA"), Some(0.00992)));
+    assert_eq!(of(&here.ma(&["inspect", "bodies"])["bodies"]["items"][0]), plastic);
+    let there_is = here.ma(&["inspect", "materials"])["materials"].take();
+    assert_eq!(there_is["items"][1], json!({ "name": "PLA", "kg_per_m3": 1240, "bodies": 1, "mass_kg": 0.00992 }));
+    let few = here.ma(&["inspect", "materials", "--limit", "1"])["materials"].take();
+    assert_eq!((few["items"].as_array().unwrap().len(), &few["library"]["kg_per_m3"]), (1, &json!({ "Steel": 7850 })));
+    assert!((here.ma(&["measure"])["bodies"][0]["mass"].as_f64().unwrap() - 0.00992).abs() < 1e-12);
+
+    let diff = here.ma(&["diff"]);
+    let changed = &diff["bodies"]["changed"][0];
+    assert_eq!((&diff["same"], of(&changed["before"]), of(&changed["after"])), (&json!(false), steel, plastic));
+    assert!(changed.get("added").is_none() && changed.get("removed").is_none(), "its shape is the same: {diff:#}");
+    let told = json!({ "same": 1, "added": { "PLA": "1240 kg/m³" }, "new_bodies_in": { "box": "Steel -> PLA" } });
+    assert_eq!(diff["materials"], told);
+
+    assert_eq!(here.ma(&["push"])["same"], true);
+    fusion.change(&to("Oak"));
+    let line = &here.ma(&["verify"])["differences"];
+    assert_eq!(line, &json!(["Body1: it is made of PLA of 1240 kg/m³ here and of Oak of 640 kg/m³ in Fusion."]));
+    let heavier = "root.material.materialProperties.itemById('structural_Density').value";
+    fusion.change(&format!("{}; {heavier} = 1240.002", to("PLA")));
+    let line = &here.ma(&["verify"])["differences"];
+    assert_eq!(line, &json!(["Body1: it is made of PLA of 1240 kg/m³ here and of PLA of 1240.002 kg/m³ in Fusion."]));
+    // Closer to each other than `verify` tells apart.
+    here.ma(&["run", "-e", &format!("{heavier} = 1240.0000001")]);
+    assert_eq!(here.ma(&["diff"])["materials"], Json::Null);
+    here.ma(&["push"]);
+    fusion.change(&to("Oak"));
+    assert_eq!(here.ma(&["pull"])["same"], true);
+    assert_eq!(of(&here.ma(&["inspect", "bodies"])["bodies"]["items"][0]), (json!("Oak"), Some(0.00512)));
+
+    // One where nothing was said is as it always was.
+    let format = |text: &str| serde_json::from_str::<Json>(text).unwrap()["mahito"].take();
+    here.ma(&["run", "-e", &to("Steel")]);
+    assert_eq!((format(&was), format(&text_of(&here, "box.mahito"))), (json!(3), json!(5)));
+    here.ma(&["run", "-e", "for (const m of ['Oak', 'PLA']) design.materials.itemByName(m).deleteMe()"]);
+    assert_eq!(format(&text_of(&here, "box.mahito")), 3);
+}
+
+#[test]
+fn a_push_tells_which_materials_it_leaves_out() {
+    let here = Folder::new();
+    let _fusion = Fusion::new(&here);
+    here.ma(&["new", "boxes"]);
+    for _ in 0..2 {
+        here.ma(&["run", "-e", &BOX.replace("value(1), 0)", "value(1), 3)")]);
+    }
+    let script = "root.material = app.materialLibraries.itemByName('Mahito').materials.itemByName('PLA')
+        design.timeline.item(1).isSuppressed = true";
+    here.ma(&["run", "-e", script]);
+    let name = "Body1: it is suppressed, and that it is made of PLA was left out";
+    assert_eq!(here.ma(&["push"])["notes"], json!([name]));
+}
+
 /// It says what is known of how the document came to be what it is.
 #[test]
 fn a_stopped_pull_says_what_changed() {
