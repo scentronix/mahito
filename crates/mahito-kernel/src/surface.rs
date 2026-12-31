@@ -422,8 +422,17 @@ impl Chart<'_> {
 /// Moves `p` onto all the surfaces at once: the exact place of a vertex or a point of an edge
 /// that the facets put nearby.
 pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
+    settle_near(p, surfaces, &[])
+}
+
+/// Where a point is on a free-form surface, if that is one and it is known.
+pub(crate) type Place = Option<(f64, f64)>;
+
+/// The same where it is known about where on the free-form ones that is. A point on a chord of a thin wall is
+/// nearer to the other side of it.
+pub(crate) fn settle_near(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 {
     if surfaces.iter().any(|s| s.free().is_some()) {
-        return settle_free(p, surfaces);
+        return settle_free(p, surfaces, places);
     }
     let mut q = p;
     let mut rows = Vec::with_capacity(surfaces.len());
@@ -452,10 +461,16 @@ pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {
     if q.dist(p).is_finite() { q } else { p }
 }
 
+/// The places on these surfaces of a point that is on all of them, for what is a short way from it.
+pub(crate) fn places(p: V3, surfaces: &[&Surface]) -> Vec<Place> {
+    let foot = |s: &Nurbs| s.foot(p, None);
+    surfaces.iter().map(|s| s.free().map(foot).map(|foot| (foot.u, foot.v))).collect()
+}
+
 /// The same where a free-form surface is among them. One that goes on smoothly in another does not cross
 /// it at their border, so there the border itself is what the point is moved to. The same surface
 /// twice stands for the seam where it closes.
-fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
+fn settle_free(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 {
     // How far from a border a point can be that belongs on it, as a part of the surface's size.
     const REACH: f64 = 0.03;
     let mut near: Vec<(f64, f64)> = Vec::with_capacity(surfaces.len());
@@ -466,7 +481,7 @@ fn settle_free(p: V3, surfaces: &[&Surface]) -> V3 {
             near.push((0.0, 0.0));
             continue;
         };
-        let foot = s.foot(p, None);
+        let foot = s.foot(p, places.get(i).copied().flatten());
         near.push((foot.u, foot.v));
         let reach = REACH * s.size();
         // Where both ways round close, a point on the one seam can be near the other.

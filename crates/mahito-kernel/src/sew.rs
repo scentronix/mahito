@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::arrange;
 use crate::boolean::crosses_itself;
 use crate::build::{Curve, Dial, Registry};
-use crate::math::{Frame, V3, WELD, v2};
+use crate::math::{Frame, V2, V3, WELD, v2};
 use crate::nurbs::{Nurbs, SIDES, Side};
 use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid, bounded};
 use crate::surface::{Flat, Surface, flatten};
@@ -127,7 +127,7 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
     }
 
     // Each patch as triangles, seen from where its normal points.
-    let mut meshes: Vec<Vec<Vec<u32>>> = Vec::with_capacity(patches.len());
+    let mut meshes: Vec<(Vec<Vec<u32>>, Vec<V2>)> = Vec::with_capacity(patches.len());
     for (i, patch) in patches.iter().enumerate() {
         let s = &patch.surface;
         for (k, side) in SIDES.into_iter().enumerate().filter(|(_, side)| s.is_pole(*side)) {
@@ -136,11 +136,12 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
             stops[i][k] = vec![(low, tip), (high, tip)];
         }
         meshes.push(match plain[i] {
-            Some(Surface::Plane { .. }) => vec![outline(&stops[i])],
+            Some(Surface::Plane { .. }) => (vec![outline(&stops[i])], vec![v2(0.0, 0.0)]),
             _ => mesh(s, &lines[i], &stops[i], &mut pool)?,
         });
     }
 
+    let (meshes, middles): (Vec<_>, Vec<_>) = meshes.into_iter().unzip();
     let turned = turned(patches.len(), &rails, &stops, &meshes, caps, &pool, patches)?;
     let mut solid = Solid::default();
     for (i, (patch, facets)) in patches.iter().zip(meshes).enumerate() {
@@ -156,16 +157,14 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
             let agree = face.surface.normal(patch.surface.at(u, v).p).dot(patch.surface.normal_at(u, v)) > 0.0;
             face.flip = turned[i] == agree;
         }
-        let first = solid.facets.len();
-        for mut points in facets {
+        for (mut points, at) in facets.into_iter().zip(&middles[i]) {
             if turned[i] {
                 points.reverse();
             }
+            let first = solid.facets.len();
             crate::build::push_facet(&mut solid.facets, &pool, points, i as u32);
-        }
-        if face.surface.free().is_some() {
-            for facet in &mut solid.facets[first..] {
-                facet.at = crate::brep::centre(&patch.surface, facet, &pool.points);
+            if face.surface.free().is_some() {
+                solid.facets[first..].iter_mut().for_each(|facet| facet.at = *at);
             }
         }
         solid.faces.push(face);
@@ -403,18 +402,19 @@ fn outline(stops: &[Stops; 4]) -> Vec<u32> {
 }
 
 /// A patch as triangles: a grid with a strip round it to the points of the borders.
-fn mesh(s: &Nurbs, lines: &[Vec<f64>; 2], stops: &[Stops; 4], pool: &mut Pool) -> Result<Vec<Vec<u32>>> {
+fn mesh(s: &Nurbs, lines: &[Vec<f64>; 2], stops: &[Stops; 4], pool: &mut Pool) -> Result<(Vec<Vec<u32>>, Vec<V2>)> {
     let [left, right, low, high] = stops;
-    let mut out = Vec::new();
+    let mut out = Triangles::default();
     let mut inner = [0, 1].map(|dir| lines[dir][1..lines[dir].len() - 1].to_vec());
     let bare = |a: &Stops, b: &Stops| a.len() == 2 && b.len() == 2;
+    let [(u0, u1), (v0, v1)] = [s.range(0), s.range(1)];
     if inner[1].is_empty() && bare(left, right) {
-        strip(&mut out, low, high);
-        return Ok(out);
+        out.strip(low, high, |u, two| v2(u, if two { v1 } else { v0 }));
+        return Ok((out.points, out.middles));
     }
     if inner[0].is_empty() && bare(low, high) {
-        strip(&mut out, right, left);
-        return Ok(out);
+        out.strip(right, left, |v, two| v2(if two { u0 } else { u1 }, v));
+        return Ok((out.points, out.middles));
     }
     for (dir, inner) in inner.iter_mut().enumerate() {
         if inner.is_empty() {
@@ -426,40 +426,64 @@ fn mesh(s: &Nurbs, lines: &[Vec<f64>; 2], stops: &[Stops; 4], pool: &mut Pool) -
         us.iter().map(|&u| vs.iter().map(|&v| pool.add(s.at(u, v).p)).collect::<Vec<_>>()).collect();
     for i in 0..us.len() - 1 {
         for j in 0..vs.len() - 1 {
-            let [a, b, c, d] = [ids[i][j], ids[i + 1][j], ids[i + 1][j + 1], ids[i][j + 1]];
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let [a, b, c, d] = corners.map(|(i, j)| ids[i][j]);
             let middle = s.at((us[i] + us[i + 1]) * 0.5, (vs[j] + vs[j + 1]) * 0.5).p;
             let off = |p: u32, q: u32| pool.points[p as usize].lerp(pool.points[q as usize], 0.5).dist(middle);
-            if off(a, c) <= off(b, d) {
-                out.extend([vec![a, b, c], vec![a, c, d]]);
-            } else {
-                out.extend([vec![a, b, d], vec![b, c, d]]);
+            let halves = if off(a, c) <= off(b, d) { [[0, 1, 2], [0, 2, 3]] } else { [[0, 1, 3], [1, 2, 3]] };
+            for half in halves {
+                let at = half.map(|k| v2(us[corners[k].0], vs[corners[k].1]));
+                out.add(half.map(|k| [a, b, c, d][k]), at);
             }
         }
     }
     let row = |j: usize| us.iter().enumerate().map(|(i, u)| (*u, ids[i][j])).collect::<Stops>();
     let column = |i: usize| vs.iter().enumerate().map(|(j, v)| (*v, ids[i][j])).collect::<Stops>();
-    strip(&mut out, low, &row(0));
-    strip(&mut out, &row(vs.len() - 1), high);
-    strip(&mut out, &column(0), left);
-    strip(&mut out, right, &column(us.len() - 1));
-    Ok(out)
+    let (first, last) = ((us[0], vs[0]), (us[us.len() - 1], vs[vs.len() - 1]));
+    out.strip(low, &row(0), |u, two| v2(u, if two { first.1 } else { v0 }));
+    out.strip(&row(vs.len() - 1), high, |u, two| v2(u, if two { v1 } else { last.1 }));
+    out.strip(&column(0), left, |v, two| v2(if two { u0 } else { first.0 }, v));
+    out.strip(right, &column(us.len() - 1), |v, two| v2(if two { last.0 } else { u1 }, v));
+    Ok((out.points, out.middles))
 }
 
-/// The triangles between two rows of points, the second on the left of the first.
-fn strip(out: &mut Vec<Vec<u32>>, one: &Stops, two: &Stops) {
-    let (mut i, mut j) = (0, 0);
-    while i + 1 < one.len() || j + 1 < two.len() {
-        let first =
-            j + 1 == two.len() || i + 1 < one.len() && one[i].0 + one[i + 1].0 <= two[j].0 + two[j + 1].0 + 1e-12;
-        let t = if first {
-            i += 1;
-            [one[i - 1].1, one[i].1, two[j].1]
-        } else {
-            j += 1;
-            [one[i].1, two[j].1, two[j - 1].1]
-        };
-        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
-            out.push(t.to_vec());
+/// Triangles on a patch, each with the parameters of its middle. To look for that from the middle in space
+/// can find the other side of a thin patch.
+#[derive(Default)]
+struct Triangles {
+    points: Vec<Vec<u32>>,
+    middles: Vec<V2>,
+}
+
+impl Triangles {
+    fn add(&mut self, points: [u32; 3], at: [V2; 3]) {
+        if points[0] != points[1] && points[1] != points[2] && points[2] != points[0] {
+            self.points.push(points.to_vec());
+            self.middles.push((at[0] + at[1] + at[2]) * (1.0 / 3.0));
+        }
+    }
+
+    /// The triangles between two rows of points, the second on the left of the first. `place` has the parameters
+    /// of a point of the first row or the second.
+    fn strip(&mut self, one: &Stops, two: &Stops, place: impl Fn(f64, bool) -> V2) {
+        // A border that is a point is there at every parameter: across from the side of the other row.
+        let tip = |row: &Stops| row.iter().all(|stop| stop.1 == row[0].1);
+        let (sharp, blunt) = (tip(one), tip(two));
+        let (mut i, mut j) = (0, 0);
+        while i + 1 < one.len() || j + 1 < two.len() {
+            let first =
+                j + 1 == two.len() || i + 1 < one.len() && one[i].0 + one[i + 1].0 <= two[j].0 + two[j + 1].0 + 1e-12;
+            if first {
+                i += 1;
+                let (from, to) = (one[i - 1], one[i]);
+                let across = if blunt { (from.0 + to.0) * 0.5 } else { two[j].0 };
+                self.add([from.1, to.1, two[j].1], [place(from.0, false), place(to.0, false), place(across, true)]);
+            } else {
+                j += 1;
+                let (from, to) = (two[j - 1], two[j]);
+                let across = if sharp { (from.0 + to.0) * 0.5 } else { one[i].0 };
+                self.add([one[i].1, to.1, from.1], [place(across, false), place(to.0, true), place(from.0, true)]);
+            }
         }
     }
 }

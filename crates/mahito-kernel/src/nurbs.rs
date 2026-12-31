@@ -13,8 +13,9 @@ use crate::surface::Surface;
 
 /// How far past its border a surface goes on, as a part of the span there.
 const BEYOND: f64 = 0.1;
-/// Points in each direction of a cell that a search for the nearest one begins at.
-const SEEDS: usize = 6;
+/// Between two places that a search for the nearest one begins at, the surface turns no further than this. From
+/// so near, Newton's method does not end in another valley.
+const TURN: f64 = std::f64::consts::PI / 12.0;
 /// A border of a surface: the direction whose parameter stands still on it, and whether at its end.
 pub type Side = (usize, bool);
 pub const SIDES: [Side; 4] = [(0, false), (0, true), (1, false), (1, true)];
@@ -160,7 +161,17 @@ struct Cell {
     terms: Vec<P4>,
     /// Round its control points, so round all of it.
     bounds: Bounds,
-    seeds: Vec<V3>,
+    /// How many places there are along u and along v that a search for the nearest point can begin at.
+    grid: [usize; 2],
+    seeds: Vec<Seed>,
+}
+
+/// A place a search for the nearest point can begin at.
+#[derive(Clone, Copy, Debug)]
+struct Seed {
+    p: V3,
+    /// How far from it the surface is at most, up to the places round it. Below zero where another one says the same.
+    reach: f64,
 }
 
 /// The point at two parameters, and how it moves with them.
@@ -244,7 +255,7 @@ impl Nurbs {
                         }
                     }
                 }
-                cells.push(Cell { terms, bounds, seeds: Vec::new() });
+                cells.push(Cell { terms, bounds, grid: [0; 2], seeds: Vec::new() });
             }
         }
         let ends = |i: usize, list: &[(usize, Vec<Vec<f64>>)]| -> Vec<(f64, f64)> {
@@ -265,13 +276,6 @@ impl Nurbs {
             size,
             knots,
         };
-        for i in 0..out.cells.len() {
-            let (iu, iv) = (i / out.spans[1].len(), i % out.spans[1].len());
-            let place = |k: usize, (a, b): (f64, f64)| a + (b - a) * k as f64 / (SEEDS - 1) as f64;
-            out.cells[i].seeds = (0..SEEDS * SEEDS)
-                .map(|k| out.jet::<false>(place(k / SEEDS, out.spans[0][iu]), place(k % SEEDS, out.spans[1][iv])).0.p)
-                .collect();
-        }
         let near = 1e-9 * size.max(1.0);
         for (i, side) in SIDES.into_iter().enumerate() {
             let points = out.along(side, 8);
@@ -284,7 +288,53 @@ impl Nurbs {
             // The data of other programs is rounded.
             out.closed[dir] = !out.poles[2 * dir] && one.iter().zip(&two).all(|(p, q)| p.dist(*q) < 1e-6);
         }
+        for i in 0..out.cells.len() {
+            (out.cells[i].grid, out.cells[i].seeds) = out.sown(i);
+        }
         Ok(out)
+    }
+
+    /// Where a search for the nearest point can begin in a cell: closer together where it turns more.
+    fn sown(&self, cell: usize) -> ([usize; 2], Vec<Seed>) {
+        const LOOKS: usize = 8;
+        let n = self.spans[1].len();
+        let spans = [self.spans[0][cell / n], self.spans[1][cell % n]];
+        let at = |dir: usize, k: usize, of: usize| {
+            let (a, b) = spans[dir];
+            a + (b - a) * k as f64 / of as f64
+        };
+        let grid = [0, 1].map(|dir| {
+            let turn = |k: usize| {
+                let along = |i: usize| {
+                    let (t, other) = (at(dir, i, LOOKS), at(1 - dir, k, 4));
+                    let s = if dir == 0 { self.at(t, other) } else { self.at(other, t) };
+                    if dir == 0 { s.du } else { s.dv }.unit()
+                };
+                let ways: Vec<V3> = (0..=LOOKS).map(along).collect();
+                ways.windows(2).map(|w| w[0].cross(w[1]).len().atan2(w[0].dot(w[1]))).sum::<f64>()
+            };
+            let most = (0..=4).map(turn).fold(0.0, f64::max);
+            (most / TURN).ceil().clamp(2.0, 60.0) as usize + 1
+        });
+        // Every other one of a grid twice as fine is only there to tell how far the ones between reach.
+        let fine = grid.map(|n| 2 * n - 1);
+        let points: Vec<V3> = (0..fine[0] * fine[1])
+            .map(|k| self.at(at(0, k / fine[1], fine[0] - 1), at(1, k % fine[1], fine[1] - 1)).p)
+            .collect();
+        let seed = |k: usize| {
+            let (iu, iv) = (k / grid[1], k % grid[1]);
+            let p = points[2 * iu * fine[1] + 2 * iv];
+            let on_pole = SIDES.into_iter().enumerate().any(|(side, (dir, end))| {
+                let (i, k) = if dir == 0 { (iu, iv) } else { (iv, iu) };
+                let t = at(dir, i, grid[dir] - 1);
+                self.poles[side] && k > 0 && t == self.end((dir, end))
+            });
+            let round = |i: usize, n: usize| (2 * i).saturating_sub(1)..=(2 * i + 1).min(n - 1);
+            let far = round(iu, fine[0]).flat_map(|i| round(iv, fine[1]).map(move |j| i * fine[1] + j));
+            let reach = far.map(|i| points[i].dist(p)).fold(0.0, f64::max);
+            Seed { p, reach: if on_pole { -1.0 } else { 1.2 * reach } }
+        };
+        (grid, (0..grid[0] * grid[1]).map(seed).collect())
     }
 
     /// The surface through curves that take the place of control points along v: each has the same
@@ -536,12 +586,86 @@ impl Nurbs {
 
     /// The nearest point of the surface, looking from `near` or everywhere.
     pub fn foot(&self, p: V3, near: Option<(f64, f64)>) -> Spot {
-        let (u, v) = near.unwrap_or_else(|| self.seed(p));
+        if let Some(near) = near {
+            return self.foot_from(p, near);
+        }
+        let gap = |b: &Bounds| (b.min - p).max(p - b.max).max(V3::ZERO).len();
+        // Every place that can have a nearer point beside it than the nearest place itself.
+        let (mut left, mut nearest) = (Vec::new(), f64::INFINITY);
+        for (cell, Cell { bounds, seeds, .. }) in self.cells.iter().enumerate() {
+            if gap(bounds) > nearest {
+                continue;
+            }
+            for (k, seed) in seeds.iter().enumerate().filter(|(_, s)| s.reach >= 0.0) {
+                let far = seed.p.dist(p);
+                nearest = nearest.min(far);
+                if far - seed.reach < nearest {
+                    left.push((far, cell, k));
+                }
+            }
+        }
+        let mut best: Option<Spot> = None;
+        loop {
+            left.retain(|&(far, cell, k)| far - self.cells[cell].seeds[k].reach < nearest);
+            let Some(i) = (0..left.len()).min_by(|&i, &j| left[i].0.total_cmp(&left[j].0)) else { break };
+            let (far, cell, k) = left.swap_remove(i);
+            let Some((u, v)) = self.sows(p, far, cell, k, best.as_ref()) else { continue };
+            let spot = self.foot_from(p, (u, v));
+            let d = spot.p.dist(p);
+            if best.is_none_or(|best| d < best.p.dist(p)) {
+                best = Some(spot);
+                nearest = nearest.min(d);
+            }
+            // Nothing is nearer than on it.
+            if d < 1e-12 * self.size {
+                break;
+            }
+        }
+        best.unwrap_or_else(|| self.foot_from(p, (self.range(0).0, self.range(1).0)))
+    }
+
+    /// The parameters of a place, if looking from there can find another point than the best one so far.
+    fn sows(&self, p: V3, far: f64, cell: usize, k: usize, best: Option<&Spot>) -> Option<(f64, f64)> {
+        let Cell { grid, seeds, .. } = &self.cells[cell];
+        let n = self.spans[1].len();
+        let (iu, iv) = (k / grid[1], k % grid[1]);
+        // Far from the surface only one with none nearer round it.
+        let round = |i: usize, n: usize| i.saturating_sub(1)..=(i + 1).min(n - 1);
+        let nearer = |i: usize, j: usize| seeds[i * grid[1] + j].p.dist(p) < far;
+        if far > 2.0 * seeds[k].reach && round(iu, grid[0]).any(|i| round(iv, grid[1]).any(|j| nearer(i, j))) {
+            return None;
+        }
+        let place = |(a, b): (f64, f64), k: usize, of: usize| {
+            let step = (b - a) / (of - 1) as f64;
+            (a + step * k as f64, 1.01 * step)
+        };
+        let (u, wide) = place(self.spans[0][cell / n], iu, grid[0]);
+        let (v, high) = place(self.spans[1][cell % n], iv, grid[1]);
+        // Beside the best one it would only be found again.
+        let beside = |s: &Spot| (s.u - u).abs() <= wide && (s.v - v).abs() <= high;
+        (!best.is_some_and(beside)).then_some((u, v))
+    }
+
+    /// The place of a point that is on the surface. A thin one can come as close on its other side, so the search
+    /// begins `near`, and goes on everywhere only if it ends beside the point.
+    pub fn place_of(&self, p: V3, near: (f64, f64)) -> Spot {
+        let found = self.foot_from(p, near);
+        if found.p.dist(p) < 1e-9 {
+            return found;
+        }
+        let other = self.foot(p, None);
+        if other.p.dist(p) < found.p.dist(p) { other } else { found }
+    }
+
+    fn foot_from(&self, p: V3, near: (f64, f64)) -> Spot {
+        let (u, v) = near;
         let (mut u, mut v) = (self.within(0, u), self.within(1, v));
         let (mut s, mut bend) = self.jet::<true>(u, v);
         let mut far = s.p.dist(p);
         for _ in 0..40 {
-            if let Some(turned) = self.out_of_pole(&s, p) {
+            if far > 1e-14 * self.size
+                && let Some(turned) = self.out_of_pole(&s, p)
+            {
                 (u, v) = turned;
                 (s, bend) = self.jet::<true>(u, v);
             }
@@ -646,31 +770,6 @@ impl Nurbs {
     /// The parameter as far as whole turns leave it from `near`, in a direction that closes.
     pub fn unwound(&self, dir: usize, t: f64, near: f64) -> f64 {
         if self.closed[dir] { t + ((near - t) / self.wide(dir)).round() * self.wide(dir) } else { t }
-    }
-
-    fn seed(&self, p: V3) -> (f64, f64) {
-        let gap = |b: &Bounds| {
-            let d = (b.min - p).max(p - b.max).max(V3::ZERO);
-            d.dot(d)
-        };
-        let mut best = (f64::INFINITY, 0, 0);
-        let mut order: Vec<(f64, usize)> = self.cells.iter().enumerate().map(|(i, c)| (gap(&c.bounds), i)).collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (least, i) in order {
-            if least > best.0 {
-                break;
-            }
-            for (k, q) in self.cells[i].seeds.iter().enumerate() {
-                let d = (*q - p).dot(*q - p);
-                if d < best.0 {
-                    best = (d, i, k);
-                }
-            }
-        }
-        let (_, i, k) = best;
-        let place = |(a, b): (f64, f64), k: usize| a + (b - a) * k as f64 / (SEEDS - 1) as f64;
-        let n = self.spans[1].len();
-        (place(self.spans[0][i / n], k / SEEDS), place(self.spans[1][i % n], k % SEEDS))
     }
 
     /// How far a point is from the surface, with a sign as its normal has it, and the normal there.
