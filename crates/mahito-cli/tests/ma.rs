@@ -623,6 +623,43 @@ fn a_diff_sees_that_a_feature_is_on_another_piece() {
     }
 }
 
+/// A slot that gets deep enough to cut a plate in two puts the piece on the lists of the cuts after it. They
+/// are still the same cuts.
+#[test]
+fn a_diff_leaves_out_the_pieces_that_a_list_got() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = |cut: &str| {
+        format!(
+            r#"const all = root.features.extrudeFeatures
+        const box = (x0, y0, x1, y1, h, op, bodies) => {{ const s = root.sketches.add(root.xYConstructionPlane); s.sketchCurves.sketchLines.addTwoPointRectangle(point(x0, y0, 0), point(x1, y1, 0))
+          const input = all.createInput(s.profiles.item(0), op); input.setDistanceExtent(false, value(h)); if (bodies) input.participantBodies = bodies; return all.add(input) }}
+        {cut}"#
+        )
+    };
+    here.ma(&[
+        "run",
+        "-e",
+        &script("box(0, 0, 10, 2, '10 mm', 3); box(4, -1, 4.5, 3, '5 mm', 1); box(0, 1.6, 10, 1.8, '3 mm', 1)"),
+    ]);
+    here.ma(&["run", "-e", "root.features.extrudeFeatures.item(1).extentOne.distance.expression = '10 mm'"]);
+    let changed = here.ma(&["diff"])["features"]["changed"].clone();
+    assert_eq!(changed.as_array().map(Vec::len), Some(1), "{changed:#}");
+    assert_eq!(changed[0]["name"], "Extrude2");
+    // Another list is a change, though the feature has the same name.
+    here.ma(&[
+        "run",
+        "-e",
+        &script("all.item(2).deleteMe(); box(0, 1.6, 10, 1.8, '3 mm', 1, [root.bRepBodies.item(0)]).name = 'Extrude3'"),
+    ]);
+    let changed = here.ma(&["diff"])["features"]["changed"].clone();
+    assert_eq!(
+        (&changed[0]["name"], &changed[0]["changed"]),
+        (&json!("Extrude3"), &json!(["bodies", "profiles"])),
+        "{changed:#}"
+    );
+}
+
 /// A cut that goes deeper gives an edge another name, and what is drawn from that edge finds it by where
 /// it is. That is no change to the drawing.
 #[test]

@@ -29,8 +29,12 @@ impl Definition {
             });
             hits
         });
+        let lists = lists(features, seen);
         [0, 1].map(|side| {
             let (mut what, mut quantities) = (features[side].what.clone(), Vec::new());
+            if let Some(bodies) = what.participants_mut() {
+                bodies.clone_from(&lists[side]);
+            }
             what.visit(&mut |role, _, q| {
                 let q = std::mem::take(q);
                 quantities.push((role, q.name, q.expression));
@@ -40,6 +44,20 @@ impl Definition {
             Definition { quantities, rest: serde_json::to_value(what).unwrap_or_default() }
         })
     }
+}
+
+/// The bodies that both keep to, without the pieces that a list only has as an earlier feature has cut them off
+/// since. None if one of them is from before every feature had a list: that says nothing of a change.
+fn lists(features: [&Feature; 2], seen: &[(&Model, usize)]) -> [Option<Vec<String>>; 2] {
+    let [Some(was), Some(now)] = features.map(|feature| feature.what.participants()) else { return [None, None] };
+    let own = |list: &Vec<String>| {
+        let follows = |id: &String| {
+            let cut_off = |model: &Model| model.doc.origins().of(id).skip(1).any(|of| list.iter().any(|id| id == of));
+            seen.iter().filter(|(model, _)| cut_off(model)).count() == 1
+        };
+        Some(list.iter().filter(|id| !follows(id)).cloned().collect())
+    };
+    [own(was), own(now)]
 }
 
 /// What a reference finds in a model.

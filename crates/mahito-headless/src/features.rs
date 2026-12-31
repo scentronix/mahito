@@ -694,7 +694,7 @@ impl State {
             (What::Extrude(e), _) => match prop {
                 "profile" => Some(self.profile_obj(&e.profiles)),
                 "operation" => operation(e.operation),
-                "participantBodies" => Some(self.bodies_of(&e.bodies)),
+                "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "extentType" => Some(
                     match e.extent {
                         Extent::Sides { .. } | Extent::All { direction: Direction::Both } => 1.0,
@@ -744,7 +744,7 @@ impl State {
             },
             (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)),
             (What::Revolve(r), "operation") => operation(r.operation),
-            (What::Revolve(r), "participantBodies") => Some(self.bodies_of(&r.bodies)),
+            (What::Revolve(_), "participantBodies") => Some(self.bodies_of(&self.model.listed(id))),
             (What::Revolve(r), "axis") => {
                 let axis = self.axis_obj(&r.axis, &component);
                 or_null(self, axis)
@@ -760,7 +760,7 @@ impl State {
                     Some(self.put(Obj::SweepPath(component, s.path.clone().into(), closed)))
                 }
                 "operation" => operation(s.operation),
-                "participantBodies" => Some(self.bodies_of(&s.bodies)),
+                "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "distanceOne" => Some(self.parameter(&s.one)),
                 "distanceTwo" => Some(s.two.as_ref().map_or(Value::Null, |two| self.parameter(two))),
                 "orientation" => Some(if s.parallel { 1.0 } else { 0.0 }.into()),
@@ -802,7 +802,7 @@ impl State {
                     "thread" => Some(self.put(Obj::HoleThread(id.to_owned()))),
                     "tappedHoleInfo" => Some(self.put(Obj::ThreadInfo(Info::Of(id.to_owned())))),
                     "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
-                    "participantBodies" => Some(self.bodies_of(&h.bodies)),
+                    "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                     _ => None,
                 }
             }
@@ -1026,7 +1026,7 @@ impl State {
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
-                let what = What::Extrude(Extrude { profiles, operation, extent, bodies: Vec::new() });
+                let what = What::Extrude(Extrude { profiles, operation, extent, bodies: None });
                 let id = self.add_feature(c, what)?;
                 return Ok(Some(self.put(Obj::Feature(id))));
             }
@@ -1300,6 +1300,9 @@ impl State {
         let bodies = |state: &mut State, prop: &str| {
             if has(prop) { input.read(prop, |a| state.body_ids(a, 0, &c)) } else { Ok(Vec::new()) }
         };
+        // An empty list is the same as none in Fusion.
+        let kept =
+            |state: &mut State| bodies(state, "participantBodies").map(|list| Some(list).filter(|l| !l.is_empty()));
         Ok(match input.class {
             "fusion.ExtrudeFeatureInput" => {
                 let mut extent = input.extent.clone().ok_or_else(|| input.missing("extent"))?;
@@ -1314,7 +1317,7 @@ impl State {
                     profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
                     extent,
-                    bodies: bodies(self, "participantBodies")?,
+                    bodies: kept(self)?,
                 })
             }
             "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
@@ -1327,7 +1330,7 @@ impl State {
                     return Err(input.missing("angle"));
                 },
                 symmetric: flag("symmetric", false),
-                bodies: bodies(self, "participantBodies")?,
+                bodies: kept(self)?,
             }),
             "fusion.SweepFeatureInput" => {
                 let mut sweep = Sweep {
@@ -1340,7 +1343,7 @@ impl State {
                     twist: quantity(self, "twistAngle", Kind::Angle, Some(ZERO))?,
                     taper: quantity(self, "taperAngle", Kind::Angle, Some(ZERO))?,
                     parallel: flag("orientation", false),
-                    bodies: bodies(self, "participantBodies")?,
+                    bodies: kept(self)?,
                 };
                 let [along, against] = self.model.sweep_sides(&c, &sweep).map_err(failure)?;
                 if !(along && against) {
@@ -1388,7 +1391,7 @@ impl State {
                     tip: quantity(self, "tipAngle", Kind::Angle, Some("118 deg"))?,
                     depth,
                     head: input.head.clone(),
-                    bodies: bodies(self, "participantBodies")?,
+                    bodies: kept(self)?,
                 })
             }
             "fusion.ThreadFeatureInput" => {

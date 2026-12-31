@@ -189,8 +189,23 @@ of its features. Some of what all that settled:
 - `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped
   hole goes by the info.
 - Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
-- The bodies a feature was limited to (`participantBodies`) can only be asked for with the timeline rolled to
-  before it. Otherwise a hole answers `Didn't roll editing feature back`.
+- The bodies of a join, cut or intersection (`participantBodies`) are those it was given, or chosen when it is
+  added: those it changes then. A join takes a body it only touches too, a cut or intersection does not, and a
+  body that is suppressed is on no list. The list then stands, for a depth that grows and for bodies put in
+  before it later, and a document always has it. One of an earlier Mahito can be without: then a feature takes
+  all it meets. The list can only be asked for with the timeline rolled to before the feature (a hole says `Didn't
+  roll editing feature back`), and does not tell whether it was given or chosen.
+- A piece cut off a listed body is still that body, also when an earlier feature only splits it after the list
+  was made. One that was a body of its own by then is not, nor are its pieces. A listed piece that is not cut
+  off this time, its split shallower, suppressed or deleted, stands for the body it was cut from, for as long
+  as that lasts. One that something else took away is gone.
+- A join that met nothing has an empty list, and stays a body of its own whatever it reaches later. Fusion
+  takes an empty list from a script for none, and chooses. So `push` sends such a join as it is while it
+  touches nothing, and as a new body once it does.
+- A feature is suppressed along with what it is made on or a body on its list, and says so as if it were by
+  hand. Its list then reads empty. Turned on it brings the others back, and they stay when it is turned off
+  again, so `pull` suppresses them again before it reads on. The document cannot name what is not there now, so
+  such a cut loses its list, a fillet is left out, and `pull` says so.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

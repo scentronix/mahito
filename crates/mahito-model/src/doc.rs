@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
-/// The versions of the file format that are read. Older Mahitos leave out without a word what they do not
-/// know of a hole, so a document is of the format that they refuse: the second with a tapped hole, the third
-/// with a hole that has a list of bodies. All others are of the first.
+/// The versions of the file format that are read. A document is of the oldest that says all there is in it:
+/// the second with a tapped hole, which the first Mahitos read as a plain one, the third with a list of the
+/// bodies a feature keeps to, which they leave out or read otherwise. All others are of the first.
 pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +130,28 @@ impl What {
         }
     }
 
+    /// The bodies that a join, cut or intersection keeps to, if it has a list of them.
+    pub fn participants(&self) -> Option<&Vec<String>> {
+        match self {
+            What::Extrude(e) if e.operation != Operation::New => e.bodies.as_ref(),
+            What::Revolve(r) if r.operation != Operation::New => r.bodies.as_ref(),
+            What::Sweep(s) if s.operation != Operation::New => s.bodies.as_ref(),
+            What::Hole(h) => h.bodies.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The same to change it; none for a feature that neither joins, cuts nor intersects.
+    pub fn participants_mut(&mut self) -> Option<&mut Option<Vec<String>>> {
+        match self {
+            What::Extrude(e) if e.operation != Operation::New => Some(&mut e.bodies),
+            What::Revolve(r) if r.operation != Operation::New => Some(&mut r.bodies),
+            What::Sweep(s) if s.operation != Operation::New => Some(&mut s.bodies),
+            What::Hole(h) => Some(&mut h.bodies),
+            _ => None,
+        }
+    }
+
     /// The word the feature's default name begins with.
     pub fn word(&self) -> &'static str {
         match self {
@@ -189,6 +211,37 @@ pub struct Piece {
     /// The faces it had when it was first made, and where it was then.
     pub faces: Vec<String>,
     pub among: Among,
+    /// The piece it was part of until then. Missing: the body itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// What a feature left of one body, at one time that it cut it.
+pub(crate) struct Split<'a> {
+    pub key: &'a str,
+    pub by: &'a str,
+    pub body: &'a str,
+    pub pieces: &'a [Piece],
+}
+
+impl<'a> Split<'a> {
+    /// Each piece that was cut off, and what it was part of.
+    pub fn off(&self) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
+        let body = self.body;
+        let off = self.pieces.iter().filter(move |piece| piece.body != body);
+        off.map(move |piece| (piece.body.as_str(), piece.from.as_deref().unwrap_or(body)))
+    }
+}
+
+/// What every piece was cut from.
+pub(crate) struct Origins<'a>(std::collections::BTreeMap<&'a str, &'a str>);
+
+impl<'a> Origins<'a> {
+    /// A body, what it was cut from, what that was cut from, and so on.
+    pub fn of(&self, body: &'a str) -> impl Iterator<Item = &'a str> {
+        // No further than there are pieces, should two of them ever name each other.
+        std::iter::successors(Some(body), |at| self.0.get(at).copied()).take(1 + self.0.len())
+    }
 }
 
 /// An edge, by the faces it lies between, and likewise.
@@ -266,9 +319,10 @@ pub struct Extrude {
     pub profiles: Vec<ProfileRef>,
     pub operation: Operation,
     pub extent: Extent,
-    /// Bodies a join, cut or intersection is limited to; none means all it meets.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<String>,
+    /// The bodies a join, cut or intersection keeps to: those it was given, or changed when it was made. None
+    /// at all for a join that met nothing. Missing in an older document: all it meets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -317,8 +371,8 @@ pub struct Revolve {
     pub angle: Quantity,
     #[serde(default)]
     pub symmetric: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Vec<String>>,
 }
 
 /// Profiles that go along a path and keep their place beside it.
@@ -342,8 +396,8 @@ pub struct Sweep {
     /// Whether the profile keeps facing the way it did, instead of turning with the path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parallel: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -369,9 +423,8 @@ pub struct Hole {
     /// Missing: a plain hole. A tapped one is as wide as its thread leaves it, whatever its diameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<Thread>,
-    /// Bodies the hole is limited to; none means all it meets.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub bodies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bodies: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -616,7 +669,7 @@ impl Document {
     /// The oldest format that says all there is in it.
     fn format(&self) -> u32 {
         let of = |f: &Feature| match &f.what {
-            What::Hole(h) if !h.bodies.is_empty() => 3,
+            what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
             _ => 1,
         };
@@ -721,6 +774,24 @@ impl Document {
 
     pub fn feature_mut(&mut self, id: &str) -> Option<&mut Feature> {
         self.timeline.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Under which key `splits` has what a feature left of a body, the how manieth time.
+    pub(crate) fn split_key(by: &str, body: &str, time: usize) -> String {
+        format!("{by} {body} {time}")
+    }
+
+    /// Every time that a feature cut a body apart.
+    pub(crate) fn apart(&self) -> impl Iterator<Item = Split<'_>> {
+        self.splits.iter().filter_map(|(key, pieces)| {
+            let mut words = key.split(' ');
+            Some(Split { key, by: words.next()?, body: words.next()?, pieces })
+        })
+    }
+
+    /// What every piece was cut from.
+    pub(crate) fn origins(&self) -> Origins<'_> {
+        Origins(self.apart().flat_map(|split| split.off()).collect())
     }
 
     pub fn position(&self, id: &str) -> Option<usize> {

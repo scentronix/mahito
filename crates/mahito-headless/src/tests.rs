@@ -1049,7 +1049,12 @@ fn only_a_tapped_hole_needs_the_second_format() {
         input.setPositionBySketchPoint(s.originPoint); input.setDistanceExtent(value("12 mm")); input.setToTappedHole(screw("M5x0.8", "6H", true))
         root.features.holeFeatures.add(input)"#;
     built(&host, hole);
-    assert_eq!(format(), 2);
+    // Its list of bodies needs the third. The first documents with a tapped hole have none.
+    assert_eq!(format(), 3);
+    let mut doc = host.model().doc;
+    let hole = doc.timeline.iter_mut().find_map(|f| f.what.participants_mut()).unwrap();
+    *hole = None;
+    assert!(doc.to_json().starts_with("{\n  \"mahito\": 2,"));
     built(&host, "root.features.holeFeatures.item(0).deleteMe()");
     assert_eq!(format(), 1);
 }
@@ -1097,6 +1102,437 @@ fn a_hole_keeps_its_bodies() {
     );
     assert_eq!(volumes(&host.model()).len(), 2);
     assert_eq!(back(&host.model()).doc.to_json(), host.model().doc.to_json());
+}
+
+/// Measured in Fusion 2707.1.38: the bodies of a cut are chosen when it is made, those it changes.
+#[test]
+fn a_cut_keeps_to_the_bodies_it_was_made_on() {
+    let plates = r#"
+        const low = box(0, 0, 4, 4, "10 mm").bodies.item(0); low.name = "low"
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
+        const on = sketch(root.constructionPlanes.add(level)); rect(on, 0, 0, 4, 4)
+        const high = extrude(prof(on), "10 mm").bodies.item(0); high.name = "high"
+        const s = sketch(flat(high, "z", true)), [x, y] = [2, 2]
+        const volumes = () => [low, high].map((b) => Number(b.volume.toFixed(6)))
+    "#;
+    // Down to the lower plate or short of it, so that it is not changed, then into it.
+    let hole = r#"
+        const input = root.features.holeFeatures.createSimpleInput(value("10 mm"))
+        input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(x, y, 2))))
+        input.setDistanceExtent(value("6 mm"))
+        const made = root.features.holeFeatures.add(input)
+        const before = volumes()
+        made.extentDefinition.distance.expression = "15 mm""#;
+    let cut = r#"
+        circle(s, ...[s.modelToSketchSpace(point(x, y, 2))].flatMap((p) => [p.x, p.y]), 0.5)
+        const made = extrude(smallest(s), "-10 mm", CUT)
+        const before = volumes()
+        made.extentOne.distance.expression = "-15 mm""#;
+    for (feature, at_first) in [(hole, 15.450109), (cut, 15.214602)] {
+        let host = open();
+        let said = built(&host, &format!("{plates}{feature}\nreturn [before, volumes()]"));
+        assert_eq!(said, json!([[16, at_first], [16, 15.214602]]));
+        let back = Model::from_outline(&host.model().outline()).unwrap().0;
+        assert_eq!(back.doc.to_json(), host.model().doc.to_json());
+    }
+
+    // A join takes its list too: what it reaches when it gets longer stays apart.
+    let host = open();
+    let said = built(
+        &host,
+        r#"
+        const low = box(0, 0, 4, 4, "10 mm").bodies.item(0)
+        const level = (z) => { const input = root.constructionPlanes.createInput(); input.setByOffset(XY, value(z)); return sketch(root.constructionPlanes.add(input)) }
+        const on = level("20 mm"); rect(on, 0, 0, 4, 4)
+        const high = extrude(prof(on), "10 mm").bodies.item(0)
+        const s = level("25 mm"); circle(s, 2, 2, 1)
+        const made = extrude(prof(s), "-10 mm", JOIN)
+        made.extentOne.distance.expression = "-18 mm"
+        return [Number(low.volume.toFixed(6)), Number(high.volume.toFixed(6)), made.participantBodies.toArray().map((b) => b.name)]"#,
+    );
+    assert_eq!(said, json!([16, 20.08407, ["Body2"]]));
+}
+
+/// Measured in Fusion 2707.1.38: an earlier feature that splits a body after a list named it puts the piece
+/// on the list. A piece that was a body of its own when the list was made stays off it.
+#[test]
+fn a_list_takes_the_pieces_that_are_cut_off_later() {
+    // The volume and middle along x of every body.
+    let plate = r#"
+        const bodies = () => root.bRepBodies.toArray().map((b) => [Number(b.volume.toFixed(6)), Number(((b.boundingBox.minPoint.x + b.boundingBox.maxPoint.x) / 2).toFixed(3))]).sort((a, b) => a[0] - b[0])
+        box(20, 0, 21, 1, "10 mm"); box(0, 0, 10, 2, "10 mm")"#;
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        const slot = box(4, -1, 4.5, 3, "5 mm", CUT)
+        box(1, 0.5, 2, 1.5, "10 mm", CUT); box(7, 0.5, 8, 1.5, "10 mm", CUT); box(0, 1.6, 10, 1.8, "3 mm", CUT)
+        slot.extentOne.distance.expression = "10 mm"
+        const split = bodies()
+        slot.extentOne.distance.expression = "5 mm"
+        const whole = bodies().length
+        slot.extentOne.distance.expression = "10 mm"
+        return [split, whole, bodies()]"#
+        ),
+    );
+    let split = json!([[1, 20.5], [6.76, 2], [9.67, 7.25]]);
+    assert_eq!(said, json!([split, 2, split]));
+    assert!(host.model().first_issue().is_none());
+    let back = Model::from_outline(&host.model().outline()).unwrap().0;
+    assert_eq!(back.doc.to_json(), host.model().doc.to_json());
+
+    // A list that was made while the split was gone takes the piece too when it is back.
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        const slot = box(4, -1, 4.5, 3, "10 mm", CUT)
+        slot.extentOne.distance.expression = "5 mm"
+        box(0, 1.6, 10, 1.8, "3 mm", CUT)
+        slot.extentOne.distance.expression = "10 mm"
+        return bodies()"#
+        ),
+    );
+    assert_eq!(said, json!([[1, 20.5], [7.76, 2], [10.67, 7.25]]));
+
+    // A half that was a body of its own stays off the list, however it is worked out again, also when the
+    // split goes away in between.
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        const slot = box(4, -1, 4.5, 3, "10 mm", CUT)
+        const s = sketch(); rect(s, 0, 1.6, 10, 1.8)
+        const input = root.features.extrudeFeatures.createInput(prof(s), CUT); input.setDistanceExtent(false, value("3 mm"))
+        input.participantBodies = [root.bRepBodies.toArray().sort((a, b) => b.volume - a.volume)[0]]
+        root.features.extrudeFeatures.add(input)
+        const made = bodies()
+        slot.extentOne.distance.expression = "12 mm"
+        const again = bodies()
+        slot.extentOne.distance.expression = "5 mm"
+        slot.extentOne.distance.expression = "10 mm"
+        return [made, again, bodies()]"#
+        ),
+    );
+    let one_half = json!([[1, 20.5], [8, 2], [10.67, 7.25]]);
+    assert_eq!(said, json!([one_half, one_half, one_half]));
+}
+
+/// Measured in Fusion 2707.1.38: a piece on a list that is not cut off this time stands for the body it was
+/// cut from, for as long as that lasts. One that something took away stands for nothing.
+#[test]
+fn a_piece_that_is_not_cut_off_stands_for_its_body() {
+    // A block aside, and a plate that a slot cuts in two.
+    let plate = r#"
+        const volumes = () => root.bRepBodies.toArray().map((b) => Number(b.volume.toFixed(6))).sort((a, b) => a - b)
+        const at = (x) => root.bRepBodies.toArray().find((b) => b.boundingBox.minPoint.x === x)
+        const cut = (input, list) => { input.participantBodies = list; return root.features.extrudeFeatures.add(input) }
+        const groove = (x0, x1, list) => {
+            const s = sketch(); rect(s, x0, 1.6, x1, 1.8)
+            const input = root.features.extrudeFeatures.createInput(prof(s), CUT); input.setDistanceExtent(false, value("3 mm"))
+            return cut(input, list)
+        }
+        box(20, 0, 21, 1, "10 mm"); box(0, 0, 10, 2, "10 mm")"#;
+    let halves = [(0.0, 4.0, json!([1, 7.76, 11]), 19.26, 19.76), (4.5, 10.0, json!([1, 8, 10.67]), 19.17, 19.67)];
+    for (x0, x1, split, shallow, without) in halves {
+        let host = open();
+        let said = built(
+            &host,
+            &format!(
+                r#"{plate}
+            const slot = box(4, -1, 4.5, 3, "10 mm", CUT), made = groove({x0}, {x1}, [at({x0})])
+            const depth = slot.extentOne.distance, seen = [volumes()]
+            depth.expression = "5 mm"; seen.push(volumes())
+            depth.expression = "10 mm"; seen.push(volumes())
+            slot.isSuppressed = true; seen.push(volumes())
+            slot.isSuppressed = false; seen.push(volumes())
+            slot.deleteMe(); seen.push(volumes())
+            return [seen, made.participantBodies.toArray().length]"#
+            ),
+        );
+        let (whole, gone) = (json!([1, shallow]), json!([1, without]));
+        assert_eq!(said, json!([[split, whole, split, gone, split, gone], 1]));
+        assert!(host.model().first_issue().is_none());
+    }
+
+    // A piece of a piece, up both steps.
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        const one = box(3, -1, 3.5, 3, "10 mm", CUT), two = box(1, -1, 1.5, 3, "10 mm", CUT), seen = []
+        groove(0, 10, [at(0)])
+        seen.push(volumes())
+        two.extentOne.distance.expression = "5 mm"; seen.push(volumes())
+        one.extentOne.distance.expression = "5 mm"; seen.push(volumes())
+        return seen"#
+        ),
+    );
+    assert_eq!(said, json!([[1, 1.94, 3, 13], [1, 5.35, 13], [1, 18.46]]));
+
+    // Taken away by a cut, the piece is gone, and what it was cut from stays as it is.
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        box(4, -1, 4.5, 3, "10 mm", CUT)
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
+        const s = sketch(root.constructionPlanes.add(level)); rect(s, -1, -1, 4, 3)
+        const away = extrude(prof(s), "-5 mm", CUT)
+        groove(0, 10, [at(0)])
+        away.extentOne.distance.expression = "-10 mm"
+        return volumes()"#
+        ),
+    );
+    assert_eq!(said, json!([1, 11]));
+    assert_eq!(host.model().first_issue().and_then(|issue| issue.feature.as_deref()), Some("Extrude5"));
+
+    // So is one that a join took into the other.
+    let host = open();
+    let said = built(
+        &host,
+        &format!(
+            r#"{plate}
+        box(4, -1, 4.5, 3, "10 mm", CUT)
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("15 mm"))
+        const s = sketch(root.constructionPlanes.add(level)); rect(s, 4, 0, 4.5, 2)
+        const filler = extrude(prof(s), "-15 mm", JOIN)
+        filler.extentOne.distance.expression = "-2 mm"
+        groove(0, 10, [at(0)])
+        filler.extentOne.distance.expression = "-15 mm"
+        return volumes()"#
+        ),
+    );
+    assert_eq!(said, json!([1, 20.5]));
+    assert_eq!(host.model().first_issue().and_then(|issue| issue.feature.as_deref()), Some("Extrude5"));
+
+    // Holes, joins and intersections go by the same list: while the slot is shallow they take the plate.
+    let hole = r#"
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
+        const s = sketch(root.constructionPlanes.add(level)), input = root.features.holeFeatures.createSimpleInput(value("10 mm"))
+        input.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(2, 1, 1))))
+        input.setAllExtent(F.ExtentDirections.PositiveExtentDirection); input.participantBodies = [at(0)]
+        root.features.holeFeatures.add(input)"#;
+    let join = r#"
+        const level = root.constructionPlanes.createInput(); level.setByOffset(XY, value("10 mm"))
+        const s = sketch(root.constructionPlanes.add(level)); circle(s, 2, 1, 0.5)
+        const input = root.features.extrudeFeatures.createInput(prof(s), JOIN); input.setDistanceExtent(false, value("10 mm"))
+        cut(input, [at(0)])"#;
+    let intersect = r#"
+        const s = sketch(); rect(s, -1, -1, 8, 3)
+        const input = root.features.extrudeFeatures.createInput(prof(s), INTERSECT); input.setDistanceExtent(false, value("10 mm"))
+        cut(input, [at(0)])"#;
+    for (feature, split, shallow) in [
+        (hole, json!([1, 7.214602, 11]), 18.714602),
+        (join, json!([1, 8.785398, 11]), 20.285398),
+        (intersect, json!([1, 8, 11]), 15.5),
+    ] {
+        let host = open();
+        let said = built(
+            &host,
+            &format!(
+                r#"{plate}
+            const slot = box(4, -1, 4.5, 3, "10 mm", CUT){feature}
+            const before = volumes()
+            slot.extentOne.distance.expression = "5 mm"
+            return [before, volumes()]"#
+            ),
+        );
+        assert_eq!(said, json!([split, [1, shallow]]));
+        assert!(host.model().first_issue().is_none());
+    }
+}
+
+/// The volume of every body and what it is called, and the bodies that a feature keeps to.
+const TOLD: &str = r#"
+    const volumes = () => root.bRepBodies.toArray().map((b) => Number(b.volume.toFixed(4)))
+    const list = (f) => f.participantBodies.toArray().map((b) => b.name)
+    const level = (z) => { const input = root.constructionPlanes.createInput(); input.setByOffset(XY, value(z)); return sketch(root.constructionPlanes.add(input)) }
+    const cut = (s, distance, bodies) => {
+        const input = root.features.extrudeFeatures.createInput(smallest(s), CUT); input.setDistanceExtent(false, value(distance))
+        if (bodies) input.participantBodies = bodies
+        return root.features.extrudeFeatures.add(input)
+    }
+    const at = (x) => root.bRepBodies.toArray().find((b) => Math.abs(b.boundingBox.minPoint.x - x) < 1e-6)
+"#;
+
+/// Measured in Fusion 2707.1.38: the bodies given or chosen when a feature is made stay its list, whatever they
+/// are and whatever it reaches later.
+#[test]
+fn a_list_of_bodies_stands() {
+    let told = |script: &str| {
+        let host = open();
+        let said = built(&host, &format!("{TOLD}{script}"));
+        assert!(host.model().first_issue().is_none());
+        // It is the same after a change is taken back, and read from its text or an outline.
+        let model = host.model();
+        let volumes = |model: &Model| model.bodies().iter().map(|b| b.brep().volume).collect::<Vec<_>>();
+        let read = Model::new(Document::from_json(&model.doc.to_json()).unwrap()).unwrap();
+        assert_eq!((volumes(&read), read.doc.to_json()), (volumes(&model), model.doc.to_json()));
+        assert_eq!(volumes(&Model::from_outline(&model.outline()).unwrap().0), volumes(&model));
+        said
+    };
+    // A body that is suppressed when a cut is made is not on its list, whether that was given or not.
+    for given in ["", ", [high.bodies.item(0)]"] {
+        let said = told(&format!(
+            r#"
+            const low = box(0, 0, 4, 4, "10 mm"), high = box(6, 0, 10, 4, "10 mm")
+            low.isSuppressed = true
+            const s = sketch(); rect(s, 1, 1, 9, 2)
+            const made = cut(s, "10 mm"{given}), before = volumes()
+            low.isSuppressed = false
+            return [before, volumes(), list(made)]"#
+        ));
+        assert_eq!(said, json!([[13], [16, 13], ["Body2"]]));
+    }
+
+    // A list of all there are is one too, also when the cut does not reach them all.
+    for (given, first) in [(", [low, high]", "-5 mm"), ("", "-15 mm")] {
+        let said = told(&format!(
+            r#"
+            const low = box(0, 0, 4, 4, "10 mm").bodies.item(0), on = level("10 mm"); rect(on, 0, 0, 4, 4)
+            const high = extrude(prof(on), "10 mm").bodies.item(0), s = level("20 mm"); circle(s, 2, 2, 0.5)
+            const made = cut(s, "{first}"{given})
+            made.extentOne.distance.expression = "-5 mm"
+            const before = [volumes(), list(made)]
+            made.extentOne.distance.expression = "-15 mm"
+            return [before, [volumes(), list(made)]]"#
+        ));
+        let both = ["Body1", "Body2"];
+        assert_eq!(said, json!([[[16, 15.6073], both], [[15.6073, 15.2146], both]]));
+    }
+
+    // A join that met nothing keeps to nothing, and stays a body of its own.
+    let pin = r#"
+        box(0, 0, 4, 4, "10 mm"); box(8, 0, 9, 1, "10 mm")
+        const s = level("30 mm"); circle(s, 2, 2, 1)
+        const made = extrude(prof(s), "-10 mm", JOIN)"#;
+    let said = told(&format!("{pin}\nmade.extentOne.distance.expression = '-25 mm'\nreturn [volumes(), list(made)]"));
+    assert_eq!(said, json!([[16, 1, 7.854], []]));
+
+    // An empty list is the same as none: the join takes what it touches.
+    let said = told(
+        r#"
+        box(0, 0, 4, 4, "10 mm"); box(8, 0, 9, 1, "10 mm")
+        const s = sketch(); circle(s, 2, 2, 1)
+        const input = root.features.extrudeFeatures.createInput(prof(s), JOIN); input.setDistanceExtent(false, value("20 mm")); input.participantBodies = []
+        const made = root.features.extrudeFeatures.add(input)
+        return [volumes(), list(made)]"#,
+    );
+    assert_eq!(said, json!([[19.1416, 1], ["Body1"]]));
+
+    // Two slots in one cut, of which only one goes through at first. A piece of the half that a groove was not
+    // given stays off its list, and one of the half that it was given is on it.
+    let slots = |half: &str| {
+        format!(
+            r#"
+            box(20, 0, 21, 1, "10 mm"); box(0, 0, 10, 2, "10 mm"); box(0, 0, 3, 2, "13 mm", JOIN)
+            const s = sketch(); rect(s, 4, -1, 4.5, 3); rect(s, 2, -1, 2.5, 3)
+            const slots = extrude(collection(s.profiles.toArray()), "10 mm", CUT)
+            const g = sketch(); rect(g, 0, 1.6, 10, 1.8)
+            const made = cut(g, "3 mm", [at({half})]), seen = [volumes()]
+            slots.extentOne.distance.expression = "13 mm"; seen.push(volumes())
+            slots.extentOne.distance.expression = "10 mm"; seen.push(volumes())
+            return seen.map((v) => v.sort((a, b) => a - b))"#
+        )
+    };
+    let (once, apart) = (json!([1, 8.8, 10.67]), json!([1, 3.3, 5.2, 10.67]));
+    assert_eq!(told(&slots("4.5")), json!([once, apart, once]));
+    // Only what is above holds what Fusion measured.
+    let (once, apart) = (json!([1, 8.59, 11]), json!([1, 3.21, 5.08, 11]));
+    assert_eq!(told(&slots("0")), json!([once, apart, once]));
+}
+
+/// A body on a list can be away while it is suppressed. The list has it again with the body.
+#[test]
+fn a_list_keeps_a_body_that_is_suppressed() {
+    let host = open();
+    built(
+        &host,
+        &format!(
+            r#"{TOLD}
+        const low = box(0, 0, 4, 4, "10 mm"); box(6, 0, 10, 4, "10 mm")
+        const s = sketch(); rect(s, 1, 1, 9, 2)
+        cut(s, "10 mm", [low.bodies.item(0)]).isSuppressed = true
+        low.isSuppressed = true"#
+        ),
+    );
+    let back = Model::from_outline(&host.model().outline()).unwrap().0;
+    let host = Arc::new(Headless::new(back, false));
+    let said = built(
+        &host,
+        &format!(
+            "{TOLD}for (const i of [2, 0]) root.features.extrudeFeatures.item(i).isSuppressed = false\nreturn volumes()"
+        ),
+    );
+    assert_eq!(said, json!([13, 16]));
+    // With the feature it is from it goes for good, and the cut has nothing left to do.
+    built(&host, "root.features.extrudeFeatures.item(0).deleteMe()");
+    assert_eq!(host.model().first_issue().and_then(|issue| issue.feature.as_deref()), Some("Extrude3"));
+}
+
+/// Up to 0.1.3 only an extrusion, revolution or sweep that was given bodies had a list. Without one a feature
+/// takes all it meets, every time it is worked out, and so do its copies.
+#[test]
+fn an_older_document_keeps_its_shape() {
+    let host = open();
+    built(
+        &host,
+        &format!(
+            r#"{TOLD}
+        box(0, 0, 4, 4, "10 mm"); const on = level("10 mm"); rect(on, 0, 0, 4, 4)
+        extrude(prof(on), "10 mm"); const s = level("20 mm"); circle(s, 2, 2, 0.5)
+        const made = cut(s, "-5 mm"); box(5, 0, 9, 4, "20 mm"); box(11, 0, 15, 4, "10 mm")
+        const rows = root.features.rectangularPatternFeatures
+        rows.add(rows.createInput(collection([made]), YZ, value("2"), value("1 mm"), F.PatternDistanceType.SpacingPatternDistanceType))"#
+        )
+        .replace("collection([made]), YZ, value(\"2\"), value(\"1 mm\")", "collection([made]), root.xConstructionAxis, value(\"2\"), value(\"1 mm\")"),
+    );
+    let mut doc = host.model().doc;
+    doc.timeline.iter_mut().filter_map(|f| f.what.participants_mut()).for_each(|bodies| *bodies = None);
+    let text = doc.to_json();
+    assert!(text.starts_with("{\n  \"mahito\": 1,"));
+    let host = Arc::new(Headless::new(Model::new(Document::from_json(&text).unwrap()).unwrap(), false));
+    assert_eq!(host.model().doc.to_json(), text);
+    let said = built(
+        &host,
+        &format!(
+            r#"{TOLD}
+        const f = root.features.extrudeFeatures.item(2), row = root.features.rectangularPatternFeatures.item(0)
+        f.extentOne.distance.expression = "-15 mm"; row.distanceOne.expression = "50 mm"
+        return volumes()"#
+        ),
+    );
+    assert_eq!(said, json!([15.6073, 15.2146, 30.8219, 16]));
+    assert!(host.model().doc.timeline.iter().all(|f| f.what.participants().is_none()));
+}
+
+/// A document can be edited by hand, and then two pieces can each say that they were cut from the other.
+#[test]
+fn pieces_that_are_cut_from_each_other_do_not_hang() {
+    let host = open();
+    built(
+        &host,
+        &format!(
+            r#"{TOLD}
+        box(20, 0, 21, 1, "10 mm"); box(0, 0, 10, 2, "10 mm"); box(4, -1, 4.5, 3, "10 mm", CUT)
+        const s = sketch(); rect(s, 0, 1.6, 10, 1.8); cut(s, "3 mm", [at(0)])"#
+        ),
+    );
+    let text = host.model().doc.to_json();
+    let mut json: Json = serde_json::from_str(&text).unwrap();
+    let splits = json["splits"].as_object_mut().unwrap();
+    let mut pieces = splits["f6 f4:0 0"].clone();
+    pieces.as_array_mut().unwrap().reverse();
+    splits.insert("f6 f6:0 0".into(), pieces);
+    let host = Arc::new(Headless::new(Model::new(Document::from_json(&json.to_string()).unwrap()).unwrap(), false));
+    built(&host, "root.features.extrudeFeatures.item(2).deleteMe()");
+    assert_eq!(host.model().bodies().len(), 2);
 }
 
 /// How Fusion 2707.1.38 numbers them: the threads of holes count along.
