@@ -273,6 +273,32 @@ impl Registry {
         out
     }
 
+    /// Learns the angles that some lines have to be divided at, before any of them is. One this near to
+    /// another is the same.
+    pub(crate) fn learn(&mut self, lines: &[(Dial, f64, Vec<f64>)]) {
+        let (stale, before) = (self.stale, self.lines.iter().map(|l| l.breaks.len()).collect::<Vec<_>>());
+        let step = self.step();
+        for (dial, near, angles) in lines {
+            for angle in angles.iter().map(|a| wrap(*a)) {
+                let off = |b: f64| (angle - b).abs().min(TAU - (angle - b).abs());
+                if off((angle / step).round() * step) > *near
+                    && self.line(dial.o, dial.d, dial.tag, &[]).iter().all(|b| off(*b) > *near)
+                {
+                    self.line(dial.o, dial.d, dial.tag, &[angle]);
+                }
+            }
+        }
+        // Only a line that was there before has been divided in any other way.
+        self.stale = stale || before.iter().zip(&self.lines).any(|(count, line)| line.breaks.len() > *count);
+    }
+
+    /// The angles that divide a full turn, upwards from 0.
+    pub(crate) fn round(&mut self, dial: &Dial) -> Vec<f64> {
+        let mut all = self.divide(dial.o, dial.d, dial.tag, 0.0, TAU);
+        all.pop();
+        all
+    }
+
     /// A curve of a profile lying in `plane`, as the parameters its points are at.
     pub(crate) fn stops(&mut self, plane: &Frame, curve: &Curve) -> Vec<f64> {
         match *curve {
@@ -397,6 +423,12 @@ impl Dial {
         let sign = line.z.dot(axis.z).signum();
         let height = line.z.dot(axis.o - line.o) + sign * c.y;
         Dial { o: axis.o, d: axis.z, tag: [1.0 + c.x, height, r], shift: 0.0, sign }
+    }
+
+    /// For the angles about a line, in its own frame.
+    pub fn about(o: V3, d: V3) -> Dial {
+        let line = Registry::frame(o, d);
+        Dial { o: line.o, d: line.z, tag: [0.0; 3], shift: 0.0, sign: 1.0 }
     }
 
     /// For angles that run the other way, from the one that is `zero` here.

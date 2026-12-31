@@ -130,14 +130,17 @@ impl Surface {
         }
     }
 
-    /// Whether a point is on the surface. Unlike `dist` this knows both sides of a tube that reaches
+    /// How far a point is from the surface. Unlike `dist` this knows both sides of a tube that reaches
     /// over its own axis.
+    pub fn off(&self, p: V3) -> f64 {
+        let near = self.dist(p).abs();
+        let Torus { o, axis, major, minor } = *self else { return near };
+        let (h, out) = split(p, o, axis);
+        near.min(((out.len() + major).hypot(h) - minor).abs())
+    }
+
     pub fn has(&self, p: V3, near: f64) -> bool {
-        self.dist(p).abs() < near
-            || matches!(*self, Torus { o, axis, major, minor } if {
-                let (h, out) = split(p, o, axis);
-                ((out.len() + major).hypot(h) - minor).abs() < near
-            })
+        self.off(p) < near
     }
 
     /// The unit normal at (the point of the surface nearest) `p`: away from the axis or centre.

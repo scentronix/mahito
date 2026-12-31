@@ -137,19 +137,74 @@ impl NurbsCurve {
     }
 
     pub fn at(&self, t: f64) -> V3 {
-        let p = self.degree;
+        light(self.blend(t)[0]).0
+    }
+
+    /// The point at `t`, and the way it goes on from there, as fast as it does.
+    pub fn on(&self, t: f64) -> (V3, V3) {
+        let [p, slope] = self.blend(t);
+        let (at, w) = light(p);
+        (at, (v3(slope[0], slope[1], slope[2]) - at * slope[3]) * (1.0 / w))
+    }
+
+    /// Where it is at `t`, and how fast it goes on from there.
+    fn blend(&self, t: f64) -> [P4; 2] {
+        let (p, knots) = (self.degree, &self.knots);
         let t = t.clamp(self.range().0, self.range().1);
-        let span = (p..self.points.len()).rev().find(|&i| self.knots[i] <= t && self.knots[i] < self.knots[i + 1]);
-        let span = span.unwrap_or(p);
-        let mut d: Vec<P4> = (0..=p).map(|j| heavy(self.points[span - p + j], self.weights[span - p + j])).collect();
+        // The last stretch that begins at or before `t`.
+        let mut span = knots.partition_point(|k| *k <= t).saturating_sub(1).clamp(p, self.points.len() - 1);
+        while span > p && knots[span] == knots[span + 1] {
+            span -= 1;
+        }
+        let mut d: Vec<P4> = (span - p..=span).map(|i| heavy(self.points[i], self.weights[i])).collect();
+        let mut slope = [0.0; 4];
         for r in 1..=p {
             for j in (r..=p).rev() {
-                let (low, high) = (self.knots[span - p + j], self.knots[span + 1 + j - r]);
+                let (low, high) = (knots[span - p + j], knots[span + 1 + j - r]);
                 let k = (t - low) / (high - low);
+                if r == p {
+                    slope = std::array::from_fn(|i| (d[j][i] - d[j - 1][i]) * p as f64 / (high - low));
+                }
                 d[j] = std::array::from_fn(|i| d[j - 1][i] * (1.0 - k) + d[j][i] * k);
             }
         }
-        light(d[p]).0
+        [d[p], slope]
+    }
+
+    /// The stretches between knots, over which it is one polynomial.
+    pub fn stretches(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        spans(&self.knots, self.degree).into_iter().map(|i| (self.knots[i], self.knots[i + 1]))
+    }
+
+    /// Where on it a point is, or is nearest to. Its very end where that is as near.
+    pub fn nearest(&self, p: V3) -> f64 {
+        let (low, high) = self.range();
+        if let Some(end) = [low, high].into_iter().find(|end| self.at(*end).dist(p) < 1e-6) {
+            return end;
+        }
+        let n = 2 * self.degree + 1;
+        let looks = self.stretches().flat_map(|(a, b)| (0..n).map(move |i| a + (b - a) * i as f64 / n as f64));
+        let looks: Vec<f64> = looks.chain([high]).collect();
+        let off = |t: f64| self.at(t).dist(p);
+        let all: Vec<f64> = looks.iter().map(|t| off(*t)).collect();
+        let best = (0..looks.len()).min_by(|&i, &j| all[i].total_cmp(&all[j])).unwrap_or(0);
+        // Between its neighbours there is one nearest place: narrow it down by thirds.
+        let (mut a, mut b) = (looks[best.saturating_sub(1)], looks[(best + 1).min(looks.len() - 1)]);
+        for _ in 0..60 {
+            let (s, t) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            if off(s) < off(t) { b = t } else { a = s }
+        }
+        // Thirds only get so near, because the distance hardly changes there. The slope tells better.
+        let mut t = 0.5 * (a + b);
+        for _ in 0..4 {
+            let (q, d) = self.on(t);
+            t = (t + (p - q).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(low, high);
+        }
+        t
+    }
+
+    pub fn moved(&self, by: &Frame) -> NurbsCurve {
+        NurbsCurve { points: self.points.iter().map(|p| by.point(*p)).collect(), ..self.clone() }
     }
 }
 
@@ -937,6 +992,21 @@ mod tests {
 
     fn clamped(degree: usize, inner: &[f64]) -> Vec<f64> {
         [vec![0.0; degree + 1], inner.to_vec(), vec![1.0; degree + 1]].concat()
+    }
+
+    #[test]
+    fn a_curve_tells_where_it_goes_and_where_a_point_is_on_it() {
+        let ring = NurbsCurve::arc(&Frame::WORLD, 2.0, 0.0, 4.0);
+        for i in 1..40 {
+            let t = f64::from(i) / 40.0;
+            let (p, way) = ring.on(t);
+            assert!((p.len() - 2.0).abs() < 1e-14 && p.dot(way).abs() < 1e-13);
+            let step = (ring.at(t + 1e-6) - ring.at(t - 1e-6)) * 5e5;
+            assert!(step.dist(way) < 1e-6 * way.len(), "{t}: {step:?} is not {way:?}");
+            assert!((ring.nearest(p * 1.1) - t).abs() < 1e-12);
+        }
+        let ends = [0.0, 1.0].map(|t| ring.nearest(ring.at(t)));
+        assert_eq!(ends, [0.0, 1.0]);
     }
 
     /// A wavy patch with weights, of different degrees and with knots in the middle.

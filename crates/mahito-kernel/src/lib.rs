@@ -24,6 +24,7 @@ pub mod solid;
 pub mod surface;
 pub mod sweep;
 mod tree;
+pub mod trim;
 
 pub use blend::{Blend, Blending, blend, tangent_chain};
 pub use boolean::{Op, United, combine};
