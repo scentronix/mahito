@@ -61,9 +61,16 @@
     const name = { new: all.NewBodyFeatureOperation, join: all.JoinFeatureOperation, cut: all.CutFeatureOperation, intersect: all.IntersectFeatureOperation };
     return Object.keys(name).find((n) => name[n] === o) ?? cannot("making a new component");
   };
-  const limited = (feature) => {
-    const bodies = list(read(feature, "participantBodies"));
-    return feature.operation === F.FeatureOperations.NewBodyFeatureOperation || bodies.length === 0 ? {} : { bodies: bodies.map(body) };
+  // Whether the feature that is read is suppressed, and what came on along with it to read it.
+  let off = false, woken = [];
+  // Fusion lists the bodies of every join, cut and intersection. The list of a join that met nothing is empty.
+  // One that is suppressed along with something else can have a body on it that the document does not have now.
+  const limited = (feature, operation) => {
+    const bodies = operation === "new" ? undefined : read(feature, "participantBodies");
+    if (operation !== "new" && off && (woken.length > 0 || list(bodies).length === 0)) return { unlisted: true };
+    if (operation !== "new" && bodies === undefined) notes.push(`${feature.name}: the bodies it keeps to could not be read, so in the document it takes all it meets`);
+    else if (["cut", "intersect"].includes(operation) && list(bodies).length === 0) notes.push(`${feature.name}: the bodies it keeps to are not there now, so the document does not have them`);
+    return bodies === undefined ? {} : { bodies: list(bodies).map(body) };
   };
   const repeated = (feature) => {
     const all = list(feature.inputEntities), bodies = all.filter((e) => kind(e) === "BRepBody");
@@ -231,14 +238,15 @@
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
       if (start !== undefined && kind(start) !== "ProfilePlaneStartDefinition") cannot("an extrusion that starts away from its sketch");
-      return { type: "extrude", profiles: profiles(f), operation: operation(f.operation), extent: extent(f), ...limited(f) };
+      const does = operation(f.operation);
+      return { type: "extrude", profiles: profiles(f), operation: does, extent: extent(f), ...limited(f, does) };
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;
       if (kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
       if (read(f, "isSolid") === false) cannot("a revolved surface");
-      const axis = axisOf(component, f.axis);
-      return { type: "revolve", profiles: profiles(f), axis, operation: operation(f.operation), angle: quantity(turn.angle), symmetric: turn.isSymmetric, ...limited(f) };
+      const axis = axisOf(component, f.axis), does = operation(f.operation);
+      return { type: "revolve", profiles: profiles(f), axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");
@@ -252,7 +260,7 @@
         const own = native(entity), from = idOf(own.parentSketch);
         return { curve: [from, drawn.get(from).curve(own)] };
       });
-      const it = { type: "sweep", profiles: profiles(f), path, operation: operation(f.operation), ...limited(f) };
+      const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), path, operation: does, ...limited(f, does) };
       // With the profile at an end of its path a sweep has one distance.
       const one = read(f, "distanceOne"), two = read(f, "distanceTwo");
       it.one = quantity(one ?? two);
@@ -266,8 +274,7 @@
       const where = f.holePositionDefinition, how = f.extentDefinition;
       const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);
       const it = { type: "hole", sketch: idOf(points[0].parentSketch), diameter: quantity(f.holeDiameter), tip: quantity(f.tipAngle) };
-      const cut = list(f.participantBodies);
-      if (cut.length > 0) it.bodies = cut.map(body);
+      Object.assign(it, limited(f, "cut"));
       it.points = points.map(drawn.get(it.sketch).point);
       if (kind(how) === "DistanceExtentDefinition") it.depth = quantity(how.distance);
       else if (!["AllExtentDefinition", "ThroughAllExtentDefinition"].includes(kind(how))) cannot(`a hole that ends at a ${words(kind(how))}`);
@@ -377,21 +384,29 @@
     parameters.push({ ...quantity(p), kind: how, ...(p.comment ? { comment: p.comment } : {}) });
   }
 
-  const steps = [];
+  // Fusion suppresses a feature along with what it is made on or a body on its list, and says the same of both.
+  const asleep = Array.from({ length: end }, (_, i) => i).filter((i) => timeline.item(i).isSuppressed);
+  const steps = [], called = (item) => read(item.entity, "name") ?? item.name;
   for (let i = 0; i < end; i += 1) {
-    const item = timeline.item(i), what = kind(item.entity), off = item.isSuppressed;
+    const item = timeline.item(i), what = kind(item.entity);
+    [off, woken] = [asleep.includes(i), []];
     // Anything but an occurrence is read in its own component, not as seen in the assembly.
     const entity = what === "Occurrence" ? item.entity : native(item.entity);
-    const name = read(entity, "name") ?? item.name;
+    const name = called(item);
     try {
       if (READ[what] === undefined) cannot(`a ${words(what).replace(" feature", "")}`);
-      if (off) item.isSuppressed = false;
+      if (off) {
+        timeline.markerPosition = i;
+        // This brings back what it was suppressed along with, which would stay when it is suppressed again.
+        item.isSuppressed = false;
+        woken = asleep.filter((k) => k < i && !timeline.item(k).isSuppressed);
+      }
       // What a feature is made from can only be seen from just before it.
       item.rollTo(what !== "Occurrence");
       const component = what === "Occurrence" ? entity.sourceComponent : what === "ConstructionPlane" ? entity.component : entity.parentComponent;
       const it = READ[what](component, entity);
-      steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...it });
-      if (off) item.isSuppressed = true;
+      steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...(woken.length > 0 ? { along: called(timeline.item(woken[0])) } : {}), ...it });
+      for (const k of off ? [...woken, i] : []) if (!timeline.item(k).isSuppressed) timeline.item(k).isSuppressed = true;
     } catch (e) {
       const why = /^(?:Error: )?beyond:(.*)$/s.exec(e.message)?.[1];
       beyond.push(`${name}: ${why ?? `could not be read (${e.message})`}`);

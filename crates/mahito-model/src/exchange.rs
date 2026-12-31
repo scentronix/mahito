@@ -5,6 +5,7 @@
 //! by where it is and how large, which any program with the same shape can find. `ma push` hands
 //! one to Fusion, and `ma pull` gets one back.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
@@ -15,8 +16,8 @@ use crate::doc::{
 };
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
-use crate::units::{Kind, Units};
-use mahito_kernel::{Frame, V3, v2};
+use crate::units::{Kind, Units, names};
+use mahito_kernel::{Frame, Op, Solid, V3, combine, v2};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -67,6 +68,48 @@ fn vector(json: &Json) -> Result<V3> {
     serde_json::from_value::<[f64; 3]>(json.clone()).map(V3::from).map_err(|_| bad("a point is three numbers"))
 }
 
+/// A feature the document cannot have, as nothing it is made on is there while another, `along`, is suppressed.
+struct LeftOut {
+    id: String,
+    name: String,
+    along: String,
+    sizes: Vec<String>,
+}
+
+impl LeftOut {
+    fn new(given: &Json, along: &str) -> LeftOut {
+        let mut sizes = Vec::new();
+        let _ = walk(&mut given.clone(), &mut |json| {
+            let name = json.get("expression").and(json.get("name")).and_then(Json::as_str);
+            sizes.extend(name.map(str::to_owned));
+            Ok(None)
+        });
+        let text = |key: &str| given[key].as_str().unwrap_or_default().to_owned();
+        LeftOut { id: text("id"), name: text("name"), along: along.to_owned(), sizes }
+    }
+
+    /// Whether a part of an outline refers to it or uses one of its sizes.
+    fn is_in(&self, json: &Json) -> bool {
+        match json {
+            Json::String(text) => *text == self.id,
+            Json::Array(list) => list.iter().any(|item| self.is_in(item)),
+            Json::Object(map) => map.iter().any(|(key, item)| match key.as_str() {
+                "expression" => names(item.as_str().unwrap_or_default()).iter().any(|n| self.sizes.contains(n)),
+                "name" | "comment" | "along" => false,
+                _ => self.is_in(item),
+            }),
+            _ => false,
+        }
+    }
+
+    fn needed_by(&self, who: &Json) -> ModelError {
+        let LeftOut { name, along, .. } = self;
+        let why = format!("It uses {name}, and there is nothing to make that on while {along} is suppressed.");
+        let feature = who["name"].as_str().map(str::to_owned);
+        ModelError { feature, ..ModelError::new("NEEDS_FUSION", why) }
+    }
+}
+
 impl Model {
     /// The document, with everything it refers to told by where it is.
     pub fn outline(&self) -> Json {
@@ -77,8 +120,14 @@ impl Model {
             p["value"] = json!(self.value(p["name"].as_str().unwrap_or_default()).map(|(v, _)| v));
         }
         for (i, feature) in self.doc.timeline.iter().enumerate() {
-            let mut it = serde_json::to_value(feature).unwrap_or_default();
             let before = self.bodies_after(i);
+            let mut feature = feature.clone();
+            let listed = self.listed(&feature.id);
+            if let Some(Some(bodies)) = feature.what.participants_mut() {
+                *bodies = listed;
+            }
+            let feature = &feature;
+            let mut it = serde_json::to_value(feature).unwrap_or_default();
             let _ = walk(&mut it, &mut |json| {
                 if let Some(body) = json.as_str().and_then(|id| before.iter().find(|b| b.id == id)) {
                     return Ok(Some(place(body)));
@@ -105,6 +154,18 @@ impl Model {
                 }
                 Ok(None)
             });
+            // Of the bodies a feature keeps to one can be away, as what made it is suppressed. It is told by its
+            // id, for a document that is read from this, and by its name. One that was deleted is left out.
+            if feature.what.participants().is_some()
+                && let Some(bodies) = it["bodies"].as_array_mut()
+            {
+                let away = |id: &str| Some(json!({ "away": id, "name": self.doc.bodies.get(id)? }));
+                *bodies = bodies.drain(..).filter_map(|b| b.as_str().map_or(Some(b.clone()), away)).collect();
+                // Fusion takes no empty list from a script, and would join it to what it touches by now.
+                if bodies.iter().all(|b| b.get("away").is_some()) && self.touches(i) {
+                    it["alone"] = json!(true);
+                }
+            }
             if let What::Extrude(Extrude { profiles, .. })
             | What::Revolve(Revolve { profiles, .. })
             | What::Sweep(Sweep { profiles, .. }) = &feature.what
@@ -114,7 +175,7 @@ impl Model {
             // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and
             // then cuts on the right one. It has to be told which they are.
             if let What::Revolve(r) = &feature.what
-                && r.bodies.is_empty()
+                && r.bodies.is_none()
                 && matches!(r.operation, Operation::Cut | Operation::Intersect)
             {
                 let after = self.bodies_after(i + 1);
@@ -144,6 +205,17 @@ impl Model {
             })
             .collect();
         out
+    }
+
+    /// Whether a body of its own that a feature made touches one that was there. It counts as if while the feature
+    /// is suppressed, as nobody can tell then.
+    fn touches(&self, i: usize) -> bool {
+        let Feature { id, component, suppressed, .. } = &self.doc.timeline[i];
+        let own = self.output(id).map_or(&[][..], |output| &output.bodies);
+        let made = || self.bodies_after(i + 1).iter().filter(|b| own.contains(&b.id));
+        let one = |a: &Solid, b: &Solid| combine(a, b, Op::Union).map_or(true, |both| both.lumps().len() < 2);
+        let mut before = self.bodies_after(i).iter().filter(|b| b.component == *component);
+        *suppressed || before.any(|b| made().any(|m| one(&b.solid, &m.solid)))
     }
 
     /// Profiles by where they are and how large. One that other curves divide by now is several.
@@ -185,15 +257,38 @@ impl Model {
         }
         let mut model = Model::new(doc)?;
         let mut notes = Vec::new();
+        let mut left: Vec<LeftOut> = Vec::new();
         for given in read("timeline").as_array().into_iter().flatten() {
             let name = given["name"].as_str().unwrap_or_default().to_owned();
             let named = |e: ModelError| ModelError { feature: e.feature.or_else(|| Some(name.clone())), ..e };
-            let feature = model.settle(given.clone(), &mut notes).map_err(named)?;
+            let along = given["along"].as_str();
+            let settled = match left.iter().find(|gone| gone.is_in(given)) {
+                Some(gone) if along.is_none() => return Err(gone.needed_by(given)),
+                Some(_) => None,
+                None => match model.settle(given.clone(), &mut notes) {
+                    Err(e) if along.is_some() && e.code == "LOST_REFERENCE" => None,
+                    settled => Some(settled.map_err(named)?),
+                },
+            };
+            let Some(feature) = settled else {
+                left.push(LeftOut::new(given, along.unwrap_or_default()));
+                continue;
+            };
             let id = feature.id.clone();
             model.edit(&id, |doc| {
                 doc.timeline.push(feature);
                 Ok(())
             })?;
+        }
+        for p in read("parameters").as_array().into_iter().flatten() {
+            if let Some(gone) = left.iter().find(|gone| gone.is_in(p)) {
+                return Err(gone.needed_by(p));
+            }
+        }
+        for along in left.iter().map(|gone| &gone.along).collect::<BTreeSet<_>>() {
+            let these: Vec<_> = left.iter().filter(|gone| gone.along == *along).map(|gone| &*gone.name).collect();
+            let these = these.join(", ");
+            notes.push(format!("{these}: left out, as there is nothing to make that on while {along} is suppressed"));
         }
         model.change(0, |doc| {
             doc.parameters = parameters;
@@ -218,6 +313,9 @@ impl Model {
         let component = given["component"].as_str().unwrap_or(ROOT).to_owned();
         walk(&mut given, &mut |json| {
             let Some(map) = json.as_object() else { return Ok(None) };
+            if let Some(id) = map.get("away") {
+                return Ok(Some(id.clone()));
+            }
             if map.contains_key("centre") && map.contains_key("volume") {
                 return self.body_at(&component, json).map(|body| Some(json!(body.id)));
             }
@@ -248,7 +346,8 @@ impl Model {
             Ok(None)
         })?;
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
-        let (frame, axes) = (take("frame"), take("axes"));
+        let (frame, axes, unlisted) = (take("frame"), take("axes"), take("unlisted"));
+        take("along");
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
         if let What::Occurrence(_) = feature.what {
             feature.name.clear(); // It goes by its component's.
@@ -266,6 +365,13 @@ impl Model {
             && t.thread.reach.is_some()
         {
             self.turn_ends(t, &axes, &feature.name, notes)?;
+        }
+        if unlisted.is_some() {
+            notes.push(format!(
+                "{}: it is suppressed, and Fusion does not tell now which bodies it keeps to, so in the document it \
+                 takes all it meets once it is not",
+                feature.name
+            ));
         }
         Ok(feature)
     }

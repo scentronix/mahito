@@ -184,6 +184,172 @@ fn a_divided_profile_is_pushed_whole() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// Fusion takes no empty list of bodies from a script, and none with a body that is suppressed. The shape is
+/// the same there, and what else is not is told.
+#[test]
+fn a_push_tells_what_a_list_of_bodies_loses() {
+    let volumes = |model: &Model| model.bodies().iter().map(|b| b.brep().volume).collect::<Vec<_>>();
+    let list = |model: &Model| model.doc.timeline.last().and_then(|f| f.what.participants().map(Vec::len));
+    let pin = r#"
+        const low = box(0, 0, 4, 4, "10 mm"), level = root.constructionPlanes.createInput()
+        level.setByOffset(XY, value("30 mm"))
+        const s = sketch(root.constructionPlanes.add(level)); circle(s, 2, 2, 1)
+        const pin = extrude(prof(s), "-10 mm", JOIN)"#;
+    let longer = format!("{pin}; pin.extentOne.distance.expression = '-25 mm'");
+    let cut = r#"
+        const low = box(0, 0, 4, 4, "10 mm"); box(6, 0, 10, 4, "10 mm")
+        const s = sketch(); rect(s, 1, 1, 9, 2)
+        extrude(prof(s), "10 mm", CUT).isSuppressed = true; low.isSuppressed = true"#;
+    // What is on the list there, and what the note says.
+    for (script, listed, note) in [
+        (pin, Some(0), None),
+        (&longer, None, Some("Extrude2: it is joined to nothing, also where it touches something, so")),
+        (cut, Some(1), Some("Extrude3: it keeps to Body1, which Fusion was not told")),
+    ] {
+        let model = build(script);
+        let (report, there) = pushed(&model);
+        let notes: Vec<&str> = report["result"]["notes"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(notes.len(), usize::from(note.is_some()), "{notes:?}");
+        assert!(note.is_none_or(|note| notes[0].starts_with(note)), "{notes:?}");
+        assert_eq!((volumes(&there.model()), list(&there.model())), (volumes(&model), listed));
+        // A pull afterwards has the same shape as well.
+        let host: Arc<dyn Host> = Arc::new(there);
+        let pull = builtins::find("pull").expect("pull is a built-in script");
+        let mut report = execute(&host, Job::Builtin(pull), &Options::default());
+        let (back, _) = Model::from_outline(&report["result"]["outline"].take()).expect("the outline reads");
+        assert_eq!((volumes(&back), report["result"]["notes"].take()), (volumes(&model), json!([])));
+    }
+}
+
+/// The design as Fusion has it, for `pull` to read, where a feature is suppressed along with what it needs. That
+/// brings its needs back when it is turned on, and leaves them on when it is turned off by hand. It comes on with
+/// them if it went off with them. `needs` has them by where they are in the timeline.
+const AS_FUSION: &str = r#"
+    const asFusion = (needs) => {
+      const real = design.timeline, along = new Set(), on = (i) => !real.item(i).isSuppressed
+      const needing = (i) => Object.keys(needs).map(Number).filter((k) => needs[k].includes(i))
+      const suppress = (i, off) => {
+        if (off) for (const k of needing(i).filter(on)) { suppress(k, true); along.add(k) }
+        else for (const k of needs[i] ?? []) if (!on(k)) suppress(k, false)
+        real.item(i).isSuppressed = off
+        along.delete(i)
+        if (!off) for (const k of needing(i)) if (along.has(k) && needs[k].every(on)) suppress(k, false)
+      }
+      const items = Array.from({ length: real.count }, (_, i) => ({
+        get entity() { return real.item(i).entity }, get name() { return real.item(i).name },
+        get isSuppressed() { return !on(i) }, set isSuppressed(off) { suppress(i, off) },
+        rollTo: (before) => real.item(i).rollTo(before),
+      }))
+      const timeline = {
+        count: real.count, item: (i) => items[i],
+        get markerPosition() { return real.markerPosition }, set markerPosition(at) { real.markerPosition = at },
+      }
+      const { designType, userParameters, allComponents, fusionUnitsManager } = design
+      return { designType, userParameters, allComponents, fusionUnitsManager, timeline }
+    }"#;
+
+/// What is suppressed along with something else can need what is not there now. It says so and stops no pull, and
+/// what comes after it is read without what was turned on for it.
+#[test]
+fn a_pull_reads_what_is_suppressed_along_with_something_else() {
+    let pull = builtins::find("pull").expect("pull is a built-in script").source;
+    let pulled = |script: &str, needs: &str, suppress: &str| {
+        let host: Arc<dyn Host> = Arc::new(Headless::new(build(script), false));
+        let code = format!(
+            "{AS_FUSION}
+            const fusion = asFusion({needs}), states = () => Array.from({{ length: fusion.timeline.count }}, (_, i) => fusion.timeline.item(i).isSuppressed)
+            for (const i of {suppress}) fusion.timeline.item(i).isSuppressed = true
+            const was = states(), read = ((design) => ({pull})())(fusion)
+            return {{ ...read, was, is: states() }}"
+        );
+        let mut report = execute(&host, Job::Script(&code), &Options::default());
+        let mut read = report["result"].take();
+        assert_eq!((&read["beyond"], &read["notes"]), (&json!([]), &json!([])), "{report:#}");
+        assert_eq!(read["was"], read["is"]);
+        let bodies: Vec<f64> =
+            read["outline"]["bodies"].as_array().unwrap().iter().map(|b| b["volume"].as_f64().unwrap()).collect();
+        (Model::from_outline(&read["outline"].take()), bodies)
+    };
+    let plates = r#"const low = box(0, 0, 4, 4, "10 mm"); box(6, 0, 10, 4, "10 mm")"#;
+    let slot = r#"
+        const s = sketch(); rect(s, 1, 1, 9, 2)
+        const input = root.features.extrudeFeatures.createInput(prof(s), OPERATION)
+        input.setDistanceExtent(false, value("10 mm")); input.participantBodies = [low.bodies.item(0)]
+        root.features.extrudeFeatures.add(input)
+        box(12, 0, 14, 2, "10 mm")"#;
+    let no_list = "Extrude3: it is suppressed, and Fusion does not tell now which bodies it keeps to, so in the document it takes all it meets once it is not";
+    let slots =
+        ["CUT", "JOIN", "INTERSECT"].map(|operation| format!("{plates}{}", slot.replace("OPERATION", operation)));
+    let slots = slots.iter().flat_map(|slot| {
+        [
+            // `low`; then the slot by hand and `low`; and the slot alone, which has its list.
+            (slot.clone(), "{ 5: [1] }", "[1]", vec![16.0, 4.0], vec![no_list], 8),
+            (slot.clone(), "{ 5: [1] }", "[5, 1]", vec![16.0, 4.0], vec![no_list], 8),
+            (slot.clone(), "{ 5: [1] }", "[5]", vec![16.0, 16.0, 4.0], vec![], 8),
+        ]
+    });
+    // A fillet, one after it whose edge is there without it as well, and a sketch on `low` with the cut from it.
+    let corner = |x: u32| {
+        format!(
+            "fillet([low.bodies.item(0).edges.toArray().find((e) => along('z')(e) && Math.abs(e.pointOnEdge.x - {x}) < 1e-6 && Math.abs(e.pointOnEdge.y) < 1e-6)], '5 mm')"
+        )
+    };
+    let rounded = format!("{plates}; {}; {}; rod(8, 2, 0.5, '10 mm', CUT)", corner(0), corner(4));
+    let drawn = format!(
+        "{plates}; const s = sketch(flat(low.bodies.item(0), 'z', true)); circle(s, 2, 2, 1); extrude(prof(s, 1), '-5 mm', CUT); box(12, 0, 14, 2, '10 mm')"
+    );
+    let rod = 16.0 - std::f64::consts::PI / 4.0;
+    let others = [
+        (
+            rounded.clone(),
+            "{ 4: [1], 5: [1, 4] }",
+            "[1]",
+            vec![rod],
+            vec!["Fillet1, Fillet2: left out, as there is nothing to make that on while Extrude1 is suppressed"],
+            6,
+        ),
+        (rounded.clone(), "{ 4: [1], 5: [1, 4] }", "[4]", vec![16.0, rod], vec![], 8),
+        (
+            drawn,
+            "{ 4: [1], 5: [1, 4] }",
+            "[1]",
+            vec![16.0, 4.0],
+            vec!["Sketch3, Extrude3: left out, as there is nothing to make that on while Extrude1 is suppressed"],
+            6,
+        ),
+    ];
+    for (script, needs, suppress, volumes, said, features) in slots.chain(others) {
+        let (back, bodies) = pulled(&script, needs, suppress);
+        let (back, notes) = back.unwrap_or_else(|e| panic!("{script} {suppress}: {e}"));
+        let near =
+            |all: &[f64]| all.len() == volumes.len() && all.iter().zip(&volumes).all(|(a, b)| (a - b).abs() < 1e-6);
+        let ours: Vec<f64> = back.bodies().iter().map(|b| b.brep().volume).collect();
+        assert!(near(&bodies) && near(&ours), "{script} {suppress}: {bodies:?} {ours:?}");
+        assert_eq!(
+            (&notes, back.doc.timeline.len()),
+            (&said.iter().map(|s| s.to_string()).collect(), features),
+            "{script}"
+        );
+        assert!(Model::new(Document::from_json(&back.doc.to_json()).unwrap()).unwrap().first_issue().is_none());
+        if suppress == "[5]" {
+            let slot = back.doc.feature("f6").unwrap();
+            assert_eq!((slot.suppressed, slot.what.participants().map(Vec::len)), (true, Some(1)));
+        }
+    }
+    // What stays cannot use a size of what is left out.
+    for (more, who) in [
+        ("box(12, 0, 14, 2, '2 * ' + size)", "Extrude4"),
+        ("design.userParameters.add('w', value('2 * ' + size), 'mm', '')", "w"),
+    ] {
+        let script = format!(
+            "{rounded}; const size = root.features.filletFeatures.item(0).edgeSets.item(0).radius.name; {more}"
+        );
+        let e = pulled(&script, "{ 4: [1], 5: [1, 4] }", "[1]").0.expect_err("it is refused");
+        let why = "It uses Fillet1, and there is nothing to make that on while Extrude1 is suppressed.";
+        assert_eq!((e.code, e.feature.as_deref(), &*e.message), ("NEEDS_FUSION", Some(who), why));
+    }
+}
+
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
 #[test]
 fn names_arrive_as_they_are() {

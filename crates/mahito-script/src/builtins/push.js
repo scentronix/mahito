@@ -52,15 +52,15 @@
 
   // --- finding things by where they are ----------------------------------------------------------
 
+  // A cut that takes all of a body away leaves an empty one.
+  const standing = (component) => components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
   const bodyAt = ({ component, centre, volume }) => {
     // At the accuracy Fusion takes by itself, a body can be off by several per cent.
     const miss = (b) => {
       const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy);
       return far(xyz(props.centerOfMass), centre) + Math.cbrt(Math.abs(props.volume - volume)) * 1e-3;
     };
-    // A cut that takes all of a body away leaves an empty one.
-    const there = components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
-    const found = there.map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
+    const found = standing(component).map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
     if (found === undefined || found[0] > 1e-2) throw new Error(`there is no body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
     return found[1];
   };
@@ -232,6 +232,16 @@
     return list.add(input);
   };
   const distance = (q) => F.DistanceExtentDefinition.create(amount(q));
+  // What a feature does, and the bodies it keeps to. Without a list, as in an older document, Fusion chooses
+  // them. It does for an empty one as well, so a join that has none but touches something is a new body there.
+  const doing = (f) => {
+    const kept = (f.bodies ?? []).filter((b) => !b.away), away = (f.bodies ?? []).filter((b) => b.away);
+    const apart = f.operation === "join" && f.alone;
+    if (away.length > 0) notes.push(`${f.name}: it keeps to ${away.map((b) => b.name).join(", ")}, which Fusion was not told, as it is not there now`);
+    if (apart) notes.push(`${f.name}: it is joined to nothing, also where it touches something, so it is a new body there and not a join`);
+    const all = kept.length > 0 ? standing(f.component) : [];
+    return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
+  };
   const threadOf = (t, inside) => F.ThreadInfo.create(false, inside, t.of, t.designation, t.class, !t.left);
   const reaching = (made, { reach }) => {
     if (reach) { christen(made.threadOffset, reach.offset); christen(made.threadLength, reach.length); }
@@ -247,8 +257,8 @@
       return made;
     },
     extrude(component, f) {
-      const { distance: one, symmetric, sides, all } = f.extent, bodies = (f.bodies ?? []).map(bodyAt);
-      const made = feature(component, "extrude", [profiles(f), operation(f.operation)], (input) => {
+      const { distance: one, symmetric, sides, all } = f.extent, { operation, bodies } = doing(f);
+      const made = feature(component, "extrude", [profiles(f), operation], (input) => {
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
@@ -267,8 +277,8 @@
       return made;
     },
     revolve(component, f) {
-      const bodies = (f.bodies ?? f.meets ?? []).map(bodyAt);
-      const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation(f.operation)], (input) => {
+      const { operation, bodies } = doing({ ...f, bodies: f.bodies ?? f.meets });
+      const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation], (input) => {
         input.setAngleExtent(f.symmetric, amount(f.angle));
         if (bodies.length > 0) input.participantBodies = bodies;
       });
@@ -277,8 +287,8 @@
     },
     sweep(component, f) {
       const curves = f.path.map(({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge)));
-      const path = component.features.createPath(curves.length === 1 ? curves[0] : collection(curves), false), bodies = (f.bodies ?? []).map(bodyAt);
-      const made = feature(component, "sweep", [profiles(f), path, operation(f.operation)], (input) => {
+      const path = component.features.createPath(curves.length === 1 ? curves[0] : collection(curves), false), { operation, bodies } = doing(f);
+      const made = feature(component, "sweep", [profiles(f), path, operation], (input) => {
         if (f.one.value !== 1) input.distanceOne = amount(f.one);
         if (f.two && f.two.value !== 1) input.distanceTwo = amount(f.two);
         if (f.parallel) input.orientation = F.SweepOrientationTypes.ParallelOrientationType;
@@ -302,7 +312,7 @@
       const points = f.points.map((id) => sketches.get(f.sketch).points.get(id));
       if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
       if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
-      const bodies = (f.bodies ?? []).map(bodyAt);
+      const { bodies } = doing(f);
       if (bodies.length > 0) input.participantBodies = bodies;
       if (f.thread) {
         input.setToTappedHole(threadOf(f.thread, true));

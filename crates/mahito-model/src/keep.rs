@@ -45,13 +45,14 @@ struct Whole {
 struct State {
     step: usize,
     places: Vec<(String, Frame)>,
+    split_off: Vec<String>,
     bodies: Vec<usize>,
 }
 
 keep!(struct Came { output, lines, issue });
 keep!(struct Issue { code, message, feature });
 keep!(struct Whole { id, component, solid });
-keep!(struct State { step, places, bodies });
+keep!(struct State { step, places, split_off, bodies });
 
 /// What a feature can fail with. A model with an issue that is not in here is not kept.
 const CODES: [&str; 4] = ["MODEL_ERROR", "NEEDS_FUSION", "LOST_REFERENCE", "BAD_EXPRESSION"];
@@ -69,7 +70,7 @@ impl Model {
         origin.registry.put(&mut out);
         origin.once.put(&mut out);
         // Every field is named, here and below, so that a new one does not compile until it is kept.
-        for Step { bodies: _, places: _, output, issue, lines, bare: _, made: _ } in &self.steps {
+        for Step { bodies: _, places: _, split_off: _, output, issue, lines, bare: _, made: _ } in &self.steps {
             let issue = match issue {
                 Some(ModelError { code, message, feature }) => {
                     let code = CODES.iter().position(|c| c == code)?;
@@ -82,7 +83,7 @@ impl Model {
         let mut bodies: Vec<Arc<Body>> = Vec::new();
         let mut states = Vec::new();
         for i in self.held() {
-            let Step { bodies: own, places, .. } = self.whole(i)?;
+            let Step { bodies: own, places, split_off, .. } = self.whole(i)?;
             let place = |body: &Arc<Body>| {
                 bodies.iter().position(|b| Arc::ptr_eq(b, body)).unwrap_or_else(|| {
                     bodies.push(body.clone());
@@ -90,7 +91,8 @@ impl Model {
                 })
             };
             let bodies = own.iter().map(place).collect();
-            states.push(State { step: i, places: places.iter().map(|(id, at)| (id.clone(), *at)).collect(), bodies });
+            let places = places.iter().map(|(id, at)| (id.clone(), *at)).collect();
+            states.push(State { step: i, places, split_off: split_off.iter().cloned().collect(), bodies });
         }
         let whole = |body: &Arc<Body>| {
             let Body { id, component, solid, brep: _ } = &**body;
@@ -134,14 +136,15 @@ impl Model {
                 Some(Issue { code, message, feature }) => Some(ModelError { code: CODES.get(code)?, message, feature }),
                 None => None,
             };
-            let (bodies, places, made) = Default::default();
-            steps.push(Step { bodies, places, output, issue, lines, bare: true, made });
+            let (bodies, places, split_off, made) = Default::default();
+            steps.push(Step { bodies, places, split_off, output, issue, lines, bare: true, made });
         }
         let whole = |Whole { id, component, solid }| Arc::new(Body::new(id, &component, Lump::new(solid)));
         let all: Vec<Arc<Body>> = Vec::take(from)?.into_iter().map(whole).collect();
-        for State { step, places, bodies } in Vec::take(from)? {
+        for State { step, places, split_off, bodies } in Vec::take(from)? {
             let step = steps.get_mut(step)?;
             step.places = places.into_iter().collect();
+            step.split_off = split_off.into_iter().collect();
             step.bodies = bodies.iter().map(|&i| all.get(i).cloned()).collect::<Option<_>>()?;
             step.bare = false;
         }

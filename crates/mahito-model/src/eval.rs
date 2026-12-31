@@ -1,7 +1,7 @@
 //! Works a document out: from parameters to values, sketches to profiles, features to bodies.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
@@ -165,6 +165,8 @@ pub(crate) struct Step {
     pub bodies: Vec<Arc<Body>>,
     /// Where each occurrence is, in its parent.
     pub places: BTreeMap<String, Frame>,
+    /// The pieces that have been cut off so far, also those that something took away since.
+    pub split_off: BTreeSet<String>,
     pub output: Output,
     /// Why the feature could not be worked out. The model goes on without it.
     pub issue: Option<ModelError>,
@@ -180,7 +182,8 @@ pub(crate) struct Step {
 pub(crate) struct Tool {
     pub shape: Recipe,
     pub operation: Operation,
-    pub bodies: Vec<String>,
+    /// The bodies it keeps to, of those that are there. Missing: all of them.
+    pub bodies: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -533,7 +536,26 @@ impl Model {
             });
             Ok(id)
         };
-        self.attempt(self.doc.timeline.len(), add, |id| Some(id.clone()))
+        let id = self.attempt(self.doc.timeline.len(), add, |id| Some(id.clone()))?;
+        self.choose_bodies(&id);
+        Ok(id)
+    }
+
+    /// Fusion chooses the bodies of a join, cut or intersection that was given none when it is made: those it
+    /// changes. The list stands from then on, so a cut that gets deeper takes nothing else, and a join that
+    /// met nothing stays a body of its own.
+    fn choose_bodies(&mut self, id: &str) {
+        let Some(at) = self.doc.position(id) else { return };
+        let Feature { component, what, .. } = &self.doc.timeline[at];
+        let before: Vec<_> = self.bodies_after(at).iter().filter(|b| b.component == *component).collect();
+        let after = self.bodies_after(at + 1);
+        let changed = before.iter().filter(|b| !after.iter().any(|a| Arc::ptr_eq(a, b)));
+        let list = what.participants().cloned().unwrap_or_else(|| changed.map(|b| b.id.clone()).collect());
+        let there: BTreeSet<String> = before.iter().map(|b| b.id.clone()).collect();
+        // A piece of them that is not there now, as its split is gone for the moment, is not left out.
+        let listed = with_pieces(&self.doc, &list, |by, piece| by != id && !there.contains(piece));
+        let Some(bodies) = self.doc.timeline[at].what.participants_mut() else { return };
+        *bodies = Some(listed);
     }
 
     /// Takes a feature out. What is built on it has to do without.
@@ -543,7 +565,14 @@ impl Model {
             let gone = doc.timeline.remove(at);
             let prefix = format!("{}:", gone.id);
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
-            doc.splits.retain(|split, _| !split.starts_with(&format!("{id} ")));
+            // What a list still names, and what that was cut from: it goes on standing for it.
+            let listed: BTreeSet<&String> =
+                doc.timeline.iter().filter_map(|feature| feature.what.participants()).flatten().collect();
+            let origins = doc.origins();
+            let named: BTreeSet<&str> = listed.into_iter().flat_map(|body| origins.of(body)).collect();
+            let done = doc.apart().filter(|s| s.by == id && !s.off().any(|(piece, _)| named.contains(piece)));
+            let done: Vec<String> = done.map(|s| s.key.to_owned()).collect();
+            doc.splits.retain(|key, _| !done.contains(key));
             if let What::Occurrence(o) = &gone.what {
                 let used = doc.timeline.iter().any(|f| matches!(&f.what, What::Occurrence(p) if p.places == o.places));
                 if !used {
@@ -606,6 +635,14 @@ impl Model {
     /// The bodies there are after the first so many features, which must have been filled in.
     pub(crate) fn bodies_after(&self, count: usize) -> &[Arc<Body>] {
         self.step_after(count).map_or(&[], |s| &s.bodies)
+    }
+
+    /// The bodies that a feature keeps to where it is: those of its list, and for a piece that is not cut off
+    /// this time the body it was cut from. One that is not there at all is among them. Empty without a list.
+    pub fn listed(&self, feature: &str) -> Vec<String> {
+        let Some(at) = self.doc.position(feature) else { return Vec::new() };
+        let list = self.doc.timeline[at].what.participants().map_or(&[][..], |list| list);
+        standing(&self.doc, self.step_after(at).unwrap_or(&Step::default()), list)
     }
 
     /// The bodies that a feature in this place of the timeline can refer to: those of its component, or
@@ -865,6 +902,40 @@ fn sketches(refs: &[ProfileRef]) -> Vec<&String> {
         }
     }
     out
+}
+
+/// A list of bodies, with the body it stands for in the place of each that is not there: a piece that is not
+/// cut off this time is still part of the body it was cut from. One that was cut off and then taken away is
+/// gone, and stays in the list as it is.
+fn standing(doc: &Document, step: &Step, list: &[String]) -> Vec<String> {
+    let there: BTreeSet<&str> = step.bodies.iter().map(|b| b.id.as_str()).collect();
+    let origins = doc.origins();
+    let stands = |id| {
+        let found = origins.of(id).find(|at| there.contains(at) || step.split_off.contains(*at));
+        found.filter(|at| there.contains(at)).unwrap_or(id)
+    };
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    list.iter().map(|id| stands(id)).filter(|id| known.insert(id)).map(str::to_owned).collect()
+}
+
+/// A list of bodies with the pieces cut off them, as far as `takes` the feature that did and the piece.
+fn with_pieces(doc: &Document, list: &[String], takes: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    let mut out: Vec<&str> = list.iter().map(String::as_str).collect();
+    let mut known: BTreeSet<&str> = out.iter().copied().collect();
+    loop {
+        let before = out.len();
+        for split in doc.apart() {
+            for (piece, from) in split.off() {
+                if known.contains(from) && !known.contains(piece) && takes(split.by, piece) {
+                    known.insert(piece);
+                    out.push(piece);
+                }
+            }
+        }
+        if out.len() == before {
+            return out.into_iter().map(str::to_owned).collect();
+        }
+    }
 }
 
 /// How much two lists of names differ.
@@ -1790,7 +1861,16 @@ impl Work<'_> {
                 .find(|&i| tools[i].operation != tools[at].operation || tools[i].bodies != tools[at].bodies)
                 .unwrap_or(tools.len());
             let solid = self.united(&tools[at..end])?;
-            self.operate(&solid, tools[at].operation, &tools[at].bodies)?;
+            let (operation, only) = (tools[at].operation, self.keeps_to(&tools[at]));
+            let hit = self.operate(&solid, operation, only.as_ref().map(|list| list.iter().collect()))?;
+            if !hit && matches!(operation, Operation::Cut | Operation::Intersect) {
+                return Err(ModelError::model(if only.is_none() {
+                    "There is no body there to cut or intersect."
+                } else {
+                    "None of the bodies it keeps to is there to cut or intersect: those given as \
+                     `participantBodies` or changed when it was made."
+                }));
+            }
             at = end;
         }
         self.step.output.tools.extend(tools);
@@ -1816,8 +1896,18 @@ impl Work<'_> {
         Ok(Arc::new(all.finish()))
     }
 
-    fn operate(&mut self, tool: &Arc<Solid>, operation: Operation, only: &[String]) -> Result<()> {
-        let mine = |b: &Body, c: &str| b.component == c && (only.is_empty() || only.contains(&b.id));
+    /// The bodies that a tool keeps to now, if it has a list: those, and the pieces cut off them since.
+    fn keeps_to(&self, tool: &Tool) -> Option<Vec<String>> {
+        let doc = &self.model.doc;
+        let since = doc.position(&self.feature);
+        let takes = |by: &str, _: &str| doc.position(by) >= since;
+        Some(standing(doc, &self.step, &with_pieces(doc, tool.bodies.as_ref()?, takes)))
+    }
+
+    /// Does it with the bodies of the component, or only some. Returns whether it met one.
+    fn operate(&mut self, tool: &Arc<Solid>, operation: Operation, only: Option<BTreeSet<&String>>) -> Result<bool> {
+        let mine = |b: &Body, c: &str| b.component == c && only.as_ref().is_none_or(|only| only.contains(&b.id));
+        let mut hit = false;
         match operation {
             Operation::New => {
                 for lump in lumps(tool) {
@@ -1847,8 +1937,9 @@ impl Work<'_> {
                     i += 1;
                 }
                 match into {
-                    None => self.operate(&rest, Operation::New, &[])?,
+                    None => return self.operate(&rest, Operation::New, None),
                     Some(i) => {
+                        hit = true;
                         let id = self.step.bodies[i].id.clone();
                         self.replace(&id, pieces.into_inner().unwrap_or_default());
                     }
@@ -1856,7 +1947,6 @@ impl Work<'_> {
             }
             Operation::Cut | Operation::Intersect => {
                 let op = if operation == Operation::Cut { Op::Difference } else { Op::Intersection };
-                let mut hit = false;
                 for body in self.step.bodies.clone() {
                     if !mine(&body, &self.component) {
                         continue;
@@ -1873,19 +1963,15 @@ impl Work<'_> {
                         self.replace(&body.id, left.lumps().to_vec());
                     }
                 }
-                if !hit {
-                    return Err(ModelError::model("There is no body there to cut or intersect."));
-                }
             }
         }
-        Ok(())
+        Ok(hit)
     }
 
     fn new_body(&mut self, solid: Lump) -> String {
         // The pieces this feature left before are bodies too, also while they are gone.
-        let (mine, doc) = (format!("{} ", self.feature), &self.model.doc);
-        let splits = || doc.splits.iter().filter(|(split, _)| split.starts_with(&mine));
-        let kept = |id: &str| splits().any(|(_, pieces)| pieces.iter().any(|piece| piece.body == id));
+        let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
+        let kept = |id: &str| splits().any(|split| split.pieces.iter().any(|piece| piece.body == id));
         let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
         let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
         self.add_body(id.clone(), solid);
@@ -1915,8 +2001,8 @@ impl Work<'_> {
             lumps.sort_by(|a, b| b.solid.facet_volume().total_cmp(&a.solid.facet_volume()));
         }
         // A feature can cut the same body more than once: a pattern does it for every copy.
-        let start = format!("{} {id} ", self.feature);
-        let key = format!("{start}{}", self.splits.iter().filter(|k| k.starts_with(&start)).count());
+        let key = (0..).map(|n| Document::split_key(&self.feature, id, n)).find(|key| !self.splits.contains(key));
+        let key = key.unwrap_or_default();
         self.splits.push(key.clone());
         let mut pieces = self.model.doc.splits.get(&key).cloned().unwrap_or_default();
         let bodies = if lumps.len() > 1 || !pieces.is_empty() {
@@ -1926,6 +2012,7 @@ impl Work<'_> {
         };
         let places: Vec<V3> = lumps.iter().map(|l| place_of(&l.solid)).collect();
         let faces: Vec<Vec<String>> = lumps.iter().map(|l| names_in(&l.solid)).collect();
+        let known = pieces.len();
         for (k, (lump, body)) in lumps.into_iter().zip(bodies).enumerate() {
             let body = match body {
                 Some(body) if body == id => {
@@ -1941,9 +2028,33 @@ impl Work<'_> {
                 }
                 None => self.new_body(lump),
             };
+            if body != id {
+                self.step.split_off.insert(body.clone());
+            }
             if places.len() > 1 && !pieces.iter().any(|p| p.body == body) {
-                pieces.push(Piece { body, faces: faces[k].clone(), among: among(&places, places[k]) });
+                // What it was part of until now is the piece that is most like it.
+                let from = pieces[..known].iter().min_by_key(|p| unlike(&faces[k], &p.faces)).map(|p| p.body.clone());
+                let from = from.filter(|from| from != id);
+                if body != id {
+                    self.list_too(from.as_deref().unwrap_or(id), &body);
+                }
+                pieces.push(Piece { body, faces: faces[k].clone(), among: among(&places, places[k]), from });
                 self.model.doc.splits.insert(key.clone(), pieces.clone());
+            }
+        }
+    }
+
+    /// A piece cut off a body is still that body, so the lists of the features after this one that name it get
+    /// the piece too, as in Fusion. It happens when the piece first appears: one that was there when a list
+    /// was made is not new then, and stays left out.
+    fn list_too(&mut self, from: &str, piece: &str) {
+        let Some(at) = self.model.doc.position(&self.feature) else { return };
+        for feature in &mut self.model.doc.timeline[at + 1..] {
+            if let Some(Some(bodies)) = feature.what.participants_mut()
+                && bodies.iter().any(|id| id == from)
+                && !bodies.iter().any(|id| id == piece)
+            {
+                bodies.push(piece.to_owned());
             }
         }
     }
@@ -2101,6 +2212,8 @@ impl Work<'_> {
                     for (k, by) in moves.iter().enumerate() {
                         tools.extend(output.tools.iter().map(|t| Tool {
                             shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
+                            // The copies take all they meet.
+                            bodies: None,
                             ..t.clone()
                         }));
                     }
