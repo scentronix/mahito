@@ -2,8 +2,8 @@
 // way back from `push`. It has to roll the timeline to each feature to see what that was made
 // from, so whoever runs it throws the changes away afterwards.
 //
-// What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
-(params, S, { read, xyz, heading }) => {
+// What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time. `sheet_pull.js` reads sheet metal.
+(params, S, { read, xyz, heading }, sheets) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
@@ -550,8 +550,8 @@
       for (const more of ["offsetX", "offsetY", "angleX", "angleY"]) if (Math.abs(read(f, more)?.value ?? 0) > 1e-9) cannot("a joint with more than one offset or angle");
       const motion = f.jointMotion, T = F.JointTypes, axis = (direction) => ["X", "Y", "Z"][direction] ?? cannot("a joint along an axis of its own");
       const how = motion.jointType === T.RigidJointType ? { kind: "rigid" }
-        : motion.jointType === T.RevoluteJointType ? { kind: "revolute", axis: axis(motion.rotationAxis), value: motion.rotationValue }
-          : motion.jointType === T.SliderJointType ? { kind: "slider", axis: axis(motion.slideDirection), value: motion.slideValue }
+        : motion.jointType === T.RevoluteJointType ? { kind: "revolute", axis: axis(motion.rotationAxis), value: turned.get(idOf(f)) ?? motion.rotationValue }
+          : motion.jointType === T.SliderJointType ? { kind: "slider", axis: axis(motion.slideDirection), value: turned.get(idOf(f)) ?? motion.slideValue }
             : cannot(`a ${words(kind(motion)).replace(" joint motion", "")} joint`);
       const limits = read(motion, how.kind === "slider" ? "slideLimits" : "rotationLimits");
       if (["isMinimumValueEnabled", "isMaximumValueEnabled", "isRestValueEnabled"].some((on) => read(limits, on))) jointsWithLimits.push(f.name);
@@ -561,6 +561,9 @@
       };
     },
   };
+
+  const sheet = sheets({ read, kind, list, xyz, far, native, cannot, quantity, face, edge, profile, idOf, drawn });
+  Object.assign(READ, sheet.READ);
 
   // --- the document ------------------------------------------------------------------------------------
 
@@ -578,8 +581,15 @@
   const several = list(read(design, "materials")).some((m) => m.name !== "Steel" || Math.abs(dense(m) - 7850) > 0.01);
   const sleeping = [], ending = [];
   // What makes a feature of these keeps every body there is.
-  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer"];
+  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer", "sheet"];
   const full = (component) => list(component.bRepBodies).filter((b) => b.faces.count > 0);
+  // Right after a refold Fusion can show the part on its other side until it computes again. That undoes what joints
+  // were driven to, so those are read before it. All this is taken back when the pull is done.
+  const turned = new Map(), items = Array.from({ length: end }, (_, i) => read(timeline.item(i), "entity"));
+  if (items.some((entity) => kind(entity) === "RefoldFeature")) {
+    items.forEach((entity, i) => { if (kind(entity) === "Joint") turned.set(`f${i + 1}`, read(entity.jointMotion, "rotationValue") ?? read(entity.jointMotion, "slideValue")); });
+    design.computeAll();
+  }
   const steps = [], parts = [], called = (item) => read(item.entity, "name") ?? item.name;
   // What was pinned or let go since the last step. Fusion only lets parts in the root itself be asked.
   const pins = () => {
@@ -590,6 +600,9 @@
       else (step.pins ??= []).push({ after, on: !was?.on });
     }
   };
+  // When the timeline goes on over an unfold, Fusion tells of a body what it told of the folded one, if it was asked.
+  // By way of the beginning it forgets that.
+  let unrolled = false;
   for (let i = 0; i < end; i += 1) {
     const item = timeline.item(i), what = kind(item.entity);
     [off, woken] = [asleep.includes(i), []];
@@ -604,6 +617,9 @@
         item.isSuppressed = false;
         woken = asleep.filter((k) => k < i && !timeline.item(k).isSuppressed);
       }
+      const unrolls = [i, ...woken].some((k) => kind(items[k]) === "UnfoldFeature");
+      if (unrolled || unrolls) timeline.moveToBeginning();
+      unrolled = unrolls;
       // What a feature is made from can only be seen from just before it.
       item.rollTo(what !== "Occurrence");
       if (what !== "Occurrence") pins();
@@ -640,6 +656,7 @@
       beyond.push(`${name}: ${why ?? `could not be read (${e.message})`}`);
     }
   }
+  if (unrolled) timeline.moveToBeginning();
   timeline.markerPosition = end;
   pins();
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
@@ -647,6 +664,15 @@
   const inside = list(design.allComponents).filter((c) => ids.has(c.id));
   const standing = inside.flatMap((c) => list(c.bRepBodies).filter((b) => b.faces.count > 0));
   const noted = (of, name) => read(read(of, "attributes")?.itemByName("Mahito", name), "value") ?? null;
+  for (const c of inside) {
+    try {
+      const told = JSON.parse(noted(c, "rule")), rule = sheet.ruleOf(c) ?? (told && sheet.noted(told));
+      if (told && !rule) notes.push(`${c.name}: the sheet metal rule ${told.name} was left out, as a parameter it goes by is not in the design any more`);
+      if (rule) components.find((known) => known.id === ids.get(c.id)).rule = rule;
+    } catch (e) {
+      beyond.push(`${c.name}: ${/beyond:(.*)$/s.exec(e.message)?.[1] ?? `its sheet metal rule could not be read (${e.message})`}`);
+    }
+  }
   // Only the name and the density of a material count here. Two can have one name there, but not here.
   const materials = [], entered = new Map();
   const material = (m) => {
@@ -704,7 +730,7 @@
   const units = design.fusionUnitsManager.defaultLengthUnits;
   const stamp = noted(design, "document") && { document: noted(design, "document"), content: noted(design, "content") };
   return {
-    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, timeline: steps, materials, bodies },
+    outline: { mahito: 1, name: root.name, units: LENGTHS.includes(units) ? units : "mm", parameters, components, rules: sheet.rules, timeline: steps, materials, bodies },
     design: root.id, notes, beyond, ...(stamp ? { stamp } : {}),
   };
 }

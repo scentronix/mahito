@@ -1627,9 +1627,9 @@ fn a_push_says_which_suppressed_feature_has_nothing_to_be_made_on() {
     assert!(error["message"].as_str().unwrap().starts_with("Fillet1 is suppressed, and where it goes"), "{error}");
 }
 
-/// What Fusion makes otherwise is taken back there, and what is not asked for is not sent.
+/// It is only sent when that is asked for, and what Fusion makes otherwise is taken back there.
 #[test]
-fn sheet_metal_is_pushed_whole_or_not_at_all() {
+fn sheet_metal_goes_there_and_back_whole_or_not_at_all() {
     let here = Folder::new();
     let fusion = Fusion::new(&here);
     here.ma(&["new", "part"]);
@@ -1639,6 +1639,9 @@ fn sheet_metal_is_pushed_whole_or_not_at_all() {
     let pushed = here.ma(&["push", "--sheet-metal"]);
     assert_eq!(pushed["same"], true, "{pushed}");
     assert_eq!(fusion.design().model.doc.timeline.len(), 3);
+    assert_eq!(here.ma(&["verify"])["same"], true);
+    let pulled = here.ma(&["pull"]);
+    assert_eq!((&pulled["same"], &pulled["features"]), (&json!(true), &json!(3)), "{pulled}");
 
     // It makes another shape. That shows in the comparison, or before it, where something is not found.
     let refused = || {

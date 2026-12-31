@@ -389,10 +389,10 @@ pub const COMMANDS: &[Command] = &[
         summary: "Read a design from Fusion into a document.",
         details: "Reads the design in front in Fusion, or the session's, feature by feature. It goes into the document \
                   named with --document, or the one the design was pushed from, as one step to undo; otherwise into \
-                  a new document. A design with something Mahito's own modeller does not have is refused, and the \
-                  answer lists what that is. So is a pull into a document with something in it, unless it is as it \
-                  was last pushed or pulled and what comes back is the `same`, and into one that only has the design's \
-                  name and is not known to be this design.",
+                  a new document. A design with something that a document cannot have or that Fusion does not tell \
+                  is refused, and the answer lists what that is. So is a pull into a document with something in it, \
+                  unless it is as it was last pushed or pulled and what comes back is the `same`, and into one that \
+                  only has the design's name and is not known to be this design.",
         params: &[param("overwrite", Kind::Flag, "Replace the document all the same.")],
         examples: &["pull", "pull -d plate.mahito -s plate", "pull --overwrite"],
     },
