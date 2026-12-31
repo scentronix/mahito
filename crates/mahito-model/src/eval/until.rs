@@ -43,26 +43,31 @@ fn moved(flat: &Flat, by: V3) -> Flat {
 }
 
 impl Work<'_> {
-    /// The plane that something means for a profile, and the same without its offset.
-    fn flat_of(&self, until: &mut Until, home: &Frame) -> Result<[Flat; 2]> {
-        let offset = self.value(&until.offset);
-        let flat = match &mut until.what {
+    /// The plane of a construction plane or a flat face.
+    pub(super) fn plane_of(&self, what: &mut Target, round: &str) -> Result<Flat> {
+        match what {
             Target::Plane(plane) => {
                 let frame = self.plane(plane)?;
-                Flat::through(frame.o, frame.z)
+                Ok(Flat::through(frame.o, frame.z))
             }
-            Target::Vertex(vertex) => Flat::through(corner(self.own(), vertex)?, home.z),
             Target::Face(face) => {
                 let (body, f) = self.face(face)?;
                 let brep = body.brep();
                 if !brep.surface(f).is_plane() {
-                    return Err(ModelError::needs_fusion("An extrusion from a round face"));
+                    return Err(ModelError::needs_fusion(round));
                 }
-                Flat::through(brep.faces[f].inside, brep.normal(f, brep.faces[f].inside))
+                Ok(Flat::through(brep.faces[f].inside, brep.normal(f, brep.faces[f].inside)))
             }
-            Target::Body(_) => {
-                return Err(ModelError::model("An extrusion starts from a plane or a face, not a body."));
-            }
+            Target::Vertex(_) | Target::Body(_) => Err(ModelError::model("That is not a plane or a face.")),
+        }
+    }
+
+    /// The plane that something means for a profile, and the same without its offset.
+    fn flat_of(&self, until: &mut Until, home: &Frame) -> Result<[Flat; 2]> {
+        let offset = self.value(&until.offset);
+        let flat = match &mut until.what {
+            Target::Vertex(vertex) => Flat::through(corner(self.own(), vertex)?, home.z),
+            other => self.plane_of(other, "An extrusion from a round face")?,
         };
         if flat.n.dot(home.z).abs() < 1e-9 {
             return Err(ModelError::model("What it goes up to or starts from is square to the plane of its profile."));

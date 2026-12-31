@@ -764,6 +764,162 @@ fn a_wall_goes_along_curves_that_do_not_close() {
     ]);
 }
 
+/// Which way the edges in level planes run. `runs` has them by how high they are, or how far they are turned: of each
+/// `+` if it goes along x, along y or, if it is round, to the left, the straight ones first and from left to right.
+const RUNS: &str = r#"
+const one = (d, taper = 0, way = UP) => (i) => i.setOneSideExtent(dist(d), way, deg(taper)), both = (i) => i.setSymmetricExtent(mm(10), false)
+const to = (z, way = UP, taper = 0) => (i) => i.setOneSideExtent(F.ToEntityExtentDefinition.create(plane(z), false), way, deg(taper))
+const two = (a, b, s = 0, t = 0) => (i) => i.setTwoSidesExtent(dist(a), dist(b), deg(s), deg(t)), on = (z) => F.FromEntityStartDefinition.create(plane(z), mm(0))
+const { Side1: IN, Center: MID, Side2: OUT } = F.ThinExtrudeWallLocation
+let back = false
+const drawn = (s, a, b) => (back ? line(s, b, a) : line(s, a, b))
+const plate = (x = 0, hole = true) => {
+  const s = sketch(), p = (a, b) => point(x + a, b, 0)
+  drawn(s, p(0, 0), p(2, 0)); drawn(s, p(0, 2), p(2, 2)); drawn(s, p(2, 0), p(2, 2)); s.sketchCurves.sketchArcs.addByThreePoints(p(0, 0), p(-1, 1), p(0, 2))
+  if (hole) circle(s, x + 1, 1, 0.3)
+  return s.profiles.toArray().sort((a, b) => area(b) - area(a))[0]
+}
+const wall = (place, set, hole = false) => make(plate(0, hole), (i) => { set(i); i.setThinExtrude(place, mm(1)) })
+const along_ = (points, place, set, round) => {
+  const s = sketch(), at = [point(...points[0], 0)], all = []
+  for (const p of points.slice(1)) { const l = drawn(s, at.at(-1), point(...p, 0)); at.push(back ? l.startSketchPoint : l.endSketchPoint); all.push(l) }
+  if (round) all.push(s.sketchCurves.sketchArcs.addByThreePoints(at.at(-1), point(1, 3, 0), point(0, 2, 0)))
+  return make(root.createOpenProfile(collection(all), false), (i) => { set(i); i.setThinExtrude(place, mm(1)) })
+}
+const angles = (a, b) => (i) => i.setTwoSideAngleExtent(deg(a), deg(b))
+const corners = [[0, 0], [2, 0], [2, 2], [0, 2]], spin = (set, on = false) => {
+  const i = revolves.createInput(on ? outline(back ? corners.toReversed() : corners) : plate(3), root.yConstructionAxis, NEW); set(i); return revolves.add(i)
+}
+const runs = (f) => {
+  const turned = f.objectType.includes("Revolve"), far = (p) => Math.hypot(p.x, p.z), out = []
+  const put = (p) => (turned ? { h: far(p) > 1e-6 ? Math.atan2(-p.z, p.x) * 180 / Math.PI : 0, x: far(p), y: p.y } : { h: p.z * 10, x: p.x, y: p.y })
+  for (const e of f.bodies.toArray().flatMap((b) => b.edges.toArray())) {
+    const g = e.geometry
+    if (g.objectType.endsWith("3D") && !g.objectType.endsWith("Line3D")) {
+      const c = put(g.center), a = turned ? c.h * Math.PI / 180 : 0, up = g.normal.x * Math.sin(a) + g.normal.z * Math.cos(a)
+      if (Math.abs(up) > 0.9) out.push([c.h, 1, c.x, c.y, g.radius, up])
+    } else {
+      const [p, q] = [g.startPoint, g.endPoint].map(put), dx = q.x - p.x, dy = q.y - p.y
+      if (turned || Math.abs(p.h - q.h) < 1e-6) out.push([(p.x > q.x ? p : q).h, 0, (p.x + q.x) / 2, (p.y + q.y) / 2, 0, Math.abs(dx) > Math.abs(dy) ? dx : dy])
+    }
+  }
+  const all = out.map(([h, ...rest]) => [Math.round(h), ...rest.map((v, i) => (i === 4 ? v : Math.round(v * 100)))])
+  all.sort((a, b) => a.map((v, i) => v - b[i]).find((d) => d !== 0) ?? 0)
+  return [...new Set(all.map(([h]) => h))].map((h) => `${h}:` + all.filter((e) => e[0] === h).map((e) => (e[5] > 0 ? "+" : "-")).join("")).join(" ")
+}
+"#;
+
+/// What each way makes of an outline drawn to and fro, and of the same with its lines drawn the other way round.
+#[test]
+fn edges_run_as_in_fusion() {
+    let cases = [
+        ("up", "one(10)", ["0:++++- 10:+-++-", "0:---+- 10:+-++-"]),
+        ("up, taper", "one(10, 5)", ["0:+++++ 10:-+---", "0:---++ 10:-+---"]),
+        ("down", "one(10, 0, DOWN)", ["-10:-+--+ 0:++++-", "-10:-+--+ 0:---+-"]),
+        ("down, taper", "one(10, 5, DOWN)", ["-10:+-+++ 0:++++-", "-10:+-+++ 0:---+-"]),
+        ("offset", "(i) => { i.startExtent = off(5); one(10)(i) }", ["5:++++- 15:+-++-", "5:---+- 15:+-++-"]),
+        ("offset, taper", "(i) => { i.startExtent = off(5); one(10, 5)(i) }", ["5:+++++ 15:-+---", "5:---++ 15:-+---"]),
+        (
+            "offset below, down",
+            "(i) => { i.startExtent = off(-5); one(10, 0, DOWN)(i) }",
+            ["-15:-+--+ -5:++++-", "-15:-+--+ -5:---+-"],
+        ),
+        ("to a level face", "to(20)", ["0:++++- 20:+-++-", "0:---+- 20:+-++-"]),
+        ("down to a level face", "to(-20, DOWN)", ["-20:-+--+ 0:++++-", "-20:-+--+ 0:---+-"]),
+        ("up to a level face, taper", "to(20, UP, 5)", ["0:+++++ 20:+-++-", "0:---++ 20:+-++-"]),
+        (
+            "from a level face",
+            "(i) => { i.startExtent = on(-10); one(20)(i) }",
+            ["-10:-+--+ 10:+-++-", "-10:-+--+ 10:+-++-"],
+        ),
+        (
+            "from a face above, up",
+            "(i) => { i.startExtent = on(10); one(10)(i) }",
+            ["10:-+--+ 20:+-++-", "10:-+--+ 20:+-++-"],
+        ),
+        (
+            "from a face above, down",
+            "(i) => { i.startExtent = on(30); one(10, 0, DOWN)(i) }",
+            ["20:-+--+ 30:+-++-", "20:-+--+ 30:+-++-"],
+        ),
+        (
+            "from a face below, up, taper",
+            "(i) => { i.startExtent = on(-10); one(20, 5)(i) }",
+            ["-10:-+--+ 10:-+---", "-10:-+--+ 10:-+---"],
+        ),
+        (
+            "symmetric, taper",
+            "(i) => i.setSymmetricExtent(mm(10), false, deg(5))",
+            ["-10:+-+++ 0:+++++ 10:-+---", "-10:+-+++ 0:---++ 10:-+---"],
+        ),
+        ("two sides, tapers", "two(10, 5, 5, -3)", ["-5:+-+++ 0:+++++ 10:-+---", "-5:+-+++ 0:---++ 10:-+---"]),
+        ("both ways, one taper", "two(10, 5, 5, 0)", ["-5:-+--+ 0:+++++ 10:-+---", "-5:-+--+ 0:---++ 10:-+---"]),
+        ("both ways, the other taper", "two(10, 5, 0, 5)", ["-5:+-+++ 0:++++- 10:+-++-", "-5:+-+++ 0:---+- 10:+-++-"]),
+        ("both ways, one slope", "two(10, 5, 5, -5)", ["-5:+-+++ 10:-+---", "-5:+-+++ 10:-+---"]),
+        ("two sides, above", "two(20, -10)", ["10:+-++- 20:+-++-", "10:+-++- 20:+-++-"]),
+        ("two sides, below", "two(-10, 20)", ["-20:-+--+ -10:-+--+", "-20:-+--+ -10:-+--+"]),
+        ("above, tapers", "two(20, -10, 5, 5)", ["10:+-++- 20:-+---", "10:+-++- 20:-+---"]),
+        ("below, tapers", "two(-10, 20, 5, 5)", ["-20:+-+++ -10:-+--+", "-20:+-+++ -10:-+--+"]),
+        ("wall inside", "wall(IN, one(10))", ["0:+-++++++ 10:-++--+-+", "0:+---+-++ 10:-++--+-+"]),
+        ("wall, down", "wall(IN, one(10, 0, DOWN))", ["-10:+--++-+- 0:-+++-+-+", "-10:+--++-+- 0:-+-----+"]),
+        ("wall, taper", "wall(IN, one(10, 5))", ["0:+-++++++ 10:-+-+----", "0:+---+-++ 10:-+-+----"]),
+        ("wall inside, both ways", "wall(IN, both)", ["-10:+--++-+- 10:-++--+-+", "-10:+--++-+- 10:-++--+-+"]),
+        ("wall centre", "wall(MID, one(10))", ["0:+--++-++ 10:-+-+---+", "0:+--++-++ 10:-+-+---+"]),
+        ("wall outside", "wall(OUT, one(10))", ["0:+--++-++ 10:-+-+---+", "0:+--++-++ 10:-+-+---+"]),
+        ("wall outside, down", "wall(OUT, one(10, 0, DOWN))", ["-10:+--++-+- 0:-+-+---+", "-10:+--++-+- 0:-+-+---+"]),
+        ("wall outside, taper", "wall(OUT, one(10, 5))", ["0:+--++-++ 10:-+-+----", "0:+--++-++ 10:-+-+----"]),
+        ("wall outside, both ways", "wall(OUT, both)", ["-10:+--++-+- 10:-+-+---+", "-10:+--++-+- 10:-+-+---+"]),
+        (
+            "wall inside, with a hole",
+            "wall(IN, one(10), true)",
+            ["0:+-++++++-- 10:-++--+-+-+", "0:+---+-++-- 10:-++--+-+-+"],
+        ),
+        (
+            "wall outside, with a hole",
+            "wall(OUT, one(10), true)",
+            ["0:+--++-++-- 10:-+-+---+-+", "0:+--++-++-- 10:-+-+---+-+"],
+        ),
+        ("wall along a line", "along_([[0, 0], [2, 0]], IN, one(10))", ["0:-++- 10:-++-", "0:+--+ 10:+--+"]),
+        ("line, centre", "along_([[0, 0], [2, 0]], MID, one(10))", ["0:-++- 10:-++-", "0:+--+ 10:+--+"]),
+        ("line, side 2", "along_([[0, 0], [2, 0]], OUT, one(10))", ["0:-++- 10:-++-", "0:+--+ 10:+--+"]),
+        ("line, down", "along_([[0, 0], [2, 0]], IN, one(10, 0, DOWN))", ["-10:-++- 0:-++-", "-10:+--+ 0:+--+"]),
+        ("line, both ways", "along_([[0, 0], [2, 0]], IN, both)", ["-10:-++- 10:-++-", "-10:+--+ 10:+--+"]),
+        (
+            "corner, side 1",
+            "along_([[0, 0], [2, 0], [2, 2]], IN, one(10))",
+            ["0:-+++++ 10:-+++++", "0:----+- 10:-+++++"],
+        ),
+        (
+            "corner and arc, centre",
+            "along_([[0, 0], [2, 0], [2, 2]], MID, one(10), true)",
+            ["0:--++++++ 10:--++++++", "0:------++ 10:--++++++"],
+        ),
+        ("turned to YZ", "spin((i) => i.setOneSideToExtent(YZ))", ["-90:+-++- 0:++++-", "-90:+-++- 0:---+-"]),
+        ("turned 90 and -30", "spin(angles(90, -30))", ["-90:+-++- -30:+-++-", "-90:+-++- -30:+-++-"]),
+        ("turned -30 and 90", "spin(angles(-30, 90))", ["30:-+--+ 90:-+--+", "30:-+--+ 90:-+--+"]),
+        ("on the axis, 50 and 20", "spin(angles(50, 20), true)", ["-50:+-+ 0:- 20:-+-", "-50:+-+ 0:+ 20:-+-"]),
+        ("on the axis, to YZ", "spin((i) => i.setOneSideToExtent(YZ), true)", ["-90:+-+ 0:++-+", "-90:+-+ 0:+-+-"]),
+    ];
+    for turned in [false, true] {
+        let made: Vec<String> = cases
+            .iter()
+            .map(|(_, set, _)| {
+                let whole = ["wall(", "along_(", "spin("].iter().any(|own| set.starts_with(own));
+                if whole { format!("() => {set}") } else { format!("() => make(plate(), {set})") }
+            })
+            .collect();
+        let script = format!("{RUNS} back = {turned}; return [{}].map((f) => runs(f()))", made.join(",\n"));
+        let (_, all) = ask(&script).unwrap_or_else(|e| panic!("{e}"));
+        let wrong: Vec<String> = cases
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, _, want))| all[*i] != want[usize::from(turned)])
+            .map(|(i, (name, _, want))| format!("{name}, {turned}: {} for {}", all[i], want[usize::from(turned)]))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
 /// Which side of an open profile is its inside: read off from the box round the wall.
 #[test]
 fn the_inside_of_an_open_profile_is_what_it_bounds() {
@@ -1279,6 +1435,129 @@ fn what_is_only_partly_there_is_no_end() {
     ]);
 }
 
+/// The same for revolutions: a plate that stands on the axis at an angle, and is told by the side that looks back.
+const TURNS: &str = r#"
+const meet = (e, hint) => turn((i) => i.setOneSideToExtent(e, hint))
+const plate = (angle, r0 = 0.5, r1 = 3, y0 = -10, long = 30) => {
+  const t = angle * Math.PI / 180, at = (r, h) => [r * Math.cos(t) - h * Math.sin(t), 0, r * Math.sin(t) + h * Math.cos(t)]
+  const b = make(outline([at(r0, 0), at(r1, 0), at(r1, 0.4), at(r0, 0.4)], XZ), (i) => { i.startExtent = off(y0); i.setOneSideExtent(dist(long), UP) }).bodies.item(0)
+  return flat(b, Math.sin(t), 0, -Math.cos(t))
+}
+const leaning = () => {
+  const b = make(outline([[0, -1, 0.3], [0, 2, 0.9], [0, 2, 2], [0, -1, 2]], YZ), (i) => i.setTwoSidesExtent(dist(30), dist(30))).bodies.item(0)
+  return b.faces.toArray().find((f) => { const n = f.evaluator.getNormalAtPoint(f.pointOnFace)[1]; return Math.abs(n.z) > 0.1 && Math.abs(n.y) > 0.1 })
+}
+"#;
+
+#[test]
+fn a_revolution_turns_until_it_meets_something() {
+    let of = |script: &str| format!("{TURNS} {script}");
+    ends(&[
+        ("a face", &of("return meet(plate(40))"), [1.04719755, 6.1887902], 6),
+        ("whatever its hint", &of("return meet(plate(40), vector(0, 0, -1))"), [1.04719755, 6.1887902], 6),
+        // All of the plane counts, also past the axis and beside the face.
+        ("a face behind it", &of("return meet(plate(-70))"), [2.87979327, 13.51917306], 6),
+        ("a face past half a turn", &of("return meet(plate(200))"), [0.52359878, 4.0943951], 6),
+        ("a small face", &of("return meet(plate(40, 1.3, 1.6, 2, 3))"), [1.04719755, 6.1887902], 6),
+        ("a plane", &of("return meet(YZ)"), [2.35619449, 11.42477796], 6),
+        ("a plane beside the axis", &of("return meet(plane(8))"), [0.85259819, 5.68855558], 6),
+        (
+            "a vertex",
+            &of(
+                "return meet(plate(40).body.vertices.toArray().find((v) => Math.abs(Math.atan2(v.geometry.z, v.geometry.x) * 180 / Math.PI - 40) < 1e-6))",
+            ),
+            [1.04719755, 6.1887902],
+            6,
+        ),
+    ]);
+    // The integral of r asin((0.5 + 0.2 y) / r).
+    let (model, bodies) = build(&format!("{BOX}{ENDS}{TURNS} return meet(leaning())")).expect("it is made");
+    let ([volume, _], faces) = sums(&bodies);
+    assert!((volume - 0.620728532423).abs() < 1e-9 && faces == 6, "{volume} with {faces}");
+    assert_eq!(carried("a plane that leans along the axis", &model), "");
+    no_end(&[
+        ("never meets", &of("return meet(plane(15))")),
+        ("touches or cuts through", &of("return meet(ramp())")),
+        ("square to its axis", &of("return meet(XZ)")),
+        ("in the plane of its profile", &of("return meet(XY)")),
+        ("NEEDS_FUSION", &of("return meet(plate(40).body)")),
+        ("NEEDS_FUSION", &of("return meet(plate(-40).body.vertices.item(0))")),
+        (
+            "NEEDS_FUSION",
+            &of(
+                "return meet(extrudes.addSimple(disc(5, 5, 1), mm(10), NEW).bodies.item(0).faces.toArray().find((f) => f.geometry.objectType.endsWith('Cylinder')))",
+            ),
+        ),
+        (
+            "Repeating a revolution that goes up to something",
+            &of(
+                "const f = meet(YZ), rows = root.features.rectangularPatternFeatures; return rows.add(rows.createInput(collection([f]), root.xConstructionAxis, value('2'), mm(50), F.PatternDistanceType.SpacingPatternDistanceType))",
+            ),
+        ),
+    ]);
+    // It follows what it meets.
+    let script = format!(
+        "{BOX}{ENDS}{TURNS} const q = plane(5), f = meet(q); q.definition.offset.expression = '8 mm'; return f"
+    );
+    let (_, bodies) = build(&script).expect("it is made");
+    assert!((sums(&bodies).0[0] - 0.85259819).abs() < 1e-8);
+}
+
+/// The ways that are exact for any curve, and not those that bend it or cut it off.
+#[test]
+fn ellipses_and_splines_go_only_the_ways_that_keep_them_exact() {
+    let bent = r#"
+const oval = (on = XY) => { const s = root.sketches.addWithoutEdges(on); s.sketchCurves.sketchEllipses.add(point(5, 5, 0), point(7, 5, 0), point(5, 6, 0)); return prof(s) }
+const blob = (on = XY) => { const s = root.sketches.addWithoutEdges(on); s.sketchCurves.sketchFittedSplines.add(collection([point(5, 5, 0), point(8, 5, 0), point(6, 8, 0)])).isClosed = true; return prof(s) }
+const spin = (p, set) => { const i = revolves.createInput(p, root.yConstructionAxis, NEW); set(i); return revolves.add(i) }
+const aside = () => { const i = root.constructionPlanes.createInput(); i.setByAngle(root.yConstructionAxis, deg(-50), XY); return root.constructionPlanes.add(i) }
+"#;
+    let whole = |p: &str, script: &str| format!("{BOX}{ENDS}{TURNS}{bent} const p = {p}(); {script}");
+    // The area and the length of the outline: of the spline as `addSimple` has them.
+    let (oval, blob) = ([std::f64::consts::TAU, 9.688448220547673], [10.512608544585166, 11.565315832671794]);
+    let straight = [
+        ("from an offset", "return from(off(5), (i) => i.setDistanceExtent(false, mm(10)), p)", 1.0),
+        ("to both sides", "return make(p, (i) => i.setTwoSidesExtent(dist(10), dist(5)))", 1.5),
+        ("with one below", "return make(p, (i) => i.setTwoSidesExtent(dist(10), dist(-5)))", 0.5),
+        ("up to a level", "return make(p, (i) => i.setOneSideExtent(to(plane(20)), UP))", 2.0),
+        ("from a level", "return from(at(plane(20)), (i) => i.setDistanceExtent(false, mm(10)), p)", 1.0),
+    ];
+    let scripts = [("oval", oval), ("blob", blob)].map(|(p, [area, round])| {
+        let sizes = |h: f64| [area * h, 2.0 * area + round * h];
+        straight.map(|(name, script, h)| (format!("{p} {name}"), whole(p, script), sizes(h)))
+    });
+    // Its centre goes round as far as the plane is.
+    let angle = 50_f64.to_radians();
+    let turned = [oval[0] * 5.0 * angle, 2.0 * oval[0] + oval[1] * 5.0 * angle];
+    let round = [
+        ("oval by angles on one side", "return spin(p, (i) => i.setTwoSideAngleExtent(deg(70), deg(-20)))"),
+        ("oval up to a plane through its axis", "return spin(p, (i) => i.setOneSideToExtent(aside()))"),
+    ]
+    .map(|(name, script)| (name.to_owned(), whole("oval", script), turned));
+    let cases: Vec<Case> =
+        scripts.iter().flatten().chain(&round).map(|(name, script, sizes)| (&**name, &**script, *sizes, 3)).collect();
+    every(&cases);
+
+    let no: Vec<_> = [
+        ("Tapering a profile with", "make(p, (i) => i.setTwoSidesExtent(dist(10), dist(5), deg(5), deg(0)))"),
+        ("Tapering a profile with", "make(p, (i) => i.setSymmetricExtent(mm(10), false, deg(5)))"),
+        (
+            "A thin extrusion along",
+            "make(p, (i) => { one(10)(i); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1)) })",
+        ),
+        ("up to something that slants", "until(roof(), 0, 0, p)"),
+        ("up to something that slants", "from(at(ramp()), one(90), p)"),
+        ("up to something that is not flat", "make(p, (i) => i.setOneSideExtent(to(box(0, 0, 9, 9, 10, 40)), UP))"),
+        ("as a profile", "up(make(p, one(10)).endFaces.item(0))"),
+        ("with an angle each way", "spin(p, (i) => i.setTwoSideAngleExtent(deg(30), deg(20)))"),
+        ("something its axis is not in", "spin(p, (i) => i.setOneSideToExtent(plane(90, YZ)))"),
+        ("elliptical or a free-form face", "until(make(p, one(10)).sideFaces.item(0), 0, 0, square(0, 1, XZ))"),
+    ]
+    .into_iter()
+    .flat_map(|(words, script)| ["oval", "blob"].map(|p| (words, whole(p, script))))
+    .collect();
+    refused(&no.iter().map(|(words, script)| (*words, &**script)).collect::<Vec<_>>());
+}
 /// Which surface it goes up to can only be said before, and then nothing has changed.
 #[test]
 fn what_a_made_extrusion_goes_up_to_stays() {
@@ -1369,6 +1648,52 @@ fn a_taper_that_is_zero_for_now_is_kept() {
     let (b, h) = (1.0 + 4.0 * 5f64.to_radians().tan(), 2.0);
     assert!((sums(&bodies).0[0] - (144.0 - 2.0 * h / 3.0 * (1.0 + b + b * b))).abs() < 1e-8, "{bodies}");
     assert_eq!(carried("tilt", &model), "");
+}
+
+/// The axis of a round face runs the way its side was extruded, and zero of a tangent plane is at the axes of the
+/// sketch. Nobody has looked at which way the edges of the new ways run, nor at what starts at a face.
+#[test]
+fn what_is_built_on_the_new_ways_is_as_in_fusion_or_refused() {
+    let build = |list: &str, how: &str, of: &str| {
+        let way = if list == "Axes" { "direction" } else { "normal" };
+        format!(
+            "{BOX}{ENDS} const f = {of}, i = root.construction{list}.createInput(); i.{how}; const d = root.construction{list}.add(i).geometry.{way}; return [d.x, d.y, d.z]"
+        )
+    };
+    let round = "f.bodies.item(0).faces.toArray().find((s) => s.geometry.objectType.endsWith('Cylinder'))";
+    let side = "f.sideFaces.item(0)";
+    let along = "f.bodies.item(0).edges.toArray().find((e) => Math.abs(e.startVertex.geometry.z - e.endVertex.geometry.z) > 0.5)";
+    let (axis, tangent) = (format!("setByCircularFace({round})"), format!("setByTangent({round}, deg(0), XZ)"));
+    let (offset, edge) = (format!("setByOffset({side}, mm(1))"), format!("setByEdge({along})"));
+    let late = |z: i32| format!("make(disc(5, 5, 1), (i) => i.setOneSideExtent(to(plane({z})), UP))");
+    let sides = |one: i32| format!("make(square(), (i) => i.setTwoSidesExtent(dist({one}), dist(20)))");
+    let on_face = "make(disc(5, 5, 1), (i) => { one(10)(i); i.startExtent = at(top(box(0, 0, 9, 9))) })";
+    let thin = "make(square(), (i) => { one(10)(i); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1)) })";
+    refused(&[
+        ("Something built on the axis of a round face", &build("Axes", &axis, on_face)),
+        ("Which way that edge goes", &build("Axes", &edge, "until(roof())")),
+        ("Which way that edge goes", &build("Axes", &edge, thin)),
+        // One of the four runs down.
+        ("Which way that edge goes", &build("Axes", &edge, &sides(10))),
+        ("Which way that edge goes", &build("Axes", &edge, &sides(-10))),
+        (
+            "Which way that edge goes",
+            &build("Axes", &edge, "make(square(), (i) => i.setSymmetricExtent(mm(10), true))"),
+        ),
+    ]);
+    for (script, way) in [
+        (build("Axes", &axis, &late(25)), [0, 0, 1]),
+        (build("Axes", &axis, &late(-25)), [0, 0, -1]),
+        (build("Axes", &axis, "make(disc(5, 5, 1), one(10))"), [0, 0, 1]),
+        (build("Planes", &tangent, &late(25)), [0, -1, 0]),
+        (build("Planes", &tangent, "make(disc(5, 5, 1), one(10))"), [0, -1, 0]),
+        (build("Planes", &offset, thin), [0, -1, 0]),
+        (build("Axes", &edge, "make(square(), one(10))"), [0, 0, 1]),
+    ] {
+        let script = format!("return (() => {{ {script} }})()");
+        let (_, told) = ask(&script).unwrap_or_else(|e| panic!("{script}: {e}"));
+        assert_eq!(told, json!(way), "{script}");
+    }
 }
 
 /// A side of several curves has the names of all of them. Curves come together and apart when a sketch changes, so
@@ -1522,5 +1847,19 @@ fn an_image_joins_what_the_new_ways_made() {
             "{script}: {is:?}, {faces}"
         );
         assert_eq!(carried(&script, &model), "");
+    }
+}
+
+/// Nobody has looked at what Fusion does with these.
+#[test]
+fn copies_of_what_finds_its_end_are_refused() {
+    let to = "const f = make(square(1, 2), (i) => i.setOneSideExtent(F.ToEntityExtentDefinition.create(plane(20), false), UP))";
+    let side = "const f = make(square(1, 2), (i) => i.setTwoSidesExtent(dist(10), F.ToEntityExtentDefinition.create(plane(-20), false)))";
+    let start = "const f = from(F.FromEntityStartDefinition.create(plane(20), mm(0)), (i) => i.setDistanceExtent(false, mm(10)), square(1, 2))";
+    let turned = "const f = turn((i) => i.setOneSideToExtent(YZ))";
+    for make in [to, side, start, turned] {
+        for copy in ["gap([f])", "round([f])", "follow([f])", "mirrored([f], plane(70, YZ))"] {
+            refused(&[("that goes up to something", &format!("{COPIES} {make}; {copy}"))]);
+        }
     }
 }

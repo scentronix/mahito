@@ -7,7 +7,7 @@ use crate::boolean::{Op, combine, crossed, untangle};
 use crate::brep::{Brep, Edge, holds_true};
 use crate::clearance::{Extent, Shape, nearest};
 use crate::math::{V3, WELD};
-use crate::solid::{Facet, FxMap, KernelError, Label, Pool, Result, Solid};
+use crate::solid::{Facet, FxMap, KernelError, Label, Pool, Result, Settled, Solid};
 use crate::surface::{Flat, Surface, settle};
 
 /// The solid with its faces on other surfaces.
@@ -395,8 +395,12 @@ pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
             // The edges inside run as those outside that they are the wall's thickness from.
             for face in &mut out.faces {
                 if let Some(outside) = brep.solid.faces.iter().find(|own| face.label == hidden(&own.label)) {
-                    let inside = |(flat, left): (Flat, bool)| (Flat { n: -flat.n, d: thickness - flat.d }, !left);
-                    face.settled = outside.settled.map(inside);
+                    let inside = |s: &Settled| Settled {
+                        flat: Flat { n: -s.flat.n, d: thickness - s.flat.d },
+                        left: !s.left,
+                        ..*s
+                    };
+                    face.settled = outside.settled.iter().map(inside).collect();
                 }
             }
             if !way.tangled || hollow(brep, open, &out) {

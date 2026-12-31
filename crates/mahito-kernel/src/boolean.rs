@@ -179,7 +179,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     // nor for what the two have in common if the first ends in that plane too: Fusion goes by the first there.
     let first_ends = |flat: &Flat| a.facets.iter().any(|f| f.flat.is_level(flat));
     for face in second.iter_mut() {
-        face.settled.take_if(|(flat, _)| turned || (op == Op::Intersection && first_ends(flat)));
+        face.settled.retain(|s| !turned && (op != Op::Intersection || !first_ends(&s.flat)));
     }
     let range = |faces: &[Face]| faces.iter().fold((0, 0), |(low, high), f| (low.min(f.rank), high.max(f.rank)));
     let ((low, high), (least, most)) = (range(first), range(second));

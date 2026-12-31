@@ -8,7 +8,7 @@ use crate::arrange;
 use crate::curves::{Drawn, Oval, Stretch};
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve};
-use crate::solid::{Back, Face, Facet, KernelError, Label, Pool, Result, Solid};
+use crate::solid::{Back, Face, Facet, KernelError, Label, Pool, Result, Settled, Solid};
 use crate::surface::{Flat, Surface};
 use crate::taper::{apart, closing};
 
@@ -707,21 +707,32 @@ pub(crate) fn check_profile(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-/// Which way the edges run that sides have with the start.
+/// Which way the edge runs that a side has with an end.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub side: Label,
+    pub end: Label,
+    /// Whether it goes counter-clockwise round the end.
+    pub left: bool,
+    /// See [`Settled::shared`]. It holds for the holes of a taper as well, which have a rule of their own.
+    pub shared: bool,
+}
+
+/// Which way the edges run that sides have with the ends.
 #[derive(Clone, Debug)]
 pub enum Ways {
     /// All by the ranks, and those round the holes of a taper and of a sweep not as in Fusion: as up to 0.1.4.
     Old,
-    /// Those of these sides counter-clockwise round the start or not, whatever the ranks say. All others by them.
-    Settled(Vec<(Label, bool)>),
+    /// These as they say, whatever the ranks do. All others by them.
+    Settled(Vec<Run>),
 }
 
 impl Ways {
     /// All by the ranks.
     pub const RANKS: Ways = Ways::Settled(Vec::new());
 
-    pub(crate) fn settled(&self) -> &[(Label, bool)] {
-        if let Ways::Settled(sides) = self { sides } else { &[] }
+    pub(crate) fn settled(&self) -> &[Run] {
+        if let Ways::Settled(runs) = self { runs } else { &[] }
     }
 }
 
@@ -740,13 +751,13 @@ pub struct Ends {
 }
 
 impl Ends {
-    /// Tells the sides which way their edges with the start run.
+    /// Tells the sides which way their edges with the ends run.
     pub(crate) fn note(&self, faces: &mut [Face]) {
-        let Some(start) = faces.iter().find(|f| f.label == self.start) else { return };
-        let Surface::Plane { o, .. } = start.surface else { return };
-        let flat = Flat::through(o, start.normal(o));
-        for (label, left) in self.ways.settled() {
-            faces.iter_mut().filter(|f| f.label == *label).for_each(|f| f.settled = Some((flat, *left)));
+        for Run { side, end, left, shared } in self.ways.settled() {
+            let Some(end) = faces.iter().find(|f| f.label == *end) else { continue };
+            let Surface::Plane { o, .. } = end.surface else { continue };
+            let settled = Settled { flat: Flat::through(o, end.normal(o)), left: *left, shared: *shared };
+            faces.iter_mut().filter(|f| f.label == *side).for_each(|f| f.settled.push(settled));
         }
     }
 }
@@ -754,7 +765,7 @@ impl Ends {
 /// Tells the sides of a sweep that comes back into the plane it began in where the edges at its two ends are. `rings`
 /// has the points of the profile there.
 pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings: [&[V3]; 2]) {
-    let Some((flat, _)) = faces.iter().find_map(|f| f.settled) else { return };
+    let Some(Settled { flat, .. }) = faces.iter().find_map(|f| f.settled.first().copied()) else { return };
     if rings[1].iter().any(|p| flat.dist(*p).abs() > WELD) {
         return;
     }
@@ -762,7 +773,7 @@ pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings:
     for points in outline {
         for i in 0..points.len() {
             let face = &mut faces[points[i].1];
-            if face.settled.is_some() {
+            if !face.settled.is_empty() {
                 let back = face.back.get_or_insert(Back { start: Vec::new(), end: Vec::new(), left: true });
                 for (edge, ring) in [&mut back.start, &mut back.end].into_iter().zip(rings) {
                     edge.extend([ring[base + i], ring[base + (i + 1) % points.len()]]);
@@ -1008,7 +1019,10 @@ fn tapered(
     if let Ways::Settled(_) = ends.ways {
         // Fusion makes a hole as if it took a body of its own away.
         let outside = profile.loops.first().map_or(0, Vec::len);
-        faces[outside..caps as usize].iter_mut().for_each(|f| (f.rank, f.settled) = (2 * ends.ranks[0], None));
+        for face in &mut faces[outside..caps as usize] {
+            face.rank = 2 * ends.ranks[0];
+            face.settled.retain(|s| s.shared);
+        }
     }
     let solid = Solid { points: pool.points, facets, faces };
     solid.check()?;

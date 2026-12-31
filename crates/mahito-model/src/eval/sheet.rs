@@ -56,7 +56,7 @@ impl Work<'_> {
         let [profile] = <[_; 1]>::try_from(profiles)
             .map_err(|_| ModelError::needs_fusion("One base flange from profiles that do not touch each other"))?;
         let profile = self.owned(profile, true);
-        let settled = |up| Ways::Settled(self.settled(&b.profiles, &plane, &profile, up));
+        let settled = |up| Ways::Settled(self.settled(&b.profiles, &plane, &profile, up, "start"));
         let sheet = if b.side == Side::Two {
             // Down from the sketch, as an extrusion.
             let ends = self.ends([1, 1], settled(false), plane.y);

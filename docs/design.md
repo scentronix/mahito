@@ -308,6 +308,9 @@ of its features. Some of what all that settled:
   each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
 - Of the two angles of a revolution the first goes towards the sketch's normal and the second against it. Either
   can be below zero, and then the profile is not in it. Together they make a whole turn from 360 degrees on.
+- A revolution up to something turns towards the sketch's normal until it meets all of its plane, also past the
+  axis. A profile of which a part never does goes nearly all the way round, and Mahito refuses it, with round
+  faces and bodies. It has an angle all the same, which says 0 and counts for nothing.
 - The profile of an extrusion is the section its tapers lean from, on both sides, also where the solid does
   not reach it. The walls of the two sides are faces of their own, unless they go straight on. Walls that
   lean inwards until they meet end there, in a point or a ridge.
@@ -532,6 +535,10 @@ of its features. Some of what all that settled:
   against the normal, an end in the plane of the sketch or of the start where those are two, an end where a face is
   that was the profile, all sides of a wall, and what goes up to something round, to a body, or by a turn to anything.
   These are marked (`Ends::unknown`), and a sketch on one is refused.
+- The axis of a round face runs the way its side was extruded. It is refused for an extrusion that starts at a
+  face, or has two sides of which the first is below zero or one goes up to something. Which way an edge runs is only
+  known of the plain ways to extrude and revolve. Of an extrusion that goes both ways one upright edge runs down
+  and the others up, so those are refused.
 - They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
   it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
@@ -595,8 +602,16 @@ of its features. Some of what all that settled:
   go one way in Fusion, and in Mahito they run as those outside too, which is the same over a side that was drawn
   clockwise. The edge round a boss that is joined onto a face does not go by how the boss was drawn, but runs with
   that face on its left.
+- An offset start and an end up to something change nothing of that. What starts at a face or a plane has all its
+  edges there go round that start. Tapers to both sides leave their edges in the plane of the sketch as they were
+  drawn, and those of its holes as in a taper up if the first side leans. With both ends on one side of the sketch
+  each goes round the way it is reached from there.
+- Of a thin wall the sides along the drawn curves run as in any other extrusion. Of those beside them arcs go to the
+  left and lines against the outline, where it starts and at the upper end if it does not lean. Along curves that do
+  not close the edges go from the first curve that was picked to the second, and the short ones from the left of that
+  to its right, but for the drawn ones at the start of a wall to one side.
 - The edge on the axis of a partial revolve, where its two ends meet, runs as its line was drawn as well, also if the
-  revolve is symmetric.
+  revolve goes both ways, but round the start if it goes up to something.
 - Which of the two an edge is, is settled when the feature is made: a circle that was a hole then and comes over the
   rim later still runs as a hole, and one from the rim that becomes a hole as it was drawn. A push or a pull makes the
   feature anew, so there it can run the other way. Of a feature from several profiles that touch, Mahito does not
@@ -607,10 +622,11 @@ of its features. Some of what all that settled:
   or turns its offset, angle and motion round, for all to come to the same place.
 - What has no rule we know runs by its faces in Mahito, and can differ. Of an extrusion to both sides and of a
   revolution both ways Fusion turns an edge of each outline round, and Mahito does so for the round one of such a
-  revolution, along the inner arc of a rectangle. A side of lines that were drawn against each other goes either
-  way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but for
-  ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where something is joined
-  below the sketch, and the straight ones inside a shell at the far end.
+  revolution, along the inner arc of a rectangle. Of a thin wall the edges at some corners beside the drawn curves
+  are turned round too, and most of one with two thicknesses. A side of lines that were drawn against each other goes
+  either way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but
+  for ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where something is
+  joined below the sketch, and the straight ones inside a shell at the far end.
 - A plane at an angle contains its line, also when that slants to the plane it is measured from.
 - An angle given as a number is rounded to 0.1 degree, and one given as text is not. `push` sends text.
 - Two planes that cross have two planes halfway. Fusion takes the one between the normal of the first and the

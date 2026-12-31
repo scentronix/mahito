@@ -413,6 +413,8 @@ fusion.AngleExtentDefinition < ExtentDefinition
   angle isSymmetric
 fusion.TwoSidesAngleExtentDefinition < ExtentDefinition
   angleOne angleTwo
+fusion.OneSideToExtentDefinition < ExtentDefinition
+  toEntity matchShape
 fusion.ProfilePlaneStartDefinition < ExtentDefinition
   !create()
 fusion.OffsetStartDefinition < ExtentDefinition
@@ -438,7 +440,7 @@ fusion.RevolveFeatures < Base
   count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
 fusion.RevolveFeatureInput < Base
   profile= axis= operation= participantBodies= isSolid=
-  setAngleExtent(isSymmetric,angle) setTwoSideAngleExtent(angleOne,angleTwo)
+  setAngleExtent(isSymmetric,angle) setTwoSideAngleExtent(angleOne,angleTwo) setOneSideToExtent(toEntity,directionHint)
 fusion.RevolveFeature < Feature
   profile axis operation startFaces endFaces sideFaces extentDefinition participantBodies
 fusion.Path < Base

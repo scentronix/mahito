@@ -355,12 +355,13 @@
   const NONE = { name: "", expression: "0 deg", value: 0 };
   const taper = (p) => (p === undefined || p === null ? NONE : quantity(p));
   // What something goes up to or starts from.
-  const until = (component, { entity, offset }) => {
+  const target = (component, entity, verb = "an extrusion") => {
     const what = kind(entity);
     const on = { BRepFace: () => ({ face: face(entity) }), BRepVertex: () => ({ vertex: vertex(entity) }), BRepBody: () => ({ body: body(entity) }), ConstructionPlane: () => ({ plane: planeOf(component, entity) }) }[what];
-    if (on === undefined) cannot(`an extrusion up to a ${words(what)}`);
-    return { what: on(), offset: quantity(offset) };
+    if (on === undefined) cannot(`${verb} up to a ${words(what)}`);
+    return on();
   };
+  const until = (component, { entity, offset }) => ({ what: target(component, entity), offset: quantity(offset) });
   const extent = (component, f) => {
     const [one, two] = [read(f, "extentOne"), read(f, "extentTwo")].map((e) => [kind(e), e]);
     const known = (what) => ["DistanceExtentDefinition", "ThroughAllExtentDefinition", "ToEntityExtentDefinition"].includes(what);
@@ -467,11 +468,13 @@
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;
-      const two = kind(turn) === "TwoSidesAngleExtentDefinition";
-      if (!two && kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
+      const two = kind(turn) === "TwoSidesAngleExtentDefinition", to = kind(turn) === "OneSideToExtentDefinition";
+      if (to && read(turn, "matchShape")) cannot("a revolution that takes the shape of what it goes up to");
+      if (!two && !to && kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
       if (read(f, "isSolid") === false) cannot("a revolved surface");
       const axis = axisOf(component, f.axis), does = operation(f.operation);
-      const how = two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
+      const unused = () => list(component.modelParameters).find((p) => p.role === "AlongAngle" && read(p.createdBy, "name") === f.name);
+      const how = to ? { angle: quantity(unused()), to: target(component, turn.toEntity, "a revolution"), symmetric: false } : two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
       return { type: "revolve", ...areas(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {

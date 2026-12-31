@@ -261,11 +261,13 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             operation: _,
             angle: _,
             against: _,
+            to,
             symmetric: _,
             forward: _,
             bodies: _,
             joined: _,
         }) => {
+            to.iter_mut().for_each(|to| target(to, visit));
             self::axis(axis, visit);
             areas(faces, visit);
             visit(Reference::Profiles(profiles), None);
@@ -399,6 +401,10 @@ fn until(
     Until { what, offset: _, chained: _, last: _, hint: _ }: &mut Until,
     visit: &mut dyn FnMut(Reference, Option<&str>),
 ) {
+    target(what, visit);
+}
+
+fn target(what: &mut Target, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match what {
         Target::Plane(r) => plane(r, visit),
         Target::Face(face) => visit(Reference::Face(face), None),

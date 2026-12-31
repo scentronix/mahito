@@ -1,7 +1,7 @@
 //! What an extrusion sweeps, from one height over its profile to another.
 
 use mahito_kernel::{Bounds, Ends, Flat, Frame, Profile, Ways};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use super::stops::Stopping;
@@ -150,24 +150,6 @@ impl Work<'_> {
         Ok((plane, Reach { from, round, sides, stop }))
     }
 
-    /// What a profile sweeps, where the edges in the plane of its sketch run as in Fusion. Those of a face or in any
-    /// other plane run by the ranks, as do all where it goes to both sides or up to something: how Fusion has them is
-    /// not known.
-    pub(super) fn drawn(&mut self, e: &Extrude, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
-        let mut parts = self.spans(plane, reach, profile)?;
-        let Sides::One { end: Limit::Level(height), to: false, taper } = reach.sides else { return Ok(parts) };
-        if e.forward && e.faces.is_empty() && e.start.is_none() {
-            let settled = self.settled(&e.profiles, &plane, profile, height >= 0.0);
-            for part in &mut parts {
-                if let Recipe::Prism { ends, .. } = part {
-                    ends.ways = Ways::Settled(settled.clone());
-                }
-            }
-            self.otherwise |= taper != 0.0 && profile.loops.len() > 1;
-        }
-        Ok(parts)
-    }
-
     /// What a profile sweeps, in one piece or in one for each side.
     pub(super) fn spans(&self, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
         let Some([along, against]) = reach.heights() else { return self.slanting(plane, reach, profile) };
@@ -199,19 +181,6 @@ impl Work<'_> {
             return Err(ModelError::model("A taper is less than 90 degrees, inwards or outwards."));
         }
         Ok(())
-    }
-
-    /// Where a revolution begins, and by how much it turns from there, that goes so far towards the normal of
-    /// its profile and so far against it. Either can be below zero, and then the profile is not in it.
-    pub(super) fn turned_both_ways(&self, along: f64, against: f64) -> Result<(f64, f64)> {
-        let sweep = along + against;
-        if sweep > TAU - 1e-9 {
-            return Ok((0.0, TAU));
-        }
-        if sweep < 0.0 {
-            return Err(ModelError::needs_fusion("A revolution whose two angles pass one another"));
-        }
-        Ok((-against, sweep))
     }
 
     /// How far it is through everything, whichever way. A mirror or pattern can turn the feature round, so

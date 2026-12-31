@@ -831,6 +831,30 @@ fn a_diff_knows_a_free_form_face_again() {
     assert_eq!((&thicker["bodies"]["same"], changed), (&json!(2), Some(1)), "{thicker:#}");
 }
 
+/// The faces it is made from and goes up to are the same ones, wherever they are now.
+#[test]
+fn a_diff_says_nothing_of_faces_that_only_moved() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let on = "const top = root.bRepBodies.itemByName('plate').faces.toArray().find((f) => f.geometry.objectType.endsWith('Plane') && f.geometry.normal.z > 0.9 && f.pointOnFace.z > 0.1)";
+    here.ma(&["run", "-e", PLATE]);
+    here.ma(&[
+        "run",
+        "-e",
+        &format!(
+            "{on}; const F = adsk.fusion, list = root.features.extrudeFeatures; list.addSimple(top, value('5 mm'), F.FeatureOperations.NewBodyFeatureOperation)
+            const i = list.createInput(root.sketches.itemByName('pin').profiles.item(0), F.FeatureOperations.NewBodyFeatureOperation)
+            i.setOneSideExtent(F.ToEntityExtentDefinition.create(top, false), F.ExtentDirections.PositiveExtentDirection); list.add(i)"
+        ),
+    ]);
+    here.ma(&["run", "-e", "design.userParameters.itemByName('thick').expression = '12 mm'"]);
+    let moved = here.ma(&["diff"]);
+    assert_eq!(moved["features"], json!({ "same": 5 }), "{moved:#}");
+    let on_another = "const f = root.features.extrudeFeatures.item(4); f.deleteMe()";
+    here.ma(&["run", "-e", on_another]);
+    assert_eq!(here.ma(&["diff"])["features"]["same"], 4);
+}
+
 #[test]
 fn a_diff_says_what_happened() {
     let here = Folder::new();

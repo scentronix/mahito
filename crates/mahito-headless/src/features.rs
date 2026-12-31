@@ -163,6 +163,8 @@ pub(crate) enum ExtentIn {
         one: Value,
         two: Value,
     },
+    /// How far a revolution turns, up to something.
+    Until(Value),
     /// These say where something starts, and not how far it goes.
     AtProfile,
     From(Value),
@@ -190,6 +192,7 @@ impl ExtentIn {
             ExtentIn::Symmetric { .. } => "fusion.SymmetricExtentDefinition",
             ExtentIn::Angle { .. } => "fusion.AngleExtentDefinition",
             ExtentIn::Angles { .. } => "fusion.TwoSidesAngleExtentDefinition",
+            ExtentIn::Until(_) => "fusion.OneSideToExtentDefinition",
             ExtentIn::AtProfile => "fusion.ProfilePlaneStartDefinition",
             ExtentIn::From(_) => "fusion.OffsetStartDefinition",
             ExtentIn::At { .. } => "fusion.FromEntityStartDefinition",
@@ -855,6 +858,8 @@ impl State {
                 | (ExtentIn::Angles { two: v, .. }, "angleTwo")
                 | (ExtentIn::From(v) | ExtentIn::At { offset: v, .. } | ExtentIn::To { offset: v, .. }, "offset")
                 | (ExtentIn::At { entity: v, .. } | ExtentIn::To { entity: v, .. }, "entity") => Some(v.clone()),
+                (ExtentIn::Until(v), "toEntity") => Some(v.clone()),
+                (ExtentIn::Until(_), "matchShape") => Some(false.into()),
                 (ExtentIn::To { chained, .. }, "isChained") => Some((*chained).into()),
                 (ExtentIn::To { last, .. }, "isMinimumSolution") => Some((!last).into()),
                 (ExtentIn::To { hint, went, .. }, "directionHint") => {
@@ -1050,9 +1055,10 @@ impl State {
             }
             (What::Revolve(r), "extentDefinition") => {
                 let angle = self.parameter(&r.angle);
-                let extent = match &r.against {
-                    Some(against) => ExtentIn::Angles { one: angle, two: self.parameter(against) },
-                    None => ExtentIn::Angle { angle, symmetric: r.symmetric },
+                let extent = match (&r.against, &r.to) {
+                    (_, Some(to)) => ExtentIn::Until(self.target_obj(to, &component)),
+                    (Some(against), _) => ExtentIn::Angles { one: angle, two: self.parameter(against) },
+                    _ => ExtentIn::Angle { angle, symmetric: r.symmetric },
                 };
                 Some(self.put(Obj::Extent(extent)))
             }
@@ -1647,6 +1653,7 @@ impl State {
                 input.given.insert("symmetric".into(), args.flag(0, false).into());
                 input.given.insert("angle".into(), args.get(1).cloned().unwrap_or(Value::Null));
                 input.given.remove("against");
+                input.given.remove("to");
             }
             ("fusion.RevolveFeatureInput", "setTwoSideAngleExtent") => {
                 for (i, prop) in ["angle", "against"].into_iter().enumerate() {
@@ -1654,6 +1661,18 @@ impl State {
                     input.given.insert(prop.into(), args.get(i).cloned().unwrap_or(Value::Null));
                 }
                 input.given.remove("symmetric");
+                input.given.remove("to");
+            }
+            ("fusion.RevolveFeatureInput", "setOneSideToExtent") => {
+                self.target(args, 0, None)?;
+                // Fusion takes a direction, and always turns towards the normal of the profile's plane.
+                if args.get(1).is_some() {
+                    self.vector(args, 1)?;
+                }
+                input.given.insert("to".into(), args.get(0).cloned().unwrap_or(Value::Null));
+                for other in ["angle", "against", "symmetric"] {
+                    input.given.remove(other);
+                }
             }
             ("fusion.HoleFeatureInput", _) => match name {
                 "setPositionBySketchPoint" | "setPositionBySketchPoints" => {
@@ -1818,12 +1837,15 @@ impl State {
                     faces,
                     axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
-                    angle: if has("angle") {
+                    angle: if has("to") {
+                        plain("0.0 deg")
+                    } else if has("angle") {
                         input.read("angle", |a| self.turn(a, 0))?
                     } else {
                         return Err(input.missing("angle"));
                     },
                     against: if has("against") { Some(input.read("against", |a| self.turn(a, 0))?) } else { None },
+                    to: if has("to") { Some(input.read("to", |a| self.target(a, 0, Some(&c)))?) } else { None },
                     symmetric: flag("symmetric", false),
                     forward: true,
                     bodies: kept(self)?,

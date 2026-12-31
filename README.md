@@ -143,7 +143,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 **On its own:**
 
 - **Sketches** of lines, arcs, circles, ellipses and splines, also from an SVG file, with constraints and dimensions, and parameters with expressions and units.
-- **Features**: extrude (also thin, from a face, and up to one) and revolve (also from a face), both also of ellipses and splines, sweep along lines and arcs, loft between simple sections, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, and patterns in rows, in a circle and along a path, of bodies, features and components.
+- **Features**: extrude (also thin, from a face, and up to one) and revolve (also from a face, and up to one), both also of ellipses and splines, sweep along lines and arcs, loft between simple sections, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, and patterns in rows, in a circle and along a path, of bodies, features and components.
 - **Sheet metal**: rules for the thickness, the bends and their reliefs; base and contour flanges, edge flanges with mitred corners, and hems. Bends unfold, and refold with what was cut in the flat.
 - **Construction**: planes that are moved, tilted, tangent, halfway or through points, and axes and points where edges, faces and planes meet. Sketches and features built on them follow.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.

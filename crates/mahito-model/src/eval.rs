@@ -9,8 +9,8 @@ use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Flat, Frame, Keep, KernelError, Leave,
-    Leg, Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Stop, Surface, UNKNOWN, United, Upto, V2, V3, Ways,
-    between, combine, opening, prism, resize, revolve, sew, shell, sweep, tangent_chain, upto, v2, v3,
+    Leg, Loop, Op, Patch, Path, Profile, Registry, Run, Slab, Solid, Stop, Surface, UNKNOWN, United, Upto, V2, V3,
+    Ways, between, combine, opening, prism, resize, revolve, sew, shell, sweep, tangent_chain, upto, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -30,9 +30,11 @@ mod datum;
 mod parting;
 mod parts;
 mod pattern;
+mod runs;
 mod sheet;
 mod spans;
 mod stops;
+mod turns;
 mod until;
 mod walls;
 pub(crate) use sheet::Unrolled;
@@ -343,11 +345,11 @@ impl Tool {
         else {
             return false;
         };
-        let Ways::Settled(sides) = &ends.ways else { return false };
+        let Ways::Settled(runs) = &ends.ways else { return false };
         match self.operation {
-            Operation::New => sides.iter().any(|(_, left)| *left != (ends.ranks[0] > 0)),
+            Operation::New => runs.iter().any(|run| run.left != (ends.ranks[0] > 0)),
             Operation::Cut => false,
-            Operation::Join | Operation::Intersect => !sides.is_empty(),
+            Operation::Join | Operation::Intersect => !runs.is_empty(),
         }
     }
 }
@@ -550,7 +552,11 @@ impl Recipe {
             ranks: e.ranks,
             ways: match &e.ways {
                 Ways::Old => Ways::Old,
-                Ways::Settled(all) => Ways::Settled(all.iter().map(|(l, left)| (mark(l), *left != mirrored)).collect()),
+                Ways::Settled(runs) => {
+                    let moved =
+                        |r: &Run| Run { side: mark(&r.side), end: mark(&r.end), left: r.left != mirrored, ..*r };
+                    Ways::Settled(runs.iter().map(moved).collect())
+                }
             },
             up: up(e.up),
             unknown: e.unknown,
@@ -2673,17 +2679,11 @@ impl Work<'_> {
         Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up, unknown: [false; 3] }
     }
 
-    /// How the edges run that a sweep has with its start: those of the outline as their curves were drawn, and those
-    /// of a hole round it. `up` says whether it goes from there the way the sketch looks. A curve that was in a hole
-    /// when the feature was made and is in the outline now, or the reverse, goes on as it did. A side of curves that
-    /// were drawn against each other is left out, as no rule was found for it.
-    fn settled(
-        &self,
-        refs: &[ProfileRef],
-        plane: &Frame,
-        profile: &Profile,
-        up: bool,
-    ) -> Vec<(mahito_kernel::Label, bool)> {
+    /// How the edges run that a sweep has with `end`, in the plane of its sketch: those of the outline as their curves
+    /// were drawn, and those of a hole round it. `up` says whether it goes from there the way the sketch looks. A curve
+    /// that was in a hole when the feature was made and is in the outline now, or the reverse, goes on as it did. A side
+    /// of curves that were drawn against each other is left out, as no rule was found for it.
+    fn settled(&self, refs: &[ProfileRef], plane: &Frame, profile: &Profile, up: bool, end: &str) -> Vec<Run> {
         let along = |name: &str, curve: &Stretch| {
             let (id, of) = name.split_once('.')?;
             let sketch = self.model.doc.sketch(id)?;
@@ -2727,7 +2727,7 @@ impl Work<'_> {
                 parts(label).1.split('+').map(|name| if hole(i > 0, name) { Some(true) } else { along(name, curve) });
             let first = ways.next().flatten();
             if let Some(way) = first.filter(|_| ways.all(|way| way == first)) {
-                settled.push((label.clone(), way != up));
+                settled.push(Run { side: label.clone(), end: self.label(end), left: way != up, shared: false });
             }
         }
         settled
@@ -2760,7 +2760,7 @@ impl Work<'_> {
         for (home, plane, reach, profile) in swept {
             self.unbroken(&e.extent, &plane, &profile)?;
             let mut parts = match &e.thin {
-                Some(thin) => self.walled(e, thin, plane, &reach, &profile)?,
+                Some(thin) => self.walled(e, thin, plane, &reach, profile)?,
                 None => self.drawn(e, plane, &reach, &self.owned(profile, e.joined))?,
             };
             parts.iter_mut().for_each(|part| spans::unsure(part, e, [&home, &plane], &reach));
@@ -2796,10 +2796,14 @@ impl Work<'_> {
                 None => r.symmetric && !full && r.forward,
             };
         let (start, sweep) = match &r.against {
-            Some(against) => self.turned_both_ways(angle, self.value(against))?,
+            Some(against) => turns::both_ways(angle, self.value(against))?,
             None if r.symmetric && !full => (-angle, 2.0 * angle),
             None => (0.0, angle),
         };
+        // With both angles on one side of the profile it turns on from the one nearer to that.
+        let on = r.forward && r.against.is_some() && start * (start + sweep) > 0.0;
+        let back = on && start < 0.0;
+        let (start, sweep) = if back { (start + sweep, -sweep) } else { (start, sweep) };
         self.otherwise |= r.forward && !full && (both || !r.symmetric);
         if both && r.against.is_some() && areas.iter().flat_map(|(_, all)| all).any(|profile| profile.plain().is_none())
         {
@@ -2832,25 +2836,28 @@ impl Work<'_> {
                     [0.0, 0.5, 1.0].iter().all(|t| (plane.at(c.at(*t)) - o).cross(d).len() < 1e-6)
                 })
             };
-            let ways = if !r.forward || r.against.is_some() || !r.faces.is_empty() {
+            let ways = if !r.forward || !r.faces.is_empty() {
                 Ways::Old
             } else if full {
                 Ways::RANKS
             } else {
-                let (axis, mut sides): (Vec<_>, Vec<_>) =
-                    self.settled(&r.profiles, &plane, &profile, angle > 0.0).into_iter().partition(|(l, _)| on_axis(l));
-                if r.symmetric {
-                    sides.clear();
+                let up = angle > 0.0 || r.to.is_some();
+                let runs = self.settled(&r.profiles, &plane, &profile, up, "start");
+                let (axis, mut runs): (Vec<_>, Vec<_>) = runs.into_iter().partition(|run| on_axis(&run.side));
+                if r.symmetric || r.against.is_some() {
+                    runs.clear();
                 }
-                // On the axis the two ends meet, and that edge goes by its line however far it turns.
-                if let Some((_, left)) = axis.first().filter(|(_, left)| axis.iter().all(|(_, l)| l == left)) {
-                    sides.push((self.label("end"), *left));
+                // On the axis the two ends meet, and that edge goes by its line however far it turns. Up to something it
+                // goes round the start.
+                let way = |run: &Run| run.left || r.to.is_some();
+                if let Some(first) = axis.first().filter(|first| axis.iter().all(|run| way(run) == way(first))) {
+                    runs.push(Run { side: self.label("end"), left: way(first), ..first.clone() });
                 }
-                Ways::Settled(sides)
+                Ways::Settled(runs)
             };
             // What is not settled runs as in an extrusion: round the way it goes from the profile.
             let one_way = !r.symmetric && r.against.is_none();
-            let ranks = [if one_way && (angle > 0.0) == r.forward { -1 } else { 1 }, 1];
+            let ranks = [if on || one_way && (angle > 0.0) == r.forward { -1 } else { 1 }, 1];
             let order = if !both {
                 0
             } else if mirrored {
@@ -2858,18 +2865,23 @@ impl Work<'_> {
             } else {
                 1
             };
-            // Nobody knows the axes of an end that is where the face is that was turned.
+            // Nobody knows the axes of an end that is where the face is that was turned, or at what it goes up to.
             let from_face = |angle: f64| !r.faces.is_empty() && angle.abs() < 1e-9;
             let unknown = [false, from_face(start), from_face(start + sweep)];
+            let profile = profile.mapped(map, mirrored);
             tools.push(Tool {
-                shape: Recipe::Turned {
-                    axis,
-                    profile: profile.mapped(map, mirrored),
-                    start,
-                    sweep,
-                    ends: Ends { unknown, ..self.ends(ranks, ways, plane.y) },
-                    up: V3::ZERO,
-                    order,
+                shape: match &mut r.to {
+                    Some(to) => {
+                        let unknown = [false, from_face(0.0), true];
+                        self.turned_to(to, axis, profile, Ends { unknown, ..self.ends([-1, 1], ways, plane.y) })?
+                    }
+                    None => {
+                        let mut ends = Ends { unknown, ..self.ends(ranks, ways, plane.y) };
+                        if back {
+                            std::mem::swap(&mut ends.start, &mut ends.end);
+                        }
+                        Recipe::Turned { axis, profile, start, sweep, ends, up: V3::ZERO, order }
+                    }
                 },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
@@ -2982,7 +2994,7 @@ impl Work<'_> {
             let ways = match (s.forward, begins) {
                 (false, _) => Ways::Old,
                 (_, false) => Ways::RANKS,
-                _ => Ways::Settled(self.settled(&s.profiles, &plane, &profile, up)),
+                _ => Ways::Settled(self.settled(&s.profiles, &plane, &profile, up, "start")),
             };
             let ends = self.ends([if begins && up { -1 } else { 1 }, 1], ways, plane.y);
             Tool {
@@ -3838,10 +3850,14 @@ impl Work<'_> {
                 }
                 let mut tools = Vec::new();
                 for id in ids {
-                    if let Some(What::Extrude(e)) = self.model.doc.feature(id).map(|f| &f.what)
-                        && e.is_bound()
-                    {
-                        return Err(ModelError::needs_fusion("Repeating an extrusion that goes up to something"));
+                    match self.model.doc.feature(id).map(|f| &f.what) {
+                        Some(What::Extrude(e)) if e.is_bound() => {
+                            return Err(ModelError::needs_fusion("Repeating an extrusion that goes up to something"));
+                        }
+                        Some(What::Revolve(r)) if r.to.is_some() => {
+                            return Err(ModelError::needs_fusion("Repeating a revolution that goes up to something"));
+                        }
+                        _ => {}
                     }
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;

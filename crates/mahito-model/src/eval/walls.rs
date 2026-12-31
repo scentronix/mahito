@@ -44,8 +44,15 @@ impl Work<'_> {
         thin: &Thin,
         plane: Frame,
         reach: &Reach,
-        profile: &Profile,
+        profile: Profile,
     ) -> Result<Vec<Recipe>> {
+        let profile = self.owned(profile, e.joined);
+        let mut walls = self.raised(e, thin, plane, reach, &profile)?;
+        self.walls_drawn(&mut walls, e, thin, &plane, reach, &profile);
+        Ok(walls)
+    }
+
+    fn raised(&self, e: &Extrude, thin: &Thin, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
         let one = self.thickness(&thin.one)?;
         let tapers = reach.tapers();
         let two = match (&e.extent, &thin.two) {
@@ -69,17 +76,16 @@ impl Work<'_> {
                 return Err(ModelError::needs_fusion("A wall along open curves with two thicknesses"));
             }
             // All its round edges run the way its sides were swept.
-            return self.upright(plane, reach, vec![self.owned(profile.clone(), e.joined)], 0);
+            return self.upright(plane, reach, vec![profile.clone()], 0);
         }
-        let profile = self.owned(profile.clone(), e.joined);
         if upright && same {
-            return self.upright(plane, reach, section(&profile, one)?, 1);
+            return self.upright(plane, reach, section(profile, one)?, 1);
         }
         if !upright && reach.from.is_some() {
             return Err(ModelError::needs_fusion("A thin extrusion that leans from a start that slants"));
         }
         // A wall that leans is as thick as it is square to itself, so its sections are thicker.
-        let hollows = [(one, tapers[0]), (two, tapers[1])].map(|(wall, t)| hollow(&profile, wall.map(|r| r / t.cos())));
+        let hollows = [(one, tapers[0]), (two, tapers[1])].map(|(wall, t)| hollow(profile, wall.map(|r| r / t.cos())));
         let [above, below] = hollows;
         let (above, below) = (above?, below?);
         let mut out = Vec::new();
@@ -89,7 +95,7 @@ impl Work<'_> {
             for ((parts, by), within) in sides.iter_mut().zip(hollow.out).zip([false, true]) {
                 for i in 0..parts[0].len() {
                     let edge = |by: f64, flip: bool| {
-                        if flip { edge(&backwards(&plane, &profile).1, by, within) } else { edge(&profile, by, within) }
+                        if flip { edge(&backwards(&plane, profile).1, by, within) } else { edge(profile, by, within) }
                     };
                     if let Some(whole) = lean(&plane, &parts[0][i], by, &edge)? {
                         parts.truncate(1);

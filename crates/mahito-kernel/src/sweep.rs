@@ -6,11 +6,11 @@
 use std::f64::consts::{PI, TAU};
 
 use crate::boolean::{Op, combine};
-use crate::build::{Curve, Dial, Ends, Profile, Registry, Ways, check_profile, crosses_axis, outline, push_facet};
+use crate::build::{Curve, Dial, Ends, Profile, Registry, Run, Ways, check_profile, crosses_axis, outline, push_facet};
 use crate::build::{note_back, side, turned};
 use crate::curves::Stretch;
 use crate::math::{Frame, V2, V3, WELD, v2};
-use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Solid};
+use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Settled, Solid};
 use crate::surface::{Flat, Surface};
 
 /// Directions that differ less than this are the same.
@@ -613,7 +613,7 @@ pub fn sweep(
     for (i, (_, name)) in path.pieces.iter().enumerate() {
         let holes = profile.loops.iter().enumerate().flat_map(|(k, l)| l.iter().map(move |_| k > 0));
         for ((curve, label), hole) in loops.iter().flatten().zip(holes) {
-            let settled = ends.ways.settled().iter().find(|(side, _)| side == label);
+            let settled = ends.ways.settled().iter().find(|run| run.side == *label);
             let label: Label = format!("{label}:{name}").into();
             // Where a corner is before the piece, it begins in the plane half way round that.
             let before = (i + n - 1) % n;
@@ -626,8 +626,8 @@ pub fn sweep(
                 }
             };
             face.up = from + pieces[i].heading(0.0);
-            if let (0, true, Some((_, left))) = (i, simple || !hole, settled) {
-                face.settled = Some((rings[spans[0].0].flat.flipped(), *left));
+            if let (0, true, Some(Run { left, shared, .. })) = (i, simple || !hole, settled) {
+                face.settled.push(Settled { flat: rings[spans[0].0].flat.flipped(), left: *left, shared: *shared });
             }
             if let Curve::Arc { c, r, .. } = *curve
                 && curve.is_circle()

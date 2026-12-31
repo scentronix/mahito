@@ -2,6 +2,8 @@
 //! way it looks: angles are taken from that, and a sketch gets its axes by it. A plane has the direction
 //! Fusion gives it as x, an axis runs along z, and a point only has a place.
 
+use std::f64::consts::TAU;
+
 use super::*;
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::place::plane_of;
@@ -113,6 +115,8 @@ fn chamfer_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let out = brep.normal(flat, brep.faces[flat].inside);
     let run = Some(wall.run).filter(|run| *run != V3::ZERO);
     match what {
+        What::Extrude(e) if e.is_late() => None,
+        What::Revolve(r) if r.is_late() => None,
         What::Hole(_) | What::Extrude(Extrude { operation: Operation::Cut, .. }) if wall.flip && ended != id => {
             Some(out)
         }
@@ -133,6 +137,11 @@ pub(super) fn is_plain(loft: &Loft) -> bool {
     loft.operation == Operation::New && loft.sections.len() == 2 && loft.sections.iter().all(bare)
 }
 
+/// Whether a side of an extrusion is on the other side of where it starts.
+fn is_below(model: &Model, side: &Side) -> bool {
+    matches!(&side.end, Far::Distance(distance) if model.quantity_value(distance) < 0.0)
+}
+
 /// The same for what is not lofted. It is known of what these make, and of extrusions also when mirrored once.
 fn swept_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let (Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. }) = *brep.surface(f) else { return None };
@@ -142,8 +151,13 @@ fn swept_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let made = names.next().and_then(maker);
     let mirrored = names.filter(|copy| matches!(maker(copy), Some(What::Mirror(_)))).count();
     let known = match made {
-        // Nobody has looked at those of the ways that came after these.
-        Some(What::Extrude(e)) => mirrored < 2 && !e.is_late(),
+        // Nobody has looked at one that starts at a face, or has its first side under its start.
+        Some(What::Extrude(e)) => {
+            mirrored < 2
+                && !matches!(&e.start, Some(Start::On(until)) if matches!(until.what, Target::Face(_)))
+                && !matches!(&e.extent, Extent::Sides { one, two }
+                    if is_below(model, one) || one.until().or(two.until()).is_some())
+        }
         Some(What::Revolve(_) | What::Hole(_)) => mirrored == 0,
         _ => false,
     } && face.run != V3::ZERO
@@ -401,14 +415,23 @@ impl Work<'_> {
         {
             return None;
         }
+        let ends = ["start", "end"].map(|end| format!("{maker}:{end}"));
+        let on_end = faces.iter().any(|f| ends.contains(&f.label.to_string()));
+        // Of what goes both ways one of the edges along it goes down, and all are others with both ends on one side.
+        if match &extrude.extent {
+            Extent::Symmetric { .. } | Extent::All { direction: Direction::Both } => !on_end,
+            Extent::Sides { one, two } => !on_end || is_below(self.model, one) || is_below(self.model, two),
+            _ => false,
+        } {
+            return None;
+        }
         let (one, two) = (edge.points[0], edge.points[edge.points.len() - 1]);
         let from = |d: V3| (if (two - one).dot(d) > 0.0 { one } else { two }, d);
-        let start = format!("{maker}:start");
         let on_profile = matches!(
             extrude.extent,
             Extent::Distance { .. } | Extent::All { direction: Direction::Positive | Direction::Negative }
         );
-        let Some(at) = faces.iter().position(|f| *f.label == *start).filter(|_| on_profile) else {
+        let Some(at) = faces.iter().position(|f| *f.label == *ends[0]).filter(|_| on_profile) else {
             return Some(from(d));
         };
         let side = faces[1 - at].label.rsplit(':').next()?;
@@ -456,7 +479,18 @@ impl Work<'_> {
         })?;
         let axis = if way.dot(axis) < 0.0 { -axis } else { axis };
         let face = &brep.solid.faces[brep.faces[f].source as usize];
-        Ok(Round { o, axis, surface, zero: face.up, bore: face.flip })
+        // Nor is it known at which end of an arc of a wall angles begin.
+        let whole = |curve: &EdgeCurve| match curve {
+            EdgeCurve::Circle { sweep, .. } | EdgeCurve::Ellipse { sweep, .. } => *sweep > TAU - 1e-9,
+            _ => false,
+        };
+        let part = !brep.faces[f].loops.iter().flatten().any(|(e, _)| whole(&brep.edges[*e as usize].curve));
+        let made = self.model.doc.feature(face.label.split([':', '.', '#']).next().unwrap_or_default());
+        let zero = match made.map(|f| &f.what) {
+            Some(What::Extrude(e)) if e.thin.is_some() && part => V3::ZERO,
+            _ => face.up,
+        };
+        Ok(Round { o, axis, surface, zero, bore: face.flip })
     }
 
     /// A point of a curve at a part of its length and the way the curve goes there, and for an arc the

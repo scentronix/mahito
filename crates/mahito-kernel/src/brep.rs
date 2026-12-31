@@ -1739,9 +1739,13 @@ type Parts = FxMap<(u32, u32), (u32, bool)>;
 
 /// Whether the edge through `at` of a side with an end runs counter-clockwise round that, if the side says so.
 fn turns_left(side: &Face, end: &Face, at: V3) -> Option<bool> {
-    let ((flat, left), &Surface::Plane { o, .. }) = (side.settled?, &end.surface) else { return None };
-    let back = side.back.as_ref().filter(|back| back.is_end(at));
-    flat.is_level(&Flat::through(o, end.normal(o))).then(|| back.map_or(left, |back| back.left))
+    if side.settled.is_empty() {
+        return None;
+    }
+    let on = if let Surface::Plane { o, .. } = end.surface { Some(Flat::through(o, end.normal(o))) } else { None };
+    let level = |flat: &Flat| on.is_some_and(|on| flat.is_level(&on));
+    let way = side.settled.iter().find(|s| level(&s.flat) || (s.shared && s.flat.dist(at).abs() < WELD))?;
+    Some(side.back.as_ref().filter(|back| back.is_end(at)).map_or(way.left, |back| back.left))
 }
 
 impl Solid {
@@ -1749,7 +1753,7 @@ impl Solid {
     pub fn runs_otherwise(&self) -> bool {
         let face = |facet: &Facet| &self.faces[facet.face as usize];
         let mut sides: FxMap<(u32, u32), &Face> = FxMap::default();
-        for facet in self.facets.iter().filter(|f| face(f).settled.is_some()) {
+        for facet in self.facets.iter().filter(|f| !face(f).settled.is_empty()) {
             sides.extend(edges_of(&facet.loops).map(|(a, b)| ((b, a), face(facet))));
         }
         let otherwise = |end: &Face, (a, b): (u32, u32)| {

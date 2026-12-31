@@ -170,6 +170,8 @@ stray.setDistanceExtent(false, value("5 mm")); stray.setThinExtrude(Center, valu
 const between = root.features.extrudeFeatures.createInput(prof(s), NEW), planes = [10, 20].map((z) => { const i = root.constructionPlanes.createInput(); i.setByOffset(XY, value(`${z} mm`)); return root.constructionPlanes.add(i) })
 between.startExtent = F.FromEntityStartDefinition.create(planes[0], value("1 mm")); between.setOneSideExtent(F.ToEntityExtentDefinition.create(planes[1], false, null), F.ExtentDirections.PositiveExtentDirection)
 root.features.extrudeFeatures.add(between)
+const met = root.features.revolveFeatures.createInput(prof(s), root.yConstructionAxis, NEW)
+met.setOneSideToExtent(YZ); root.features.revolveFeatures.add(met)
 "#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.

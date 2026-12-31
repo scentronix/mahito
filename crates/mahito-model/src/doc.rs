@@ -712,6 +712,9 @@ pub struct Revolve {
     /// The same against the normal, where that has an angle of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub against: Option<Quantity>,
+    /// Until it meets this instead. The angle then counts for nothing, as in Fusion, which keeps one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Target>,
     #[serde(default)]
     pub symmetric: bool,
     /// As for an extrusion.
@@ -722,6 +725,13 @@ pub struct Revolve {
     /// As for an extrusion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined: bool,
+}
+
+impl Revolve {
+    /// Whether it has something that only the fifth format knows.
+    pub(crate) fn is_late(&self) -> bool {
+        self.against.is_some() || !self.faces.is_empty() || self.to.is_some()
+    }
 }
 
 /// Profiles that go along a path and keep their place beside it.
@@ -1292,7 +1302,7 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) | What::Along(_) => true,
             What::Extrude(e) => e.is_late(),
-            What::Revolve(r) => r.against.is_some() || !r.faces.is_empty() || constructed(&r.axis),
+            What::Revolve(r) => r.is_late() || constructed(&r.axis),
             What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {

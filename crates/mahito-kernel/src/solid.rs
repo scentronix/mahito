@@ -52,11 +52,10 @@ pub struct Face {
     /// Where a side face was swept to: along a line, or about an axis by the right hand. The
     /// edges between two sides run the same way. Zero where that is for the other side to say.
     pub run: V3,
-    /// The plane a side face was swept from, as the end in it looks, and whether its edge there runs
-    /// counter-clockwise round that end, whatever the ranks say. Only where [`crate::Ways`] settles that, or where it
-    /// follows from the edge of another side.
-    pub settled: Option<(Flat, bool)>,
-    /// If it comes back into that plane, how to tell the two edges it has there apart.
+    /// The edges of a side that run one way whatever the ranks say. Only where [`crate::Ways`] settles that, or where
+    /// it follows from the edge of another side.
+    pub settled: Vec<Settled>,
+    /// If it comes back into the plane it was swept from, how to tell the two edges it has there apart.
     pub back: Option<Back>,
     /// Points where an edge of it ends though no other face meets there: round a sharp corner of a
     /// sweep Fusion has two halves of an ellipse.
@@ -69,6 +68,17 @@ pub struct Face {
     /// What part of a spline it was swept from. A surface in Fusion is of no more than that, so what comes of
     /// another part of the same spline stays another face.
     pub part: [f64; 2],
+}
+
+/// Which way the edge runs that a side has in a plane.
+#[derive(Clone, Copy, Debug)]
+pub struct Settled {
+    /// The plane, as the end in it looks.
+    pub flat: Flat,
+    /// Whether it runs counter-clockwise round that end.
+    pub left: bool,
+    /// Whether another sweep goes on behind that end, so that the edge is between the sides of the two.
+    pub shared: bool,
 }
 
 /// The edges of a side with the start and with the end of what it was swept from, where both are in one plane. A face
@@ -107,7 +117,7 @@ impl Face {
             label,
             rank: 0,
             run: V3::ZERO,
-            settled: None,
+            settled: Vec::new(),
             back: None,
             halves: Vec::new(),
             up: V3::ZERO,
@@ -396,8 +406,10 @@ impl Solid {
                 .map(|f| {
                     let rank = if mirrored { -f.rank } else { f.rank };
                     let halves = f.halves.iter().map(|&p| by.point(p)).collect();
-                    let settled = f.settled.map(|(flat, left)| {
-                        (Flat::through(by.point(flat.n * flat.d), by.dir(flat.n)), left != mirrored)
+                    let settled = f.settled.iter().map(|s| Settled {
+                        flat: Flat::through(by.point(s.flat.n * s.flat.d), by.dir(s.flat.n)),
+                        left: s.left != mirrored,
+                        ..*s
                     });
                     let points = |edge: &[V3]| edge.iter().map(|&p| by.point(p)).collect();
                     let back = f.back.as_ref().map(|back| Back {
@@ -415,7 +427,7 @@ impl Solid {
                         surface: f.surface.moved(by),
                         rank,
                         run: by.dir(f.run),
-                        settled,
+                        settled: settled.collect(),
                         back,
                         halves,
                         up,

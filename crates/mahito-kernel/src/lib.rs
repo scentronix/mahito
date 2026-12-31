@@ -36,7 +36,7 @@ pub use between::between;
 pub use blend::{Blend, Blending, blend, tangent_chain};
 pub use boolean::{Op, United, combine};
 pub use brep::{Brep, BrepFace, Edge, EdgeCurve};
-pub use build::{Curve, Ends, Loop, Profile, Registry, Ways, goes_on, prism, revolve};
+pub use build::{Curve, Ends, Loop, Profile, Registry, Run, Ways, goes_on, prism, revolve};
 pub use clearance::{Extent, Nearest, Shape, nearest};
 pub use fitted::{Fitted, Pull};
 pub use keep::Keep;

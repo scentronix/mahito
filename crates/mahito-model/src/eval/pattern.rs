@@ -244,11 +244,9 @@ impl Work<'_> {
         let (brep, names) = (body.brep(), edge_names(body.brep(), e));
         let id = made_in(&names[0]);
         let feature = self.model.doc.feature(id).filter(|_| made_in(&names[1]) == id)?;
-        let What::Extrude(Extrude { extent: Extent::Distance { distance, taper }, profiles, .. }) = &feature.what
-        else {
-            return None;
-        };
-        if self.value(taper) != 0.0 {
+        let What::Extrude(extrude) = &feature.what else { return None };
+        let Extrude { extent: Extent::Distance { distance, taper }, profiles, .. } = extrude else { return None };
+        if self.value(taper) != 0.0 || extrude.is_late() {
             return None;
         }
         let up = self.value(distance) >= 0.0;
