@@ -487,6 +487,16 @@ pub struct ProfileRef {
     pub hung: Option<(bool, f64)>,
 }
 
+/// A flat face that a feature is made from as it would be from a profile, with its normal out of the body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    #[serde(flatten)]
+    pub face: FaceRef,
+    /// The faces across each of its edges, sorted, as they were when it was picked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round: Vec<String>,
+}
+
 // --- features ----------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,6 +518,9 @@ pub struct Plane {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extrude {
     pub profiles: Vec<ProfileRef>,
+    /// Flat faces that count as profiles too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<Area>,
     pub operation: Operation,
     /// Where it begins, if that is not at its profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -571,6 +584,7 @@ impl Extrude {
     pub(crate) fn is_late(&self) -> bool {
         let late = |side: &Side| !matches!(side.end, Far::Distance(_)) || !side.taper.stays_zero();
         self.start.is_some()
+            || !self.faces.is_empty()
             || match &self.extent {
                 Extent::Symmetric { taper, .. } => !taper.stays_zero(),
                 Extent::Sides { one, two } => late(one) || late(two),
@@ -607,6 +621,8 @@ pub enum Direction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
     pub profiles: Vec<ProfileRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<Area>,
     pub axis: AxisRef,
     pub operation: Operation,
     /// Towards the normal of the profile's plane, unless it is below zero.
@@ -1194,7 +1210,7 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) | What::Along(_) => true,
             What::Extrude(e) => e.is_late(),
-            What::Revolve(r) => r.against.is_some() || constructed(&r.axis),
+            What::Revolve(r) => r.against.is_some() || !r.faces.is_empty() || constructed(&r.axis),
             What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {

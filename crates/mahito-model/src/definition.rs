@@ -4,9 +4,9 @@ use serde_json::Value as Json;
 
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
-    AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Section,
-    Shell, Spot, Sweep, Thread, Threaded, Through, Way, What,
+    Area, AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint,
+    JointEnd, Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row,
+    Section, Shell, Spot, Sweep, Thread, Threaded, Through, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
@@ -223,11 +223,22 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
-        What::Extrude(Extrude { profiles, operation: _, start: _, extent: _, bodies: _, joined: _, forward: _ }) => {
+        What::Extrude(Extrude {
+            profiles,
+            faces,
+            operation: _,
+            start: _,
+            extent: _,
+            bodies: _,
+            joined: _,
+            forward: _,
+        }) => {
+            areas(faces, visit);
             visit(Reference::Profiles(profiles), None)
         }
         What::Revolve(Revolve {
             profiles,
+            faces,
             axis,
             operation: _,
             angle: _,
@@ -238,6 +249,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             joined: _,
         }) => {
             self::axis(axis, visit);
+            areas(faces, visit);
             visit(Reference::Profiles(profiles), None);
         }
         What::Sweep(Sweep {
@@ -356,6 +368,13 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
 /// The number only counts, and Fusion can count otherwise.
 fn thread(Thread { of: _, designation: _, class: _, left: _, number, reach: _ }: &mut Thread) {
     *number = 0;
+}
+
+fn areas(faces: &mut [Area], visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    for Area { face, round } in faces {
+        round.clear();
+        visit(Reference::Face(face), None);
+    }
 }
 
 fn plane(r: &mut PlaneRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {

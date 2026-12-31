@@ -468,6 +468,130 @@ fn an_extrusion_starts_away_from_its_profile() {
     ]);
 }
 
+/// What the scripts with faces are written with: a box, and its flat face that looks some way.
+const BOX: &str = r#"
+const box = (x0, y0, x1, y1, h = 10, at = 0) => { const s = sketch(); rect(s, x0, y0, x1, y1); return from(off(at), (i) => i.setOneSideExtent(dist(h), UP), prof(s)).bodies.item(0) }
+const flat = (body, x, y, z) => body.faces.toArray().find((f) => { const [, n] = f.evaluator.getNormalAtPoint(f.pointOnFace); return f.geometry.objectType.endsWith("Plane") && n.x * x + n.y * y + n.z * z > 1 - 1e-9 })
+const top = (body) => flat(body, 0, 0, 1), under = (body) => flat(body, 0, 0, -1)
+const up = (faces, op = NEW, by = 10) => extrudes.addSimple(faces, mm(by), op)
+"#;
+
+fn with_box(script: &str) -> String {
+    format!("{BOX}{script}")
+}
+
+#[test]
+fn a_flat_face_is_a_profile() {
+    // The bodies that the faces are of count as well.
+    every(&[
+        ("the top", &with_box("return up(top(box(0, 0, 2, 1)))"), [4.0, 20.0], 12),
+        ("joined", &with_box("return up(top(box(0, 0, 2, 1)), JOIN)"), [4.0, 16.0], 6),
+        ("into its body", &with_box("return up(top(box(0, 0, 2, 1)), CUT, -5)"), [1.0, 7.0], 6),
+        (
+            "the underside, leaning",
+            &with_box("return make(under(box(0, 0, 2, 1)), (i) => i.setOneSideExtent(dist(10), UP, deg(5)))"),
+            [4.27267168, 20.9297595],
+            12,
+        ),
+        ("a side", &with_box("return up(flat(box(0, 0, 2, 1), 1, 0, 0))"), [3.0, 16.0], 12),
+        (
+            "with a hole",
+            &with_box("const b = box(0, 0, 2, 2); extrudes.addSimple(disc(1, 1, 0.5), mm(10), CUT); return up(top(b))"),
+            [2.0 * 3.21460184, 2.0 * 17.57079633],
+            14,
+        ),
+        (
+            "two apart",
+            &with_box("return up(collection([top(box(0, 0, 1, 1)), top(box(2, 0, 3, 1))]))"),
+            [4.0, 24.0],
+            24,
+        ),
+        // Fusion makes one side of two that are in line.
+        (
+            "two that touch",
+            &with_box("return up(collection([top(box(0, 0, 1, 1)), top(box(1, 0, 3, 1))]))"),
+            [6.0, 30.0],
+            18,
+        ),
+        (
+            "two that touch, joined",
+            &with_box("return up(collection([top(box(0, 0, 1, 1)), top(box(1, 0, 3, 1))]), JOIN)"),
+            [6.0, 22.0],
+            6,
+        ),
+        (
+            "over a profile",
+            &with_box(
+                "const a = box(0, 0, 2, 1), s = root.sketches.addWithoutEdges(plane(10)); rect(s, 1, 0, 3, 1); return up(collection([top(a), prof(s)]))",
+            ),
+            [5.0, 24.0],
+            12,
+        ),
+        (
+            "at two heights",
+            &with_box("return up(collection([top(box(0, 0, 1, 1)), top(box(2, 0, 3, 1, 15))]))"),
+            [4.5, 26.0],
+            24,
+        ),
+        (
+            "from below it",
+            &with_box("return from(off(5), (i) => i.setOneSideExtent(dist(10), UP), under(box(0, 0, 2, 1)))"),
+            [4.0, 20.0],
+            12,
+        ),
+        (
+            "both ways",
+            &with_box("return make(top(box(0, 0, 2, 1)), (i) => i.setSymmetricExtent(mm(10), true))"),
+            [4.0, 20.0],
+            12,
+        ),
+        (
+            "turned out of its body",
+            &with_box(
+                "const i = revolves.createInput(top(box(1, 0, 2, 1, 5, -5)), root.yConstructionAxis, NEW); i.setAngleExtent(false, deg(60)); return revolves.add(i)",
+            ),
+            [2.07079633, 12.28318531],
+            12,
+        ),
+        (
+            "and into it",
+            &with_box(
+                "const i = revolves.createInput(under(box(1, 0, 2, 1, 5)), root.yConstructionAxis, NEW); i.setAngleExtent(false, deg(60)); return revolves.add(i)",
+            ),
+            [2.07079633, 12.28318531],
+            12,
+        ),
+        (
+            "of a body that grows",
+            &with_box(
+                "const b = box(0, 0, 3, 3), f = up(top(b)); extrudes.item(0).extentOne.distance.expression = '20 mm'; if (Math.abs(f.bodies.item(0).boundingBox.maxPoint.z - 3) > 1e-9) throw new Error('it stayed'); return f",
+            ),
+            [27.0, 72.0],
+            12,
+        ),
+    ]);
+    refused(&[
+        (
+            "flat",
+            &with_box(
+                "const b = extrudes.addSimple(disc(0, 0, 1), mm(10), NEW).bodies.item(0); return up(b.faces.toArray().find((f) => f.geometry.objectType.endsWith('Cylinder')))",
+            ),
+        ),
+        ("NEEDS_FUSION", &with_box("const b = box(0, 0, 1, 1); return up(collection([top(b), under(b)]))")),
+        ("NEEDS_FUSION", &with_box("const b = box(0, 0, 1, 1); return up(collection([top(b), flat(b, 1, 0, 0)]))")),
+    ]);
+}
+
+/// Fusion goes on with the outline a face had when it was picked, which nobody can see from the face.
+#[test]
+fn a_face_with_another_outline_than_it_had_is_not_followed() {
+    let error = build(&with_box(
+        "const b = box(0, 0, 2, 2), cut = extrudes.addSimple(disc(1, 1, 0.5), mm(10), CUT), f = up(top(b)); cut.isSuppressed = true; if (f.healthState === 0) throw new Error('it is well'); cut.isSuppressed = false; return f",
+    ));
+    let (_, bodies) = error.expect("it works out again");
+    assert_eq!(sums(&bodies).1, 2 * 7);
+}
+
 /// Fusion ends such a body where the visible design does.
 #[test]
 fn a_body_goes_through_everything_on_neither_side() {

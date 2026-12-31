@@ -237,7 +237,7 @@ impl Profile {
     }
 
     /// From loops that are as they have to be: the outside first, and the material on the left of all.
-    pub(crate) fn of(loops: Vec<Loop<Curve>>) -> Profile {
+    pub fn of(loops: Vec<Loop<Curve>>) -> Profile {
         let any = |l: Loop<Curve>| l.into_iter().map(|(c, label)| (c.into(), label)).collect();
         Profile { loops: loops.into_iter().map(any).collect() }
     }

@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
-    AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet, Head,
-    Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular,
-    Repeated, Revolve, Row, Shell, Side, Start, Sweep, Threaded, Way, What,
+    Area, AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet,
+    Head, Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach,
+    Rectangular, Repeated, Revolve, Row, Shell, Side, Start, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -275,19 +275,33 @@ impl State {
     }
 
     pub fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
-        let wanted = "a Profile, or an ObjectCollection of them";
-        let mut out = Vec::new();
+        let (profiles, faces) = self.areas(args, i, component)?;
+        if faces.is_empty() { Ok(profiles) } else { Err(needs_fusion("A sweep or a flange of a face")) }
+    }
+
+    fn areas(&mut self, args: &Args, i: usize, component: &str) -> Got<(Vec<ProfileRef>, Vec<Area>)> {
+        let wanted = "a Profile, a flat face, or an ObjectCollection of them";
+        let (mut out, mut faces) = (Vec::new(), Vec::new());
         for obj in self.objs(args, i, wanted)? {
             match obj {
                 Obj::Profile(s, _) if self.component_of(&s) != component => {
                     return Err(args.wrong(i, "a profile of a sketch in the same component"));
                 }
                 Obj::Profile(s, found) => out.push(found.refer(&s)),
-                Obj::Face(..) => return Err(needs_fusion("A face used as a profile")),
+                Obj::Face(site, _) if self.home(&site.body) != component => {
+                    return Err(args.wrong(i, "a face of a body in the same component"));
+                }
+                Obj::Face(site, f) => {
+                    let (site, f) = self.current_face(&site, f)?;
+                    if !site.brep.surface(f).is_plane() {
+                        return Err(args.wrong(i, "a face that is flat"));
+                    }
+                    faces.push(Area { face: self.face_of(&site, f), round: Vec::new() });
+                }
                 _ => return Err(args.wrong(i, wanted)),
             }
         }
-        if out.is_empty() { Err(args.wrong(i, wanted)) } else { Ok(out) }
+        if out.is_empty() && faces.is_empty() { Err(args.wrong(i, wanted)) } else { Ok((out, faces)) }
     }
 
     fn body_ids(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<String>> {
@@ -544,6 +558,24 @@ impl State {
 
     // --- objects for references ------------------------------------------------------------
 
+    /// The bodies whose faces a feature made new bodies of: Fusion counts them among its bodies.
+    fn lent(&self, id: &str) -> Vec<String> {
+        let Some(feature) = self.model.doc.feature(id) else { return Vec::new() };
+        let faces = match &feature.what {
+            What::Extrude(e) if e.operation == Operation::New => &e.faces,
+            What::Revolve(r) if r.operation == Operation::New => &r.faces,
+            _ => return Vec::new(),
+        };
+        let bodies = || self.model.bodies().iter().filter(|b| b.component == feature.component);
+        let mut ids: Vec<String> = Vec::new();
+        for (body, _) in faces.iter().filter_map(|area| find_face(bodies(), &area.face)) {
+            if !ids.contains(&body.id) {
+                ids.push(body.id.clone());
+            }
+        }
+        ids
+    }
+
     pub fn face_obj(&mut self, r: &FaceRef, component: &str) -> Option<Obj> {
         let bodies = self.model.bodies().iter().filter(|b| b.component == component);
         let (body, f) = find_face(bodies, r)?;
@@ -586,8 +618,9 @@ impl State {
         Ok(self.put_all(list))
     }
 
-    pub fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
-        let out = self.profiles_of(refs)?;
+    pub fn profile_obj(&mut self, refs: &[ProfileRef], faces: &[Area], component: &str) -> Got<Value> {
+        let mut out = self.profiles_of(refs)?;
+        out.extend(faces.iter().filter_map(|area| self.face_obj(&area.face, component)));
         match <[Obj; 1]>::try_from(out) {
             Ok([one]) => Ok(self.put(one)),
             Err(out) => Ok(self.fixed("core.ObjectCollection", out)),
@@ -719,7 +752,8 @@ impl State {
         }
         match prop {
             "bodies" => {
-                let ids = self.model.output(id).map(|o| o.bodies.clone()).unwrap_or_default();
+                let mut ids = self.model.output(id).map(|o| o.bodies.clone()).unwrap_or_default();
+                ids.extend(self.lent(id).into_iter().filter(|b| !ids.contains(b)).collect::<Vec<_>>());
                 return Ok(Some(self.bodies_of(&ids)));
             }
             "faces" => return self.faces_named(id, |_| true).map(Some),
@@ -745,7 +779,7 @@ impl State {
         let or_null = |state: &mut State, obj: Option<Obj>| Some(obj.map_or(Value::Null, |o| state.put(o)));
         Ok(match (&what, prop) {
             (What::Extrude(e), _) => match prop {
-                "profile" => Some(self.profile_obj(&e.profiles)?),
+                "profile" => Some(self.profile_obj(&e.profiles, &e.faces, &component)?),
                 "operation" => operation(e.operation),
                 "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "startExtent" => {
@@ -804,7 +838,7 @@ impl State {
                     }
                 }
             },
-            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)?),
+            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles, &r.faces, &component)?),
             (What::Revolve(r), "operation") => operation(r.operation),
             (What::Revolve(_), "participantBodies") => Some(self.bodies_of(&self.model.listed(id))),
             (What::Revolve(r), "axis") => {
@@ -820,7 +854,7 @@ impl State {
                 Some(self.put(Obj::Extent(extent)))
             }
             (What::Sweep(s), _) => match prop {
-                "profile" => Some(self.profile_obj(&s.profiles)?),
+                "profile" => Some(self.profile_obj(&s.profiles, &[], &component)?),
                 "path" => {
                     let closed = self.model.path_closes(id, &s.path).map_err(failure)?;
                     Some(self.put(Obj::SweepPath(component, s.path.clone().into(), closed)))
@@ -980,7 +1014,8 @@ impl State {
                 // What is wrong is said now, and the value is kept as it was given.
                 let c = input.component.clone();
                 match prop {
-                    "profile" => drop(self.profile_refs(args, 0, &c)?),
+                    "profile" if input.class == "fusion.SweepFeatureInput" => drop(self.profile_refs(args, 0, &c)?),
+                    "profile" => drop(self.areas(args, 0, &c)?),
                     "operation" => drop(self.operation(args, 0)?),
                     "path" => drop(self.path_refs(args, 0, &c)?),
                     "startExtent" => drop(self.start(args, 0)?),
@@ -1188,18 +1223,19 @@ impl State {
         };
         match (kind.3, name) {
             ("Extrude", "createInput") => {
-                self.profile_refs(args, 0, c)?;
+                self.areas(args, 0, c)?;
                 self.operation(args, 1)?;
                 keep("profile", 0);
                 keep("operation", 1);
             }
             ("Extrude", "addSimple") => {
-                let profiles = self.profile_refs(args, 0, c)?;
+                let (profiles, faces) = self.areas(args, 0, c)?;
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
                 let what = What::Extrude(Extrude {
                     profiles,
+                    faces,
                     operation,
                     start: None,
                     extent,
@@ -1211,7 +1247,7 @@ impl State {
                 return Ok(Some(self.put(Obj::Feature(id))));
             }
             ("Revolve", "createInput") => {
-                self.profile_refs(args, 0, c)?;
+                self.areas(args, 0, c)?;
                 self.axis_ref(args, 1, c)?;
                 self.operation(args, 2)?;
                 keep("profile", 0);
@@ -1518,8 +1554,10 @@ impl State {
                         _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
                     }
                 }
+                let (profiles, faces) = input.read("profile", |a| self.areas(a, 0, &c))?;
                 What::Extrude(Extrude {
-                    profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
+                    profiles,
+                    faces,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
                     start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0))? } else { None },
                     extent,
@@ -1528,21 +1566,25 @@ impl State {
                     forward: true,
                 })
             }
-            "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
-                profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
-                axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
-                operation: input.read("operation", |a| self.operation(a, 0))?,
-                angle: if has("angle") {
-                    input.read("angle", |a| self.turn(a, 0))?
-                } else {
-                    return Err(input.missing("angle"));
-                },
-                against: if has("against") { Some(input.read("against", |a| self.turn(a, 0))?) } else { None },
-                symmetric: flag("symmetric", false),
-                forward: true,
-                bodies: kept(self)?,
-                joined: true,
-            }),
+            "fusion.RevolveFeatureInput" => {
+                let (profiles, faces) = input.read("profile", |a| self.areas(a, 0, &c))?;
+                What::Revolve(Revolve {
+                    profiles,
+                    faces,
+                    axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
+                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    angle: if has("angle") {
+                        input.read("angle", |a| self.turn(a, 0))?
+                    } else {
+                        return Err(input.missing("angle"));
+                    },
+                    against: if has("against") { Some(input.read("against", |a| self.turn(a, 0))?) } else { None },
+                    symmetric: flag("symmetric", false),
+                    forward: true,
+                    bodies: kept(self)?,
+                    joined: true,
+                })
+            }
             "fusion.SweepFeatureInput" => {
                 let mut sweep = Sweep {
                     profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,

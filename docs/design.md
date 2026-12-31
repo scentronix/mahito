@@ -313,6 +313,12 @@ of its features. Some of what all that settled:
   lean inwards until they meet end there, in a point or a ridge.
 - An extrusion that starts at an offset does as if its profile were there: distances and tapers count from it.
   The offset is along the sketch's normal, also when the extrusion goes the other way.
+- A flat face that is extruded or revolved counts from its normal, out of its body. Faces and profiles that
+  touch become one outline, in which sides that are in line are one. Faces at several heights each start at
+  their own. If they look different ways, which one counts goes by the order they were picked in without a rule
+  that was found, so Mahito refuses that. The feature follows the height of its face, but when an earlier one
+  puts a hole in it, Fusion goes on with the outline there was. Mahito then says that it cannot. The body of the
+  face is among the `bodies` of a feature that makes a new one, after that.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
 - Through everything, a new body or a join ends where whatever is visible in the design does. Mahito refuses

@@ -179,7 +179,7 @@
   const curveOf = ({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge));
   const pathOf = (component, refs) => component.features.createPath(refs.length === 1 ? curveOf(refs[0]) : collection(refs.map(curveOf)), false);
   const profiles = (f) => {
-    const all = f.profiles.map((p) => inFirst(f.component, profileAt(p)));
+    const all = [...f.profiles.map(profileAt), ...(f.faces ?? []).map(faceAt)].map((it) => inFirst(f.component, it));
     return all.length === 1 ? all[0] : collection(all);
   };
   const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];

@@ -35,7 +35,10 @@
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
     return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
   };
-  const profiles = (feature) => { const p = feature.profile; return (kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p]).map(profile); };
+  const areas = (feature) => {
+    const p = feature.profile, all = kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p], flat = all.filter((e) => kind(e) === "BRepFace");
+    return { profiles: all.filter((e) => !flat.includes(e)).map(profile), ...(flat.length > 0 ? { faces: flat.map(face) } : {}) };
+  };
   const origin = (component, options) => (entity) => {
     const own = native(entity);
     return Object.keys(options).find((name) => component[options[name]].equals(own));
@@ -425,7 +428,7 @@
       if (read(f, "isThinExtrude")) cannot("a thin extrusion");
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
-      const does = operation(f.operation), it = { type: "extrude", profiles: profiles(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      const does = operation(f.operation), it = { type: "extrude", ...areas(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
       if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
       else if (!["nothing", "ProfilePlaneStartDefinition"].includes(kind(start))) cannot(`an extrusion that starts at a ${words(kind(start))}`);
       return it;
@@ -437,7 +440,7 @@
       if (read(f, "isSolid") === false) cannot("a revolved surface");
       const axis = axisOf(component, f.axis), does = operation(f.operation);
       const how = two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
-      return { type: "revolve", profiles: profiles(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
+      return { type: "revolve", ...areas(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");
@@ -445,7 +448,9 @@
       if (read(f, "isSolid") === false) cannot("a swept surface");
       for (const more of ["taper", "twist"]) if (Math.abs(read(f, `${more}Angle`)?.value ?? 0) > 1e-9) cannot(`a sweep with a ${more}`);
       const path = list(f.path).map(({ entity }) => curveOf(entity));
-      const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), joined: true, forward: true, path, operation: does, ...limited(f, does) };
+      const { profiles, faces } = areas(f);
+      if (faces) cannot("a sweep of a face");
+      const does = operation(f.operation), it = { type: "sweep", profiles, joined: true, forward: true, path, operation: does, ...limited(f, does) };
       // With the profile at an end of its path a sweep has one distance.
       const one = read(f, "distanceOne"), two = read(f, "distanceTwo");
       it.one = quantity(one ?? two);
@@ -459,10 +464,11 @@
       if (read(f, "centerLineOrRails")?.count > 0) cannot("a loft with a rail or a centre line");
       if (read(f, "isSolid") === false) cannot("a lofted surface");
       if (["start", "end"].some((side) => (read(f, `${side}LoftEdgeAlignment`) ?? 0) !== 0)) cannot("a loft with aligned edges");
+      const only = ({ profiles, faces }) => (faces ? cannot("a loft through several faces") : { profiles });
       const sections = list(f.loftSections).map((section) => {
         const from = section.entity, what = kind(from), end = read(section, "endCondition"), how = kind(end);
         const through = what === "BRepFace" ? { face: face(from) } : what === "SketchPoint" ? { point: [idOf(native(from).parentSketch), drawn.get(idOf(native(from).parentSketch)).point(native(from))] }
-          : ["Profile", "ObjectCollection"].includes(what) || Array.isArray(from) ? { profiles: profiles({ profile: from }) } : cannot(`a loft through a ${words(what)}`);
+          : ["Profile", "ObjectCollection"].includes(what) || Array.isArray(from) ? only(areas({ profile: from })) : cannot(`a loft through a ${words(what)}`);
         if (["nothing", "LoftFreeEndCondition", "LoftPointSharpEndCondition"].includes(how)) return { through };
         if (how === "LoftDirectionEndCondition") return { through, end: { kind: "direction", angle: quantity(end.angle), weight: quantity(end.weight) } };
         return how === "LoftPointTangentEndCondition" ? { through, end: { kind: "tangent", weight: quantity(end.weight) } } : cannot(`a loft with a ${words(how).replace("loft ", "")}`);

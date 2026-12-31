@@ -137,7 +137,7 @@ impl State {
         let LoftOf::Feature(id) = of else { return Ok(Value::Null) };
         let component = self.component_of(id);
         let entity = match through {
-            Through::Profiles(refs) => return self.profile_obj(refs),
+            Through::Profiles(refs) => return self.profile_obj(refs, &[], ""),
             Through::Face(face) => self.face_obj(face, &component),
             Through::Point([sketch, point]) => Some(Obj::SketchPoint(sketch.clone(), point.clone())),
         };

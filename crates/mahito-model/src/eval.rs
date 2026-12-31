@@ -25,6 +25,7 @@ mod again;
 mod along;
 mod chain;
 pub use chain::Drive;
+mod areas;
 mod datum;
 mod parts;
 mod pattern;
@@ -2615,12 +2616,15 @@ impl Work<'_> {
     }
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
-        let (home, profiles) = self.profiles(&mut e.profiles)?;
+        let mut areas = Vec::new();
+        for (home, profiles) in self.areas(&mut e.profiles, &mut e.faces)? {
+            let plane = match &e.start {
+                Some(Start::Offset(offset)) => Frame { o: home.o + home.z * self.value(offset), ..home },
+                None => home,
+            };
+            areas.extend(profiles.into_iter().map(|profile| (home, plane, profile)));
+        }
         self.within_reach(e)?;
-        let plane = match &e.start {
-            Some(Start::Offset(offset)) => Frame { o: home.o + home.z * self.value(offset), ..home },
-            None => home,
-        };
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         // Up or down from the sketch. To both sides it has no edges in the plane of that.
         let up = match &e.extent {
@@ -2629,9 +2633,10 @@ impl Work<'_> {
             _ => true,
         };
         // Nobody asked Fusion yet how the edges run that are not in the plane of the sketch.
-        let drawn = e.forward && e.start.is_none();
+        let drawn = e.forward && e.faces.is_empty() && e.start.is_none();
         let mut shapes = Vec::new();
-        for profile in profiles {
+        for (home, plane, profile) in areas {
+            let own = shapes.len();
             let profile = self.owned(profile, e.joined);
             self.otherwise |= drawn && tapered && profile.loops.len() > 1;
             let ways = if drawn { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
@@ -2676,8 +2681,8 @@ impl Work<'_> {
                     }
                 }
             }
+            shapes[own..].iter_mut().for_each(|shape| spans::unsure(shape, &home, e.faces.is_empty()));
         }
-        shapes.iter_mut().for_each(|shape| spans::unsure(shape, &home));
         let tool = |shape| Tool {
             shape,
             operation: e.operation,
@@ -2690,9 +2695,9 @@ impl Work<'_> {
     }
 
     fn revolve(&mut self, r: &mut Revolve) -> Result<()> {
-        let (plane, profiles) = self.profiles(&mut r.profiles)?;
+        let areas = self.areas(&mut r.profiles, &mut r.faces)?;
         let (o, d) = self.axis(&mut r.axis)?;
-        if d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6 {
+        if areas.iter().any(|(plane, _)| d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6) {
             return Err(ModelError::model("The axis is not in the profile's plane."));
         }
         let angle = self.value(&r.angle);
@@ -2709,13 +2714,14 @@ impl Work<'_> {
             None => (0.0, angle),
         };
         self.otherwise |= r.forward && !full && (both || !r.symmetric);
-        if both && r.against.is_some() && profiles.iter().any(|profile| profile.plain().is_none()) {
+        if both && r.against.is_some() && areas.iter().flat_map(|(_, all)| all).any(|profile| profile.plain().is_none())
+        {
             return Err(ModelError::needs_fusion(
                 "A revolution with an angle each way of a profile with an ellipse or a spline round it",
             ));
         }
         let mut tools = Vec::new();
-        for profile in profiles {
+        for (plane, profile) in areas.into_iter().flat_map(|(plane, all)| all.into_iter().map(move |p| (plane, p))) {
             // The side of the axis the profile is on becomes its outward direction.
             let out = d.cross(plane.z);
             let side = profile
@@ -2739,7 +2745,7 @@ impl Work<'_> {
                     [0.0, 0.5, 1.0].iter().all(|t| (plane.at(c.at(*t)) - o).cross(d).len() < 1e-6)
                 })
             };
-            let ways = if !r.forward || r.against.is_some() {
+            let ways = if !r.forward || r.against.is_some() || !r.faces.is_empty() {
                 Ways::Old
             } else if full {
                 Ways::RANKS
@@ -2765,13 +2771,16 @@ impl Work<'_> {
             } else {
                 1
             };
+            // Nobody knows the axes of an end that is where the face is that was turned.
+            let from_face = |angle: f64| !r.faces.is_empty() && angle.abs() < 1e-9;
+            let unknown = [false, from_face(start), from_face(start + sweep)];
             tools.push(Tool {
                 shape: Recipe::Turned {
                     axis,
                     profile: profile.mapped(map, mirrored),
                     start,
                     sweep,
-                    ends: self.ends(ranks, ways, plane.y),
+                    ends: Ends { unknown, ..self.ends(ranks, ways, plane.y) },
                     up: V3::ZERO,
                     order,
                 },
