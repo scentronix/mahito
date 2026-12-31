@@ -700,7 +700,9 @@ impl State {
         let doc = &self.model.doc;
         let used = |id: &str| {
             doc.timeline.iter().any(|f| match &f.what {
-                What::Extrude(e) => e.profiles.iter().any(|p| p.sketch == id),
+                What::Extrude(e) => {
+                    e.profiles.iter().any(|p| p.sketch == id) || e.open.as_ref().is_some_and(|line| line.sketch == id)
+                }
                 What::Revolve(r) => r.profiles.iter().any(|p| p.sketch == id),
                 What::Sweep(s) => {
                     s.profiles.iter().any(|p| p.sketch == id)

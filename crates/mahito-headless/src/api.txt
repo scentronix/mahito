@@ -423,9 +423,11 @@ fusion.ExtrudeFeatureInput < Base
   setDistanceExtent(isSymmetric,distance) setAllExtent(direction) setSymmetricExtent(distance,isFullLength,taperAngle)
   setOneSideExtent(extent,direction,taperAngle) setTwoSidesExtent(sideOneExtent,sideTwoExtent,sideOneTaperAngle,sideTwoTaperAngle)
   setTwoSidesDistanceExtent(distanceOne,distanceTwo)
+  setThinExtrude(thinExtrudeWallLocationOne,thinExtrudeWallThicknessOne,thinExtrudeWallLocationTwo,thinExtrudeWallThicknessTwo)
 fusion.ExtrudeFeature < Feature
   profile operation startFaces endFaces sideFaces extentType hasTwoExtents extentOne extentTwo symmetricExtent
-  taperAngleOne taperAngleTwo participantBodies startExtent
+  taperAngleOne taperAngleTwo participantBodies startExtent isThinExtrude
+  thinExtrudeWallLocationOne thinExtrudeWallLocationTwo thinExtrudeWallThicknessOne thinExtrudeWallThicknessTwo
 fusion.RevolveFeatures < Base
   count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
 fusion.RevolveFeatureInput < Base
@@ -703,6 +705,7 @@ enum fusion.DesignTypes DirectDesignType ParametricDesignType
 enum fusion.FeatureOperations JoinFeatureOperation CutFeatureOperation IntersectFeatureOperation NewBodyFeatureOperation NewComponentFeatureOperation
 enum fusion.ExtentDirections PositiveExtentDirection NegativeExtentDirection SymmetricExtentDirection
 enum fusion.FeatureExtentTypes OneSideFeatureExtentType TwoSidesFeatureExtentType SymmetricFeatureExtentType
+enum fusion.ThinExtrudeWallLocation Side1 Center Side2
 enum fusion.DimensionOrientations AlignedDimensionOrientation HorizontalDimensionOrientation VerticalDimensionOrientation
 enum fusion.SplineDegrees SplineDegreeThree=3 SplineDegreeFive=5
 enum fusion.PatternDistanceType ExtentPatternDistanceType SpacingPatternDistanceType

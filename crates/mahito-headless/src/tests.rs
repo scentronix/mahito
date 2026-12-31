@@ -163,6 +163,10 @@ turn.setTwoSideAngleExtent(value("20 deg"), value("10 deg")); root.features.revo
 const raised = root.features.extrudeFeatures.createInput(prof(s), NEW)
 raised.startExtent = F.OffsetStartDefinition.create(value("5 mm")); raised.setDistanceExtent(false, value("5 mm")); root.features.extrudeFeatures.add(raised)
 F.ProfilePlaneStartDefinition.create()
+const wall = root.features.extrudeFeatures.createInput(prof(s), NEW), { Side1, Center } = F.ThinExtrudeWallLocation
+wall.setTwoSidesDistanceExtent(value("5 mm"), value("5 mm")); wall.setThinExtrude(Side1, value("1 mm"), Side1, value("2 mm")); root.features.extrudeFeatures.add(wall)
+const stray = root.features.extrudeFeatures.createInput(root.createOpenProfile(s.sketchCurves.item(0), false), NEW)
+stray.setDistanceExtent(false, value("5 mm")); stray.setThinExtrude(Center, value("1 mm")); root.features.extrudeFeatures.add(stray)
 "#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.

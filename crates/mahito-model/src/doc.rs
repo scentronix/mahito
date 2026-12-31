@@ -521,6 +521,12 @@ pub struct Extrude {
     /// Flat faces that count as profiles too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<Area>,
+    /// Curves that do not close, for a wall along them. There are no profiles or faces then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<Line>,
+    /// Missing: all that is in the profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thin: Option<Thin>,
     pub operation: Operation,
     /// Where it begins, if that is not at its profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -538,6 +544,38 @@ pub struct Extrude {
     /// joints, patterns and axes on them have to stay as they were.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward: bool,
+}
+
+/// Lines and arcs of a sketch, one after the other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub sketch: String,
+    pub curves: Vec<String>,
+}
+
+/// Walls along the outlines of what is extruded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thin {
+    pub one: Wall,
+    /// The wall of the second side, where an extrusion has two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two: Option<Wall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wall {
+    pub place: Place,
+    pub thickness: Quantity,
+}
+
+/// Where a wall is, seen from the outline it goes along. Inside an open one is what it bounds with a line
+/// from end to end, or else what is to its left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Inside,
+    Centre,
+    Outside,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -585,6 +623,7 @@ impl Extrude {
         let late = |side: &Side| !matches!(side.end, Far::Distance(_)) || !side.taper.stays_zero();
         self.start.is_some()
             || !self.faces.is_empty()
+            || self.thin.is_some()
             || match &self.extent {
                 Extent::Symmetric { taper, .. } => !taper.stays_zero(),
                 Extent::Sides { one, two } => late(one) || late(two),
@@ -1627,6 +1666,12 @@ macro_rules! walk_quantities {
                 match & $($m)? e.start {
                     Some(Start::Offset(offset)) => visit("ProfileOffset", Kind::Length, offset),
                     None => {}
+                }
+                if let Some(Thin { one, two }) = & $($m)? e.thin {
+                    visit("Side1WallThickness", Kind::Length, & $($m)? one.thickness);
+                    if let Some(two) = two {
+                        visit("Side2WallThickness", Kind::Length, & $($m)? two.thickness);
+                    }
                 }
                 match & $($m)? e.extent {
                 Extent::Distance { distance, taper } | Extent::Symmetric { distance, taper, .. } => {

@@ -178,7 +178,9 @@
   };
   const curveOf = ({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge));
   const pathOf = (component, refs) => component.features.createPath(refs.length === 1 ? curveOf(refs[0]) : collection(refs.map(curveOf)), false);
-  const profiles = (f) => {
+  const PLACES = { inside: "Side1", centre: "Center", outside: "Side2" };
+  const profiles = (f, component) => {
+    if (f.open) return inFirst(f.component, component.createOpenProfile(collection(f.open.curves.map((id) => sketches.get(f.open.sketch).curves.get(id))), false));
     const all = [...f.profiles.map(profileAt), ...(f.faces ?? []).map(faceAt)].map((it) => inFirst(f.component, it));
     return all.length === 1 ? all[0] : collection(all);
   };
@@ -528,8 +530,8 @@
       return made;
     },
     extrude(component, f) {
-      const { distance: one, symmetric, sides, all } = f.extent, { start: from } = f, { operation, bodies } = doing(f);
-      const make = () => feature(component, "extrude", [profiles(f), operation], (input) => {
+      const { distance: one, symmetric, sides, all } = f.extent, { start: from, thin } = f, { operation, bodies } = doing(f);
+      const make = () => feature(component, "extrude", [profiles(f, component), operation], (input) => {
         if (from) input.startExtent = F.OffsetStartDefinition.create(amount(from.offset));
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
@@ -538,10 +540,12 @@
         else if (sides) input.setTwoSidesExtent(reach(sides.one), reach(sides.two), amount(sides.one.taper), amount(sides.two.taper));
         else if (all.direction === "both") input.setTwoSidesExtent(F.ThroughAllExtentDefinition.create(), F.ThroughAllExtentDefinition.create());
         else input.setAllExtent(F.ExtentDirections[all.direction === "positive" ? "PositiveExtentDirection" : "NegativeExtentDirection"]);
+        if (thin) input.setThinExtrude(...[thin.one, ...(thin.two ? [thin.two] : [])].flatMap((w) => [F.ThinExtrudeWallLocation[PLACES[w.place]], amount(w.thickness)]));
         if (bodies.length > 0) input.participantBodies = bodies;
       });
       // Without a list Fusion takes what is in the way, which at the origin may be something else.
       const made = (all || sides?.one.all || sides?.two.all) && bodies.length > 0 ? atOrigin(f.component, make) : make();
+      if (thin) { christen(made.thinExtrudeWallThicknessOne, thin.one.thickness); if (thin.two) christen(made.thinExtrudeWallThicknessTwo, thin.two.thickness); }
       if (from) christen(made.startExtent.offset, from.offset);
       if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
       if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }

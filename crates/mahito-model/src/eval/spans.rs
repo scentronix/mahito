@@ -4,22 +4,98 @@ use mahito_kernel::{Bounds, Ends, Frame, Profile, Ways};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::{ModelError, Recipe, Result, Work, backwards};
-use crate::doc::{Extent, Extrude, Far, Side};
+use crate::doc::{Direction, Extent, Extrude, Far, Side};
 
-/// Marks the ends that lie in the plane of the profile, or in that of its sketch, where those are two or where it is
-/// a face instead. In which of them Fusion gives an end the axes of the sketch is not known.
-pub(super) fn unsure(shape: &mut Recipe, sketch: &Frame, drawn: bool) {
-    let Recipe::Prism { plane, from, to, ends, .. } = shape else { return };
+/// Marks the ends that lie in the plane of the profile, or in that of its sketch, where those are two, where it is
+/// a face instead, or where only a wall goes along it. In which of them Fusion gives an end the axes of the sketch
+/// is not known, and neither are the axes on the sides of such a wall.
+pub(super) fn unsure(shape: &mut Recipe, sketch: &Frame, e: &Extrude) {
+    let (plane, [from, to], ends) = match shape {
+        Recipe::Prism { plane, from, to, ends, .. } => (plane, [*from, *to], ends),
+        Recipe::Opening { plane, slabs, ends, .. } => (plane, [slabs[0].from, slabs[slabs.len() - 1].to], ends),
+        Recipe::Without { whole, less } => {
+            unsure(whole, sketch, e);
+            return less.iter_mut().for_each(|part| unsure(part, sketch, e));
+        }
+        _ => return,
+    };
+    ends.unknown[0] |= e.thin.is_some();
     let over = |height: f64| (plane.o + plane.z * height - sketch.o).dot(sketch.z).abs();
-    if drawn && over(0.0) < 1e-9 {
+    if e.faces.is_empty() && e.thin.is_none() && over(0.0) < 1e-9 {
         return;
     }
-    for (unknown, height) in ends.unknown[1..].iter_mut().zip([*from, *to]) {
+    for (unknown, height) in ends.unknown[1..].iter_mut().zip([from, to]) {
         *unknown = height.abs() < 1e-7 || over(height) < 1e-7;
     }
 }
 
 impl Work<'_> {
+    /// What a profile sweeps, where the edges in the plane of its sketch run as in Fusion. Those of a face or in any
+    /// other plane run by the ranks, as do all where it goes to both sides: how Fusion has them is not known.
+    pub(super) fn drawn(&mut self, e: &Extrude, plane: Frame, profile: &Profile) -> Result<Vec<Recipe>> {
+        let mut parts = self.spans(e, plane, profile)?;
+        let up = match &e.extent {
+            Extent::Distance { distance, .. } => self.value(distance) >= 0.0,
+            Extent::All { direction } if *direction != Direction::Both => *direction == Direction::Positive,
+            _ => return Ok(parts),
+        };
+        if e.forward && e.faces.is_empty() && e.start.is_none() {
+            let settled = self.settled(&e.profiles, &plane, profile, up);
+            for part in &mut parts {
+                if let Recipe::Prism { ends, taper, .. } = part {
+                    ends.ways = Ways::Settled(settled.clone());
+                    self.otherwise |= *taper != 0.0 && profile.loops.len() > 1;
+                }
+            }
+        }
+        Ok(parts)
+    }
+
+    /// What a profile sweeps, in one piece or in one for each side.
+    pub(super) fn spans(&self, e: &Extrude, plane: Frame, profile: &Profile) -> Result<Vec<Recipe>> {
+        let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
+        let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, Ways::Old, plane.y);
+        let straight = |from: f64, to: f64, taper: f64, ends: Ends| {
+            vec![Recipe::Prism { plane, profile: profile.clone(), from, to, taper, ends }]
+        };
+        let back = |to: f64, taper: f64, ends: Ends| {
+            let (plane, profile) = backwards(&plane, profile);
+            vec![Recipe::Prism { plane, profile, from: 0.0, to, taper, ends }]
+        };
+        Ok(match &e.extent {
+            Extent::Distance { distance, taper } => {
+                let (d, t) = (self.value(distance), self.value(taper));
+                if d >= 0.0 { straight(0.0, d, t, ends([-1, 1])) } else { back(-d, t, ends([1, 1])) }
+            }
+            Extent::Symmetric { distance, taper, full } => {
+                let d = self.value(distance) * if *full { 0.5 } else { 1.0 };
+                let t = self.value(taper);
+                if t.abs() < 1e-12 {
+                    straight(-d, d, 0.0, ends([1, 1]))
+                } else {
+                    self.leaning(plane, profile, [d.abs(), d.abs()], [t, t])?
+                }
+            }
+            Extent::Sides { one, two } => {
+                let [a, b] = self.reaches_to(&plane, [one, two])?;
+                let tapers = [self.value(&one.taper), self.value(&two.taper)];
+                if tapers.iter().any(|t| t.abs() > 1e-12) {
+                    self.leaning(plane, profile, [a, b], tapers)?
+                } else {
+                    straight(-b, a, 0.0, ends([1, 1]))
+                }
+            }
+            Extent::All { direction } => {
+                let reach = self.through(&plane)?;
+                match direction {
+                    Direction::Positive => straight(0.0, reach, 0.0, ends([-1, 1])),
+                    Direction::Negative => back(reach, 0.0, ends([1, 1])),
+                    Direction::Both => straight(-reach, reach, 0.0, ends([1, 1])),
+                }
+            }
+        })
+    }
+
     /// Whether an extrusion can go as far, and lean as much, as it is to.
     pub(super) fn within_reach(&self, e: &Extrude) -> Result<()> {
         let tapers = match &e.extent {

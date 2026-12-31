@@ -286,7 +286,7 @@ of its features. Some of what all that settled:
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and
   an arc of it typed in to a few decimals. Where the regions still don't add up it gives none, and says so.
 - Arcs of one circle, and lines in one line, that follow each other in an outline make one face, whatever
-  sweeps it, a base flange and a loft too. Measured: radii 1e-6 cm apart still do and 2e-6 do not, and
+  sweeps it, a wall, a base flange and a loft too. Measured: radii 1e-6 cm apart still do and 2e-6 do not, and
   directions 0.8e-10 apart do and 1.2e-10 do not, however long the lines are. Mahito joins what is less than
   1e-6 cm and 1e-10 apart, and centres as radii. The sketch and the profile keep the pieces.
 - Arcs of one ellipse do so too, up to 2e-7 cm apart and not from 3e-7 on, also where one is told by its other
@@ -319,6 +319,13 @@ of its features. Some of what all that settled:
   that was found, so Mahito refuses that. The feature follows the height of its face, but when an earlier one
   puts a hole in it, Fusion goes on with the outline there was. Mahito then says that it cannot. The body of the
   face is among the `bodies` of a feature that makes a new one, after that.
+- A thin extrusion is a profile without the same profile moved inwards. Corners stay sharp, a line going
+  straight on and an arc round its circle, and what vanishes between two walls is left out. When nothing is left
+  open inside, Fusion refuses it. A wall that leans is as thick as it is square to itself. What is left open can
+  grow a new part where the walls draw apart on the way; where a part closes Fusion ends all of the wall, or
+  part of it, and Mahito refuses that. The inside of an open profile is what it bounds with a line from end to
+  end, or if that is nothing the left of the way it was drawn. Its ends are square to it; with a taper they are
+  not in a plane, and Mahito refuses that.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
 - Through everything, a new body or a join ends where whatever is visible in the design does. Mahito refuses

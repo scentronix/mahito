@@ -137,10 +137,10 @@ fn whole(pieces: &[(Stretch, Label)]) -> Option<Stretch> {
 }
 
 /// The loop with what is one curve in one piece. It gets the names of all of them, `c3+c5`, in the order they were
-/// drawn in, so that it is the same wherever the loop begins.
-fn joined(mut curves: Loop) -> Loop {
+/// drawn in, so that it is the same wherever the loop begins. If it is not `closed`, its end does not go on.
+fn joined(mut curves: Loop, closed: bool) -> Loop {
     let n = curves.len();
-    let goes_on = |i: usize| goes_on(&curves[i].0, &curves[(i + 1) % n].0);
+    let goes_on = |i: usize| (closed || i + 1 < n) && goes_on(&curves[i].0, &curves[(i + 1) % n].0);
     if n < 2 || !(0..n).any(goes_on) {
         return curves;
     }
@@ -161,6 +161,7 @@ fn joined(mut curves: Loop) -> Loop {
         rest = after;
     }
     if let [(all, _)] = &mut out[..]
+        && closed
         && let Drawn::Plain(Curve::Arc { sweep, .. }) | Drawn::Oval(Oval { sweep, .. }) = &mut all.curve
     {
         *sweep = TAU.copysign(*sweep);
@@ -168,7 +169,7 @@ fn joined(mut curves: Loop) -> Loop {
     // The whole arc ends a hair from where the last piece did, and the line after it has to begin there: from
     // 2e-8 on its edges would be no lines any more.
     let round = |c: &Stretch| matches!(c.curve, Drawn::Plain(Curve::Arc { .. }) | Drawn::Oval(_));
-    for i in 0..out.len() {
+    for i in 0..out.len() - usize::from(!closed) {
         let next = (i + 1) % out.len();
         match [out[i].0.plain(), out[next].0.plain()] {
             [_, Some(Curve::Line { b, .. })] if round(&out[i].0) => {
@@ -181,6 +182,12 @@ fn joined(mut curves: Loop) -> Loop {
         }
     }
     out
+}
+
+/// The same of lines and arcs that follow on each other and do not close.
+pub fn strung(curves: Loop<Curve>) -> Loop<Curve> {
+    let all = joined(curves.into_iter().map(|(c, label)| (c.into(), label)).collect(), false);
+    all.into_iter().filter_map(|(c, label)| Some((c.plain()?, label))).collect()
 }
 
 impl Profile {
@@ -207,7 +214,7 @@ impl Profile {
 
     /// With arcs of one circle or ellipse, and lines in one line, that follow each other as one curve.
     pub fn joined(self) -> Profile {
-        Profile { loops: self.loops.into_iter().map(joined).collect() }
+        Profile { loops: self.loops.into_iter().map(|l| joined(l, true)).collect() }
     }
 
     /// Its loops if there are only lines and arcs in them.
@@ -768,7 +775,7 @@ pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings:
 
 /// Ranks the faces of a sweep and tells its sides where they were swept to. The two ends, if it
 /// has any, come last.
-fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face> {
+pub(crate) fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face> {
     faces[..sides].iter_mut().for_each(|f| f.run = run);
     for (face, rank) in faces[sides..].iter_mut().zip(ends.ranks) {
         face.rank = rank;
@@ -1009,7 +1016,7 @@ fn tapered(
 }
 
 /// Loops as points, close enough to tell whether they cross.
-fn rough(loops: &[Loop<Curve>]) -> Vec<Vec<V2>> {
+pub(crate) fn rough(loops: &[Loop<Curve>]) -> Vec<Vec<V2>> {
     let parts = |c: &Curve| if matches!(c, Curve::Line { .. }) { 1 } else { TURN };
     let points = |c: &Curve| (0..parts(c)).map(|i| c.at(i as f64 / parts(c) as f64)).collect::<Vec<_>>();
     loops.iter().map(|l| l.iter().flat_map(|(c, _)| points(c)).collect()).collect()

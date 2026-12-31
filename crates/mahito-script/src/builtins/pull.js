@@ -35,8 +35,20 @@
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
     return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
   };
+  // The curves of a profile that does not close, which only a wall can go along.
+  const open = (p) => {
+    if (kind(p) !== "Profile") return undefined;
+    const curves = list(p.profileLoops).flatMap((l) => list(l.profileCurves)).map((c) => c.sketchEntity), from = idOf(native(p.parentSketch)), ends = new Map();
+    for (const c of curves) for (const end of ["startSketchPoint", "endSketchPoint"]) {
+      const at = read(c, end)?.geometry, key = at && xyz(at).map((v) => Math.round(v * 1e5)).join();
+      if (key) ends.set(key, !ends.get(key));
+    }
+    return [...ends.values()].some((odd) => odd) ? { sketch: from, curves: curves.map((c) => drawn.get(from).curve(c)).sort() } : undefined;
+  };
   const areas = (feature) => {
-    const p = feature.profile, all = kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p], flat = all.filter((e) => kind(e) === "BRepFace");
+    const p = feature.profile, line = read(feature, "isThinExtrude") ? open(p) : undefined;
+    if (line) return { profiles: [], open: line };
+    const all = kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p], flat = all.filter((e) => kind(e) === "BRepFace");
     return { profiles: all.filter((e) => !flat.includes(e)).map(profile), ...(flat.length > 0 ? { faces: flat.map(face) } : {}) };
   };
   const origin = (component, options) => (entity) => {
@@ -356,7 +368,7 @@
     }
     // One that is zero now can follow a parameter.
     const leans = [f.taperAngleOne, f.taperAngleTwo].some((angle) => angle && !/^-?[\d.]+ *(deg|rad)?$/.test(angle.expression) || (angle?.value ?? 0) !== 0);
-    if (all(one) && all(two) && !leans) return { all: { direction: "both" } };
+    if (all(one) && all(two) && !leans && !read(f, "isThinExtrude")) return { all: { direction: "both" } };
     const side = (e, angle) => ({ ...(all(e) ? { all: {} } : { distance: quantity(e[1].distance) }), taper: taper(angle) });
     return { sides: { one: side(one, f.taperAngleOne), two: side(two, f.taperAngleTwo) } };
   };
@@ -425,10 +437,14 @@
     ConstructionAxis: constructed,
     ConstructionPoint: constructed,
     ExtrudeFeature(component, f) {
-      if (read(f, "isThinExtrude")) cannot("a thin extrusion");
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
       const does = operation(f.operation), it = { type: "extrude", ...areas(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      if (read(f, "isThinExtrude")) {
+        const L = F.ThinExtrudeWallLocation, places = { inside: L.Side1, centre: L.Center, outside: L.Side2 };
+        const wall = (n) => ({ place: Object.keys(places).find((p) => places[p] === f[`thinExtrudeWallLocation${n}`]), thickness: quantity(f[`thinExtrudeWallThickness${n}`]) });
+        it.thin = { one: wall("One"), ...(f.extentType === F.FeatureExtentTypes.TwoSidesFeatureExtentType ? { two: wall("Two") } : {}) };
+      }
       if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
       else if (!["nothing", "ProfilePlaneStartDefinition"].includes(kind(start))) cannot(`an extrusion that starts at a ${words(kind(start))}`);
       return it;

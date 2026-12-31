@@ -100,9 +100,10 @@ fn across(brep: &Brep, f: usize) -> Vec<String> {
 /// Makes one outline of areas in a plane that touch or overlap.
 pub(super) fn together(areas: &[Profile]) -> Result<Vec<Profile>> {
     let Some(loops) = areas.iter().map(Profile::plain).collect::<Option<Vec<_>>>() else {
-        return Err(ModelError::needs_fusion("A face together with a profile with an ellipse or a spline round it"));
+        return Err(ModelError::needs_fusion("One outline of several areas with an ellipse or a spline round them"));
     };
-    picked(loops.iter().flatten().flatten(), |p| areas.iter().any(|area| profile_contains(area, p)))
+    let whole = picked(loops.iter().flatten().flatten(), |p| areas.iter().any(|area| profile_contains(area, p)))?;
+    Ok(whole.into_iter().map(Profile::of).collect())
 }
 
 /// Of all that these curves part a plane into, what `keep` says yes to for a point in it. What touches is one
@@ -110,7 +111,7 @@ pub(super) fn together(areas: &[Profile]) -> Result<Vec<Profile>> {
 pub(super) fn picked<'a>(
     curves: impl Iterator<Item = &'a (Curve, Label)>,
     keep: impl Fn(V2) -> bool,
-) -> Result<Vec<Profile>> {
+) -> Result<Vec<Vec<Loop<Curve>>>> {
     let mut drawing = Sketch::new(PlaneRef::Origin("XY".into()));
     let mut names = Vec::new();
     for (curve, label) in curves {
@@ -131,7 +132,7 @@ pub(super) fn picked<'a>(
     pieces.retain(|piece| keep(piece.inside));
     let whole = drawing.together(&pieces, label)?.into_iter();
     let plain = whole.filter_map(|f| f.profile.plain());
-    Ok(plain.map(|loops| Profile::of(loops.into_iter().map(straightened).collect())).collect())
+    Ok(plain.map(|loops| loops.into_iter().map(straightened).collect()).collect())
 }
 
 fn straightened(curves: Loop<Curve>) -> Loop<Curve> {

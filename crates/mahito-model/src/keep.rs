@@ -25,6 +25,8 @@ keep!(enum Recipe {
     2 Swept { plane, profile, path, at, ends },
     3 Lofted { patches, caps },
     4 Again { what },
+    7 Opening { plane, slabs, slope, ends },
+    8 Without { whole, less },
 });
 keep!(enum Operation { 0 New {}, 1 Join {}, 2 Cut {}, 3 Intersect {} });
 

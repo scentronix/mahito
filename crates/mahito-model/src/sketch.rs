@@ -2039,6 +2039,23 @@ impl Found {
         }
     }
 
+    /// Curves that follow on each other and do not close, which only a wall can go along.
+    pub(crate) fn along(curves: Loop<Curve>) -> Found {
+        let mut names: Vec<String> =
+            curves.iter().map(|(_, id)| id.rsplit('.').next().unwrap_or_default().to_owned()).collect();
+        names.sort();
+        let inside = curves[0].0.at(0.5);
+        Found {
+            profile: Profile::of(vec![curves]),
+            round: Vec::new(),
+            curves: names,
+            loops: Vec::new(),
+            sides: Vec::new(),
+            bounds: [inside; 2],
+            inside,
+        }
+    }
+
     /// Whether another region of the same sketch is a piece of this one, or all of it.
     pub fn covers(&self, other: &Found) -> bool {
         self.inside.dist(other.inside) < 1e-9 || profile_contains(&self.profile, other.inside)

@@ -9,8 +9,8 @@ use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, UNKNOWN, United, V2, V3, Ways, combine, prism, resize,
-    revolve, sew, shell, sweep, tangent_chain, v2, v3,
+    Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Surface, UNKNOWN, United, V2, V3, Ways, combine, opening,
+    prism, resize, revolve, sew, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -27,10 +27,12 @@ mod chain;
 pub use chain::Drive;
 mod areas;
 mod datum;
+mod parting;
 mod parts;
 mod pattern;
 mod sheet;
 mod spans;
+mod walls;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
@@ -394,6 +396,18 @@ pub(crate) enum Recipe {
     Again {
         what: Again,
     },
+    /// Walls that lean and come apart on the way. See [`opening`].
+    Opening {
+        plane: Frame,
+        slabs: Vec<Slab>,
+        slope: f64,
+        ends: Ends,
+    },
+    /// One solid without others.
+    Without {
+        whole: Box<Recipe>,
+        less: Vec<Recipe>,
+    },
 }
 
 impl Recipe {
@@ -440,10 +454,21 @@ impl Recipe {
                 solid
             }
             Recipe::Again { .. } => Solid::default(),
+            Recipe::Opening { plane, slabs, slope, ends } => opening(plane, slabs, *slope, ends)?,
+            Recipe::Without { whole, less } => {
+                let mut solid = whole.build(registry)?;
+                for part in less {
+                    solid = combine(&solid, &part.build(registry)?, Op::Difference)?;
+                }
+                solid
+            }
         };
         let ends = match self {
-            Recipe::Lofted { .. } | Recipe::Again { .. } => return Ok(solid),
-            Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. } => ends,
+            Recipe::Without { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => return Ok(solid),
+            Recipe::Prism { ends, .. }
+            | Recipe::Turned { ends, .. }
+            | Recipe::Swept { ends, .. }
+            | Recipe::Opening { ends, .. } => ends,
         };
         if ends.unknown != [false; 3] {
             for face in &mut solid.faces {
@@ -520,6 +545,16 @@ impl Recipe {
                 Recipe::Lofted { patches: patches.iter().map(patch).collect(), caps: caps.iter().map(cap).collect() }
             }
             Recipe::Again { what } => Recipe::Again { what: what.moved(by) },
+            Recipe::Opening { plane, slabs, slope, ends: e } => {
+                let area = |area: &Profile| relabel(drawn(plane, area).1);
+                let slab = |slab: &Slab| Slab { areas: slab.areas.iter().map(area).collect(), ..*slab };
+                let (slabs, ends) = (slabs.iter().map(slab).collect(), swapped(ends(e)));
+                Recipe::Opening { plane: drawn(plane, &Profile::default()).0, slabs, slope: *slope, ends }
+            }
+            Recipe::Without { whole, less } => Recipe::Without {
+                whole: Box::new(whole.moved(by, suffix)),
+                less: less.iter().map(|part| part.moved(by, suffix)).collect(),
+            },
         }
     }
 }
@@ -2616,72 +2651,29 @@ impl Work<'_> {
     }
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
-        let mut areas = Vec::new();
-        for (home, profiles) in self.areas(&mut e.profiles, &mut e.faces)? {
+        let mut swept = Vec::new();
+        let from = match &e.open {
+            Some(line) => vec![self.wall_along(line, e)?],
+            None => self.areas(&mut e.profiles, &mut e.faces)?,
+        };
+        for (home, profiles) in from {
             let plane = match &e.start {
                 Some(Start::Offset(offset)) => Frame { o: home.o + home.z * self.value(offset), ..home },
                 None => home,
             };
-            areas.extend(profiles.into_iter().map(|profile| (home, plane, profile)));
+            // A wall goes along the outline of them all, also if they are of several sketches.
+            let profiles = if e.thin.is_some() && profiles.len() > 1 { areas::together(&profiles)? } else { profiles };
+            swept.extend(profiles.into_iter().map(|profile| (home, plane, profile)));
         }
         self.within_reach(e)?;
-        let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
-        // Up or down from the sketch. To both sides it has no edges in the plane of that.
-        let up = match &e.extent {
-            Extent::Distance { distance, .. } => self.value(distance) >= 0.0,
-            Extent::All { direction } => *direction != Direction::Negative,
-            _ => true,
-        };
-        // Nobody asked Fusion yet how the edges run that are not in the plane of the sketch.
-        let drawn = e.forward && e.faces.is_empty() && e.start.is_none();
         let mut shapes = Vec::new();
-        for (home, plane, profile) in areas {
-            let own = shapes.len();
-            let profile = self.owned(profile, e.joined);
-            self.otherwise |= drawn && tapered && profile.loops.len() > 1;
-            let ways = if drawn { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
-            let ends = |ranks, ways| self.ends(if tapered { [-1, -1] } else { ranks }, ways, plane.y);
-            let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
-                shapes.push(Recipe::Prism { plane, profile, from, to, taper, ends });
+        for (home, plane, profile) in swept {
+            let mut parts = match &e.thin {
+                Some(thin) => self.walled(e, thin, plane, &profile)?,
+                None => self.drawn(e, plane, &self.owned(profile, e.joined))?,
             };
-            let (behind, flipped) = backwards(&plane, &profile);
-            match &e.extent {
-                Extent::Distance { distance, taper } => {
-                    let (d, t) = (self.value(distance), self.value(taper));
-                    if up {
-                        add(plane, profile, 0.0, d, t, ends([-1, 1], ways));
-                    } else {
-                        add(behind, flipped, 0.0, -d, t, ends([1, 1], ways));
-                    }
-                }
-                Extent::Symmetric { distance, taper, full } => {
-                    let d = self.value(distance) * if *full { 0.5 } else { 1.0 };
-                    let t = self.value(taper);
-                    if t.abs() < 1e-12 {
-                        add(plane, profile, -d, d, 0.0, ends([1, 1], Ways::RANKS));
-                    } else {
-                        shapes.extend(self.leaning(plane, &profile, [d.abs(), d.abs()], [t, t])?);
-                    }
-                }
-                Extent::Sides { one, two } => {
-                    let [a, b] = self.reaches_to(&plane, [one, two])?;
-                    let tapers = [self.value(&one.taper), self.value(&two.taper)];
-                    if tapers.iter().any(|t| t.abs() > 1e-12) {
-                        shapes.extend(self.leaning(plane, &profile, [a, b], tapers)?);
-                    } else {
-                        add(plane, profile, -b, a, 0.0, ends([1, 1], Ways::RANKS));
-                    }
-                }
-                Extent::All { direction } => {
-                    let reach = self.through(&plane)?;
-                    match direction {
-                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, ends([-1, 1], ways)),
-                        Direction::Negative => add(behind, flipped, 0.0, reach, 0.0, ends([1, 1], ways)),
-                        Direction::Both => add(plane, profile, -reach, reach, 0.0, ends([1, 1], Ways::RANKS)),
-                    }
-                }
-            }
-            shapes[own..].iter_mut().for_each(|shape| spans::unsure(shape, &home, e.faces.is_empty()));
+            parts.iter_mut().for_each(|part| spans::unsure(part, &home, e));
+            shapes.append(&mut parts);
         }
         let tool = |shape| Tool {
             shape,

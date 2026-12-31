@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     Area, AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet,
-    Head, Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach,
-    Rectangular, Repeated, Revolve, Row, Shell, Side, Start, Sweep, Threaded, Way, What,
+    Head, Hole, Line, Loft, Mirror, Motion, Operation, PathPattern, PathRef, Place, PlaneRef, ProfileRef, Quantity,
+    Reach, Rectangular, Repeated, Revolve, Row, Shell, Side, Start, Sweep, Thin, Threaded, Wall, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -80,6 +80,13 @@ pub(crate) fn words(class: Option<&'static str>) -> &'static [&'static str] {
     }
 }
 
+/// What a feature is made from: profiles, flat faces, or one open profile.
+struct Drawn {
+    profiles: Vec<ProfileRef>,
+    faces: Vec<Area>,
+    open: Option<Line>,
+}
+
 /// A feature being put together. Nothing happens until it is added.
 #[derive(Clone, Debug)]
 pub(crate) struct Input {
@@ -88,6 +95,7 @@ pub(crate) struct Input {
     /// The properties that were set, as they were given.
     pub given: BTreeMap<String, Value>,
     extent: Option<Extent>,
+    thin: Option<Thin>,
     depth: Option<Quantity>,
     head: Option<Head>,
     points: Option<(String, Vec<String>)>,
@@ -106,6 +114,7 @@ impl Input {
             component: component.to_owned(),
             given: BTreeMap::new(),
             extent: None,
+            thin: None,
             depth: None,
             head: None,
             points: None,
@@ -173,6 +182,11 @@ impl ExtentIn {
 }
 
 const ZERO: &str = "0 deg";
+
+fn thin_only() -> Failure {
+    Failure::new("MODEL_ERROR", "An open profile bounds nothing, so only a thin extrusion can be made of it.")
+        .hint("Call `setThinExtrude` on the input.")
+}
 
 pub(crate) fn plain(expression: &str) -> Quantity {
     Quantity { name: String::new(), expression: expression.to_owned() }
@@ -275,14 +289,29 @@ impl State {
     }
 
     pub fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
-        let (profiles, faces) = self.areas(args, i, component)?;
+        let Drawn { profiles, faces, open } = self.areas(args, i, component)?;
+        if open.is_some() {
+            return Err(needs_fusion("A sweep or a flange of curves that do not close"));
+        }
         if faces.is_empty() { Ok(profiles) } else { Err(needs_fusion("A sweep or a flange of a face")) }
     }
 
-    fn areas(&mut self, args: &Args, i: usize, component: &str) -> Got<(Vec<ProfileRef>, Vec<Area>)> {
+    fn areas(&mut self, args: &Args, i: usize, component: &str) -> Got<Drawn> {
         let wanted = "a Profile, a flat face, or an ObjectCollection of them";
         let (mut out, mut faces) = (Vec::new(), Vec::new());
-        for obj in self.objs(args, i, wanted)? {
+        let all = self.objs(args, i, wanted)?;
+        for obj in &all {
+            if let Obj::OpenProfile(s, curves) = obj
+                && self.component_of(s) == component
+            {
+                if all.len() > 1 {
+                    return Err(needs_fusion("One extrusion of an open profile and others"));
+                }
+                let open = Some(Line { sketch: s.clone(), curves: curves.to_vec() });
+                return Ok(Drawn { profiles: out, faces, open });
+            }
+        }
+        for obj in all {
             match obj {
                 Obj::Profile(s, _) if self.component_of(&s) != component => {
                     return Err(args.wrong(i, "a profile of a sketch in the same component"));
@@ -301,7 +330,10 @@ impl State {
                 _ => return Err(args.wrong(i, wanted)),
             }
         }
-        if out.is_empty() && faces.is_empty() { Err(args.wrong(i, wanted)) } else { Ok((out, faces)) }
+        if out.is_empty() && faces.is_empty() {
+            return Err(args.wrong(i, wanted));
+        }
+        Ok(Drawn { profiles: out, faces, open: None })
     }
 
     fn body_ids(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<String>> {
@@ -543,6 +575,16 @@ impl State {
         }
     }
 
+    fn wall(&self, args: &Args, i: usize) -> Got<Wall> {
+        let place = match args.index(i)? {
+            0 => Place::Inside,
+            1 => Place::Centre,
+            2 => Place::Outside,
+            _ => return Err(args.wrong(i, "one of adsk.fusion.ThinExtrudeWallLocation")),
+        };
+        Ok(Wall { place, thickness: self.quantity(args, i + 1, Kind::Length)? })
+    }
+
     fn far(&self, args: &Args, i: usize) -> Got<Far> {
         match self.obj(args, i, "an ExtentDefinition")? {
             Obj::Extent(ExtentIn::All { .. }) => Ok(Far::All {}),
@@ -779,7 +821,31 @@ impl State {
         let or_null = |state: &mut State, obj: Option<Obj>| Some(obj.map_or(Value::Null, |o| state.put(o)));
         Ok(match (&what, prop) {
             (What::Extrude(e), _) => match prop {
-                "profile" => Some(self.profile_obj(&e.profiles, &e.faces, &component)?),
+                "profile" => match &e.open {
+                    Some(line) => Some(self.put(Obj::OpenProfile(line.sketch.clone(), line.curves.clone().into()))),
+                    None => Some(self.profile_obj(&e.profiles, &e.faces, &component)?),
+                },
+                "isThinExtrude" => Some(e.thin.is_some().into()),
+                "thinExtrudeWallLocationOne" | "thinExtrudeWallLocationTwo" => {
+                    let wall = e.thin.as_ref();
+                    let wall =
+                        if prop.ends_with("One") { wall.map(|t| &t.one) } else { wall.and_then(|t| t.two.as_ref()) };
+                    Some(
+                        match wall.map(|w| w.place) {
+                            None | Some(Place::Inside) => 0.0,
+                            Some(Place::Centre) => 1.0,
+                            Some(Place::Outside) => 2.0,
+                        }
+                        .into(),
+                    )
+                }
+                "thinExtrudeWallThicknessOne" => {
+                    Some(e.thin.as_ref().map_or(Value::Null, |t| self.parameter(&t.one.thickness)))
+                }
+                "thinExtrudeWallThicknessTwo" => {
+                    let two = e.thin.as_ref().and_then(|t| t.two.as_ref());
+                    Some(two.map_or(Value::Null, |w| self.parameter(&w.thickness)))
+                }
                 "operation" => operation(e.operation),
                 "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "startExtent" => {
@@ -1229,13 +1295,18 @@ impl State {
                 keep("operation", 1);
             }
             ("Extrude", "addSimple") => {
-                let (profiles, faces) = self.areas(args, 0, c)?;
+                let Drawn { profiles, faces, open } = self.areas(args, 0, c)?;
+                if open.is_some() {
+                    return Err(thin_only());
+                }
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
                 let what = What::Extrude(Extrude {
                     profiles,
                     faces,
+                    open,
+                    thin: None,
                     operation,
                     start: None,
                     extent,
@@ -1357,6 +1428,11 @@ impl State {
                 let made = self.construction(input, name, args)?;
                 input.made = made;
                 return Ok(input.made.is_some());
+            }
+            ("fusion.ExtrudeFeatureInput", "setThinExtrude") => {
+                let one = self.wall(args, 0)?;
+                let two = if args.get(2).is_some() || args.get(3).is_some() { Some(self.wall(args, 2)?) } else { None };
+                input.thin = Some(Thin { one, two });
             }
             ("fusion.ExtrudeFeatureInput", _) => {
                 let mut taper = None;
@@ -1554,10 +1630,32 @@ impl State {
                         _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
                     }
                 }
-                let (profiles, faces) = input.read("profile", |a| self.areas(a, 0, &c))?;
+                let Drawn { profiles, faces, open } = input.read("profile", |a| self.areas(a, 0, &c))?;
+                if open.is_some() && input.thin.is_none() {
+                    return Err(thin_only());
+                }
+                let mut thin = input.thin.clone();
+                if let Some(thin) = &mut thin {
+                    if matches!(extent, Extent::All { direction: Direction::Both }) {
+                        let side = || Side { end: Far::All {}, taper: plain(ZERO) };
+                        extent = Extent::Sides { one: side(), two: side() };
+                    }
+                    match (&extent, &thin.two) {
+                        (Extent::Sides { .. }, None) => {
+                            let why = "Of a thin extrusion with two sides each has a wall.";
+                            return Err(Failure::new("MODEL_ERROR", why)
+                                .hint("Give `setThinExtrude` the location and the thickness twice."));
+                        }
+                        (Extent::Sides { .. }, Some(_)) => {}
+                        // Fusion takes a second wall and makes nothing of it.
+                        _ => thin.two = None,
+                    }
+                }
                 What::Extrude(Extrude {
                     profiles,
                     faces,
+                    open,
+                    thin,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
                     start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0))? } else { None },
                     extent,
@@ -1567,7 +1665,10 @@ impl State {
                 })
             }
             "fusion.RevolveFeatureInput" => {
-                let (profiles, faces) = input.read("profile", |a| self.areas(a, 0, &c))?;
+                let Drawn { profiles, faces, open } = input.read("profile", |a| self.areas(a, 0, &c))?;
+                if open.is_some() {
+                    return Err(needs_fusion("A revolution of curves that do not close"));
+                }
                 What::Revolve(Revolve {
                     profiles,
                     faces,

@@ -226,6 +226,8 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Extrude(Extrude {
             profiles,
             faces,
+            open: _,
+            thin: _,
             operation: _,
             start: _,
             extent: _,

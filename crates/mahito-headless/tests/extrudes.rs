@@ -592,6 +592,230 @@ fn a_face_with_another_outline_than_it_had_is_not_followed() {
     assert_eq!(sums(&bodies).1, 2 * 7);
 }
 
+/// The same for walls along an outline.
+const WALLS: &str = r#"
+const { Side1: IN, Center: MID, Side2: OUT } = F.ThinExtrudeWallLocation
+const thin = (p, place, t, set = (i) => i.setOneSideExtent(dist(10), UP), other, u, op = NEW) => make(p, (i) => { set(i); if (other === undefined) i.setThinExtrude(place, mm(t)); else i.setThinExtrude(place, mm(t), other, mm(u)) }, op)
+const oblong = () => outline([[0, 0], [2, 0], [2, 1], [0, 1]]), lean = (a) => (i) => i.setOneSideExtent(dist(10), UP, deg(a))
+const both = (a, b, s = 0, t = 0) => (i) => i.setTwoSidesExtent(dist(a), dist(b), deg(s), deg(t))
+const chain = (points) => { const s = sketch(); let last, first; for (let i = 1; i < points.length; i++) { last = line(s, last ? last.endSketchPoint : point(...points[i - 1], 0), point(...points[i], 0)); first ??= last } return root.createOpenProfile(first, true) }
+const notched = () => outline([[0, 0], [4, 0], [4, 3], [2.2, 3], [2.2, 2.6], [1.8, 2.6], [1.8, 3], [0, 3]])
+const half = (at, angle) => { const s = sketch(), a = arc(s, 0, 0, at, angle); line(s, a.startSketchPoint, a.endSketchPoint); return prof(s) }
+const arc = (s, x, y, from, angle) => s.sketchCurves.sketchArcs.addByCenterStartSweep(point(x, y, 0), point(...from, 0), angle)
+"#;
+
+fn walled(script: &str) -> String {
+    format!("{WALLS} return {script}")
+}
+
+fn walls(cases: &[Case]) {
+    let scripts: Vec<String> = cases.iter().map(|(_, script, ..)| format!("{WALLS} return {script}")).collect();
+    let cases = cases.iter().zip(&scripts).map(|((name, _, sizes, faces), script)| (*name, &**script, *sizes, *faces));
+    every(&cases.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_thin_extrusion_is_a_wall_along_its_outline() {
+    walls(&[
+        ("inside", "thin(oblong(), IN, 1)", [0.56, 12.32], 10),
+        ("in the middle", "thin(oblong(), MID, 1)", [0.6, 13.2], 10),
+        ("outside", "thin(oblong(), OUT, 1)", [0.64, 14.08], 10),
+        ("drawn the other way round", "thin(outline([[0, 0], [0, 1], [2, 1], [2, 0]]), IN, 1)", [0.56, 12.32], 10),
+        ("a side in two pieces", "thin(outline([[0, 0], [1, 0], [2, 0], [2, 1], [0, 1]]), IN, 1)", [0.56, 12.32], 10),
+        ("a circle", "thin(disc(0, 0, 1), IN, 1)", [0.5969026, 13.13185729], 4),
+        ("a wide one", "thin(disc(0, 0, 1), MID, 19.9)", [12.50353876, 37.57344814], 4),
+        (
+            "a ring",
+            "thin((() => { const s = sketch(); circle(s, 0, 0, 1); circle(s, 0, 0, 2); return s.profiles.toArray().find((p) => p.areaProperties().area > 5) })(), IN, 1)",
+            [0.65973446 + 1.22522113, 14.51415806 + 26.95486497],
+            8,
+        ),
+        ("downwards", "thin(oblong(), IN, 1, (i) => i.setOneSideExtent(dist(10), DOWN))", [0.56, 12.32], 10),
+        ("symmetric", "thin(oblong(), IN, 1, (i) => i.setSymmetricExtent(mm(20), true))", [1.12, 23.52], 10),
+        ("both ways", "thin(oblong(), IN, 1, both(10, 20), IN, 3)", [3.44, 33.28], 15),
+        (
+            "two at once",
+            "thin(collection([square(), outline([[1, 0], [3, 0], [3, 1], [1, 1]])]), IN, 1)",
+            [0.76, 16.72],
+            10,
+        ),
+        // Corners stay sharp, however far that goes.
+        ("a sharp corner", "thin(outline([[0, 0], [4, 0], [0, 0.4]]), OUT, 2)", [2.57018458, 30.84221492], 8),
+        (
+            "half a disc in two arcs",
+            "thin((() => { const s = sketch(), a = arc(s, 0, 0, [1, 0], 1), b = s.sketchCurves.sketchArcs.addByCenterStartSweep(a.centerSketchPoint, a.endSketchPoint, Math.PI - 1); line(s, b.endSketchPoint, a.startSketchPoint); return prof(s) })(), OUT, 1)",
+            [0.54956382, 12.087639],
+            6,
+        ),
+        ("half a disc", "thin(half([1, 0], Math.PI), OUT, 2)", [1.16891881, 14.01764876], 6),
+        ("inside half a disc", "thin(half([1, 0], Math.PI), IN, 2)", [0.88212137, 10.56401446], 6),
+        (
+            "more than half a disc",
+            "thin(half([Math.cos(0.9), -Math.sin(0.9)], Math.PI + 1.8), OUT, 2)",
+            [1.36358003, 16.36251901],
+            6,
+        ),
+    ]);
+}
+
+#[test]
+fn walls_go_through_everything_both_ways() {
+    let cut = |other: &str| {
+        format!("{WALLS} const s = sketch(); rect(s, -3, -3, 3, 3); make(prof(s), (i) => i.setTwoSidesExtent(dist(20), dist(20)))
+            const f = make(outline([[-1, -1], [1, -1], [1, 1], [-1, 1]]), (i) => {{ i.setTwoSidesExtent(all(), all()); i.setThinExtrude(IN, mm(2){other}) }}, CUT); return {{ bodies: root.bRepBodies }}")
+    };
+    every(&[("two walls", &cut(", IN, mm(6)"), [134.4, 216.32], 21)]);
+    refused(&[("each has a wall", &cut(""))]);
+}
+
+#[test]
+fn what_vanishes_between_walls_is_left_out() {
+    walls(&[
+        ("an arm", "thin(outline([[0, 0], [3, 0], [3, 1], [2, 1], [2, 4], [0, 4]]), IN, 6)", [6.76, 34.72], 12),
+        ("just an arm", "thin(outline([[0, 0], [3, 0], [3, 1], [2, 1], [2, 4], [0, 4]]), IN, 5)", [6.0, 34.0], 12),
+        ("round a notch", "thin(notched(), IN, 3)", [4.08, 35.36], 18),
+        ("over a notch", "thin(notched(), OUT, 3)", [4.72, 40.64], 14),
+        ("just over a notch", "thin(notched(), OUT, 2)", [3.12, 36.64], 14),
+    ]);
+    refused(&[
+        ("so thick", &walled("thin(oblong(), IN, 6)")),
+        ("so thick", &walled("thin(oblong(), IN, 5)")),
+        ("so thick", &walled("thin(disc(0, 0, 1), IN, 10)")),
+        ("above zero", &walled("thin(oblong(), IN, 0)")),
+        ("NEEDS_FUSION", &walled("thin(oblong(), IN, 1, both(10, 20), OUT, 2)")),
+        ("each has a wall", &walled("thin(oblong(), IN, 1, both(10, 20))")),
+    ]);
+}
+
+#[test]
+fn a_wall_that_leans_is_as_thick_as_it_is_square_to_itself() {
+    walls(&[
+        ("inside", "thin(oblong(), IN, 1, lean(5))", [0.59711487, 13.13652723], 10),
+        ("outside", "thin(oblong(), OUT, 1, lean(5))", [0.67772722, 14.90999874], 10),
+        ("in the middle", "thin(oblong(), MID, 1, lean(5))", [0.63742104, 14.02326299], 10),
+        ("a circle", "thin(disc(0, 0, 1), IN, 1, lean(5))", [0.62665258, 13.78635669], 4),
+        (
+            "a triangle",
+            "thin(outline([[0, 0], [4, 0], [1, 3]]), IN, 2.5, (i) => i.setOneSideExtent(dist(20), UP, deg(7)))",
+            [5.72806071, 51.55254642],
+            8,
+        ),
+    ]);
+}
+
+/// What is open between them can grow a new part on the way. Where a part closes Fusion ends the whole wall.
+#[test]
+fn walls_that_lean_come_apart_on_the_way() {
+    const ARM: &str = "outline([[0, 0], [6, 0], [6, 1], [3, 1], [3, 3], [0, 3]])";
+    const NOTCH: &str = "outline([[0, 0], [6, 0], [6, 3], [3.4, 3], [3.4, 1], [2.6, 1], [2.6, 3], [0, 3]])";
+    let arm = |place: &str, angle: i32| {
+        format!("thin({ARM}, {place}, 6, (i) => i.setOneSideExtent(dist(20), UP, deg({angle})))")
+    };
+    let notch = |place: &str, angle: i32| format!("thin({NOTCH}, {place}, 5, lean({angle}))");
+    walls(&[
+        ("an arm opens", &arm("IN", 20), [23.28494892, 98.32580929], 14),
+        ("an arm that is open", &arm("OUT", 20), [29.96612468, 129.85320694], 14),
+        ("a notch opens", &notch("OUT", -20), [11.96789868, 70.30946676], 17),
+        ("a notch that is open", &notch("IN", -20), [8.80068786, 50.96649333], 18),
+        ("a notch that is closed", &notch("OUT", 20), [12.35679188, 74.90922425], 14),
+        (
+            "both ways",
+            &format!("thin({ARM}, IN, 6, (i) => i.setSymmetricExtent(mm(40), true, deg(20)))"),
+            [46.56989784, 178.58898474],
+            26,
+        ),
+        (
+            "down",
+            &format!("thin({ARM}, IN, 6, (i) => i.setOneSideExtent(dist(20), DOWN, deg(20)))"),
+            [23.28494892, 98.32580929],
+            14,
+        ),
+    ]);
+    refused(&[("NEEDS_FUSION", &walled(&arm("IN", -20))), ("NEEDS_FUSION", &walled(&arm("OUT", -20)))]);
+}
+
+#[test]
+fn a_wall_goes_along_curves_that_do_not_close() {
+    let [ell, back] = ["[[0, 0], [3, 0], [3, 2]]", "[[3, 2], [3, 0], [0, 0]]"];
+    walls(&[
+        ("inside", &format!("thin(chain({ell}), IN, 2)"), [0.96, 11.92], 8),
+        ("drawn backwards", &format!("thin(chain({back}), IN, 2)"), [0.96, 11.92], 8),
+        ("in the middle", &format!("thin(chain({ell}), MID, 2)"), [1.0, 12.4], 8),
+        ("outside", &format!("thin(chain({ell}), OUT, 2)"), [1.04, 12.88], 8),
+        ("down", &format!("thin(chain({ell}), IN, 2, (i) => i.setOneSideExtent(dist(10), DOWN))"), [0.96, 11.92], 8),
+        ("both ways", &format!("thin(chain({ell}), IN, 2, both(10, 10), IN, 2)"), [1.92, 21.92], 8),
+        ("a line", "thin(chain([[0, 0], [3, 0]]), IN, 2)", [0.6, 7.6], 6),
+        ("a line in two pieces", "thin(chain([[0, 0], [1, 0], [2, 0]]), IN, 1)", [0.2, 4.6], 6),
+        ("a corner after two pieces", "thin(chain([[0, 0], [1, 0], [2, 0], [2, 1]]), IN, 1)", [0.29, 6.58], 8),
+        ("a U", "thin(chain([[0, 2], [0, 0], [3, 0], [3, 2]]), IN, 2)", [1.32, 16.24], 10),
+        ("an S", "thin(chain([[0, 0], [2, 0], [2, 2], [4, 2]]), IN, 2)", [1.2, 14.8], 10),
+        ("a shallow bend", "thin(chain([[0, 0], [3, 0], [6, 1]]), IN, 2)", [1.22596443, 15.11157311], 8),
+        (
+            "an arc",
+            "thin((() => { const s = sketch(); return root.createOpenProfile(arc(s, 0, 0, [1, 0], Math.PI / 2), true) })(), IN, 2)",
+            [0.28274334, 3.79292007],
+            6,
+        ),
+    ]);
+    refused(&[
+        ("NEEDS_FUSION", &walled(&format!("thin(chain({ell}), IN, 2, lean(5))"))),
+        ("only a thin extrusion", &walled(&format!("extrudes.addSimple(chain({ell}), mm(10), NEW)"))),
+        ("NEEDS_FUSION", &walled("thin(chain([[0, 2], [0, 0], [3, 0], [3, 2]]), IN, 16)")),
+    ]);
+}
+
+/// Which side of an open profile is its inside: read off from the box round the wall.
+#[test]
+fn the_inside_of_an_open_profile_is_what_it_bounds() {
+    let boxes = |points: &str| {
+        let script = format!(
+            "{WALLS} const f = thin(chain({points}), IN, 2), b = f.bodies.item(0).boundingBox; return {{ bodies: {{ toArray: () => [{{ volume: b.minPoint.x, area: b.minPoint.y, faces: {{ count: b.maxPoint.y }} }}] }} }}"
+        );
+        let (_, found) = build(&script).expect(points);
+        [0, 1, 2].map(|i| (found[0][i].as_f64().expect("a number") * 1e6).round() / 1e6)
+    };
+    // From -x, from -y and to y, as Fusion has it.
+    for (points, wanted) in [
+        ("[[0, 0], [0, 3]]", [-0.2, 0.0, 3.0]),
+        ("[[0, 0], [-3, 0]]", [-3.0, -0.2, 0.0]),
+        ("[[0, 0], [0, -3]]", [0.0, -3.0, 0.0]),
+        ("[[0, 0], [2, 0], [2, 2], [4, 2]]", [0.0, 0.0, 2.2]),
+        ("[[4, 2], [2, 2], [2, 0], [0, 0]]", [0.0, -0.2, 2.0]),
+        ("[[0, 0], [3, 0], [3, 1], [4, 1]]", [0.0, 0.0, 1.2]),
+        ("[[4, 1], [3, 1], [3, 0], [0, 0]]", [0.0, 0.0, 1.2]),
+        ("[[0, 0], [1, 0], [1, 1], [4, 1]]", [0.0, -0.2, 1.0]),
+        ("[[0, 0], [1, 0], [1, -1], [4, -1]]", [0.0, -1.0, 0.2]),
+        ("[[6, -1], [3, 0], [0, 0]]", [0.0, -1.189737, 0.0]),
+    ] {
+        assert_eq!(boxes(points), wanted, "{points}");
+    }
+}
+
+/// A picture has the sketches in it that nothing was made from.
+#[test]
+fn a_sketch_with_a_wall_along_it_is_used() {
+    let folder = std::env::temp_dir().join(format!("mahito-extrudes-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("there is a folder for what is temporary");
+    let picture = |name: &str, script: &str| {
+        let empty = Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates");
+        let host: Arc<dyn Host> = Arc::new(Headless::new(empty, false));
+        let library = include_str!("../../../parity/lib.js");
+        let script = format!(
+            "{library}{SHORT};(() => {{ {WALLS}{script} }})(); app.activeViewport.saveAsImageFile('{name}', 300, 200)"
+        );
+        let options = Options { project: Some(folder.clone()), ..Options::default() };
+        let report = execute(&host, Job::Script(&script), &options);
+        assert_eq!(report["ok"], true, "{report}");
+        std::fs::read(folder.join(name)).expect("it was written")
+    };
+    let along = picture("along.png", "thin(chain([[0, 0], [3, 0]]), IN, 2)");
+    let filled = picture("filled.png", "make(outline([[0, 0], [3, 0], [3, 0.2], [0, 0.2]]), lean(0))");
+    let loose = picture("loose.png", "thin(chain([[0, 0], [3, 0]]), IN, 2); chain([[0, 1], [3, 1]])");
+    std::fs::remove_dir_all(&folder).expect("it is ours");
+    assert!(along == filled, "the line that the wall is along is not drawn");
+    assert!(along != loose, "one with nothing along it is");
+}
+
 /// Fusion ends such a body where the visible design does.
 #[test]
 fn a_body_goes_through_everything_on_neither_side() {
@@ -617,4 +841,102 @@ fn a_taper_that_is_zero_for_now_is_kept() {
     let (b, h) = (1.0 + 4.0 * 5f64.to_radians().tan(), 2.0);
     assert!((sums(&bodies).0[0] - (144.0 - 2.0 * h / 3.0 * (1.0 + b + b * b))).abs() < 1e-8, "{bodies}");
     assert_eq!(carried("tilt", &model), "");
+}
+
+/// Copies of what these make are the same, wherever they go, and with what was done to them.
+const COPIES: &str = r#"
+const mirrored = (what, plane, combine = false) => { const all = root.features.mirrorFeatures, i = all.createInput(collection(what), plane); i.isCombine = combine; return all.add(i) }
+const row = (what, set = () => {}, along = root.xConstructionAxis) => { const all = root.features.rectangularPatternFeatures, i = all.createInput(collection(what), along, value("4"), mm(50), F.PatternDistanceType.SpacingPatternDistanceType); set(i); return all.add(i) }
+// Two on one side and one on the other, of which one is left out.
+const gap = (what) => { const r = row(what, (i) => { i.isSymmetricInDirectionOne = true }); r.timelineObject.rollTo(true); r.suppressedElementsIds = [2]; design.timeline.moveToEnd(); return r }
+const round = (what) => { const all = root.features.circularPatternFeatures, i = all.createInput(collection(what), root.zConstructionAxis); i.quantity = value("3"); return all.add(i) }
+const follow = (what, turned = false) => {
+  const s = sketch(), path = root.features.createPath(line(s, point(5, 5, 0), point(5, 30, 0)), false), all = root.features.pathPatternFeatures
+  const i = all.createInput(collection(what), path, value("3"), mm(50), F.PatternDistanceType.SpacingPatternDistanceType); i.isOrientationAlongPath = turned
+  return all.add(i)
+}
+const thin = (set, p = square(1, 2), op = NEW) => make(p, (i) => { i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1)); set(i) }, op)
+const shape = (b) => [b.volume, b.area, b.faces.count, b.edges.count]
+"#;
+
+#[test]
+fn copies_of_the_new_ways_are_as_their_originals() {
+    let wrong: String = std::thread::scope(|scope| {
+        let one = |make: &str, copy: &str, apart: usize| {
+            let script = format!(
+                "{COPIES} const f = {make}, own = [shape(f.bodies.toArray().at(-1))], n = root.bRepBodies.count; {copy};
+                return [own, root.bRepBodies.toArray().slice(n).map(shape)]"
+            );
+            let (model, told) = ask(&script).unwrap_or_else(|e| panic!("{make}, {copy}: {e}"));
+            let mut wrong = String::new();
+            let want: Vec<Value> = (0..apart).flat_map(|_| told[0].as_array().unwrap().clone()).collect();
+            differ(&format!("{make}, {copy}"), &told[1], &json!(want), &mut wrong);
+            wrong + &carried(&format!("{make}, {copy}"), &model)
+        };
+        let running: Vec<_> = [
+            "thin((i) => i.setOneSideExtent(dist(10), UP))",
+            "thin((i) => i.setSymmetricExtent(mm(10), true, deg(8)))",
+            "make(square(1, 2), (i) => i.setSymmetricExtent(mm(10), true, deg(10)))",
+            "make(square(1, 2), (i) => i.setTwoSidesExtent(dist(10), dist(5), deg(8), deg(-5)))",
+            "from(off(5), (i) => i.setDistanceExtent(false, mm(-10)), square(1, 2))",
+            "from(off(5), (i) => i.setOneSideExtent(dist(10), UP, deg(10)), square(1, 2))",
+            "make(extrudes.addSimple(square(1, 2), mm(10), NEW).faces.item(0), (i) => i.setDistanceExtent(false, mm(10)))",
+            "turn((i) => i.setTwoSideAngleExtent(deg(60), deg(30)))",
+        ]
+        .into_iter()
+        .flat_map(|make| {
+            [("gap([f])", 2), ("round([f])", 2), ("follow([f])", 2), ("mirrored([f], plane(70, YZ))", 1)]
+                .map(|(copy, apart)| scope.spawn(move || one(make, copy, apart)))
+        })
+        .collect();
+        running.into_iter().map(|t| t.join().unwrap_or_else(|_| "a case panicked\n".into())).collect()
+    });
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// On a plate of 300 by 40 mm, 10 mm thick.
+const PLATE: &str = r#"
+const on = (() => { const s = sketch(); rect(s, -10, 0, 20, 4); return extrudes.addSimple(prof(s), mm(10), NEW).bodies.item(0) })()
+const near = (x, y, z) => on.edges.toArray().find((e) => e.pointOnEdge.distanceTo(point(x, y, z)) < 1e-6)
+const hollow = (f) => { const all = root.features.shellFeatures, b = f.bodies.item(0), i = all.createInput(collection([b.faces.toArray().find((f) => f.geometry.normal?.z > 0.9)]), false); i.insideThickness = mm(1); return all.add(i) }
+const combined = (f) => { const all = root.features.combineFeatures, i = all.createInput(on, collection([f.bodies.item(0)])); i.operation = CUT; return all.add(i) }
+"#;
+
+/// What was done to the original is done to each copy.
+#[test]
+fn what_is_done_to_the_new_ways_is_repeated_with_them() {
+    let round = 0.04 * (1.0 - std::f64::consts::FRAC_PI_4);
+    for (made, volume) in [
+        // A wall on the plate with a corner rounded, and one below it.
+        (
+            "const f = thin((i) => i.setOneSideExtent(dist(10), UP), square(1, 2, plane(10)), JOIN); gap([f, fillet([near(1, 1, 1.5)], '2 mm')])",
+            120.0 + 3.0 * (0.36 - round),
+        ),
+        (
+            "const f = from(off(10), (i) => i.setDistanceExtent(false, mm(10)), square(1, 2), JOIN); gap([f, fillet([near(1, 1, 1.5)], '2 mm')])",
+            120.0 + 3.0 * (1.0 - round),
+        ),
+        (
+            "const f = from(off(5), (i) => i.setOneSideExtent(all(), UP), square(1, 2), CUT); gap([f, fillet([near(1, 1, 0.75)], '2 mm')])",
+            120.0 - 3.0 * (0.5 - round / 2.0),
+        ),
+        (
+            "const f = make(square(1, 2), (i) => i.setTwoSidesExtent(dist(4), all()), CUT); mirrored([f], plane(50, YZ))",
+            120.0 - 2.0 * 0.4,
+        ),
+        (
+            "const f = from(off(20), (i) => i.setDistanceExtent(false, mm(10)), square(1, 2)); gap([f, hollow(f)])",
+            120.0 + 3.0 * (1.0 - 0.64 * 0.9),
+        ),
+        (
+            "const f = from(off(5), (i) => i.setDistanceExtent(false, mm(10)), square(1, 2)); row([f, combined(f)], (i) => { i.isSymmetricInDirectionOne = true })",
+            120.0 - 4.0 * 0.5,
+        ),
+    ] {
+        let script =
+            format!("{COPIES}{PLATE} {made}; return root.bRepBodies.toArray().reduce((n, b) => n + b.volume, 0)");
+        let (model, told) = ask(&script).unwrap_or_else(|e| panic!("{made}: {e}"));
+        assert!((told.as_f64().unwrap() - volume).abs() < 1e-7, "{made}: {told}, wanted {volume}");
+        assert_eq!(carried(made, &model), "");
+    }
 }

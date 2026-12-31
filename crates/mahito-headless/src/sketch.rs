@@ -1,15 +1,15 @@
 //! Sketches: their curves, points, constraints, dimensions and profiles.
 
-use std::io::Read;
-
 use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
-use mahito_model::doc::{PlaneRef, Quantity, What};
+use mahito_model::doc::{Line, PlaneRef, Quantity, What};
 use mahito_model::eval::{Role, borders, draw_face, project, project_round, shape_of};
 use mahito_model::place::Axes;
 use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, Shape, Sketch, Unmet};
 use mahito_script::{Failure, Value};
+use std::io::Read;
+use std::sync::Arc;
 
 use crate::geometry::Curve3;
 use crate::{Args, Got, List, Obj, State, failure, needs_fusion, svg};
@@ -340,10 +340,11 @@ impl State {
                 Ok(on.map(|id| self.named(s, id)))
             }
             Obj::Dimension(s, name) => self.get_dimension(s, name, prop),
-            Obj::OpenProfile(s, _) => match prop {
-                "parentSketch" => Ok(Some(self.put(Obj::Sketch(s.clone())))),
-                _ => Err(needs_fusion("Telling the loops or the size of an open profile")),
-            },
+            Obj::OpenProfile(s, curves) => {
+                let line = Line { sketch: s.clone(), curves: curves.to_vec() };
+                let found = self.model.open_profile(&line).map_err(failure)?;
+                self.get_sketch(&Obj::Profile(s.clone(), Arc::new(found)), prop)
+            }
             Obj::Profile(s, found) => {
                 let made = match prop {
                     "parentSketch" => Obj::Sketch(s.clone()),

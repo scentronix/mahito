@@ -12,6 +12,7 @@ use crate::build::{Curve, Ends, Profile, Ways};
 use crate::curves::{Drawn, Oval, Stretch};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::{Nurbs, NurbsCurve};
+use crate::opening::Slab;
 use crate::sew::{Cap, Patch};
 use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
@@ -104,6 +105,7 @@ keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, ways, up, unknown });
 keep!(enum Ways { 0 Old {}, 1 Settled(sides) });
+keep!(struct Slab { from, to, areas });
 keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
@@ -343,6 +345,20 @@ impl Keep for String {
 
 keep_as! {
     Arc<str>: |text| text.to_string(), |text: String| Some(text.into());
+}
+
+impl<T: Keep> Keep for Box<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (**self).put(out);
+    }
+
+    fn take(from: &mut &[u8]) -> Option<Box<T>> {
+        T::take(from).map(Box::new)
+    }
+
+    fn is_exactly(&self, other: &Box<T>) -> bool {
+        (**self).is_exactly(other)
+    }
 }
 
 /// What is shared is the same without a look at it.
