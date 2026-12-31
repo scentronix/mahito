@@ -2531,11 +2531,15 @@ impl Work<'_> {
     }
 
     fn joint(&mut self, j: &mut Joint) -> Result<()> {
+        let Some(first) = &j.one.occurrence else {
+            return Err(ModelError::model(
+                "The first part of a joint is the one that moves, and the root's own bodies cannot. Give the two sides \
+                 the other way round.",
+            ));
+        };
+        let first = first.clone();
         let (one, place_one) = self.joint_end(&mut j.one)?;
         let (two, place_two) = self.joint_end(&mut j.two)?;
-        let Some(first) = j.one.occurrence.clone() else {
-            return Err(ModelError::needs_fusion("A joint that would move the root component"));
-        };
         let steps = joint_steps(j.motion, V3::Z * self.value(&j.offset), self.value(&j.angle), j.flip);
         let wanted = place_two.then(&two).then(&steps).then(&one.inverse());
 

@@ -227,6 +227,8 @@ of its features. Some of what all that settled:
 - A pin (`isGrounded`) is a step in the timeline: only joints after it heed it. So is letting go. In the timeline both
   show as the occurrence they are about. Only parts in the root can be pinned. `isGroundToParent` is no step, so it
   counts for every joint.
+- No joint is added whose first part is pinned. One that gets such a pin before it, with the timeline rolled back, is
+  no different from others: the pinned part stays and the other one comes to it. The value it was driven to is gone.
 - The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that
   moment. Grounding a part that was moved puts it back to where it was placed.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.

@@ -413,6 +413,16 @@ impl State {
                 self.change(at, |doc| {
                     if prop == "isGrounded" {
                         doc.pin(id, marker, on);
+                        // Pinned with the timeline rolled back, it can be before a joint that has it as its first part.
+                        // The rolling undoes what that was driven to.
+                        for i in marker..doc.timeline.len() {
+                            if doc.first_is_pinned(i)
+                                && let What::Joint(j) = &mut doc.timeline[i].what
+                                && let Motion::Revolute { value, .. } | Motion::Slider { value, .. } = &mut j.motion
+                            {
+                                *value = 0.0;
+                            }
+                        }
                     }
                     if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
                         match (place, prop) {
@@ -617,6 +627,13 @@ impl State {
                     angle: amount("angle", Kind::Angle)?,
                     flip: input.given.get("isFlipped") == Some(&Value::Bool(true)),
                 };
+                let doc = &self.model.doc;
+                if let Some(first) = joint.one.occurrence.as_ref().filter(|id| doc.pinned(id, self.model.marker())) {
+                    let name = doc.feature(first).map(|f| doc.feature_name(f)).unwrap_or_default();
+                    let why = format!("The first part of a joint is the one that moves, and {name} is pinned.");
+                    return Err(Failure::new("MODEL_ERROR", why)
+                        .hint("Give the two sides the other way round, or pin it after the joint."));
+                }
                 let id = self.add_feature(component, What::Joint(joint))?;
                 Ok(Some(self.put(Obj::Feature(id))))
             }
