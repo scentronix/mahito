@@ -753,6 +753,71 @@ fn a_copy_without_a_place_is_where_the_first_one_is() {
     assert!(seen[2].as_str().unwrap().contains("suppressed"), "{seen}");
 }
 
+/// As Fusion 2707.1.38 has it: in a component that is turned, a copy goes somewhere else than its matrix says. The
+/// numbers are from `W⁻¹·S·W·S⁻¹·M`, as `docs/design.md` has it.
+#[test]
+fn a_copy_in_a_turned_component_is_where_fusion_puts_it() {
+    let copies = |arrange: &str| {
+        let script = "const Z = [0, 0, 1], M = put(5, 6, 0, Z, 10), A = put(1, 2, 0, Z, 40)
+            const nest = (to = root, m = put(0, -20, 0, Z, 90)) => to.occurrences.addNewComponent(m), Q = put(30, 3, 0, Z, 25)
+            const way = (o) => { const a = o.transform2.asArray(); return [Math.atan2(a[4], a[0]) * 180 / Math.PI, a[3], a[7]] }
+            const copies = (to, from) => [M, put(0)].map((m) => to.occurrences.addExistingComponent(from.component, m))
+            const set = (o, m = M) => { root.sketches.add(root.xYConstructionPlane); o.timelineObject.rollTo(false); o.initialTransform = m; design.timeline.moveToEnd(); return way(o) }
+            const wrong = (go) => { try { return go() } catch (e) { return e.message } }";
+        jointed(&open(), &format!("{script}\n{arrange}"))
+    };
+    let check = |arrange: &str, want: &[[f64; 3]]| {
+        let seen = copies(arrange);
+        let well = want.iter().enumerate().all(|(i, want)| near(&seen[i], want));
+        assert!(well && seen.as_array().unwrap().len() == want.len(), "{arrange}: {seen}, wanted {want:?}");
+    };
+    let own = [40.0, 1.0, 2.0];
+    check(
+        "const n = nest().component, [p, q] = copies(n, part(A, n)); return [way(p), way(q), set(p)]",
+        &[[10.0, 20.855752, 11.679111], own, [-80.0, 26.0, -5.0]],
+    );
+    check(
+        "const n = nest(nest().component, Q).component, [p, q] = copies(n, part(A, n)); return [way(p), way(q), set(p)]",
+        &[[10.0, 2.509224, 3.67101], own, [-105.0, -7.006177, -5.559989]],
+    );
+    check(
+        "const a = part(A), [p, q] = copies(nest().component, a); return [way(p), way(q), set(p)]",
+        &[[10.0, 10.679111, -9.855752], [-50.0, 22.0, -1.0], [-80.0, 26.0, -5.0]],
+    );
+    check(
+        "const [p, q] = copies(root, part(A, nest().component)); return [way(p), way(q)]",
+        &[[10.0, 5.0, 6.0], [130.0, -2.0, -19.0]],
+    );
+    check(
+        "const o = nest(), a = part(A, o.component); o.isGroundToParent = false; o.transform2 = Q; return copies(o.component, a).map(way)",
+        &[[10.0, -3.008101, 24.346528], own],
+    );
+    check(
+        "const n = nest().component; return [way(nest(n, M))]", // a new one goes where the matrix says
+        &[[10.0, 5.0, 6.0]],
+    );
+    // One that is there twice: the first use counts, and to put it elsewhere one has to be told.
+    let seen = copies(
+        "const o = nest(), n = o.component, second = root.occurrences.addExistingComponent(n, Q), [p] = copies(n, part(A, n))
+         const out = [way(p), wrong(() => set(p))]; design.timeline.moveToEnd()
+         for (const use of [o, second]) { set(p.createForAssemblyContext(use)); out.push(way(p)) }
+         out.push(way(p.createForAssemblyContext(second)))
+         o.timelineObject.isSuppressed = true; out.push(wrong(() => copies(n, p))); return out",
+    );
+    for (i, want) in [
+        (0, [10.0, 20.855752, 11.679111]),
+        (2, [-80.0, 26.0, -5.0]),
+        (3, [-15.0, -21.38984, 13.28438]),
+        (4, [10.0, 5.0, 6.0]),
+    ] {
+        assert!(near(&seen[i], &want), "{i}: {seen}");
+    }
+    assert_eq!(
+        (&seen[1], &seen[5]),
+        (&json!("Failed to find the occurrence path to edit."), &json!("Component is not in this design."))
+    );
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();

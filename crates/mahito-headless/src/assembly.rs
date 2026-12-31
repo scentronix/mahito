@@ -639,8 +639,10 @@ impl State {
                 // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
                 let source = others.clone().next();
                 let grounded = source.map_or(first, |(_, o)| o.grounded);
-                // To Fusion an identity matrix says nothing, and the copy goes to where the first one is.
-                let place = if source.is_some() && place.near(&Frame::WORLD, 1e-12) {
+                // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. Any other
+                // it takes as it is in the root only, and turns it in a component.
+                let nowhere = place.near(&Frame::WORLD, 1e-12);
+                let place = if source.is_some() && (nowhere || *parent != ROOT) {
                     let to = self.stands(parent).ok_or_else(|| {
                         Failure::new("MODEL_ERROR", "Component is not in this design.")
                             .hint("The component that the copy goes into is suppressed.")
@@ -649,7 +651,8 @@ impl State {
                         let why = "Where this copy goes depends on where the first one is, and that is suppressed.";
                         Failure::new("MODEL_ERROR", why).hint("Unsuppress that one first.")
                     })?;
-                    to.inverse().then(&first)
+                    let there = to.inverse().then(&first);
+                    if nowhere { there } else { there.then(&to).then(&first.inverse()).then(&place) }
                 } else {
                     place
                 };
