@@ -224,13 +224,13 @@ Scripts cannot save, close or delete documents, touch cloud data or shared libra
 | Command | What it does |
 | --- | --- |
 | `nix develop` | Opens a shell with Rust and Python. Without Nix, use your own Rust, and a Python for the tests of the add-in |
-| `scripts/test.sh` | Runs format, lints and every test that needs no Fusion, in half a minute |
+| `scripts/test.sh` | Runs format, lints and every test that needs no Fusion, in under a minute |
 | `MA=target/release/ma cargo run --release --example bench` | Times `ma` and sizes its answers against targets, after `cargo build --release`. `push` and `verify` run only when named, with Fusion open. macOS and Linux |
 | `SEEDS=1000..3000 cargo test -p mahito-headless --test random -- --nocapture` | Makes that many random parts and checks what is true of any part, about 1,000 a minute. With Fusion open, `cargo run --example parity cycle 0..50` pushes and pulls them |
 | `cargo run --example parity cycle` | Pushes and pulls every parity case and compares. Fusion has to be open |
 | `cargo run --example parity record` | Records what Fusion makes of them. Fusion has to be open |
 
-The parity cases are small designs that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
+The parity cases are designs, nearly all of them small, that were built in Fusion once and measured. The tests hold Mahito's modeller to those numbers. [docs/design.md](docs/design.md) says how it is built and why.
 
 To release, merge the release PR. [release-please](https://github.com/googleapis/release-please) keeps that PR up to date, and takes the next version and `CHANGELOG.md` from the commit messages, which therefore follow [Conventional Commits](https://www.conventionalcommits.org). Before 1.0.0 a `feat` or a `fix` raises the last number, and a breaking change the middle one. The checks of the PR start once someone approves them there. They also test Windows, Linux on ARM and the npm package, as those of `main` do. Other PRs leave these out, which keeps their checks fast. Merge once the check `passed` is green: it waits for all the others. After the merge GitHub tests, builds and publishes the release for macOS, Windows and Linux, and to npm while the repository variable `PUBLISH_TO_NPM` is `true`.
 
