@@ -21,7 +21,7 @@ esac
 start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
 for crate in crates/*/; do
   crate=$(basename "$crate")
-  MAHITO_BUILT=$logs/built start "$crate" cargo test -q -p "$crate"
+  MAHITO_BUILT=$logs/built start "$crate" cargo test -q --no-fail-fast -p "$crate"
 done
 failed=0
 for i in "${!names[@]}"; do
