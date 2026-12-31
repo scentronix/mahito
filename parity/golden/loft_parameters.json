@@ -1,0 +1,66 @@
+[
+ [
+  [
+   [
+    "adsk::fusion::LoftFreeEndCondition"
+   ],
+   [
+    "adsk::fusion::LoftFreeEndCondition"
+   ]
+  ],
+  [
+   [
+    "adsk::fusion::LoftDirectionEndCondition",
+    [
+     "d6",
+     "Start TakeOff Angle",
+     "10 deg"
+    ],
+    [
+     "d5",
+     "Start Weight",
+     "1.5"
+    ]
+   ],
+   [
+    "adsk::fusion::LoftDirectionEndCondition",
+    [
+     "d8",
+     "End TakeOff Angle",
+     "20 deg"
+    ],
+    [
+     "d7",
+     "End Weight",
+     "0.5"
+    ]
+   ]
+  ],
+  [
+   [
+    "adsk::fusion::LoftFreeEndCondition"
+   ],
+   [
+    "adsk::fusion::LoftPointTangentEndCondition",
+    [
+     "d11",
+     "End Weight",
+     "1"
+    ]
+   ]
+  ],
+  [
+   [
+    "adsk::fusion::LoftFreeEndCondition"
+   ],
+   null,
+   [
+    "adsk::fusion::LoftFreeEndCondition"
+   ]
+  ]
+ ],
+ "d16",
+ 1,
+ 0,
+ 4
+]

@@ -1,0 +1,66 @@
+[
+ [
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ],
+  [
+   "adsk::fusion::LoftPointSharpEndCondition",
+   false,
+   false
+  ]
+ ],
+ [
+  [
+   "adsk::fusion::LoftDirectionEndCondition",
+   "d6",
+   "d5"
+  ],
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ]
+ ],
+ [
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ],
+  [
+   "adsk::fusion::LoftDirectionEndCondition",
+   "d10",
+   "d9"
+  ]
+ ],
+ [
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ],
+  "Only first/last section has end condition.",
+  [
+   "adsk::fusion::LoftPointTangentEndCondition",
+   false,
+   "d15"
+  ]
+ ],
+ [
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ],
+  "Only first/last section has end condition.",
+  "Only first/last section has end condition.",
+  [
+   "adsk::fusion::LoftFreeEndCondition",
+   false,
+   false
+  ]
+ ],
+ "d16"
+]
