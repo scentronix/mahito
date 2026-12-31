@@ -4,6 +4,8 @@ Read [docs/design.md](docs/design.md) before you change the modeller, the evalua
 
 `nix develop -c scripts/test.sh` checks the format, the lints and every test that needs no Fusion. It has to pass before a commit.
 
+`target` takes over 2 GB, and cargo never deletes what it built for an older version. Delete the `target` of a copy or worktree you made as soon as you are done with it: building it all again takes about a minute.
+
 ## What is right
 
 - **Fusion decides.** A change to what a feature makes comes with a case in `parity/cases`, and `parity/golden` holds what Fusion measured for it. Only `cargo run --example parity record <case>` writes there, and it needs a running Fusion. A case that is not recorded fails the tests, so without Fusion leave it out and put its script in the PR.
