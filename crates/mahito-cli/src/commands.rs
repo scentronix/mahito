@@ -194,7 +194,8 @@ pub const COMMANDS: &[Command] = &[
         details: "The script is JavaScript against the object model of Fusion's API; `ma guide scripting` is the page \
                   to read first. If it throws, the design stays as it was. If it finishes, everything it did is a \
                   single step to undo. The answer has what the script returned (`result`), its `logs`, what \
-                  `changed`, and `issues`: features that now have a warning or an error.",
+                  `changed`, and `issues`: features that now have a warning or an error. `notes` tell where \
+                  an imported file and the sketch differ, as in size.",
         params: &[
             param("code", Kind::Text, "The script.").required(),
             param("params", Kind::Any, "Values the script reads as ma.params."),

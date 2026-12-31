@@ -724,7 +724,7 @@ fn corner_label(label: &Label) -> Label {
 
 /// The blend of one edge, between its two stops.
 fn sweep(registry: &mut Registry, plan: &Planned) -> Result<Solid> {
-    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2], up: V3::ZERO };
+    let ends = Ends { start: WALL.into(), end: WALL.into(), ranks: [0; 2], up: V3::ZERO, against: Vec::new() };
     let track = &plan.track;
     let Some((_, turn)) = track.round else {
         let at = |i: usize| {

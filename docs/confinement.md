@@ -78,6 +78,9 @@ that no rule covers. A new version of Fusion can bring new ones.
 - **On Windows another program can race an import.** There the engine only looks at the path once
   more after opening, and a program that keeps swapping a folder for a link could get past that. It
   has to run on the machine already, and a script cannot make links.
+- **An SVG file in the project can be read** by importing it into a sketch, also without Fusion. Its path is
+  checked and then opened as a whole, so on any system a program that swaps a folder for a link in between
+  could have a file from elsewhere read. It has to run on the machine already.
 - **Reading is open.** A script can read everything the API exposes about the open documents,
   including names of cloud projects and files, and return it. Confinement limits what a script
   changes and where data can go from inside Fusion, not what the agent learns.

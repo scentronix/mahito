@@ -257,7 +257,8 @@ fusion.Sketch < Base
   name= origin xDirection yDirection transform originPoint referencePlane parentComponent profiles sketchCurves sketchPoints
   geometricConstraints sketchDimensions isFullyConstrained isLightBulbOn isVisible isComputeDeferred= timelineObject boundingBox
   healthState errorOrWarningMessage
-  modelToSketchSpace(modelCoordinate) sketchToModelSpace(sketchCoordinate) project(entity) deleteMe()
+  modelToSketchSpace(modelCoordinate) sketchToModelSpace(sketchCoordinate) project(entity)
+  importSVG(fullFilename,xPosition,yPosition,scale) deleteMe()
 fusion.SketchCurves < Base
   count sketchLines sketchCircles sketchArcs sketchEllipses sketchEllipticalArcs sketchFittedSplines sketchControlPointSplines
   item(index)
@@ -290,7 +291,7 @@ fusion.SketchPoint < SketchEntity
   geometry worldGeometry isFixed= connectedEntities
   move(translation) merge(point)
 fusion.SketchCurve < SketchEntity
-  isConstruction= length geometry worldGeometry referencedEntity
+  isConstruction= isFixed= length geometry worldGeometry referencedEntity
 fusion.SketchLine < SketchCurve
   startSketchPoint endSketchPoint
 fusion.SketchCircle < SketchCurve

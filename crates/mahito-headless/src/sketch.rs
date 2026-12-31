@@ -1,5 +1,7 @@
 //! Sketches: their curves, points, constraints, dimensions and profiles.
 
+use std::io::Read;
+
 use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
@@ -10,7 +12,10 @@ use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, 
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
-use crate::{Args, Got, List, Obj, State, needs_fusion};
+use crate::{Args, Got, List, Obj, State, needs_fusion, svg};
+
+/// The most bytes that an SVG file can have.
+const LARGEST: u64 = 16 << 20;
 
 /// The class of what holds a polygon together, which comes with the polygon and is not added.
 const POLYGON: &str = "fusion.PolygonConstraint";
@@ -226,10 +231,18 @@ impl State {
                     ("isConstruction", _) => {
                         return Ok(Some((entity.construction && !sketch.is_handle(id)).into()));
                     }
+                    ("isFixed", _) => return Ok(Some(entity.fixed.into())),
+                    // One that came from a file has no frame, and Fusion shows no points of it.
+                    ("controlPoints" | "controlFrameLines", _) if entity.is_bare() => {
+                        return Ok(Some(Value::List(Vec::new())));
+                    }
                     ("length", _) => return Ok(Some(curve.len().into())),
                     ("geometry" | "worldGeometry", shape) => {
                         let plane = if prop == "geometry" { Frame::WORLD } else { self.frame_of(s)? };
                         let mut curve = shown(&plane, &curve);
+                        if entity.turned {
+                            curve = looks_away(curve);
+                        }
                         if let Curve3::Spline { periodic, .. } = &mut curve {
                             *periodic = matches!(shape, Shape::Spline { closed: true, .. });
                         }
@@ -240,7 +253,7 @@ impl State {
                     }
                     ("startSketchPoint" | "endSketchPoint", shape) => {
                         let Some([start, end]) = shape.ends() else { return Ok(None) };
-                        point(if prop == "startSketchPoint" { start } else { end })
+                        point(if (prop == "startSketchPoint") != entity.turned { start } else { end })
                     }
                     (
                         "centerSketchPoint",
@@ -277,7 +290,7 @@ impl State {
                         let lines = sketch.lines_of(id).into_iter().map(|l| Obj::SketchCurve(s.clone(), l)).collect();
                         return Ok(Some(self.put_all(lines)));
                     }
-                    ("isControlFrameDisplayed", _) => return Ok(Some(true.into())),
+                    ("isControlFrameDisplayed", _) => return Ok(Some((!entity.is_bare()).into())),
                     ("isClosed", Shape::Spline { closed, .. }) => return Ok(Some((*closed).into())),
                     ("degree", Shape::ControlSpline { degree, .. }) => return Ok(Some((*degree as f64).into())),
                     ("radius" | "area", _) => {
@@ -346,7 +359,11 @@ impl State {
             }),
             Obj::ProfileCurve(s, found, l, c) => {
                 let (curve, label) = &found.profile.loops[*l][*c];
-                let shape = shown(&Frame::WORLD, &(*curve).into());
+                let id = label.rsplit('.').next().unwrap_or_default();
+                let mut shape = shown(&Frame::WORLD, &(*curve).into());
+                if self.sketch(s)?.curve(id).is_some_and(|entity| entity.turned) {
+                    shape = looks_away(shape);
+                }
                 Ok(match prop {
                     "geometry" => Some(self.put(Obj::Curve(shape))),
                     "geometryType" => {
@@ -354,10 +371,7 @@ impl State {
                         let Value::Object(o) = curve else { return Ok(None) };
                         self.get(o.handle, "curveType")?
                     }
-                    "sketchEntity" => {
-                        let id = label.rsplit('.').next().unwrap_or_default();
-                        Some(self.put(Obj::SketchCurve(s.clone(), id.to_owned())))
-                    }
+                    "sketchEntity" => Some(self.put(Obj::SketchCurve(s.clone(), id.to_owned()))),
                     _ => None,
                 })
             }
@@ -490,6 +504,10 @@ impl State {
                 if to <= 0.0 {
                     return Err(args.wrong(0, "above zero"));
                 }
+                if self.sketch(s)?.curve(id).is_some_and(|c| c.fixed) {
+                    return Err(needs_fusion("Another radius for a circle that came from a file")
+                        .hint("Delete the circle and draw it anew."));
+                }
                 self.edit(s, false, |s| {
                     if let Some(Shape::Circle { radius, .. }) =
                         s.curves.iter_mut().find(|c| c.id == *id).map(|c| &mut c.shape)
@@ -515,8 +533,19 @@ impl State {
                     }
                 })?;
             }
+            (Obj::SketchCurve(s, id), "isFixed") => {
+                let on = args.flag(0, false);
+                if self.sketch(s)?.curve(id).is_some_and(|c| c.fixed != on) {
+                    return Err(needs_fusion("Fixing a curve, or letting go of one that came from a file").hint(
+                        "To hold a curve, fix its points. To change what came from a file, delete it and draw it anew.",
+                    ));
+                }
+            }
             (Obj::SketchPoint(s, id), "isFixed") => {
                 let on = args.flag(0, false);
+                if !on && let Some(why) = held(self.sketch(s)?, id) {
+                    return Err(why);
+                }
                 self.edit(s, false, |s| {
                     if let Some(p) = s.points.iter_mut().find(|p| p.id == *id) {
                         p.fixed = on;
@@ -582,6 +611,25 @@ impl State {
             }
             (Obj::Sketch(id), "deleteMe") => self.delete_feature(id),
             (Obj::Sketch(id), "project") => self.project(id, args).map(Some),
+            (Obj::Sketch(id), "importSVG") => {
+                let (file, at) = (args.text(0)?, v2(args.num(1)?, args.num(2)?));
+                let scale = args.num(3)?;
+                if scale == 0.0 {
+                    return Err(args.wrong(3, "another number than 0. 1 makes a unit of the file 1/96 inch"));
+                }
+                let name = std::path::Path::new(file).file_name().unwrap_or_default().to_string_lossy();
+                let bytes = read_svg(file, &name)?;
+                // One that fails half-way leaves the sketch as it was.
+                let mut sketch = self.sketch(id)?.clone();
+                let notes = svg::import(&mut sketch, &bytes, at, scale)?;
+                self.edit(id, true, |s| *s = sketch)?;
+                for note in notes.into_iter().map(|note| format!("{name}: {note}")) {
+                    if !self.notes.contains(&note) {
+                        self.notes.push(note);
+                    }
+                }
+                Ok(Some(true.into()))
+            }
             (Obj::SketchPoint(s, id), "move") => {
                 let by = self.vector(args, 0)?;
                 let sketch = self.sketch(s)?;
@@ -598,6 +646,9 @@ impl State {
                 }
                 let sketch = self.sketch(s)?;
                 let by = sketch.at(id) - sketch.at(&gone);
+                if let (true, Some(why)) = (by.len() > 1e-6, held(sketch, &gone)) {
+                    return Err(why);
+                }
                 if let (true, Some(why)) = (by.len() > 1e-6, follows(sketch, &gone)) {
                     return Err(why);
                 }
@@ -865,7 +916,12 @@ impl State {
                 // The end point gives the direction; the start point the radius.
                 let end = if b.id.is_some() { b } else { Spot::from(c.at + (b.at - c.at).unit() * a.at.dist(c.at)) };
                 let left = args.get(3).map_or(Ok(true), |_| self.vector(args, 3).map(|n| n.z >= 0.0))?;
-                self.arc(s, c, a, end, left)?
+                let made = self.arc(s, c, a, end, left)?;
+                if !left {
+                    // It goes on looking the way it was drawn.
+                    self.edit(s, true, |s| s.curves.iter_mut().filter(|c| c.id == made).for_each(|c| c.turned = true))?;
+                }
+                made
             }
             ("fusion.SketchArcs", "addByThreePoints") => {
                 let (a, m, b) = (self.spot(args, 0, s)?, self.spot(args, 1, s)?.at, self.spot(args, 2, s)?);
@@ -1249,6 +1305,35 @@ fn follows(sketch: &Sketch, point: &str) -> Option<Failure> {
     })
 }
 
+/// Refuses to let go of a point that a curve from a file goes by.
+fn held(sketch: &Sketch, point: &str) -> Option<Failure> {
+    let on = sketch.curves.iter().any(|c| c.fixed && c.shape.points().iter().any(|p| *p == point));
+    on.then(|| {
+        needs_fusion("Moving a point of a curve that came from a file")
+            .hint("Delete the curve and draw it anew, or import the file at another place.")
+    })
+}
+
+/// The file of an `importSVG`. The script knows it by its name, so an error has no more of its path.
+fn read_svg(path: &str, name: &str) -> Got<Vec<u8>> {
+    let wrong = |why: String| Failure::new("FILE_ERROR", format!("{name} {why}."));
+    let broken = |e: std::io::Error| wrong(format!("could not be read: {e}"));
+    let is_file = |about: std::io::Result<std::fs::Metadata>| {
+        if about.map_err(broken)?.is_file() { Ok(()) } else { Err(wrong("is not a file".into())) }
+    };
+    // Asked before too, because opening a pipe would wait until somebody writes to it.
+    is_file(std::fs::metadata(path))?;
+    let file = std::fs::File::open(path).map_err(broken)?;
+    // From here on it is the open file that is asked, because the path may lead elsewhere by now.
+    is_file(file.metadata())?;
+    let mut bytes = Vec::new();
+    file.take(LARGEST + 1).read_to_end(&mut bytes).map_err(broken)?;
+    if bytes.len() as u64 > LARGEST {
+        return Err(wrong(format!("is larger than {} MB", LARGEST >> 20)));
+    }
+    Ok(bytes)
+}
+
 /// Why a rule cannot be added.
 fn unsolved(Unmet { error, hint }: Unmet) -> Failure {
     let failure = crate::failure(error);
@@ -1283,6 +1368,19 @@ fn shown(plane: &Frame, curve: &Drawn) -> Curve3 {
             let x = frame.dir(v3(start.cos(), start.sin(), 0.0));
             Curve3::Arc { frame: Frame::new(frame.o, frame.z, x), r, start: 0.0, sweep }
         }
+        other => other,
+    }
+}
+
+/// A round curve as Fusion has it from a file: to the right, about a normal that looks away.
+fn looks_away(curve: Curve3) -> Curve3 {
+    match curve {
+        Curve3::Arc { frame, r, start, sweep } => {
+            let (sin, cos) = (start + sweep.max(0.0)).sin_cos();
+            let frame = Frame::new(frame.o, -frame.z, frame.dir(v3(cos, sin, 0.0)));
+            Curve3::Arc { frame, r, start: 0.0, sweep: sweep.abs() }
+        }
+        Curve3::Circle { frame, r } => Curve3::Circle { frame: Frame { y: -frame.y, z: -frame.z, ..frame }, r },
         other => other,
     }
 }

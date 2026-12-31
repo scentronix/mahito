@@ -70,6 +70,16 @@ fn closing<T>(folder: &Path, work: Got<T>) -> Got<T> {
     work.and_then(|done| closed.map(|_| done))
 }
 
+/// A folder for a case, with the files that cases import.
+fn prepare(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    for entry in std::fs::read_dir(format!("{HERE}/files"))? {
+        let entry = entry?;
+        std::fs::copy(entry.path(), folder.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
 /// Makes the document of a case.
 fn make(case: &str, script: &str, folder: &Path) -> Got<()> {
     ma(folder, &["new", case], "")?;
@@ -182,7 +192,7 @@ fn main() -> ExitCode {
     let mut failed = false;
     for (case, script, random) in &wanted {
         let folder = std::env::temp_dir().join(format!("mahito-parity-{}-{case}", std::process::id()));
-        let done = std::fs::create_dir_all(&folder).map_err(say("a folder for the case"));
+        let done = prepare(&folder).map_err(say("a folder for the case"));
         let script = script.as_ref().ok_or_else(|| "there is no such case".to_owned());
         match done.and(script).and_then(|script| work(case, script, &folder)) {
             Ok(what) => println!("ok     {case} {what}"),

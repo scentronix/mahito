@@ -342,7 +342,13 @@ impl Work<'_> {
         let n = outline.len();
         let curves = outline.into_iter().enumerate().map(|(i, curve)| (curve, self.label(&names(i))));
         let profile = Profile::new(vec![curves.collect()]);
-        let ends = Ends { start: self.label(&names(n)), end: self.label(&names(n + 1)), ranks: [-1, 1], up: V3::ZERO };
+        let ends = Ends {
+            start: self.label(&names(n)),
+            end: self.label(&names(n + 1)),
+            ranks: [-1, 1],
+            up: V3::ZERO,
+            against: Vec::new(),
+        };
         Ok(Arc::new(prism(&mut self.model.registry, plane, &profile, from, to, 0.0, &ends)?))
     }
 

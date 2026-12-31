@@ -93,10 +93,10 @@ keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
 keep!(struct Flat { n, d });
-keep!(struct Face { surface, flip, label, rank, run, halves, up });
+keep!(struct Face { surface, flip, label, rank, run, halves, up, against });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
-keep!(struct Ends { start, end, ranks, up });
+keep!(struct Ends { start, end, ranks, up, against });
 keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
@@ -372,7 +372,7 @@ mod tests {
     /// A ball with a square hole through it.
     fn drilled() -> Solid {
         let mut registry = Registry::default();
-        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO };
+        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
         let half = vec![
             (
                 Curve::Arc {

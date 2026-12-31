@@ -168,6 +168,10 @@ fn run(context: &Context, params: &Params) -> Result<Json, Failure> {
     let mut options = context.options(params.get("params").cloned().unwrap_or(json!({})));
     options.limits = json!({ "timeout_ms": params.get("timeout_ms") });
     let mut out = settle(edit(&host, code, &options), &name_of(&path), probe, true)?;
+    let notes = headless.notes();
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
     let model = headless.model();
     if let Some(store) = &mut store
         && headless.modified()

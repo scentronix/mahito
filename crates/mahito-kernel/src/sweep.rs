@@ -759,7 +759,8 @@ impl Tube<'_> {
     fn united(&self, spans: &[(usize, usize)], cuts: &[usize], ends: Option<&Ends>) -> Result<Solid> {
         let mut parts = Vec::new();
         for w in cuts.windows(2) {
-            let mut own = Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], up: V3::ZERO };
+            let mut own =
+                Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], up: V3::ZERO, against: Vec::new() };
             if let Some(ends) = ends {
                 if w[0] == 0 {
                     (own.start, own.ranks[0]) = (ends.start.clone(), ends.ranks[0]);
@@ -790,7 +791,7 @@ fn into_itself() -> KernelError {
 fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube) -> Result<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     let n = pieces.len();
-    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], up: V3::ZERO };
+    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], up: V3::ZERO, against: Vec::new() };
     let bounds: Vec<Bounds> =
         spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();
     let wide = |i: usize| matches!(pieces[i], Leg::Arc { sweep, .. } if sweep > PI + SMOOTH);

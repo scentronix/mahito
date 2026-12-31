@@ -105,7 +105,7 @@
     MidPointConstraint: ["midpoint", "point", "midPointCurve"], SymmetryConstraint: ["symmetry", "entityOne", "entityTwo", "symmetryLine"],
   };
   // The curves that are more than lines, circles and arcs, and what Mahito can hold them with.
-  const FREE = { SketchEllipse: "ellipse", SketchEllipticalArc: "ellipsearc", SketchFittedSpline: "spline", SketchControlPointSpline: "controlspline" };
+  const FREE = { SketchEllipse: "ellipse", SketchEllipticalArc: "ellipsearc", SketchFittedSpline: "spline", SketchControlPointSpline: "controlspline", SketchFixedSpline: "controlspline" };
   const HELD = ["coincident", "concentric", "tangent", "symmetry", "midpoint"];
   const drawn = new Map();
 
@@ -121,7 +121,9 @@
       },
     };
   };
-  const through = (c) => list(kind(c) === "SketchFittedSpline" ? c.fitPoints : c.controlPoints);
+  const through = (c) => list(kind(c) === "SketchFittedSpline" ? c.fitPoints : read(c, "controlPoints"));
+  // A spline that came from a file has control points, which only its geometry tells.
+  const bare = (c) => FREE[kind(c)] === "controlspline" && through(c).length === 0;
   const spot = (p) => `${Math.round(p.x * 1e6) + 0},${Math.round(p.y * 1e6) + 0}`;
   const shapeKey = (c) => {
     const what = kind(c);
@@ -130,7 +132,7 @@
     if (what === "SketchArc") return `arc ${spot(c.centerSketchPoint.geometry)} ${spot(c.startSketchPoint.geometry)} ${spot(c.endSketchPoint.geometry)}`;
     if (what === "SketchEllipse") return `ellipse ${spot(c.centerSketchPoint.geometry)} ${spot(c.majorAxis)} ${Math.round(c.minorAxisRadius * 1e6)}`;
     if (what === "SketchEllipticalArc") return `ellipsearc ${[c.centerSketchPoint, c.startSketchPoint, c.endSketchPoint].map((p) => spot(p.geometry)).join(" ")}`;
-    if (FREE[what]) return `${FREE[what]} ${through(c).map((p) => spot(p.geometry)).join(" ")}`;
+    if (FREE[what]) return `${FREE[what]} ${(bare(c) ? [...c.geometry.controlPoints] : through(c).map((p) => p.geometry)).map(spot).join(" ")}`;
     return undefined;
   };
 
@@ -160,13 +162,27 @@
     s.timelineObject.rollTo(false);
     let next = 1;
     const seen = directory(), points = [], curves = [], constraints = [], dimensions = [], home = s.originPoint;
-    const point = (p) => seen.find(spot(p.geometry), p), curve = (c) => seen.find(shapeKey(c), c);
+    const same = new Map(), all = list(s.sketchCurves);
+    const point = (p) => { const id = seen.find(spot(p.geometry), p); return same.get(id) ?? id; }, curve = (c) => seen.find(shapeKey(c), c);
     for (const p of list(s.sketchPoints)) {
       const first = p.equals(home), id = first ? "p0" : `p${next++}`;
       const it = { id, at: [p.geometry.x, p.geometry.y] };
       if (first || p.isFixed) it.fixed = true;
       if (first) points.unshift(it); else points.push(it);
       seen.add(spot(p.geometry), p, id);
+    }
+    // Where a spline from a file meets another curve from there, a push cannot always make their ends one point, and
+    // Fusion ties them.
+    const ties = all.some(bare) ? list(s.geometricConstraints).filter((k) => kind(k) === "CoincidentConstraint") : [];
+    const endsOf = (some) => new Set(some.flatMap((c) => [read(c, "startSketchPoint"), read(c, "endSketchPoint")]).filter(Boolean).map(point));
+    const ends = endsOf(ties.length > 0 ? all.filter(bare) : []), held = endsOf(ties.length > 0 ? all.filter((c) => bare(c) || c.isFixed) : []);
+    for (const k of ties) {
+      if (kind(k.entity) !== "SketchPoint") continue;
+      const [one, other] = [point(k.point), point(k.entity)].sort((a, b) => a.slice(1) - b.slice(1));
+      if (one === other || !held.has(one) || !held.has(other) || !(ends.has(one) || ends.has(other))) continue;
+      points.splice(points.findIndex((p) => p.id === other), 1);
+      for (const [id, now] of same) if (now === other) same.set(id, one);
+      same.set(other, one);
     }
     const pin = (id) => { const p = points.find((q) => q.id === id); if (p) p.fixed = true; };
     // What an ellipse is made of holds together by itself, and so does a spline with its tangent handles.
@@ -176,9 +192,10 @@
       const flat = (p) => [p.geometry.x, p.geometry.y], less = (a, b) => [a[0] - b[0], a[1] - b[1]], cross = (a, b) => a[0] * b[1] - a[1] * b[0];
       if (it.shape === "ellipse") {
         const axes = [c.majorAxisLine, c.minorAxisLine], middle = flat(c.centerSketchPoint), { x, y } = c.majorAxis;
-        if (c.isReference && axes.every((l) => l === null)) {
-          const k = c.majorAxisRadius / Math.hypot(x, y), m = c.minorAxisRadius / Math.hypot(x, y);
-          it.major = [x * k, y * k]; it.minor = c.minorAxisRadius;
+        if ((c.isReference || it.fixed) && axes.every((l) => l === null)) {
+          it.minor = c.geometry.normal.z > 0 ? -c.minorAxisRadius : c.minorAxisRadius;
+          const k = c.majorAxisRadius / Math.hypot(x, y), m = it.minor / Math.hypot(x, y);
+          it.major = [x * k, y * k];
           it.ends = [[-x * k, -y * k], it.major, [-y * m, x * m], [y * m, -x * m]].map(([u, v]) => {
             const id = `p${next++}`;
             points.push({ id, at: [middle[0] + u, middle[1] + v], ...(it.projected ? {} : { fixed: true }) });
@@ -198,6 +215,16 @@
         // From its start it goes the way of the second axis.
         const first = [x, y].map((v, i) => flat(c.centerSketchPoint)[i] + v / size * long * Math.cos(from) + [-y, x][i] / size * it.minor * Math.sin(from));
         if (far(flat(c.endSketchPoint), first) < far(flat(c.startSketchPoint), first)) [it.start, it.end] = [it.end, it.start];
+      } else if (bare(c)) {
+        const [, at, degree, , , weights] = c.geometry.getData();
+        if (degree !== at.length - 1 || weights.some((w) => Math.abs(w - 1) > 1e-9)) cannot("a spline of several pieces or with weights that is held in place in a sketch");
+        const more = ({ x, y }) => { const id = `p${next++}`; points.push({ id, at: [x, y], fixed: true }); return id; };
+        const inner = at.slice(1, -1).map(more), ends = ["startSketchPoint", "endSketchPoint"].map((name) => read(c, name));
+        // One that closes by itself can be without ends. A push puts a fixed point there.
+        const shut = () => points.find((p) => p.fixed && spot({ x: p.at[0], y: p.at[1] }) === spot(at[0]))?.id ?? more(at[0]);
+        const [start, end] = ends.includes(undefined) ? Array(2).fill(shut()) : ends.map(point);
+        it.points = [start, ...inner, end];
+        it.control = at.map((p) => [p.x, p.y]); it.degree = degree; it.fixed = true;
       } else {
         const points = through(c), tried = (name, p) => { try { return c[name](p) ?? undefined; } catch { return undefined; } };
         it.points = points.map(point);
@@ -212,7 +239,7 @@
           curves.find((l) => l.id === line(handle)).construction = true; // for no profile to have it in it
         });
       }
-      if (c.isReference && !it.projected) [it.centre, it.start, it.end, ...(it.ends ?? it.points ?? [])].forEach(pin);
+      if ((c.isReference || it.fixed) && !it.projected) [it.centre, it.start, it.end, ...(it.ends ?? it.points ?? [])].forEach(pin);
     };
     const take = (c) => {
       const key = shapeKey(c);
@@ -221,6 +248,11 @@
       if (it.shape !== "line" && !it.shape.endsWith("spline")) it.centre = point(c.centerSketchPoint);
       if (it.shape === "circle") it.radius = c.radius;
       if (["line", "arc", "ellipsearc"].includes(it.shape)) { it.start = point(c.startSketchPoint); it.end = point(c.endSketchPoint); }
+      // An arc runs to the left here, and to the right if it came from a file. So does such a circle.
+      const turned = ["arc", "circle"].includes(it.shape) && c.geometry.normal.z < 0;
+      if (turned && it.shape === "arc") [it.start, it.end] = [it.end, it.start];
+      if (turned && !c.isReference) it.turned = true;
+      if (c.isFixed && !c.isReference && !it.shape.endsWith("spline")) it.fixed = true;
       if (c.isConstruction) it.construction = true;
       if (c.isReference) {
         const from = read(c, "referencedEntity");
@@ -234,10 +266,13 @@
       }
       curves.push(it);
       seen.add(key, c, it.id);
-      return () => { if (!plain) free(it, c); };
+      return () => {
+        if (!plain) free(it, c);
+        else if (it.fixed) [it.centre, it.start, it.end].forEach(pin);
+      };
     };
     // Lines that belong to another curve are among the rest, but for the handles.
-    list(s.sketchCurves).map(take).forEach((rest) => rest());
+    all.map(take).forEach((rest) => rest());
     const entity = (e) => (kind(e) === "SketchPoint" ? point(e) : shapeKey(e) && curve(e));
     const shape = (id) => curves.find((c) => c.id === id)?.shape, bent = (id) => Object.values(FREE).includes(shape(id));
     // Whether Mahito can hold these with each other, where one of them is an ellipse or a spline.
@@ -258,6 +293,7 @@
         continue;
       }
       const [rule, ...parts] = RULES[what] ?? [], on = parts.map((name) => read(k, name)).map((e) => e && entity(e));
+      if (on[0] === on[1] && on[0] !== undefined) continue; // two ends that are one point here
       if (own.some(([of, points]) => rule === "coincident" && points.includes(on[0]) && of.includes(on[1]))) continue;
       const spline = rule === "midpoint" && handles.get(on[1]);
       if (spline) constraints.push({ id: `k${next++}`, rule: "handle", on: [...on, spline] });

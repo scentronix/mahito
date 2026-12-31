@@ -279,7 +279,7 @@ pub(crate) enum Recipe {
 
 impl Recipe {
     fn build(&self, registry: &mut Registry) -> Result<Solid> {
-        Ok(match self {
+        let mut solid = match self {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
                 prism(registry, plane, profile, *from, *to, *taper, ends)?
             }
@@ -313,7 +313,11 @@ impl Recipe {
                 }
                 solid
             }
-        })
+        };
+        if let Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. } = self {
+            ends.note(&mut solid);
+        }
+        Ok(solid)
     }
 
     /// The same solid moved, or reflected, with `suffix` on its face labels.
@@ -322,7 +326,13 @@ impl Recipe {
         let mark = |l: &mahito_kernel::Label| -> mahito_kernel::Label { format!("{l}{suffix}").into() };
         // As for a face, see `Solid::moved`.
         let up = |up: V3| by.dir(up) * if mirrored { -1.0 } else { 1.0 };
-        let ends = |e: &Ends| Ends { start: mark(&e.start), end: mark(&e.end), ranks: e.ranks, up: up(e.up) };
+        let ends = |e: &Ends| Ends {
+            start: mark(&e.start),
+            end: mark(&e.end),
+            ranks: e.ranks,
+            up: up(e.up),
+            against: e.against.iter().map(mark).collect(),
+        };
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
         };
@@ -1963,7 +1973,21 @@ impl Work<'_> {
     /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
     /// from what it makes: see `Face::rank`.
     fn ends(&self, ranks: [i32; 2], up: V3) -> Ends {
-        Ends { start: self.label("start"), end: self.label("end"), ranks, up }
+        Ends { start: self.label("start"), end: self.label("end"), ranks, up, against: Vec::new() }
+    }
+
+    /// The sides whose edge with the start runs the other way there. In the plane of the sketch those of the
+    /// outline run as its curves do, and round ones that are from a file look away: see [`Entity::turned`].
+    fn against(&self, profile: &Profile) -> Vec<mahito_kernel::Label> {
+        let turned = |label: &str| {
+            parts(label).1.split('+').all(|name| {
+                let drawn = |(sketch, curve)| self.model.doc.sketch(sketch)?.curve(curve);
+                name.split_once('.').and_then(drawn).is_some_and(|curve| curve.turned)
+            })
+        };
+        let round = profile.loops.first().into_iter().flatten();
+        let left = round.filter(|(c, _)| matches!(c, Curve::Arc { sweep, .. } if *sweep > 0.0));
+        left.filter(|(_, label)| turned(label)).map(|(_, label)| label.clone()).collect()
     }
 
     /// Side faces carry the feature as well as the curve: `f2:side:f1.c3`. Curves that go on in each other make
@@ -1981,6 +2005,9 @@ impl Work<'_> {
         for profile in profiles {
             let profile = self.owned(profile, e.joined);
             let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, plane.y);
+            let against = self.against(&profile);
+            // From the plane of the sketch.
+            let from_here = |ranks| Ends { against: against.clone(), ..ends(ranks) };
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
                 tools.push(Tool {
                     shape: Recipe::Prism { plane, profile, from, to, taper, ends },
@@ -1998,9 +2025,10 @@ impl Work<'_> {
                 Extent::Distance { distance, taper } => {
                     let (d, t) = (self.value(distance), self.value(taper));
                     if d >= 0.0 {
-                        add(plane, profile, 0.0, d, t, ends([-1, 1]));
+                        add(plane, profile, 0.0, d, t, from_here([-1, 1]));
                     } else {
-                        add(behind, flipped(&profile), 0.0, -d, t, ends([1, 1]));
+                        let ends = if tapered { ends([1, 1]) } else { from_here([1, 1]) };
+                        add(behind, flipped(&profile), 0.0, -d, t, ends);
                     }
                 }
                 Extent::Symmetric { distance, taper, full } => {
@@ -2029,8 +2057,8 @@ impl Work<'_> {
                     }
                     let reach = bounds.size() + (bounds.centre() - plane.o).len() + 1.0;
                     match direction {
-                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, ends([-1, 1])),
-                        Direction::Negative => add(behind, flipped(&profile), 0.0, reach, 0.0, ends([1, 1])),
+                        Direction::Positive => add(plane, profile, 0.0, reach, 0.0, from_here([-1, 1])),
+                        Direction::Negative => add(behind, flipped(&profile), 0.0, reach, 0.0, from_here([1, 1])),
                         Direction::Both => add(plane, profile, -reach, reach, 0.0, ends([1, 1])),
                     }
                 }
@@ -2066,16 +2094,12 @@ impl Work<'_> {
                 let q = plane.at(p) - o;
                 v2(q.dot(x), q.dot(d))
             };
+            let profile = self.owned(profile.mapped(map, mirrored), r.joined);
+            // As for an extrusion: the edges on the profile run round the way it goes from there.
+            let ends = self.ends([if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1], plane.y);
+            let against = if r.symmetric { Vec::new() } else { self.against(&profile) };
             tools.push(Tool {
-                shape: Recipe::Turned {
-                    axis,
-                    profile: self.owned(profile.mapped(map, mirrored), r.joined),
-                    start,
-                    sweep,
-                    // As for an extrusion: the edges on the profile run round the way it goes from there.
-                    ends: self.ends([if !r.symmetric && (angle > 0.0) == r.forward { -1 } else { 1 }, 1], plane.y),
-                    up: V3::ZERO,
-                },
+                shape: Recipe::Turned { axis, profile, start, sweep, ends: Ends { against, ..ends }, up: V3::ZERO },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
                 first: false,
@@ -2177,20 +2201,20 @@ impl Work<'_> {
         } else {
             (path.part(at * (1.0 - two), at + (len - at) * one), at * two)
         };
-        let forward = !path.closed && at < 1e-6 && path.sets_off().dot(plane.z) > 0.0;
-        let tools = profiles.into_iter().map(|profile| Tool {
-            shape: Recipe::Swept {
-                plane,
-                profile: self.owned(profile, s.joined),
-                path: path.clone(),
-                at,
-                ends: self.ends([if forward { -1 } else { 1 }, 1], plane.y),
-            },
-            operation: s.operation,
-            bodies: s.bodies.clone(),
-            first: false,
-            own: Vec::new(),
-            copy: None,
+        let from_here = !path.closed && at < 1e-6;
+        let rank = if from_here && path.sets_off().dot(plane.z) > 0.0 { -1 } else { 1 };
+        let tools = profiles.into_iter().map(|profile| {
+            let profile = self.owned(profile, s.joined);
+            let against = if from_here { self.against(&profile) } else { Vec::new() };
+            let ends = Ends { against, ..self.ends([rank, 1], plane.y) };
+            Tool {
+                shape: Recipe::Swept { plane, profile, path: path.clone(), at, ends },
+                operation: s.operation,
+                bodies: s.bodies.clone(),
+                first: false,
+                own: Vec::new(),
+                copy: None,
+            }
         });
         self.apply(tools.collect())
     }
@@ -2950,8 +2974,9 @@ impl Work<'_> {
                         let copy = self.body(id)?.solid.moved(by);
                         let k = self.step.bodies.len();
                         let mut copy = copy;
+                        let named = |label: &mahito_kernel::Label| format!("{label}#{}.{k}", self.feature).into();
                         for face in &mut copy.faces {
-                            face.label = format!("{}#{}.{k}", face.label, self.feature).into();
+                            (face.label, face.against) = (named(&face.label), face.against.as_ref().map(named));
                         }
                         let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
                         self.copied.insert(copy, (id.clone(), nth));
@@ -3443,7 +3468,7 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
         let Some(shape) = shape else { continue };
         let id = sketch.fresh("c");
         let projected = Some(edge_ref(std::iter::empty(), brep, *e as usize, &Frame::WORLD));
-        sketch.curves.push(Entity { id, shape, construction: false, projected });
+        sketch.curves.push(Entity { id, shape, construction: false, fixed: false, turned: false, projected });
     }
 }
 
@@ -3487,7 +3512,7 @@ mod tests {
             let mut registry = Registry::default();
             let solid = sew(&mut registry, &sides, &[cap(0.0, "start", -1), cap(high, "end", 1)]).unwrap();
             let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, rod), 0.3), "hole".into())]]);
-            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::ZERO };
+            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
             let along = Frame::new(V3::ZERO, V3::X, V3::Y);
             let mut tool = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
             if k == 1 {

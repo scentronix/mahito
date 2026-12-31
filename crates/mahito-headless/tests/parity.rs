@@ -140,7 +140,7 @@ fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
         let model = Model::new(Document::new(name, Units::Millimetres)).expect("an empty document evaluates");
         let headless = Arc::new(Headless::new(model, false));
         let host: Arc<dyn Host> = headless.clone();
-        let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
+        let options = Options { project: Some(folder.join("files")), ..Options::default() };
         let report = execute(&host, Job::Script(&script), &options);
         if report["ok"] != true {
             format!("{name}: {}\n", report["error"])
@@ -202,6 +202,10 @@ fn first_difference(name: &str, was: &str, is: &str) -> String {
 #[test]
 fn documents_can_be_rebuilt_feature_by_feature() {
     every_case(|name, host, _| {
+        // It has splines that are fixed, which a script can draw in Fusion only.
+        if name == "svg_imported" {
+            return String::new();
+        }
         let (report, there) = pushed(&host.model());
         if has_sheet_metal(&host.model()) {
             let refused = report["ok"] != true && report["error"].to_string().contains("could not be rebuilt");
@@ -283,6 +287,45 @@ fn a_divided_profile_is_pushed_whole() {
         };
         compare(width, &at(&back), &at(&model), 1e-9, &mut wrong);
     }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The curves of an imported file say less than drawn ones: no control points, no axes, and arcs that run to
+/// the right.
+#[test]
+fn what_came_from_a_file_is_pulled_as_it_is() {
+    let file = std::env::temp_dir().join(format!("mahito-pull-{}.svg", std::process::id()));
+    let svg = r#"<svg><path d="M0 0H96C99 9 99 30 96 48Q48 96 0 48Z"/><path d="M288 0A96 96 0 0 1 192 96"/><circle r="9"/>
+        <ellipse cx="48" cy="24" rx="24" ry="12"/><path d="M300 0A96 48 0 0 1 396 48A96 48 0 0 0 300 96"/>
+        <ellipse cy="96" rx="24" ry="12" transform="scale(1 -1)"/></svg>"#;
+    std::fs::write(&file, svg).expect("the file is written");
+    let host = Arc::new(Headless::new(build(""), false));
+    let dynamic: Arc<dyn Host> = host.clone();
+    let options = Options { project: Some(std::env::temp_dir()), ..Options::default() };
+    let name = file.file_name().and_then(|n| n.to_str()).expect("a name");
+    let import = format!("return root.sketches.add(root.xYConstructionPlane).importSVG('{name}', 1, 2, 1.5)");
+    let report = execute(&dynamic, Job::Script(&import), &options);
+    std::fs::remove_file(&file).expect("the file is there");
+    assert!(report["ok"] == true, "{}", report["error"]);
+
+    let pull = builtins::find("pull").expect("pull is a built-in script");
+    let mut read = execute(&dynamic, Job::Builtin(pull), &Options::default())["result"].take();
+    assert_eq!((&read["beyond"], &read["notes"]), (&json!([]), &json!([])));
+    let (back, notes) = Model::from_outline(&read["outline"].take()).expect("the outline reads");
+    assert!(notes.is_empty(), "{notes:?}");
+    let curves = |model: Model| {
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model, false));
+        let script = "const s = root.sketches.item(0), P = (p) => [p.geometry.x, p.geometry.y]
+            return { full: s.isFullyConstrained, points: s.sketchPoints.count, areas: s.profiles.toArray().map((p) => p.areaProperties().area),
+              curves: s.sketchCurves.toArray().map((c) => [c.objectType, c.isFixed, c.length, /Arc|Ellipse/.test(c.objectType) ? c.geometry.normal.z : 0, ...(/Circle|Ellipse$/.test(c.objectType) ? [] : [P(c.startSketchPoint), P(c.endSketchPoint)])]) }";
+        let mut report = execute(&host, Job::Script(script), &Options::default());
+        assert!(report["ok"] == true, "{}", report["error"]);
+        report["result"].take()
+    };
+    let (is, was) = (curves(back), curves(host.model()));
+    assert_eq!((was["curves"].as_array().map(Vec::len), &was["full"]), (Some(10), &json!(true)), "{was}");
+    let mut wrong = String::new();
+    compare("pulled", &is, &was, 1e-9, &mut wrong);
     assert!(wrong.is_empty(), "{wrong}");
 }
 

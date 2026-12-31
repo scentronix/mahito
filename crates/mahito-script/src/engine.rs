@@ -723,8 +723,10 @@ impl Bridge {
         match policy::resolve_path(given, project, self.files) {
             Ok(path) => {
                 // Fusion does not make folders: an export into one that is not there reports
-                // success and writes nothing. Only ever done inside the project folder.
-                if policy::resolve_path(given, project, Caps::none()).is_ok()
+                // success and writes nothing. Only ever done inside the project folder, and not for
+                // what is read.
+                if !what.rsplit('.').next().is_some_and(|member| member.to_lowercase().contains("import"))
+                    && policy::resolve_path(given, project, Caps::none()).is_ok()
                     && let Some(parent) = path.parent()
                 {
                     let _ = std::fs::create_dir_all(parent);

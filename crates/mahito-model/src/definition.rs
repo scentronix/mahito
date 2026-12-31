@@ -181,7 +181,9 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             for Point { id: _, at, fixed: _ } in points {
                 *at = [0.0; 2];
             }
-            for Entity { id: _, shape, construction: _, projected } in curves {
+            for Entity { id: _, shape, construction: _, fixed: _, projected, turned } in curves {
+                // Which way it runs in Fusion is not what was drawn.
+                *turned = false;
                 match shape {
                     Shape::Circle { centre: _, radius } => *radius = 0.0,
                     Shape::Ellipse { centre: _, ends: _, major, minor }

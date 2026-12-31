@@ -910,7 +910,7 @@ mod tests {
     }
 
     fn try_solid(sections: &[Section], leave: [Leave; 2], closed: bool) -> Result<Solid> {
-        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO };
+        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
         let (patches, caps) = loft(sections, leave, closed, &ends)?;
         sew(&mut Registry::default(), &patches, &caps)
     }
@@ -1284,7 +1284,8 @@ mod tests {
         for ring in rings.iter().map(ring) {
             let b = Brep::of(&try_solid(&ring, [Leave::Free; 2], true).unwrap());
             b.check_measures().unwrap();
-            let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO };
+            let ends =
+                Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], up: V3::ZERO, against: Vec::new() };
             let (patches, _) = loft(&ring, [Leave::Free; 2], true, &ends).unwrap();
             let volume = patches.iter().map(|patch| below(&patch.surface)).sum::<f64>().abs();
             assert!((b.volume - volume).abs() < 1e-8 * volume, "{} for {volume}", b.volume);

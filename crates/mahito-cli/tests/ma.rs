@@ -553,6 +553,35 @@ fn files_are_written_inside_the_project() {
 }
 
 #[test]
+fn an_svg_file_becomes_a_sketch() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let file = r#"<svg width="40mm" viewBox="0 0 80 40"><rect width="80" height="40"/><image/></svg>"#;
+    std::fs::write(here.0.join("plate.svg"), file).unwrap();
+    let import = |name: &str, scale: &str| {
+        format!(
+            "const s = root.sketches.add(root.xYConstructionPlane); s.importSVG('{name}', 0, 0, {scale}); return s.boundingBox.maxPoint.x * 10"
+        )
+    };
+    let made = here.ma(&["run", "-e", &import("plate.svg", "1")]);
+    let notes = made["notes"].to_string();
+    assert_eq!(notes.matches("plate.svg: ").count(), 2, "{notes}");
+    assert!(notes.contains("at scale 1.889764 what the file says") && notes.contains("1 <image>"), "{notes}");
+    let made = here.ma(&["run", "-e", &import("plate.svg", "1.889764")]);
+    assert!((made["result"].as_f64().unwrap() - 40.0).abs() < 1e-4, "{made}");
+    assert!(here.ma(&["run", "-e", "return 1"]).get("notes").is_none());
+    assert_eq!(here.fails(&["run", "-e", &import("../plate.svg", "1")])["code"], "OUTSIDE_PROJECT");
+    assert_eq!(here.fails(&["run", "-e", &import("typo/none.svg", "1")])["code"], "FILE_ERROR");
+    assert!(!here.0.join("typo").exists());
+    assert_eq!(here.fails(&["run", "-e", &import(".", "1")])["code"], "FILE_ERROR");
+    // What was imported needs its file no longer.
+    std::fs::remove_file(here.0.join("plate.svg")).unwrap();
+    let extrude = "root.features.extrudeFeatures.addSimple(root.sketches.item(1).profiles.item(0), value('5 mm'), 3); return root.bRepBodies.item(0).volume";
+    let made = here.ma(&["run", "-e", extrude]);
+    assert!((made["result"].as_f64().unwrap() - 4.0).abs() < 1e-4, "{made}");
+}
+
+#[test]
 fn a_dxf_is_of_one_flat_thing() {
     let here = Folder::new();
     here.ma(&["new", "part"]);

@@ -178,8 +178,9 @@
     concentric: "Concentric", midpoint: "MidPoint", symmetry: "Symmetry",
   };
   // The lines that come with a curve, as pairs of their ends: the axes of an ellipse and the frame of a spline.
+  // A spline that came from a file has none.
   const comesWith = (c) => (c.shape === "ellipse" ? [c.ends.slice(0, 2), c.ends.slice(2)]
-    : c.shape === "controlspline" ? c.points.slice(1).map((p, i) => [c.points[i], p]) : []);
+    : c.shape === "controlspline" && !c.fixed ? c.points.slice(1).map((p, i) => [c.points[i], p]) : []);
   const TURNED = { Horizontal: "Vertical", Vertical: "Horizontal", HorizontalPoints: "VerticalPoints", VerticalPoints: "HorizontalPoints" };
 
   function draw(component, f) {
@@ -222,21 +223,43 @@
       }));
     }
 
+    // The points of a curve without such lines that no sketch shows.
+    const hidden = (c) => (c.shape === "ellipse" && (c.projected || (c.fixed && brought.get(c.id).every(([line]) => !line))) ? c.ends
+      : c.shape === "controlspline" && c.fixed ? c.points.slice(1, -1) : []);
+
     // Fusion gives nothing back for a projection while it puts off computing the sketch.
     const projected = new Map(f.curves.filter((c) => c.projected).map((c) => [c.id, sketch.project(edgeAt(c.projected)).item(0)]));
     sketch.isComputeDeferred = true;
+    // The ends of splines that hold by themselves: Fusion lets nobody fix those.
+    const tied = new Set();
     for (const c of f.curves.filter((c) => !own.has(c.id))) {
       let made;
       if (c.projected) made = projected.get(c.id);
       else if (c.shape === "line") made = sketchLines.addByTwoPoints(pick(c.start), pick(c.end));
-      else if (c.shape === "circle") made = sketchCircles.addByCenterRadius(pick(c.centre), c.radius);
+      else if (c.shape === "circle") {
+        made = sketchCircles.addByCenterRadius(pick(c.centre), c.radius);
+        if (c.turned && !flipped) {
+          const over = C.Matrix3D.create();
+          over.setToRotation(Math.PI, vector(1, 0, 0), at(where.get(c.centre)));
+          sketch.move(collection([made]), over);
+        }
+      }
       else if (c.shape === "ellipse") {
         const middle = where.get(c.centre);
         made = sketchEllipses.add(pick(c.centre), at(add(middle, c.major)), at(add(middle, across(c))));
       } else if (c.shape === "ellipsearc") {
         made = sketchEllipticalArcs.addByEndPoints(pick(c.centre), toward(c.major), toward(across(c)), pick(c.start), pick(c.end));
       } else if (c.shape === "spline") made = sketchFittedSplines.add(collection(c.points.map(pick)));
-      else if (c.shape === "controlspline") made = sketchControlPointSplines.add(c.points.map(pick), c.degree);
+      else if (c.shape === "controlspline" && c.fixed) {
+        const n = c.points.length, bezier = [...Array(n).fill(0), ...Array(n).fill(1)];
+        made = sketch.sketchCurves.sketchFixedSplines.addByNurbsCurve(C.NurbsCurve3D.createNonRational(c.points.map((p) => at(where.get(p))), c.degree, bezier, false));
+        // One that closes by itself has no ends in Fusion: its point is drawn below, and fixed by itself.
+        if (c.points[0] !== c.points[n - 1]) {
+          ended(undefined, made, c.points[0], c.points[n - 1]);
+          tied.add(c.points[0]).add(c.points[n - 1]);
+        }
+      } else if (c.shape === "controlspline") made = sketchControlPointSplines.add(c.points.map(pick), c.degree);
+      else if (c.turned && !flipped) made = sketchArcs.addByCenterStartEnd(pick(c.centre), pick(c.end), pick(c.start), vector(0, 0, -1));
       else {
         const [from, to] = flipped ? [c.end, c.start] : [c.start, c.end], turn = (id) => {
           const [a, b] = [xyz(at(where.get(id))), xyz(at(where.get(c.centre)))];
@@ -248,13 +271,12 @@
       if (c.centre !== undefined) keep(c.centre, made.centerSketchPoint);
       if (c.start !== undefined) ended(undefined, made, c.start, c.end);
       if (c.shape === "line") lines.set(c.id, made);
-      if (c.points) {
+      if (c.points && !(c.shape === "controlspline" && c.fixed)) {
         const through = c.shape === "spline" ? made.fitPoints.toArray() : [...made.controlPoints];
         c.points.forEach((id, i) => keep(id, through[i]));
       }
-      const guides = c.shape === "ellipse" ? [made.majorAxisLine, made.minorAxisLine] : c.shape === "controlspline" ? [...made.controlFrameLines] : [];
+      const guides = hidden(c).length > 0 ? [] : c.shape === "ellipse" ? [made.majorAxisLine, made.minorAxisLine] : c.shape === "controlspline" ? [...made.controlFrameLines] : [];
       guides.forEach((line, i) => {
-        if (line === null) return; // one that follows an edge has no axes
         const [drawn, start, end] = brought.get(c.id)[i];
         ended(drawn?.id, line, start, end);
         if (drawn && !drawn.construction) line.isConstruction = false;
@@ -263,13 +285,25 @@
       curves.set(c.id, made);
     }
     const pulled = new Set(handles.flatMap((k) => { const l = f.curves.find((c) => c.id === k.on[1]); return [l.start, l.end]; }));
-    const unseen = new Set(f.curves.filter((c) => c.projected && c.ends).flatMap((c) => c.ends)), shown = f.points.filter((p) => !unseen.has(p.id));
+    const unseen = new Set(f.curves.flatMap(hidden)), shown = f.points.filter((p) => !unseen.has(p.id));
+    const held = f.curves.filter((c) => c.fixed), round = held.filter((c) => c.shape !== "controlspline");
+    const theirs = new Set(held.flatMap((c) => [c.centre, c.start, c.end, ...(c.ends ?? c.points ?? [])]));
     for (const p of shown) {
       if (pulled.has(p.id) && !points.has(p.id)) continue; // comes with its handle
       if (!points.has(p.id)) points.set(p.id, sketch.sketchPoints.add(at(p.at)));
-      if (p.fixed && !(home && p.id === "p0")) points.get(p.id).isFixed = true;
+      if (p.fixed && !(home && p.id === "p0") && !theirs.has(p.id)) points.get(p.id).isFixed = true;
     }
     sketch.isComputeDeferred = false;
+    if (held.length > 0) {
+      for (const c of round.filter((c) => c.shape === "ellipse" && hidden(c).length > 0)) {
+        const made = curves.get(c.id);
+        made.minorAxisLine.deleteMe(); made.majorAxisLine.deleteMe();
+      }
+      sketch.isComputeDeferred = true;
+      for (const c of round) curves.get(c.id).isFixed = true;
+      for (const p of shown) if (theirs.has(p.id) && !tied.has(p.id) && !(home && p.id === "p0")) points.get(p.id).isFixed = true;
+      sketch.isComputeDeferred = false;
+    }
     for (const c of f.curves) if (c.closed) curves.get(c.id).isClosed = true;
     for (const { on: [point, line, spline] } of handles) {
       const { points: through } = f.curves.find((c) => c.id === spline), made = curves.get(spline);
