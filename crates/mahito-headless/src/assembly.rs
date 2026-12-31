@@ -168,12 +168,7 @@ impl State {
                                 _ => return Ok(None),
                             },
                         };
-                        let d = match axis {
-                            Along::X => f.x,
-                            Along::Y => f.y,
-                            Along::Z => f.z,
-                        };
-                        Some(self.put(Obj::Vector(d)))
+                        Some(self.put(Obj::Vector(axis.of(&f))))
                     }
                     _ => None,
                 })

@@ -1274,6 +1274,19 @@ pub fn joint_frame(o: V3, n: V3) -> Frame {
     Frame::new(o, n, second)
 }
 
+/// Every step of a joint from the frame of its second part to that of its first, in the order Fusion takes them.
+fn joint_steps(motion: Motion, offset: V3, angle: f64, flip: bool) -> Frame {
+    let own = Frame::WORLD;
+    let motion = match motion {
+        Motion::Rigid => own,
+        Motion::Revolute { axis, value } => Frame::rotation(own.o, axis.of(&own), value),
+        Motion::Slider { axis, value } => Frame::translation(axis.of(&own) * value),
+    };
+    let turned = Frame::rotation(own.o, own.z, angle);
+    let flipped = if flip { Frame { y: -own.y, z: -own.z, ..own } } else { own };
+    motion.then(&Frame::translation(offset)).then(&turned).then(&flipped)
+}
+
 /// One feature being worked out.
 pub(crate) struct Work<'a> {
     model: &'a mut Model,
@@ -2518,21 +2531,8 @@ impl Work<'_> {
         let Some(first) = j.one.occurrence.clone() else {
             return Err(ModelError::needs_fusion("A joint that would move the root component"));
         };
-        // Where the first frame has to be, seen from the second part.
-        let along = |axis: Along| match axis {
-            Along::X => two.x,
-            Along::Y => two.y,
-            Along::Z => two.z,
-        };
-        let mut goal = if j.flip { Frame { y: -two.y, z: -two.z, ..two } } else { two };
-        goal = Frame::rotation(two.o, two.z, self.value(&j.angle)).then(&goal);
-        match j.motion {
-            Motion::Rigid => {}
-            Motion::Revolute { axis, value } => goal = Frame::rotation(two.o, along(axis), value).then(&goal),
-            Motion::Slider { axis, value } => goal.o += along(axis) * value,
-        }
-        goal.o += two.z * self.value(&j.offset);
-        let wanted = place_two.then(&goal).then(&one.inverse());
+        let steps = joint_steps(j.motion, V3::Z * self.value(&j.offset), self.value(&j.angle), j.flip);
+        let wanted = place_two.then(&two).then(&steps).then(&one.inverse());
 
         let group = self.tied(&first);
         let mut moves = wanted.then(&place_one.inverse());
