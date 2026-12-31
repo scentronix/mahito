@@ -41,6 +41,9 @@
   // leave there, has nothing to work out.
   const exact = (b) => (count(read(b, "faces")) > 0 && read(b, "isSolid")
     ? b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : read(b, "physicalProperties"));
+  const kgPerM3 = (material) => {
+    try { return read(material.materialProperties.itemById("structural_Density"), "value"); } catch { return undefined; }
+  };
   // Fusion's plain box is a little larger than what is in it.
   const extent = (of) => span(read(of, "preciseBoundingBox") ?? read(of, "boundingBox"));
   const listing = (items, limit, describe) => {
@@ -73,6 +76,19 @@
     if (out.parameters <= 1000) {
       out.expressions = Object.fromEntries(list(read(design, "allParameters")).map((p) => [p.name, read(p, "expression")]));
     }
+    // The one from before comes back as JSON, which has no `undefined`.
+    out.densities = Object.fromEntries(list(read(design, "materials")).map((m) => [read(m, "name"), kgPerM3(m) ?? null]));
+    if (out.bodies <= 1000) {
+      out.made_of = {};
+      for (const c of all) {
+        for (const b of list(read(c, "bRepBodies"))) {
+          const name = (c.equals(design.rootComponent) ? "" : `${read(c, "name")}/`) + read(b, "name");
+          let key = name;
+          for (let n = 2; key in out.made_of; n += 1) key = `${name} (${n})`;
+          out.made_of[key] = read(b, "material", "name") ?? null;
+        }
+      }
+    }
     const line = timeline();
     if (line !== undefined) {
       // Fusion pads an occurrence's name with a space: " base:1".
@@ -90,7 +106,8 @@
       .map(({ item, state, ...rest }) => ({ ...rest, state: HEALTH[state], message: text(read(item, "errorOrWarningMessage")) }));
   }
 
-  // What differs from an earlier digest: {bodies: "+1", added: ["Extrude2"], set: {width: "40 mm -> 6 cm"}}.
+  // What differs from an earlier digest: {bodies: "+1", added: ["Extrude2"], set: {width: "40 mm -> 6 cm"},
+  // materials: {PLA: "added, 1240 kg/m³"}, made_of: {Body1: "Steel -> PLA"}}.
   function changes({ before } = {}) {
     const after = digest(), changed = {};
     if (before && after) {
@@ -106,6 +123,13 @@
       const old = before.expressions ?? {}, set = Object.entries(after.expressions ?? {})
         .filter(([name, value]) => name in old && old[name] !== value).slice(0, 40);
       if (set.length > 0) changed.set = Object.fromEntries(set.map(([name, value]) => [name, `${old[name]} -> ${value}`]));
+      const had = before.densities ?? {}, has = after.densities ?? {}, of = (v) => `${v ?? "?"} kg/m³`;
+      const materials = [...new Set([...Object.keys(had), ...Object.keys(has)])].filter((name) => had[name] !== has[name] || !(name in had && name in has));
+      const told = (name) => (!(name in had) ? `added, ${of(has[name])}` : !(name in has) ? "removed" : `${of(had[name])} -> ${of(has[name])}`);
+      if (materials.length > 0) changed.materials = Object.fromEntries(materials.slice(0, 40).map((name) => [name, told(name)]));
+      const madeBefore = before.made_of ?? {};
+      const other = Object.entries(after.made_of ?? {}).filter(([body, name]) => body in madeBefore && madeBefore[body] !== name);
+      if (other.length > 0) changed.made_of = Object.fromEntries(other.slice(0, 40).map(([body, name]) => [body, `${madeBefore[body] ?? "?"} -> ${name ?? "?"}`]));
     }
     return { changed, issues: nothing(design) ? [] : issues() };
   }
@@ -191,7 +215,7 @@
 
   const SECTIONS = {
     summary() {
-      const { features, expressions, ...counts } = digest();
+      const { features, expressions, densities, made_of, ...counts } = digest();
       counts.user_parameters = count(read(design, "userParameters"));
       counts.joints = gathered("allJoints", "joints").length;
       const out = {
@@ -227,9 +251,27 @@
         name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
         volume_cm3: round(read(props, "volume") ?? read(b, "volume")), area_cm2: round(read(props, "area") ?? read(b, "area")),
         faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: extent(b),
-        material: read(b, "material", "name"),
+        material: read(b, "material", "name"), mass_kg: round(read(props, "mass"), 9),
       };
     }),
+    materials(limit) {
+      const bodies = standing().map((b) => {
+        const props = exact(b);
+        return { material: read(b, "material"), mass: read(props, "mass") ?? 0, centre: read(props, "centerOfMass") };
+      });
+      const weight = (some) => some.reduce((sum, b) => sum + b.mass, 0), whole = weight(bodies);
+      const middle = (axis) => round(bodies.reduce((sum, b) => sum + b.mass * (b.centre?.[axis] ?? 0), 0) / whole);
+      const library = list(read(list(read(app, "materialLibraries")).find((l) => read(l, "name") === "Mahito"), "materials"));
+      const { items, ...more } = listing(library, limit, (m) => [m.name, kgPerM3(m)]);
+      return {
+        mass_kg: round(whole, 9), centre: whole > 0 ? ["x", "y", "z"].map(middle) : null,
+        ...listing(list(read(design, "materials")), limit, (m) => {
+          const own = bodies.filter((b) => b.material !== undefined && b.material.equals(m));
+          return { name: read(m, "name"), kg_per_m3: kgPerM3(m), bodies: own.length, mass_kg: round(weight(own), 9) };
+        }),
+        ...(library.length > 0 ? { library: { ...more, kg_per_m3: Object.fromEntries(items) } } : {}),
+      };
+    },
     sketches: (limit) => listing(inEvery("sketches"), limit, ({ component, item: s }) => ({
       name: read(s, "name"), component, visible: read(s, "isLightBulbOn") ?? true,
       plane: read(s, "referencePlane", "name") ?? text(read(s, "referencePlane", "objectType")).replace(/::/g, "."),
@@ -367,6 +409,7 @@
       return {
         body: path + b.name, volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
         centre: centre === undefined ? null : xyz(centre), min: box?.min, max: box?.max,
+        material: read(b, "material", "name"), mass: read(props, "mass"),
         faces: tally(faces.map(kind)),
         ...(each_face ? { each_face: beside(faces, kind).map((beside, i) => ({ ...each(kind)(faces[i]), ...(beside.length > 0 ? { beside } : {}) })) } : {}),
         // A cone's tip counts as an edge in Fusion, one with no curve and no length.

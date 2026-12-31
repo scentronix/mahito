@@ -116,7 +116,9 @@ is called Untitled, so without either note a document of that name is taken for 
 `diff` works out the document at both steps, and reads the history without adding to it.
 
 - **Bodies** are paired by id, then by name, then by shape. A pair is the same by what `verify` calls the
-  same: 1 in 2000 for the whole body, 1 in 10 000 for each face. Of the others, each is taken from the
+  same: 1 in 2000 for the whole body, 1 in 10 000 for each face, 1 in a million for the density. The name of
+  its material has to be the same too, which `verify` does not ask. A pair that is made of something else has
+  its `material` and `mass_kg` in `before` and `after`. Where the shapes differ, each is taken from the
   other, which is what was added and what was removed. The two have to add up: what was added less what was
   removed is the difference of the two volumes, to 1 in a million. If they do not, or the modeller cannot
   take one from the other, the body has a `problem` in place of numbers that may be wrong.

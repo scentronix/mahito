@@ -27,6 +27,23 @@ pub fn same_body(a: &Json, b: &Json) -> bool {
     MEASURES.iter().all(|key| same(&a[key], &b[key])) && !p.is_empty() && alone.is_empty() && others.is_empty()
 }
 
+/// Whether they are made of the same, by its name and its density.
+pub fn same_material(a: &Json, b: &Json) -> bool {
+    a["material"] == b["material"] && same_density(a, b)
+}
+
+/// The mass itself does not tell of a small body: what it weighs is less than numbers may differ by.
+fn kg_per_m3(body: &Json) -> Option<f64> {
+    Some(body["mass"].as_f64()? / body["volume"].as_f64()? * 1e6)
+}
+
+fn same_density(a: &Json, b: &Json) -> bool {
+    match (kg_per_m3(a), kg_per_m3(b)) {
+        (Some(a), Some(b)) => (a - b).abs() <= 1e-6 * a.max(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
 /// The faces that only one of two bodies has, in words, for each of the two.
 pub fn alone(a: &Json, b: &Json) -> [Option<String>; 2] {
     let (p, q) = (faces(a), faces(b));

@@ -6,12 +6,13 @@ use std::sync::Arc;
 use mahito_headless::Placed;
 use mahito_kernel::{Bounds, Brep, Op, Solid, combine};
 use mahito_model::doc::{Feature, Parameter, What};
+use mahito_model::material::STEEL;
 use mahito_model::sketch::{Shape, Sketch};
 use mahito_model::units::{names, renamed};
 use mahito_model::{Definition, Document, Model};
 use serde_json::{Map, Value as Json, json};
 
-use crate::compare::{alone, same_body};
+use crate::compare::{alone, same_body, same_material};
 
 /// A document at one of its steps.
 pub struct Side {
@@ -205,7 +206,9 @@ fn bodies(before: &Shapes, after: &Shapes, pulled: bool, pictured: bool) -> (Jso
                 // The occurrences it is in have names of their own, which are among the features.
                 let name = |shapes: &Shapes, body: &Body| shapes.model.doc.bodies.get(&body.placed.id).cloned();
                 let named = name(before, was) != name(after, now);
-                if same_body(&was.measured, &now.measured) {
+                let (shape, material) =
+                    (same_body(&was.measured, &now.measured), same_material(&was.measured, &now.measured));
+                if shape && material {
                     if named {
                         lists.add("renamed", json!({ "from": was.name(), "to": now.name() }));
                     } else {
@@ -217,6 +220,16 @@ fn bodies(before: &Shapes, after: &Shapes, pulled: bool, pictured: bool) -> (Jso
                 let mut told = json!({ "body": now.name(), "before": was.told(), "after": now.told() });
                 if named {
                     told["was"] = json!(was.name());
+                }
+                if !material {
+                    for (side, body) in [("before", was), ("after", now)] {
+                        told[side]["material"] = body.measured["material"].clone();
+                        told[side]["mass_kg"] = json!(body.measured["mass"].as_f64().map(|m| round(m * 1e3) / 1e3));
+                    }
+                }
+                if shape {
+                    lists.add("changed", told);
+                    continue;
                 }
                 match difference(was, now) {
                     Ok(parts) => {
@@ -502,6 +515,35 @@ fn contents(out: &mut Json, before: &Document, after: &Document, models: [Option
         }
     }
     (out["features"], out["sketches"], out["parameters"]) = (features.told(), sketches.told(), parameters.told());
+    if let Some(materials) = materials(before, after, pulled) {
+        out["materials"] = materials;
+    }
+}
+
+/// What differs in the list of materials, and in what components were given for new bodies.
+fn materials(before: &Document, after: &Document, pulled: bool) -> Option<Json> {
+    let mut lists = Lists::default();
+    let of = |density: f64| format!("{density} kg/m³");
+    for m in before.all_materials().iter().filter(|m| after.density(&m.name).is_none()) {
+        lists.set("removed", &m.name, of(m.density));
+    }
+    for m in after.all_materials() {
+        match before.density(&m.name) {
+            None => lists.set("added", &m.name, of(m.density)),
+            Some(was) if was != m.density => {
+                lists.set("changed", &m.name, format!("{} -> {}", of(was), of(m.density)));
+            }
+            Some(_) => lists.same += 1,
+        }
+    }
+    for c in &after.components {
+        let was = before.components.iter().find(|b| if pulled { b.name == c.name } else { b.id == c.id });
+        let (was, now) = (was.map_or(STEEL, |was| before.material_in(&was.id)), after.material_in(&c.id));
+        if was != now {
+            lists.set("new_bodies_in", &c.name, format!("{was} -> {now}"));
+        }
+    }
+    (!lists.lists.is_empty()).then(|| lists.told())
 }
 
 /// What was changed in a feature itself: its dimensions, as `set`, and what else there is to it.
