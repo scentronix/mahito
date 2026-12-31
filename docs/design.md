@@ -190,6 +190,8 @@ of its features. Some of what all that settled:
   turns when its axis gets a direction. Where anything else takes an ellipse or an elliptical arc follows no
   rule that was found, and is refused: to touch a line, one of 3 by 1.5 turned by 6.6 degrees and shifted by
   8 mm where 7 mm straight up would do. So is a line that is made perpendicular to an ellipse.
+- A sketch on a face with an ellipse in its outline has that ellipse with its centre alone: it has no lines for
+  its axes, and `majorAxisLine` is null.
 - Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and

@@ -195,6 +195,7 @@
       }
       const guides = c.shape === "ellipse" ? [made.majorAxisLine, made.minorAxisLine] : c.shape === "controlspline" ? [...made.controlFrameLines] : [];
       guides.forEach((line, i) => {
+        if (line === null) return; // one that follows an edge has no axes
         const [drawn, start, end] = brought.get(c.id)[i];
         ended(drawn?.id, line, start, end);
         if (drawn && !drawn.construction) line.isConstruction = false;
@@ -203,7 +204,8 @@
       curves.set(c.id, made);
     }
     const pulled = new Set(handles.flatMap((k) => { const l = f.curves.find((c) => c.id === k.on[1]); return [l.start, l.end]; }));
-    for (const p of f.points) {
+    const unseen = new Set(f.curves.filter((c) => c.projected && c.ends).flatMap((c) => c.ends)), shown = f.points.filter((p) => !unseen.has(p.id));
+    for (const p of shown) {
       if (pulled.has(p.id) && !points.has(p.id)) continue; // comes with its handle
       if (!points.has(p.id)) points.set(p.id, sketch.sketchPoints.add(at(p.at)));
       if (p.fixed && p.id !== "p0") points.get(p.id).isFixed = true;
@@ -277,7 +279,7 @@
       const there = [...curves.get(c.id).geometry.controlPoints], off = Math.max(...c.control.map((p, i) => far(xyz(there[i]), xyz(at(p)))));
       if (off > 1e-6) notes.push(`${f.name}: a spline runs up to ${(off * 10).toPrecision(2)} mm otherwise there, because its tangents pull as if they were made now`);
     }
-    const off = Math.max(...f.points.map((p) => far(flat(points.get(p.id)), xyz(at(p.at)).slice(0, 2))));
+    const off = Math.max(...shown.map((p) => far(flat(points.get(p.id)), xyz(at(p.at)).slice(0, 2))));
     if (off > 1e-6) notes.push(`${f.name}: a point is ${(off * 10).toPrecision(2)} mm from where Mahito has it`);
     sketches.set(f.id, { sketch, lines, points, curves });
     return sketch;

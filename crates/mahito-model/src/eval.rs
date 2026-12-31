@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
+use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{
     Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile, Registry,
     Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
@@ -1569,20 +1570,35 @@ impl Work<'_> {
                     p.at = [at.x, at.y];
                 }
             };
-            match (drawn, ids.as_slice()) {
-                (Curve::Line { a, b }, [start, end]) => {
-                    // Whichever way round it was before.
-                    put(start, a);
-                    put(end, b);
-                }
-                (Curve::Arc { c, r, .. }, [centre]) => {
-                    put(centre, c);
-                    if let Shape::Circle { radius, .. } = &mut s.curves[i].shape {
-                        *radius = r;
+            match (&drawn, ids.as_slice()) {
+                (Drawn::Oval(o), [centre, ends @ ..]) => {
+                    put(centre, o.c);
+                    if ends.len() == 4 {
+                        ends.iter().zip(vertices(o)).for_each(|(id, p)| put(id, p));
+                    } else {
+                        ends.iter().zip([0.0, 1.0]).for_each(|(id, t)| put(id, drawn.at(t)));
+                    }
+                    match &mut s.curves[i].shape {
+                        Shape::Ellipse { major, minor, .. } => {
+                            (*major, *minor) = ([o.major.x, o.major.y], o.minor.abs())
+                        }
+                        Shape::EllipseArc { major, minor, .. } => (*major, *minor) = ([o.major.x, o.major.y], o.minor),
+                        _ => {}
                     }
                 }
-                (curve @ Curve::Arc { c, .. }, [centre, start, end]) => {
-                    put(centre, c);
+                (Drawn::Plain(Curve::Line { a, b }), [start, end]) => {
+                    // Whichever way round it was before.
+                    put(start, *a);
+                    put(end, *b);
+                }
+                (Drawn::Plain(Curve::Arc { c, r, .. }), [centre]) => {
+                    put(centre, *c);
+                    if let Shape::Circle { radius, .. } = &mut s.curves[i].shape {
+                        *radius = *r;
+                    }
+                }
+                (Drawn::Plain(curve @ Curve::Arc { c, .. }), [centre, start, end]) => {
+                    put(centre, *c);
                     put(start, curve.at(0.0));
                     put(end, curve.at(1.0));
                 }
@@ -2783,24 +2799,42 @@ fn whole(n: f64) -> Result<u32> {
 }
 
 /// An edge's shadow on a sketch plane, if it is one a sketch can hold.
-pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Curve> {
-    match &edge.curve {
+pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
+    let curve = match &edge.curve {
         EdgeCurve::Line => {
             let (a, b) = (plane.flat(edge.points[0]), plane.flat(edge.points[edge.points.len() - 1]));
-            (a.dist(b) > 1e-6).then_some(Curve::Line { a, b })
+            (a.dist(b) > 1e-6).then_some(Curve::Line { a, b })?
         }
         EdgeCurve::Circle { frame, r, start, sweep } if frame.z.cross(plane.z).len() < 1e-7 => {
             let c = plane.flat(frame.o);
             if edge.closed() {
-                return Some(Curve::circle(c, *r));
+                return Some(Curve::circle(c, *r).into());
             }
             let point = |a: f64| plane.flat(frame.point(v3(r * a.cos(), r * a.sin(), 0.0)));
             // Sketch arcs always turn left.
             let from = if frame.z.dot(plane.z) > 0.0 { *start } else { start + sweep };
-            Some(Curve::Arc { c, r: *r, start: (point(from) - c).angle(), sweep: *sweep })
+            Curve::Arc { c, r: *r, start: (point(from) - c).angle(), sweep: *sweep }
         }
-        _ => None,
-    }
+        EdgeCurve::Ellipse { frame, major, minor, start, sweep } if frame.z.cross(plane.z).len() < 1e-7 => {
+            let long = plane.local_dir(frame.x) * *major;
+            let minor = minor * frame.z.dot(plane.z).signum();
+            return Some(Drawn::Oval(Oval {
+                c: plane.flat(frame.o),
+                major: v2(long.x, long.y),
+                minor,
+                start: *start,
+                sweep: *sweep,
+            }));
+        }
+        _ => return None,
+    };
+    Some(curve.into())
+}
+
+/// The ends of the axes of an ellipse, in the order a sketch has them.
+fn vertices(oval: &Oval) -> [V2; 4] {
+    let left = oval.major.unit().left() * oval.minor.abs();
+    [-oval.major, oval.major, left, -left].map(|d| oval.c + d)
 }
 
 /// Draws the edges of a flat face into a sketch on it, as Fusion does for a new sketch.
@@ -2808,7 +2842,7 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
     let mut joints: Vec<(V2, String)> = Vec::new();
     for (e, _) in brep.faces[f].loops.iter().flatten() {
         let edge = &brep.edges[*e as usize];
-        let Some(curve) = project(plane, edge) else { continue };
+        let Some(drawn) = project(plane, edge) else { continue };
         let mut at = |sketch: &mut Sketch, p: V2| match joints.iter().find(|(q, _)| q.dist(p) < 1e-6) {
             Some((_, id)) => id.clone(),
             None => {
@@ -2817,13 +2851,31 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
                 id
             }
         };
-        let shape = match curve {
-            Curve::Line { a, b } => Shape::Line { start: at(sketch, a), end: at(sketch, b) },
-            Curve::Arc { c, r, .. } if curve.is_circle() => Shape::Circle { centre: sketch.add_point(c), radius: r },
-            Curve::Arc { c, .. } => {
-                let (start, end) = (at(sketch, curve.at(0.0)), at(sketch, curve.at(1.0)));
-                Shape::Arc { centre: sketch.add_point(c), start, end }
+        let shape = match &drawn {
+            Drawn::Plain(Curve::Line { a, b }) => Shape::Line { start: at(sketch, *a), end: at(sketch, *b) },
+            Drawn::Plain(curve @ Curve::Arc { c, r, .. }) if curve.is_circle() => {
+                Shape::Circle { centre: sketch.add_point(*c), radius: *r }
             }
+            Drawn::Plain(curve @ Curve::Arc { c, .. }) => {
+                let (start, end) = (at(sketch, curve.at(0.0)), at(sketch, curve.at(1.0)));
+                Shape::Arc { centre: sketch.add_point(*c), start, end }
+            }
+            Drawn::Oval(o) => {
+                let major = [o.major.x, o.major.y];
+                if edge.closed() {
+                    let centre = sketch.add_point(o.c);
+                    Shape::Ellipse {
+                        centre,
+                        ends: vertices(o).map(|p| sketch.add_point(p)),
+                        major,
+                        minor: o.minor.abs(),
+                    }
+                } else {
+                    let (start, end) = (at(sketch, drawn.at(0.0)), at(sketch, drawn.at(1.0)));
+                    Shape::EllipseArc { centre: sketch.add_point(o.c), start, end, major, minor: o.minor }
+                }
+            }
+            Drawn::Spline(_) => continue,
         };
         let id = sketch.fresh("c");
         let projected = Some(edge_ref(std::iter::empty(), brep, *e as usize, &Frame::WORLD));
