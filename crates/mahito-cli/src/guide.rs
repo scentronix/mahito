@@ -46,7 +46,7 @@ const ERRORS: &[(&str, &str)] = &[
         "NEEDS_FUSION",
         "Mahito's own modeller cannot do this and says so rather than come close. The hint has the way on.",
     ),
-    ("LIMIT", "The script ran out of time, memory or steps."),
+    ("LIMIT", "The script ran out of time, memory or steps, or a file it imports is too large a drawing."),
     ("DENIED", "The script reached for something that has to be allowed first. See `ma guide confinement`."),
     ("OUTSIDE_PROJECT", "A file path leaves the project folder."),
     ("FILE_ERROR", "A file could not be read or written."),

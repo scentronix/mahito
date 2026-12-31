@@ -533,6 +533,21 @@ pub struct Ends {
     pub ranks: [i32; 2],
     /// The way y points in the sketch the profile is from, which it does on an end in that plane too.
     pub up: V3,
+    /// The sides whose edge with the start runs the other way than the ranks say.
+    pub against: Vec<Label>,
+}
+
+impl Ends {
+    /// Notes on the sides which of them have an edge that runs the other way.
+    pub fn note(&self, solid: &mut Solid) {
+        // A side of a sweep also has the name of a piece of the path.
+        let is = |face: &Label, side: &Label| {
+            face.strip_prefix(&**side).is_some_and(|on| on.is_empty() || on.starts_with(':'))
+        };
+        for face in solid.faces.iter_mut().filter(|f| self.against.iter().any(|side| is(&f.label, side))) {
+            face.against = Some(self.start.clone());
+        }
+    }
 }
 
 /// Ranks the faces of a sweep and tells its sides where they were swept to. The two ends, if it

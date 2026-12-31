@@ -142,7 +142,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 **On its own:**
 
-- **Sketches** of lines, arcs, circles, ellipses and splines, with constraints and dimensions, and parameters with expressions and units.
+- **Sketches** of lines, arcs, circles, ellipses and splines, also from an SVG file, with constraints and dimensions, and parameters with expressions and units.
 - **Features**: extrude, revolve, sweep along lines and arcs, loft between simple sections, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
 - **Sheet metal**: rules for the thickness, the bends and their reliefs; base and contour flanges, edge flanges with mitred corners, and hems.
 - **Construction**: planes that are moved, tilted, tangent, halfway or through points, and axes and points where edges, faces and planes meet. Sketches and features built on them follow.

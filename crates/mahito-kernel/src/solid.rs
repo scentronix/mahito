@@ -60,11 +60,13 @@ pub struct Face {
     /// Of a cylinder it is where Fusion begins to count angles, seen from the axis, or zero if that is
     /// not known.
     pub up: V3,
+    /// The face it has an edge with that runs the other way than the ranks say.
+    pub against: Option<Label>,
 }
 
 impl Face {
     pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
-        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new(), up: V3::ZERO }
+        Face { surface, flip, label, rank: 0, run: V3::ZERO, halves: Vec::new(), up: V3::ZERO, against: None }
     }
 
     /// The direction out of the solid at `p`.

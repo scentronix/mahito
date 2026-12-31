@@ -60,6 +60,12 @@ pub struct Entity {
     pub shape: Shape,
     #[serde(default, skip_serializing_if = "is_false")]
     pub construction: bool,
+    /// Held as it is, radii and all, like what is imported. Its points are fixed as well.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fixed: bool,
+    /// Whether this arc or circle runs to the right in Fusion, as one that comes from a file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turned: bool,
     /// The edge this curve is the projection of. It follows the edge and is not solved for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projected: Option<EdgeRef>,
@@ -84,7 +90,7 @@ pub enum Shape {
     },
     /// Its axes have lines of their own, the first from `ends[0]` to `ends[1]` and the other from
     /// `ends[2]` to `ends[3]`. `major` goes from the centre to `ends[1]`, and need not be the longest;
-    /// `ends[2]` is on its left. One that follows an edge has no such lines, and does not show the ends.
+    /// `ends[2]` is on its left. One that is held can be without such lines, and does not show the ends.
     Ellipse {
         centre: String,
         ends: [String; 4],
@@ -106,7 +112,8 @@ pub enum Shape {
         #[serde(default, skip_serializing_if = "is_false")]
         closed: bool,
     },
-    /// Drawn towards its points without going through any but the first and the last.
+    /// Drawn towards its points without going through any but the first and the last. One that is held can
+    /// be without the lines between them, and does not show the others.
     ControlSpline {
         points: Vec<String>,
         degree: usize,
@@ -158,6 +165,18 @@ impl Shape {
     /// Whether it is more than the lines, circles and arcs that bodies are made of.
     pub fn is_free(&self) -> bool {
         self.is_spline() || matches!(self, Shape::Ellipse { .. } | Shape::EllipseArc { .. })
+    }
+}
+
+impl Entity {
+    /// Whether nothing in the sketch moves it.
+    pub fn is_held(&self) -> bool {
+        self.fixed || self.projected.is_some()
+    }
+
+    /// Whether it is a spline that shows no control points between its ends, as one that came from a file.
+    pub fn is_bare(&self) -> bool {
+        self.fixed && matches!(self.shape, Shape::ControlSpline { .. })
     }
 }
 
@@ -275,7 +294,14 @@ impl Sketch {
 
     pub fn add_curve(&mut self, shape: Shape) -> String {
         let id = self.fresh("c");
-        self.curves.push(Entity { id: id.clone(), shape, construction: false, projected: None });
+        self.curves.push(Entity {
+            id: id.clone(),
+            shape,
+            construction: false,
+            fixed: false,
+            turned: false,
+            projected: None,
+        });
         id
     }
 
@@ -292,10 +318,23 @@ impl Sketch {
     }
 
     /// The points that only say how a curve runs, and that a sketch does not show: the ends of the axes of
-    /// an ellipse that follows an edge.
+    /// an ellipse, and the control points between the ends of a spline, where no lines come with them.
     pub fn unseen(&self) -> BTreeSet<&str> {
-        let bare = |c: &&Entity| c.projected.is_some() && matches!(c.shape, Shape::Ellipse { .. });
-        self.curves.iter().filter(bare).flat_map(|c| c.shape.points().into_iter().skip(1)).map(String::as_str).collect()
+        fn within(c: &Entity) -> &[String] {
+            match &c.shape {
+                Shape::Ellipse { ends, .. } => ends,
+                Shape::ControlSpline { points, .. } if points.len() > 2 => &points[1..points.len() - 1],
+                _ => &[],
+            }
+        }
+        let held = self.curves.iter().filter(|c| c.is_held());
+        let mut out: BTreeSet<&str> = held.flat_map(within).map(String::as_str).collect();
+        if !out.is_empty() {
+            for end in self.curves.iter().filter_map(|c| c.shape.ends()).flatten() {
+                out.remove(end.as_str());
+            }
+        }
+        out
     }
 
     /// The exact curve an entity draws.
@@ -1245,11 +1284,11 @@ impl Sketch {
     fn system(&self, values: &[f64]) -> Result<System, String> {
         let mut x = Vec::new();
         let mut free = Vec::new();
-        let held: Vec<&String> =
-            self.curves.iter().filter(|c| c.projected.is_some()).flat_map(|c| c.shape.points()).collect();
+        let held: BTreeSet<&String> =
+            self.curves.iter().filter(|c| c.is_held()).flat_map(|c| c.shape.points()).collect();
         for p in &self.points {
             x.extend(p.at);
-            let loose = !p.fixed && !held.contains(&&p.id);
+            let loose = !p.fixed && !held.contains(&p.id);
             free.extend([loose, loose]);
         }
         let mut radii = Vec::new();
@@ -1258,12 +1297,12 @@ impl Sketch {
                 Shape::Circle { radius, .. } => {
                     radii.push((c.id.as_str(), x.len()));
                     x.push(radius);
-                    free.push(c.projected.is_none());
+                    free.push(!c.is_held());
                 }
                 Shape::Ellipse { major, minor, .. } | Shape::EllipseArc { major, minor, .. } => {
                     radii.push((c.id.as_str(), x.len()));
                     x.extend([major[0], major[1], minor]);
-                    free.extend([c.projected.is_none(); 3]);
+                    free.extend([!c.is_held(); 3]);
                 }
                 _ => {}
             }
@@ -1314,8 +1353,8 @@ impl Sketch {
         };
         let mut rows = Vec::new();
         for c in &self.curves {
-            // One that follows an edge fits its points as it is.
-            if c.projected.is_some() && c.shape.is_free() {
+            // One that is held fits its points as it is.
+            if c.fixed || (c.projected.is_some() && c.shape.is_free()) {
                 continue;
             }
             match &c.shape {

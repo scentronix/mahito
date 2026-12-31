@@ -233,6 +233,25 @@ of its features. Some of what all that settled:
   is made level, so does its curve, and curves come and go with the edges. In Mahito they only change kind.
   An export as DXF refuses a sketch that others have come for.
 - Fusion refuses a whole DXF if a layer in it names no plot style (group 390).
+- `importSVG` takes any unit of an SVG file for 1/96 inch, whatever its width and viewBox say. It leaves out
+  what is in an `<a>` or a symbol, stops for good at a number it cannot read, and is `true` all the same,
+  also for a file that is broken. Mahito says so in `notes`, and a broken file is an error.
+- It reads no styles, and draws what the file hides. Clip paths and masks cut nothing. Ends within 1e-4 cm
+  of each other become one point, and lines shorter than that are left out. A circle and an ellipse come
+  with a free point where they start.
+- Circles and arcs stay round in it under a transform that stretches them, arcs with two radii are not turned
+  or scaled at all, and a control point on an end of its curve is dropped, for another curve than the file
+  has. Mahito refuses those: what the sketch has is what the file shows. Half an ellipse comes out as the
+  wrong half without a rule.
+- What comes from an SVG file is fixed, and shows no more than its ends and centres: an ellipse has no axes, and
+  a spline of one Bézier curve no control points. Its circles and arcs run to the right, about a normal that
+  looks away. So does the edge that a feature leaves in the plane of the sketch where one is in the outline, but
+  not where it is in a hole: a joint on it looks the other way than on a drawn one. A script draws such an arc
+  with `addByCenterStartEnd`, and turns a circle over with `Sketch.move`, as a push does. It can draw such a
+  spline as a `SketchFixedSpline` only, and fix neither that nor its ends. One whose ends meet has no ends then:
+  asking for them is an error. A push puts a fixed point there. An end of one that meets an end of another curve
+  can stay a point of its own: `merge` ties the two with a coincident constraint, and a pull makes them one
+  again.
 - Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and

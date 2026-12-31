@@ -8,6 +8,7 @@ mod api;
 mod assembly;
 mod brep;
 mod construction;
+mod css;
 #[cfg(test)]
 mod curve_tests;
 mod design;
@@ -24,9 +25,11 @@ mod pattern_tests;
 mod render;
 mod sheet;
 mod sketch;
+mod svg;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod xml;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -243,6 +246,8 @@ pub(crate) struct State {
     pub alone: Option<Vec<Obj>>,
     /// What pictures show the design with, since another state of it.
     change: Option<render::Change>,
+    /// What a script that worked should still be told.
+    pub notes: Vec<String>,
     pub saved: bool,
     pub modified: bool,
     /// The component that is being worked in.
@@ -284,6 +289,7 @@ impl Headless {
             every_side: false,
             alone: None,
             change: None,
+            notes: Vec::new(),
             saved,
             modified: false,
             active: mahito_model::doc::ROOT.into(),
@@ -304,6 +310,11 @@ impl Headless {
 
     pub fn modified(&self) -> bool {
         self.state().modified
+    }
+
+    /// What the script should be told besides what it returned.
+    pub fn notes(&self) -> Vec<String> {
+        self.state().notes.clone()
     }
 
     /// Every body where it stands, in the order `measure` has them.

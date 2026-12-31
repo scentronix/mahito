@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 300">
+  <!-- Lines and arcs, with two holes in the same path. -->
+  <path fill-rule="evenodd" d="M20 20H180A40 40 0 0 1 220 60V160H20ZM50 50v40h40v-40zM140 90a20 20 0 0 1 40 0a20 20 0 0 1 -40 0z"/>
+  <!-- Bézier curves of both kinds, with a hole of them. -->
+  <path fill-rule="evenodd" d="M20 200C60 170 90 230 120 200S180 190 200 200V270Q170 300 130 275T20 280ZM60 230c20 0 20 25 0 25s-20 -25 0 -25z"/>
+  <ellipse cx="270" cy="50" rx="25" ry="15"/>
+  <g transform="translate(270 150) rotate(30) scale(1.5)">
+    <rect x="-20" y="-12" width="40" height="24" rx="6"/>
+    <circle cx="4" cy="2" r="5"/>
+  </g>
+</svg>

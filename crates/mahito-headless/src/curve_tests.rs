@@ -471,3 +471,107 @@ fn only_sketches_with_them_need_the_fourth_format() {
         assert_eq!(format(&format!("const s = sketch(); {draw}.deleteMe(); if (s.sketchCurves.count) throw 1")), 1);
     }
 }
+
+#[test]
+fn an_svg_file_is_drawn_into_a_sketch() {
+    let name = format!("mahito-{}.svg", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    let file = r#"<svg><path d="M0 0H96V48Q48 96 0 48Z"/><path d="M288 0A96 96 0 0 1 192 96"/><ellipse cx="48" cy="24" rx="24" ry="12"/><circle cx="48" cy="24" r="3"/></svg>"#;
+    std::fs::write(&path, file).unwrap();
+    let host = open();
+    let got = built(
+        &host,
+        &format!(
+            r#"{SHORT}
+        const s = sketch(), tried = (scale, name = "{name}") => says(() => s.importSVG(name, 1, 2, scale)), tips = (c) => [at(c.startSketchPoint), at(c.endSketchPoint)]
+        const answer = s.importSVG("{name}", 1, 2, 2), [a, b, q, z, arc, e, c] = s.sketchCurves.toArray()
+        return {{
+          answer, ends: [tips(a), tips(q), tips(arc)], cps: cps(q), profiles: s.profiles.toArray().map((p) => p.areaProperties().area),
+          bare: [q.controlPoints.length, q.controlFrameLines.length, q.isControlFrameDisplayed, e.majorAxisLine], axis: [e.majorAxisRadius, e.minorAxisRadius],
+          arc: [arc.geometry.normal.z, P(arc.geometry.startPoint), P(arc.geometry.endPoint), arc.geometry.endAngle], points: s.sketchPoints.count,
+          held: [s.isFullyConstrained, ...[a, q, arc, e].map((c) => c.isFixed), a.startSketchPoint.isFixed],
+          same: says(() => {{ a.isFixed = true }}), free: says(() => {{ a.isFixed = false }}), loose: says(() => {{ a.startSketchPoint.isFixed = false }}),
+          none: tried(0), wider: says(() => {{ c.radius = 2 }}), gone: tried(1, "mahito-none.svg"), out: tried(1, "../{name}"), count: s.sketchCurves.count,
+        }}"#
+        ),
+    );
+    std::fs::remove_file(&path).unwrap();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    is(&got["ends"], json!([[[1, 2], [6.08, 2]], [[6.08, -0.54], [1, -0.54]], [[16.24, 2], [11.16, -3.08]]]));
+    is(&got["cps"], json!([[6.08, -0.54], [3.54, -3.08], [1, -0.54]]));
+    // The parabola has two thirds of the box round it.
+    let (hole, oval) = (0.15875 * 0.15875 * std::f64::consts::PI, 1.27 * 0.635 * std::f64::consts::PI);
+    let all = 5.08 * 2.54 + 5.08 * 1.27 * 2.0 / 3.0;
+    assert!(near(&got["profiles"], &json!([all - oval, oval - hole, hole]), 1e-6), "{got}");
+    is(&got["bare"], json!([0, 0, false, null]));
+    is(&got["axis"], json!([1.27, 0.635]));
+    // An arc runs to the right.
+    is(&got["arc"], json!([-1, [16.24, 2], [11.16, -3.08], quarter]));
+    // The origin, four corners, the ends and the centre of the arc, the centre of the ellipse and the
+    // circle, which are one's own each, and where those two start.
+    is(&json!([got["answer"], got["points"], got["count"]]), json!([true, 12, 7]));
+    assert_eq!(got["held"], json!([true, true, true, true, true, true]));
+    for (what, code) in [
+        ("same", "nothing"),
+        ("free", "NEEDS_FUSION"),
+        ("loose", "NEEDS_FUSION"),
+        ("wider", "NEEDS_FUSION"),
+        ("none", "TYPE_ERROR"),
+        ("gone", "FILE_ERROR: mahito-none.svg could not"),
+        ("out", "OUTSIDE_PROJECT"),
+    ] {
+        assert!(got[what].as_str().unwrap().starts_with(code), "{what}: {}", got[what]);
+    }
+    // It is in the document, without the file.
+    let again = mahito_model::Model::new(serde_json::from_str(&host.model().doc.to_json()).unwrap()).unwrap();
+    assert_eq!(again.doc.to_json(), host.model().doc.to_json());
+    assert!(again.doc.to_json().contains("\"mahito\": 5"), "{}", again.doc.to_json());
+}
+
+/// As Fusion 2707.1.38 has it. The outer edge in the plane of the sketch runs as its curve does, and all others as
+/// round a drawn one.
+#[test]
+fn an_imported_circle_looks_down_and_so_does_its_edge() {
+    let name = format!("mahito-down-{}.svg", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    // A disc, a square with a round bow, one with a round notch, and one round a hole with a notch.
+    let file = r#"<svg><circle cx="60" r="20"/><path d="M110 10h80v80h-80v-20a20 20 0 0 1 0 -40z"/>
+        <path d="M210 10h80v80h-80v-20a20 20 0 0 0 0 -40z"/><path d="M310 10h80v80h-80zM330 30v40h40v-10a10 10 0 0 1 0 -20v-10z"/></svg>"#;
+    std::fs::write(&path, file).unwrap();
+    let host = open();
+    let got = built(
+        &host,
+        &format!(
+            r#"{SHORT}
+        const s = sketch(), kinds = ["Circle3D", "Arc3D"], x = root.features, out = {{}}
+        s.importSVG("{name}", 0, 0, 1)
+        const [disc, bow, notch, hole] = [40, 90, 210, 310].map((from) => s.profiles.toArray().find((p) => Math.abs(p.boundingBox.minPoint.x * 96 / 2.54 - from) < 1))
+        // Which way the round edges run, from the lowest one: along z, or along x for those that are not level.
+        const runs = (f) => f.bodies.item(0).edges.toArray().map((e) => e.geometry).filter((g) => kinds.includes(g.objectType.split("::").pop()))
+          .map((g) => [Math.round(g.center.z * 1e6), Math.round(g.normal.z + g.normal.x)]).sort((a, b) => a[0] - b[0]).map(([, way]) => way)
+        const swept = (list, profile, set) => {{ const i = list.createInput(profile, NEW); set(i); return runs(list.add(i)) }}
+        const taller = (p, d, taper) => swept(x.extrudeFeatures, p, (i) => {{ i.setDistanceExtent(false, value(d)); if (taper) i.taperAngle = value(taper) }})
+        out.up = [disc, notch, bow, hole].map((p) => taller(p, 1)); out.below = [disc, notch, bow, hole].map((p) => taller(p, -1))
+        out.taper = ["5 deg", "-5 deg"].map((t) => taller(disc, 1, t))
+        out.symmetric = swept(x.extrudeFeatures, disc, (i) => i.setSymmetricExtent(value(1), true))
+        out.revolved = ["90 deg", "-90 deg"].map((a) => {{ const l = x.revolveFeatures, i = l.createInput(disc, root.yConstructionAxis, NEW); i.setAngleExtent(false, value(a)); return runs(l.add(i)) }})
+        out.path = [2, -2].map((to) => {{ const t = sketch(XZ), at = (z) => t.modelToSketchSpace(point(60 / 96 * 2.54, 0, z)); return runs(sweep(disc, line(t, at(0), at(to)))) }})
+        const turned = s.sketchCurves.sketchCircles.item(0), edge = disc.profileLoops.item(0).profileCurves.item(0)
+        out.curves = [turned.geometry, turned.worldGeometry, edge.geometry].map((g) => g.normal.z)
+        // One that is drawn the other way round looks down too.
+        const d = sketch(), arc = d.sketchCurves.sketchArcs.addByCenterStartEnd(point(0, 0, 0), point(0, 1, 0), point(1, 0, 0), C.Vector3D.create(0, 0, -1))
+        line(d, arc.startSketchPoint, arc.endSketchPoint)
+        out.drawn = [arc.geometry.normal.z, at(arc.startSketchPoint), at(arc.endSketchPoint), taller(prof(d), 1)]
+        return out"#
+        ),
+    );
+    std::fs::remove_file(&path).unwrap();
+    is(&got["curves"], json!([-1, -1, -1]));
+    is(&got["up"], json!([[-1, 1], [-1, -1], [-1, 1], [1, 1]]));
+    is(&got["below"], json!([[-1, -1], [1, -1], [-1, -1], [-1, 1]]));
+    is(&got["taper"], json!([[-1, -1], [-1, -1]]));
+    is(&got["symmetric"], json!([-1, 1]));
+    is(&got["revolved"], json!([[-1, -1], [-1, -1]]));
+    is(&got["path"], json!([[-1, 1], [-1, -1]]));
+    is(&got["drawn"], json!([-1, [0, 1], [1, 0], [-1, 1]]));
+}

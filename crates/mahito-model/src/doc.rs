@@ -15,11 +15,11 @@ use crate::units::{Kind, Units};
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
-/// with an ellipse or a spline, for those before it to say that it needs a newer one, the fifth with
+/// with an ellipse, a spline or a curve that is held in place, for those before it to say that it needs a newer one, the fifth with
 /// materials, with where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes,
 /// which they leave out, or with what is there for construction but planes parallel to an origin plane or a face,
 /// and what is built on it, or a joint on a corner or on the origin of a part, which they do not know, or with a
-/// revolve whose edges run as in Fusion, which they would turn round, or with a side of several curves that is one
+/// revolve or a curve from a file whose edges run as in Fusion, which they would turn round, or with a side of several curves that is one
 /// face, which they would cut up, and the sixth with sheet metal, which they cannot read. All others are of the
 /// first.
 pub const FORMAT: u32 = 6;
@@ -971,7 +971,7 @@ impl Document {
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
         let newest = |what: &What| match what {
-            What::Sketch(s) => s.frame.is_some(),
+            What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned),
             What::Datum(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
@@ -982,7 +982,7 @@ impl Document {
         let of = |f: &Feature| match &f.what {
             What::Sheet(_) => 6,
             what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) => 5,
-            What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
+            What::Sketch(s) if s.curves.iter().any(|c| c.fixed || c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
             What::Occurrence(o) if o.placed.is_some() || !o.pins.is_empty() => 2,

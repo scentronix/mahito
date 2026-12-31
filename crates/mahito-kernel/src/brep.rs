@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use crate::boolean::ring;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
-use crate::solid::{Bounds, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
+use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Place, Surface, circles_shared, places, settle, settle_near};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1648,8 +1648,10 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         .iter()
         .filter_map(|(&(a, b), &f)| {
             let g = *left.get(&(b, a))?;
-            let rank = |f: u32| solid.faces[faces[f as usize].source as usize].rank;
-            (f != g && (rank(g), f) < (rank(f), g) && !seams.contains_key(&edge_key(a, b))).then_some((a, b, [f, g]))
+            let [one, two] = [f, g].map(|f| &solid.faces[faces[f as usize].source as usize]);
+            let against = |a: &Face, b: &Face| a.against.as_ref() == Some(&b.label);
+            let runs = ((two.rank, f) < (one.rank, g)) != (against(one, two) || against(two, one));
+            (f != g && runs && !seams.contains_key(&edge_key(a, b))).then_some((a, b, [f, g]))
         })
         .collect();
     // A seam runs the way of the parameter along it.
