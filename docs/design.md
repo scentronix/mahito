@@ -306,6 +306,8 @@ of its features. Some of what all that settled:
   curve by a rule that was not found. A spline whose control points are not those Mahito finds is refused.
 - A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for
   each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
+- A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
+  not, so `push` sends expressions.
 - A name that is taken gets the lowest number that is free: `lid (1)`. Sketches, planes, joints and
   bodies only look at their own kind in the component, other features at all of its features, and
   components at the whole design with its root. Of the names Fusion gives out itself, only those of

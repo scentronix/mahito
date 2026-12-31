@@ -251,8 +251,8 @@ impl State {
         }
     }
 
-    fn quantity_or(&self, args: &Args, i: usize, kind: Kind, default: &str) -> Got<Quantity> {
-        if args.get(i).is_none() { Ok(plain(default)) } else { self.quantity(args, i, kind) }
+    fn taper(&self, args: &Args, i: usize) -> Got<Quantity> {
+        if args.get(i).is_none() { Ok(plain(ZERO)) } else { self.turn(args, i) }
     }
 
     pub fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
@@ -1277,7 +1277,7 @@ impl State {
                         taper = args.get(2).cloned();
                         Extent::Symmetric {
                             distance: self.quantity(args, 0, Kind::Length)?,
-                            taper: self.quantity_or(args, 2, Kind::Angle, ZERO)?,
+                            taper: self.taper(args, 2)?,
                             full: args.flag(1, false),
                         }
                     }
@@ -1288,7 +1288,7 @@ impl State {
                     },
                     "setOneSideExtent" => {
                         taper = args.get(2).cloned();
-                        let turn = self.quantity_or(args, 2, Kind::Angle, ZERO)?;
+                        let turn = self.taper(args, 2)?;
                         match (self.side(args, 0)?, direction(1)?) {
                             (_, Direction::Both) => return Err(both_ways(args, 1)),
                             (None, Direction::Positive) => Extent::All { direction: Direction::Positive },
@@ -1307,10 +1307,7 @@ impl State {
                         }
                     }
                     "setTwoSidesExtent" => {
-                        let tapers = (
-                            self.quantity_or(args, 2, Kind::Angle, ZERO)?,
-                            self.quantity_or(args, 3, Kind::Angle, ZERO)?,
-                        );
+                        let tapers = (self.taper(args, 2)?, self.taper(args, 3)?);
                         match (self.side(args, 0)?, self.side(args, 1)?) {
                             (Some(one), Some(two)) => Extent::Sides {
                                 one: Side { distance: one, taper: tapers.0 },
@@ -1448,7 +1445,7 @@ impl State {
             "fusion.ExtrudeFeatureInput" => {
                 let mut extent = input.extent.clone().ok_or_else(|| input.missing("extent"))?;
                 if has("taperAngle") {
-                    let turn = quantity(self, "taperAngle", Kind::Angle, None)?;
+                    let turn = input.read("taperAngle", |a| self.turn(a, 0))?;
                     match &mut extent {
                         Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => *taper = turn,
                         _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
@@ -1468,7 +1465,7 @@ impl State {
                 axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
                 operation: input.read("operation", |a| self.operation(a, 0))?,
                 angle: if has("angle") {
-                    quantity(self, "angle", Kind::Angle, None)?
+                    input.read("angle", |a| self.turn(a, 0))?
                 } else {
                     return Err(input.missing("angle"));
                 },

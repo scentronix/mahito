@@ -4671,3 +4671,18 @@ fn what_overlaps_in_a_component_does_in_its_copies() {
     built(&host, "root.sketches.add(root.xYConstructionPlane)");
     assert_eq!(run(&host, again), 9);
 }
+
+/// As Fusion has it: 0.1 of a radian is 5.7 degrees, and 1 is 57.3. An expression says what it says.
+#[test]
+fn an_angle_given_as_a_number_is_rounded() {
+    let script = "
+        const e = root.features.extrudeFeatures, r = root.features.revolveFeatures, up = F.ExtentDirections.PositiveExtentDirection
+        const square = (x) => { const s = sketch(); rect(s, x, 0, x + 1, 1); return prof(s) }
+        const lean = (angle) => { const i = e.createInput(square(0), NEW); i.setOneSideExtent(F.DistanceExtentDefinition.create(value('10 mm')), up, angle); return e.add(i).bodies.item(0).volume }
+        const turn = (angle) => { const i = r.createInput(square(1), root.yConstructionAxis, NEW); i.setAngleExtent(false, angle); return r.add(i).bodies.item(0).volume }
+        return [lean(value(0.1)), turn(value(1)), turn(value('1 rad'))]";
+    let told = built(&open(), script);
+    for (is, want) in told.as_array().unwrap().iter().zip([1.21291012, 1.50011049, 1.5]) {
+        assert!((is.as_f64().unwrap() - want).abs() < 1e-8, "{told}");
+    }
+}
