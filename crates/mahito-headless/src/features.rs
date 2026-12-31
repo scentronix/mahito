@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::tangent_chain;
+use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
@@ -317,6 +317,17 @@ impl State {
             Obj::OriginAxis(..) | Obj::Axis(_) | Obj::SketchCurve(..) | Obj::Edge(..) | Obj::Face(..) => Err(other()),
             _ => Err(args.wrong(i, wanted)),
         }
+    }
+
+    /// Fusion turns a pattern about a round edge, but not a profile.
+    fn revolve_axis(&mut self, args: &Args, i: usize, component: &str) -> Got<AxisRef> {
+        if let Obj::Edge(site, e) = self.obj(args, i, "an axis")?
+            && !matches!(site.brep.edges[e].curve, EdgeCurve::Line)
+        {
+            return Err(Failure::new("MODEL_ERROR", "Not a valid axis: a revolve does not go about a round edge.")
+                .hint("Take the round face beside it, or a construction axis."));
+        }
+        self.axis_ref(args, i, component)
     }
 
     fn edge_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<EdgeRef>> {
@@ -895,6 +906,7 @@ impl State {
                     }
                     "participantBodies" | "toolBodies" => drop(self.body_ids(args, 0, &c)?),
                     "targetBody" => drop(self.body_ids(args, 0, &c)?),
+                    "axis" if input.class == "fusion.RevolveFeatureInput" => drop(self.revolve_axis(args, 0, &c)?),
                     "axis" => drop(self.axis_ref(args, 0, &c)?),
                     "mirrorPlane" => drop(self.plane_arg(args, 0, &c)?),
                     "taperAngle" | "tipAngle" | "totalAngle" | "angle" => drop(self.quantity(args, 0, Kind::Angle)?),
@@ -1320,7 +1332,7 @@ impl State {
             }
             "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
                 profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
-                axis: input.read("axis", |a| self.axis_ref(a, 0, &c))?,
+                axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
                 operation: input.read("operation", |a| self.operation(a, 0))?,
                 angle: if has("angle") {
                     quantity(self, "angle", Kind::Angle, None)?

@@ -518,6 +518,28 @@ fn a_flat_pattern_is_written_with_its_bends() {
     assert_eq!(plain.fails(&["export", "a.dxf", "--flat-pattern"])["code"], "MODEL_ERROR");
 }
 
+/// Mahito took one up to 0.1.4, and Fusion does not.
+#[test]
+fn a_revolve_about_a_round_edge_is_not_pushed() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = "rod(0, 0, 1, '20 mm'); const s = sketch(XZ), l = root.features.revolveFeatures; rect(s, 4, 4, 5, 5)
+        const i = l.createInput(prof(s), root.zConstructionAxis, NEW); i.setAngleExtent(false, value('90 deg')); l.add(i)";
+    here.ma(&["run", "-e", &format!("{}\n{script}", include_str!("../../../parity/lib.js"))]);
+    let file = here.0.join("part.mahito");
+    let mut older: Json = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let rim = json!({ "edge": { "between": ["f2:side:f1.c2", "f2:end"], "at": [-1, 0, 2] } });
+    older["timeline"][3]["axis"] = rim;
+    std::fs::write(&file, older.to_string()).unwrap();
+    for suppressed in [false, true] {
+        let set = format!("design.timeline.item(3).isSuppressed = {suppressed}");
+        here.ma(&["run", "-e", &set]);
+        let error = here.fails(&["push"]);
+        assert_eq!(error["code"], "MODEL_ERROR");
+        assert_eq!(error["message"], "Revolve1 turns about a round edge, and Fusion takes none for a revolve.");
+    }
+}
+
 #[test]
 fn a_change_of_a_sheet_metal_rule_is_told() {
     let here = Folder::new();
