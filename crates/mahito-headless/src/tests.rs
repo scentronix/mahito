@@ -1835,3 +1835,109 @@ fn a_joint_is_named_by_its_motion_unless_it_has_a_name() {
     );
     assert_eq!(said, json!("Revolute 3"));
 }
+
+/// A rod that cuts 1 µm deep, where only some divisions of it have a corner.
+#[test]
+fn a_mesh_is_not_written_without_a_feature() {
+    let host = open();
+    let out = built(
+        &host,
+        r#"
+        const s = sketch(), a = Math.PI / 36, at = (x, y) => point(x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a), 0)
+        const corners = [at(0.9999, -1), at(3, -1), at(3, 1), at(0.9999, 1)]
+        corners.forEach((p, i) => line(s, p, corners[(i + 1) % 4]))
+        extrude(prof(s), 1)
+        rod(0, 0, 1, 1, CUT)
+        const list = design.exportManager
+        return ["High", "Medium", "Low"].map((name) => {
+          const options = list.createSTLExportOptions(root, `mahito-graze-${name}.stl`)
+          options.meshRefinement = F.MeshRefinementSettings[`MeshRefinement${name}`]
+          try { return list.execute(options) } catch (e) { return e.message }
+        })"#,
+    );
+    assert_eq!(out[1], true);
+    for (said, name) in [(&out[0], "High"), (&out[2], "Low")] {
+        let said = said.as_str().unwrap_or_default();
+        assert!(said.starts_with(&format!("With MeshRefinement{name}, Extrude2: ")), "{said}");
+    }
+    let file = |name| std::env::temp_dir().join(format!("mahito-graze-{name}.stl"));
+    assert_eq!(["High", "Medium", "Low"].map(|name| file(name).exists()), [false, true, false]);
+    std::fs::remove_file(file("Medium")).unwrap();
+}
+
+/// Builders for the same cut in any component, and an export of each of a list at the finest.
+const GRAZE: &str = r#"
+const a = Math.PI / 36, at = (x, y) => point(x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a), 0)
+const part = (into = root) => into.occurrences.addNewComponent(C.Matrix3D.create())
+const lines = (s, p) => p.forEach((q, i) => line(s, q, p[(i + 1) % p.length]))
+const push = (c, draw, op, plane = c.xYConstructionPlane) => {
+  const s = c.sketches.add(plane)
+  draw(s)
+  const largest = s.profiles.toArray().sort((p, q) => area(q) - area(p))[0]
+  const input = c.features.extrudeFeatures.createInput(largest, op)
+  input.setDistanceExtent(false, value(1))
+  c.features.extrudeFeatures.add(input)
+}
+const block = (c) => push(c, (s) => lines(s, [at(0.9999, -1), at(3, -1), at(3, 1), at(0.9999, 1)]), NEW)
+const graze = (c, plane) => push(c, (s) => circle(s, 0, 0, 1), CUT, plane)
+const written = (name, list) => list.map((what, i) => {
+  const options = design.exportManager.createSTLExportOptions(what, `mahito-${name}-${i}.stl`)
+  options.meshRefinement = F.MeshRefinementSettings.MeshRefinementHigh
+  try { return design.exportManager.execute(options) } catch (e) { return e.message }
+})
+"#;
+
+#[track_caller]
+fn written(name: &str, script: &str, wanted: &[Result<(), &str>]) {
+    let out = built(&open(), &format!("{GRAZE}{script}"));
+    for (i, wanted) in wanted.iter().enumerate() {
+        let file = std::env::temp_dir().join(format!("mahito-{name}-{i}.stl"));
+        match wanted {
+            Ok(()) => assert_eq!(out[i], true, "{i}"),
+            Err(feature) => {
+                let said = out[i].as_str().unwrap_or_default();
+                assert!(said.starts_with(&format!("With MeshRefinementHigh, {feature}: ")), "{i} {said}");
+            }
+        }
+        assert_eq!(std::fs::remove_file(file).is_ok(), wanted.is_ok(), "{i}");
+    }
+}
+
+#[test]
+fn a_mesh_is_written_without_a_feature_of_another_component() {
+    let (yes, no) = (Ok(()), Err("Extrude3"));
+    // Beside it, round it, and in what it is placed in.
+    for (name, grazed) in [("beside", "part().component"), ("root", "root"), ("holder", "holder.component")] {
+        let script = format!(
+            "const holder = part(), lid = part(holder.component), grazed = {grazed}
+             push(lid.component, (s) => circle(s, 9, 0, 1), NEW); block(grazed); graze(grazed)
+             const placed = holder.childOccurrences.item(0)
+             return written('{name}', [lid.component, placed, placed.bRepBodies.item(0), root, holder, grazed])"
+        );
+        let holder = if name == "holder" { no } else { yes };
+        written(name, &script, &[yes, yes, yes, no, holder, no]);
+    }
+    // In what is placed in it.
+    let script = "const lid = part(), kid = part(lid.component)
+        push(lid.component, (s) => circle(s, 9, 0, 1), NEW); block(kid.component); graze(kid.component)
+        return written('kid', [lid.component, lid, lid.bRepBodies.item(0)])";
+    written("kid", script, &[no, no, yes]);
+}
+
+/// The cut leaves a step that half of the block is cut away from, and a pin is joined to the middle of what
+/// is left. Without the step it would stand in the middle of the whole block.
+#[test]
+fn a_mesh_is_not_written_in_another_place() {
+    let script = "
+        const pin = part(), other = part(), c = other.component
+        other.isGroundToParent = true; pin.isGroundToParent = false
+        push(pin.component, (s) => circle(s, 0, 0, 0.3), NEW); block(c)
+        const input = c.constructionPlanes.createInput(); input.setByOffset(c.xYConstructionPlane, value(0.5))
+        graze(c, c.constructionPlanes.add(input))
+        const step = c.bRepBodies.item(0).faces.toArray().find((f) => isPlane(f) && f.area < 1e-4)
+        push(c, (s) => lines(s, [[2, -2], [4, -2], [4, 2], [2, 2]].map(([x, y]) => s.modelToSketchSpace(point(x, y, 0.5)))), CUT, step)
+        const top = (o) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), 'z', true), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const joint = root.joints.createInput(top(pin), top(other)); joint.setAsRigidJointMotion(); root.joints.add(joint)
+        return written('jointed', [pin, pin.bRepBodies.item(0), pin.component])";
+    written("jointed", script, &[Err("Extrude3"), Err("Extrude3"), Ok(())]);
+}
