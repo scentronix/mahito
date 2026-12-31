@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mahito_headless::{Headless, Project, written};
+use mahito_kernel::{Frame, V3, v3};
 use mahito_model::eval::Body;
+use mahito_model::place::Axes;
 use mahito_model::units::Units;
 use mahito_model::{Document, Files, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -388,4 +390,153 @@ fn an_imported_part_goes_to_fusion_and_back() {
     let refused = there_and_back(&here, &wrong, "");
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains("Block of parts/P-1_All of it.step cannot be built from its faces: it has"), "{message}");
+}
+
+/// Where Fusion lays a sketch on each face of a part that it imported itself: along the planes of the file, and
+/// not as on a face that `push` made. These are the middle of the face, x, y and the origin, as measured there.
+#[allow(clippy::approx_constant)] // as they were written down
+const THEIRS: [[[f64; 3]; 4]; 13] = [
+    [[0.7291, 2.6177, 0.9498], [0.2455, 0.0818, 0.9659], [-0.3162, 0.9487, 0.0], [1.1196, 0.3732, -0.3162]],
+    [[1.6647, 5.2984, 0.9667], [0.183, -0.183, 0.9659], [0.7071, 0.7071, 0.0], [-1.866, 1.866, 0.7071]],
+    [[10.0, 1.5, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [10.0, 0.0, 0.0]],
+    [[11.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]],
+    [[11.0, 1.5, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0]],
+    [[11.0, 1.5, 2.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]],
+    [[11.0, 3.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 3.0, 0.0]],
+    [[12.0, 1.5, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [12.0, 0.0, 0.0]],
+    [[2.963, 3.837, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0]],
+    [[2.9703, 3.839, 2.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]],
+    [[2.9846, 1.7626, 0.9647], [0.9722, 0.2258, -0.0624], [0.0, 0.2662, 0.9639], [-0.1646, 0.6586, -0.1819]],
+    [[4.3639, 5.783, 0.9555], [-0.1436, -0.2154, 0.9659], [0.8321, -0.5547, 0.0], [3.8756, 5.8134, 1.8721]],
+    [[5.2477, 3.555, 0.9583], [-0.2455, 0.0818, 0.9659], [-0.3162, -0.9487, 0.0], [3.6387, -1.2129, 1.0277]],
+];
+
+/// A sketch on a face of a part that Fusion imported itself keeps the axes it has there. A push makes the face
+/// anew, where a new sketch has others, and what is drawn stays where it is.
+#[test]
+fn a_sketch_on_a_part_that_fusion_imported_keeps_its_axes() {
+    let here = Folder::new("axes");
+    here.run(
+        &here.open("part"),
+        "const X = root.features.extrudeFeatures
+         const block = (points, taper) => {
+           const s = sketch(), P = points.map(([x, y]) => point(x, y, 0)), first = line(s, P[0], P[1]); let last = first
+           for (const p of P.slice(2)) last = line(s, last.endSketchPoint, p)
+           line(s, last.endSketchPoint, first.startSketchPoint)
+           const i = X.createInput(prof(s), NEW)
+           i.setOneSideExtent(F.DistanceExtentDefinition.create(value('20 mm')), F.ExtentDirections.PositiveExtentDirection, value(taper)); X.add(i)
+         }
+         block([[1, 1], [5, 2], [6, 5], [3, 7], [0, 4]], '-15 deg'); block([[10, 0], [12, 0], [12, 3], [10, 3]], '0 deg')
+         design.exportManager.execute(design.exportManager.createSTEPExportOptions('parts/part.step', root))",
+    );
+    // A sketch on every face, and then as Fusion would have told of it.
+    let host = here.open("frame");
+    here.run(
+        &host,
+        "const c = bring('parts/part.step').component
+         for (const f of c.bRepBodies.toArray().flatMap((b) => b.faces.toArray())) {
+           const { x, y, z } = f.centroid; c.sketches.addWithoutEdges(f).name = [x, y, z].map((v) => v.toFixed(3)).join(' ')
+         }",
+    );
+    let near = |a: V3, b: [f64; 3]| a.dist(b.into()) < 2e-4;
+    let read = |json: &Json| serde_json::from_value::<Axes>(json["frame"].clone()).unwrap().frame();
+    let mut outline = host.model().outline();
+    let mut theirs = Vec::new();
+    for told in outline["timeline"].as_array_mut().unwrap().iter_mut().filter(|f| f["type"] == "sketch") {
+        let name = told["name"].as_str().unwrap();
+        let at: Vec<f64> = name.split(' ').map(|n| n.parse().unwrap()).collect();
+        let [_, x, y, o] =
+            THEIRS.into_iter().find(|t| V3::from(t[0]).dist(v3(at[0], at[1], at[2])) < 2e-3).expect(name);
+        // They are rounded, but every y is square to an axis, which makes it exact.
+        let ours = read(told);
+        let square = [V3::X, V3::Y, V3::Z].into_iter().find(|a| a.dot(y.into()) == 0.0 && a.cross(ours.z).len() > 0.1);
+        let level = square.expect(name).cross(ours.z).unit();
+        let there = if level.dot(y.into()) < 0.0 { -level } else { level };
+        let there = Frame { o: ours.o, x: there.cross(ours.z), y: there, z: ours.z };
+        assert!(near(there.o, o) && near(there.x, x) && near(there.y, y), "{name}: {there:?}");
+        told["frame"] = json!(Axes::of(&there));
+        theirs.push(there);
+    }
+    assert_eq!(theirs.len(), 13);
+    let laid = |model: &Model| {
+        let outline = model.outline();
+        let sketches = outline["timeline"].as_array().unwrap().iter().filter(|f| f["type"] == "sketch");
+        sketches.map(read).collect::<Vec<_>>()
+    };
+    let same = |model: &Model| {
+        assert!(model.first_issue().is_none(), "{:?}", model.first_issue());
+        for (one, other) in laid(model).iter().zip(&theirs) {
+            let off = one.o.dist(other.o) + one.x.dist(other.x) + one.y.dist(other.y);
+            assert!(off < 1e-9, "{one:?} {other:?}");
+        }
+    };
+    let (model, notes) = Model::from_outline_in(&outline, here.files()).unwrap();
+    assert_eq!(notes, [""; 0]);
+    same(&model);
+
+    // Drawn on in those axes, and written and read.
+    let there = Arc::new(Headless::new(model, false));
+    here.run(
+        &there,
+        "const c = root.occurrences.item(0).component, X = c.features.extrudeFeatures
+         for (const s of c.sketches.toArray()) {
+           const p = s.modelToSketchSpace(s.referencePlane.centroid), L = rect(s, p.x - 0.3, p.y - 0.1, p.x + 0.3, p.y + 0.1)
+           s.geometricConstraints.addHorizontal(L.item(0))
+           s.sketchDimensions.addDistanceDimension(L.item(0).startSketchPoint, L.item(0).endSketchPoint, F.DimensionOrientations.HorizontalDimensionOrientation, p)
+         }
+         for (const s of c.sketches.toArray()) X.addSimple(prof(s), value(0.1), NEW)",
+    );
+    let model = there.model();
+    let text = model.doc.to_json();
+    same(&model);
+    same(&Model::in_folder(Document::from_json(&text).unwrap(), here.files()).unwrap());
+
+    // Pulled from a design in which the sketches lie so.
+    let source = |name, changed: &[(&str, &str)]| {
+        let source = changed.iter().fold(builtins::find(name).unwrap().source.to_owned(), |source, (was, now)| {
+            assert!(source.contains(was), "{name} has no {was}");
+            source.replace(was, now)
+        });
+        format!("return ({source}\n)")
+    };
+    // Mahito tells no shells to a script, so here the file is named by hand.
+    let no_shells = [("f.sourceBodies", "f.bodies"), ("boundary(b)", "{}")];
+    let mut pulled = here.run(&there, &format!("{}()", source("pull", &no_shells)));
+    assert_eq!((&pulled["notes"], &pulled["beyond"]), (&json!([]), &json!([])));
+    for key in ["file", "sum"] {
+        pulled["outline"]["timeline"][1][key] = model.outline()["timeline"][1][key].clone();
+    }
+    let (back, notes) = Model::from_outline_in(&pulled["outline"], here.files()).unwrap();
+    assert_eq!(notes, [""; 0]);
+    same(&back);
+    let solids = |model: &Model| model.bodies().iter().map(|b| (b.brep().volume, b.brep().centre)).collect::<Vec<_>>();
+    let alike = |one: &Model, other: &Model| {
+        assert_eq!((one.bodies().len(), other.bodies().len()), (15, 15));
+        for ((v, c), (w, d)) in solids(one).into_iter().zip(solids(other)) {
+            assert!((v - w).abs() < 1e-9 && c.dist(d) < 1e-9, "{v} {c:?}, {w} {d:?}");
+        }
+    };
+    alike(&back, &model);
+
+    // Pushed to where the part is already, as `push` makes that of things only Fusion has.
+    let mut outline = back.outline();
+    outline["timeline"].as_array_mut().unwrap().drain(..2);
+    let with_part = r#"["root", root], ["c1", bring("parts/part.step").component]"#;
+    let push = source("push", &[(r#"["root", root]"#, with_part)]);
+    let fusion = here.open("frame");
+    let pushed = here.run(&fusion, &format!("{push}({{ outline: {outline} }})"));
+    let now = fusion.model();
+    alike(&now, &model);
+    // On four of the slanting faces a level line is neither level nor upright there. On the fifth it is upright.
+    let slant = "2 horizontal or vertical constraints and dimensions were left out";
+    let notes: Vec<&str> = pushed["notes"].as_array().unwrap().iter().filter_map(Json::as_str).collect();
+    assert!(notes.len() == 4 && notes.iter().all(|n| n.contains(slant)), "{notes:?}");
+    // Only on the two tops a new sketch lies the same way. It comes back with the axes that it has there now.
+    let same_way = |one: &Model, other: &Model| {
+        laid(one).iter().zip(laid(other)).filter(|(a, b)| a.x.dist(b.x) < 1e-9 && a.y.dist(b.y) < 1e-9).count()
+    };
+    assert_eq!(same_way(&now, &back), 2);
+    let (again, _) = Model::from_outline_in(&now.outline(), here.files()).unwrap();
+    assert_eq!(same_way(&again, &now), 13);
+    alike(&again, &now);
 }

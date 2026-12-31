@@ -353,6 +353,9 @@ of its features. Some of what all that settled:
   was extruded, also where they are walls of a cut, and a face in the plane of a sketch has that sketch's y.
   Most others have Y upwards, or X if they look within 30 degrees of Y. A mirrored or patterned face takes its
   axes along. The kernel's `Face::up` holds that direction.
+- On a part that Fusion imported itself they are those of the plane in the file, and not of that rule. Such a sketch
+  keeps them in a document. `push` makes the faces anew, and there the rule holds: it turns what is drawn, and notes
+  what it leaves out.
 - They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
   it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
