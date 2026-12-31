@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
-use mahito_kernel::curves::{Drawn, Oval};
+use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
     Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile, Registry,
     Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
@@ -1558,53 +1558,13 @@ impl Work<'_> {
     fn sketch(&mut self, s: &mut Sketch) -> Result<()> {
         let frame = self.plane(&mut s.plane)?;
         // Projected curves follow their edges.
-        for i in 0..s.curves.len() {
-            let Some(mut edge) = s.curves[i].projected.clone() else { continue };
-            let (body, e) = self.edge(&mut edge)?;
-            let drawn = project(&frame, &body.brep().edges[e]);
-            s.curves[i].projected = Some(edge);
-            let Some(drawn) = drawn else { continue };
-            let ids: Vec<String> = s.curves[i].shape.points().into_iter().cloned().collect();
-            let mut put = |id: &String, at: V2| {
-                if let Some(p) = s.points.iter_mut().find(|p| p.id == *id) {
-                    p.at = [at.x, at.y];
-                }
-            };
-            match (&drawn, ids.as_slice()) {
-                (Drawn::Oval(o), [centre, ends @ ..]) => {
-                    put(centre, o.c);
-                    if ends.len() == 4 {
-                        ends.iter().zip(vertices(o)).for_each(|(id, p)| put(id, p));
-                    } else {
-                        ends.iter().zip([0.0, 1.0]).for_each(|(id, t)| put(id, drawn.at(t)));
-                    }
-                    match &mut s.curves[i].shape {
-                        Shape::Ellipse { major, minor, .. } => {
-                            (*major, *minor) = ([o.major.x, o.major.y], o.minor.abs())
-                        }
-                        Shape::EllipseArc { major, minor, .. } => (*major, *minor) = ([o.major.x, o.major.y], o.minor),
-                        _ => {}
-                    }
-                }
-                (Drawn::Plain(Curve::Line { a, b }), [start, end]) => {
-                    // Whichever way round it was before.
-                    put(start, *a);
-                    put(end, *b);
-                }
-                (Drawn::Plain(Curve::Arc { c, r, .. }), [centre]) => {
-                    put(centre, *c);
-                    if let Shape::Circle { radius, .. } = &mut s.curves[i].shape {
-                        *radius = *r;
-                    }
-                }
-                (Drawn::Plain(curve @ Curve::Arc { c, .. }), [centre, start, end]) => {
-                    put(centre, *c);
-                    put(start, curve.at(0.0));
-                    put(end, curve.at(1.0));
-                }
-                _ => {}
-            }
+        let mut found = Vec::new();
+        for c in &mut s.curves {
+            let Some(edge) = &mut c.projected else { continue };
+            let (body, e) = self.edge(edge)?;
+            found.push((c.id.clone(), body, e));
         }
+        follow(s, found.iter().filter_map(|(id, body, e)| Some((id, project(&frame, &body.brep().edges[*e])?))));
         let values: Vec<f64> = s.dimensions.iter().map(|d| self.value(&d.value)).collect();
         s.solve(&values).map_err(|unmet| unmet.error)?;
         if let Some(why) = s.undrawn() {
@@ -2837,46 +2797,142 @@ fn vertices(oval: &Oval) -> [V2; 4] {
     [-oval.major, oval.major, left, -left].map(|d| oval.c + d)
 }
 
+/// What a point is to a curve.
+pub enum Role {
+    Centre,
+    End(usize),
+    /// An end of an axis.
+    Tip(usize),
+}
+
+/// What a sketch has for a curve, with the points it asks for.
+pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Option<Shape> {
+    let ends = |at: &mut dyn FnMut(Role, V2) -> String| [0, 1].map(|i| at(Role::End(i), drawn.at(i as f64)));
+    Some(match drawn {
+        Drawn::Plain(Curve::Line { .. }) => {
+            let [start, end] = ends(&mut at);
+            Shape::Line { start, end }
+        }
+        Drawn::Plain(curve @ Curve::Arc { c, r, .. }) if curve.is_circle() => {
+            Shape::Circle { centre: at(Role::Centre, *c), radius: *r }
+        }
+        Drawn::Plain(Curve::Arc { c, .. }) => {
+            let [start, end] = ends(&mut at);
+            Shape::Arc { centre: at(Role::Centre, *c), start, end }
+        }
+        Drawn::Oval(o) if o.sweep.abs() > std::f64::consts::TAU - 1e-9 => {
+            let (centre, mut tip) = (at(Role::Centre, o.c), 0);
+            let ends = vertices(o).map(|p| {
+                tip += 1;
+                at(Role::Tip(tip - 1), p)
+            });
+            Shape::Ellipse { centre, ends, major: [o.major.x, o.major.y], minor: o.minor.abs() }
+        }
+        Drawn::Oval(o) => {
+            let [start, end] = ends(&mut at);
+            let centre = at(Role::Centre, o.c);
+            Shape::EllipseArc { centre, start, end, major: [o.major.x, o.major.y], minor: o.minor }
+        }
+        Drawn::Spline(_) => return None,
+    })
+}
+
+/// Draws curves of a sketch anew as their edges are now, which can be of another kind: a circle where the
+/// cut at a slant that left an ellipse is level. They keep their names, and the points that both kinds have.
+fn follow<'a>(s: &mut Sketch, curves: impl Iterator<Item = (&'a String, Drawn)>) {
+    let curves: Vec<(&String, Shape, Drawn)> =
+        curves.filter_map(|(id, drawn)| Some((id, s.curve(id)?.shape.clone(), drawn))).collect();
+    let is_line = |shape: &Shape| matches!(shape, Shape::Line { .. });
+    let straight = |drawn: &Drawn| matches!(drawn, Drawn::Plain(Curve::Line { .. }));
+    // Where those that stay what they are take their ends.
+    let mut taken: Vec<(String, V2)> = Vec::new();
+    for (_, was, drawn) in curves.iter().filter(|(_, was, drawn)| is_line(was) == straight(drawn)) {
+        let ends = was.ends().into_iter().flatten().zip([0.0, 1.0]);
+        if is_line(was) {
+            taken.extend(ends.map(|(id, t)| (id.clone(), drawn.at(t))));
+        }
+    }
+    let mut new = Vec::new();
+    for (id, was, drawn) in &curves {
+        let mut ends = was.ends().map(|ends| ends.map(String::as_str));
+        if let Some([a, b]) = &mut ends {
+            let miss = |id: &str, t: f64| taken.iter().find(|(p, _)| p == id).map_or(0.0, |(_, p)| p.dist(drawn.at(t)));
+            let better = miss(a, 0.0) + miss(b, 1.0) - miss(a, 1.0) - miss(b, 0.0);
+            // Some run to the left and some to the right, and an end stays the end it was.
+            let left = match was {
+                Shape::EllipseArc { minor, .. } => *minor > 0.0,
+                _ => true,
+            };
+            let runs_left = !matches!(drawn, Drawn::Oval(o) if o.minor < 0.0);
+            if better > JOIN || (better > -JOIN && left != runs_left) {
+                std::mem::swap(a, b);
+            }
+        }
+        let (centre, tips) = match was {
+            Shape::Circle { centre, .. } | Shape::Arc { centre, .. } | Shape::EllipseArc { centre, .. } => {
+                (Some(centre), None)
+            }
+            Shape::Ellipse { centre, ends, .. } => (Some(centre), Some(ends)),
+            _ => (None, None),
+        };
+        let shape = shape_of(drawn, |role, at| {
+            let known = match role {
+                Role::Centre => centre.map(String::as_str),
+                Role::End(i) => ends.map(|ends| ends[i]),
+                Role::Tip(i) => tips.map(|tips| tips[i].as_str()),
+            };
+            if let Some(p) = known.and_then(|id| s.points.iter_mut().find(|p| p.id == id)) {
+                p.at = [at.x, at.y];
+                return p.id.clone();
+            }
+            let id = s.add_point(at);
+            if matches!(role, Role::End(_)) {
+                new.push(id.clone());
+            }
+            id
+        });
+        if let (Some(shape), Some(c)) = (shape, s.curves.iter_mut().find(|c| c.id == **id)) {
+            c.shape = shape;
+        }
+    }
+    // A new end is one with that of the curve it meets.
+    for id in new {
+        let at = s.at(&id);
+        let others = s.curves.iter().filter(|c| c.projected.is_some()).filter_map(|c| c.shape.ends()).flatten();
+        let met = others.filter(|p| **p != id).find(|p| s.at(p).dist(at) < 1e-6).cloned();
+        if let Some(met) = met {
+            s.merge(&met, &id);
+        }
+    }
+    let was = curves.iter().flat_map(|(_, was, _)| was.points()).cloned().collect::<Vec<_>>();
+    for id in was {
+        let on = |on: &Vec<String>| on.contains(&id);
+        let used = s.curves.iter().any(|c| c.shape.points().contains(&&id))
+            || s.constraints.iter().any(|k| on(&k.on))
+            || s.dimensions.iter().any(|d| on(&d.on));
+        if !used {
+            s.points.retain(|p| p.id != id || p.id == "p0");
+        }
+    }
+}
+
 /// Draws the edges of a flat face into a sketch on it, as Fusion does for a new sketch.
 pub fn draw_face(sketch: &mut Sketch, plane: &Frame, brep: &Brep, f: usize) {
     let mut joints: Vec<(V2, String)> = Vec::new();
     for (e, _) in brep.faces[f].loops.iter().flatten() {
-        let edge = &brep.edges[*e as usize];
-        let Some(drawn) = project(plane, edge) else { continue };
-        let mut at = |sketch: &mut Sketch, p: V2| match joints.iter().find(|(q, _)| q.dist(p) < 1e-6) {
-            Some((_, id)) => id.clone(),
-            None => {
-                let id = sketch.add_point(p);
+        let Some(drawn) = project(plane, &brep.edges[*e as usize]) else { continue };
+        let shape = shape_of(&drawn, |role, p| {
+            let known = joints.iter().find(|(q, _)| matches!(role, Role::End(_)) && q.dist(p) < 1e-6);
+            if let Some((_, id)) = known {
+                return id.clone();
+            }
+            let id = sketch.add_point(p);
+            if matches!(role, Role::End(_)) {
                 joints.push((p, id.clone()));
-                id
             }
-        };
-        let shape = match &drawn {
-            Drawn::Plain(Curve::Line { a, b }) => Shape::Line { start: at(sketch, *a), end: at(sketch, *b) },
-            Drawn::Plain(curve @ Curve::Arc { c, r, .. }) if curve.is_circle() => {
-                Shape::Circle { centre: sketch.add_point(*c), radius: *r }
-            }
-            Drawn::Plain(curve @ Curve::Arc { c, .. }) => {
-                let (start, end) = (at(sketch, curve.at(0.0)), at(sketch, curve.at(1.0)));
-                Shape::Arc { centre: sketch.add_point(*c), start, end }
-            }
-            Drawn::Oval(o) => {
-                let major = [o.major.x, o.major.y];
-                if edge.closed() {
-                    let centre = sketch.add_point(o.c);
-                    Shape::Ellipse {
-                        centre,
-                        ends: vertices(o).map(|p| sketch.add_point(p)),
-                        major,
-                        minor: o.minor.abs(),
-                    }
-                } else {
-                    let (start, end) = (at(sketch, drawn.at(0.0)), at(sketch, drawn.at(1.0)));
-                    Shape::EllipseArc { centre: sketch.add_point(o.c), start, end, major, minor: o.minor }
-                }
-            }
-            Drawn::Spline(_) => continue,
-        };
+            id
+        });
+        let Some(shape) = shape else { continue };
         let id = sketch.fresh("c");
         let projected = Some(edge_ref(std::iter::empty(), brep, *e as usize, &Frame::WORLD));
         sketch.curves.push(Entity { id, shape, construction: false, projected });

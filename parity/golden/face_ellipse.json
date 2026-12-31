@@ -1,0 +1,212 @@
+[
+ [
+  [
+   [
+    "adsk::fusion::SketchLine",
+    true,
+    1.6
+   ],
+   [
+    "adsk::fusion::SketchEllipse",
+    true,
+    2.599428541186522
+   ],
+   [
+    "adsk::fusion::SketchEllipticalArc",
+    true,
+    4.612965728798347
+   ]
+  ],
+  [
+   [
+    "adsk::fusion::SketchLine",
+    true,
+    1.6000000000000005
+   ],
+   [
+    "adsk::fusion::SketchEllipse",
+    true,
+    2.599428541186524
+   ],
+   [
+    "adsk::fusion::SketchEllipticalArc",
+    true,
+    4.612965728798344
+   ]
+  ]
+ ],
+ [
+  [
+   [
+    "adsk::fusion::SketchLine",
+    true,
+    1.6
+   ],
+   [
+    "adsk::fusion::SketchCircle",
+    true,
+    2.5132741228718345
+   ],
+   [
+    "adsk::fusion::SketchArc",
+    true,
+    4.428594871176362
+   ]
+  ],
+  [
+   [
+    "adsk::fusion::SketchLine",
+    true,
+    1.6000000000000005
+   ],
+   [
+    "adsk::fusion::SketchEllipse",
+    true,
+    2.599428541186524
+   ],
+   [
+    "adsk::fusion::SketchEllipticalArc",
+    true,
+    4.612965728798345
+   ]
+  ]
+ ],
+ [
+  {
+   "volume": 5.8990171802879585,
+   "area": 27.78245767925879,
+   "centre": [
+    9.872654023285476,
+    -4.516913881865161e-16,
+    1.351122629367003
+   ],
+   "min": [
+    9,
+    -0.9999999999999998,
+    0
+   ],
+   "max": [
+    10.6,
+    0.9999999999999998,
+    2.975
+   ],
+   "faces": {
+    "Cylinder": 2,
+    "Plane": 3
+   },
+   "edges": {
+    "Arc3D": 1,
+    "Circle3D": 1,
+    "Ellipse3D": 1,
+    "EllipticalArc3D": 1,
+    "Line3D": 4
+   },
+   "vertices": 6,
+   "turns": [
+    0,
+    0,
+    6.941868994048198
+   ]
+  },
+  {
+   "volume": 4.383285222027583,
+   "area": 21.46702321012402,
+   "centre": [
+    -0.15574315430769647,
+    -4.0525695897529533e-16,
+    1.0000000000000002
+   ],
+   "min": [
+    -1,
+    -1,
+    0
+   ],
+   "max": [
+    0.6000000000000001,
+    1,
+    2
+   ],
+   "faces": {
+    "Cylinder": 2,
+    "Plane": 3
+   },
+   "edges": {
+    "Arc3D": 2,
+    "Circle3D": 2,
+    "Line3D": 4
+   },
+   "vertices": 6,
+   "turns": [
+    0,
+    0,
+    5.026548245743669
+   ]
+  },
+  {
+   "volume": 0.6574927833041373,
+   "area": 6.945845920242085,
+   "centre": [
+    -0.1557431543076963,
+    0,
+    2.1500000000000004
+   ],
+   "min": [
+    -1,
+    -1,
+    2
+   ],
+   "max": [
+    0.5999999999999996,
+    1,
+    2.3
+   ],
+   "faces": {
+    "Cylinder": 2,
+    "Plane": 3
+   },
+   "edges": {
+    "Arc3D": 2,
+    "Circle3D": 2,
+    "Line3D": 4
+   },
+   "vertices": 6,
+   "turns": [
+    0,
+    0,
+    3.8306414966090543
+   ]
+  },
+  {
+   "volume": 0.25132741228719424,
+   "area": 2.261946710584651,
+   "centre": [
+    4.1827275831257324e-11,
+    0,
+    2.25
+   ],
+   "min": [
+    -0.4,
+    -0.4,
+    2
+   ],
+   "max": [
+    0.4,
+    0.4,
+    2.5
+   ],
+   "faces": {
+    "Cylinder": 1,
+    "Plane": 2
+   },
+   "edges": {
+    "Circle3D": 2
+   },
+   "vertices": 2,
+   "turns": [
+    0,
+    0,
+    5.026548245743669
+   ]
+  }
+ ]
+]

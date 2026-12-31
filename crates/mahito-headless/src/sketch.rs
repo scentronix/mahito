@@ -4,8 +4,8 @@ use mahito_kernel::curves::{Drawn, Oval};
 use mahito_kernel::{Bounds, Curve, Frame, V2, v2, v3};
 use mahito_model::ModelError;
 use mahito_model::doc::{PlaneRef, Quantity, What};
-use mahito_model::eval::{draw_face, project};
-use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Rule, Shape, Sketch, Unmet};
+use mahito_model::eval::{Role, draw_face, project, shape_of};
+use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, Shape, Sketch, Unmet};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
@@ -1137,31 +1137,27 @@ impl State {
             if self.home(&site.body) != component || !site.path.is_empty() {
                 return Err(needs_fusion("Projecting an edge of another component"));
             }
-            let curve = project(&frame, &site.brep.edges[e])
-                .and_then(|curve| curve.plain())
-                .ok_or_else(|| needs_fusion("Projecting an edge that does not land as a line or a circle"))?;
+            let curve = project(&frame, &site.brep.edges[e]).ok_or_else(|| {
+                needs_fusion("Projecting an edge that does not land as a line, a circle or an ellipse of the same size")
+            })?;
             drawn.push((curve, self.edge_of(&site, e)));
         }
         let ids = self.edit(s, false, |s| {
             drawn
                 .into_iter()
-                .map(|(curve, edge)| {
-                    let mut at = |p: V2| match s.points.iter().find(|q| s.at(&q.id).dist(p) < 1e-7 && q.id != "p0") {
-                        Some(q) => q.id.clone(),
-                        None => s.add_point(p),
-                    };
-                    let shape = match curve {
-                        Curve::Line { a, b } => Shape::Line { start: at(a), end: at(b) },
-                        Curve::Arc { c, r, .. } if curve.is_circle() => Shape::Circle { centre: at(c), radius: r },
-                        Curve::Arc { c, .. } => {
-                            Shape::Arc { start: at(curve.at(0.0)), end: at(curve.at(1.0)), centre: at(c) }
+                .filter_map(|(curve, edge)| {
+                    let shape = shape_of(&curve, |role, p| {
+                        let near = |q: &&Point| s.at(&q.id).dist(p) < 1e-7 && q.id != "p0";
+                        match s.points.iter().find(near) {
+                            Some(q) if !matches!(role, Role::Tip(_)) => q.id.clone(),
+                            _ => s.add_point(p),
                         }
-                    };
+                    })?;
                     let id = s.add_curve(shape);
                     if let Some(c) = s.curves.last_mut() {
                         c.projected = Some(edge);
                     }
-                    id
+                    Some(id)
                 })
                 .collect::<Vec<_>>()
         })?;

@@ -146,6 +146,10 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match what {
         What::Sketch(Sketch { plane, points, curves, constraints: _, dimensions, next }) => {
             self::plane(plane, visit);
+            let follows =
+                curves.iter().filter(|c| c.projected.is_some()).flat_map(|c| c.shape.points().into_iter().cloned());
+            let follows: Vec<String> = follows.collect();
+            points.retain(|p| !follows.contains(&p.id));
             for Point { id: _, at, fixed: _ } in points {
                 *at = [0.0; 2];
             }
@@ -159,6 +163,10 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                     }
                     Shape::Spline { points: _, closed: _ } | Shape::ControlSpline { points: _, degree: _ } => {}
                     Shape::Line { start: _, end: _ } | Shape::Arc { centre: _, start: _, end: _ } => {}
+                }
+                if projected.is_some() {
+                    // Of the kind that its edge has.
+                    *shape = Shape::Spline { points: Vec::new(), closed: false };
                 }
                 projected.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
             }
