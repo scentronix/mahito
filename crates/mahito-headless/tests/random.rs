@@ -46,6 +46,7 @@ const FEW: &[(u64, &str)] = &[
     (12, "free-form edges, and a ring cut out"),
     (54, "an intersection, and a rod across it"),
     (114, "a cone cut out of a rod"),
+    (735, "a join that leaves two facets on one another"),
     (75, "a hollow inside, which no face outside leads to"),
 ];
 
@@ -72,7 +73,7 @@ const KNOWN: &[(&str, &[Sign], &[u64])] = &[
     (
         "with some fineness of facets, a piece is lost, one that was cut out stays, or a feature is left out",
         &[Sign::Volume, Sign::Area, Sign::Place],
-        &[437, 610, 611, 735, 975, 1139, 1451, 1667, 1721, 1895, 2009, 2090, 3161],
+        &[437, 610, 611, 975, 1139, 1451, 1667, 1721, 1895, 2009, 2090, 3161],
     ),
     (
         "a flat face folds over itself in the mesh, or the mesh stays open there",

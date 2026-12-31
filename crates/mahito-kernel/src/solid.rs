@@ -5,6 +5,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use crate::arrange::{self, Region};
+use crate::brep::Brep;
 use crate::math::{Frame, V2, V3, WELD};
 use crate::surface::{Flat, Surface, flatten};
 
@@ -387,10 +388,13 @@ impl Solid {
             return None;
         }
         let mut ids = self.no_ids();
-        let shells: Vec<Solid> = groups
+        let mut shells: Vec<Solid> = groups
             .into_iter()
             .map(|members| self.with_only(members.into_iter().map(|i| self.facets[i].clone()), &mut ids))
             .collect();
+        // Two or three flat facets lie on one another, left where faces nearly met. They hold something
+        // only if one of the faces is round.
+        shells.retain(|shell| shell.facets.len() > 3 || Brep::of(shell).volume > 1e-12);
         let (mut outer, cavities): (Vec<Solid>, Vec<Solid>) = shells.into_iter().partition(|s| s.facet_volume() > 0.0);
         for cavity in cavities {
             let p = cavity.points[cavity.facets[0].loops[0][0] as usize];
