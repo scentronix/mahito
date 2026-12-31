@@ -58,7 +58,7 @@ const ALL: &[Builtin] = &[
     builtin("digest", Mode::Read, "ma.digest", &[]),
     builtin("changes", Mode::Read, "ma.changes", &[]),
     builtin("describe", Mode::Read, "({ target, limit }) => ma.describe(target, limit)", &[]),
-    builtin("export", Mode::Read, include_str!("export.js"), &[]),
+    builtin("export", Mode::Read, finding!("export.js"), &[]),
     builtin("preview", Mode::Read, finding!("preview.js"), &[]),
     // The same for one component or body. Fusion then has to hide the rest, and takes that back.
     builtin("preview.alone", Mode::Probe, finding!("preview.js"), &[]),

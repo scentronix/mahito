@@ -495,6 +495,75 @@ fn files_are_written_inside_the_project() {
 }
 
 #[test]
+fn a_dxf_is_of_one_flat_thing() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    let made = here.ma(&["export", "out/part.dxf"]);
+    let said = json!([made["format"], made["component"], made["body"], made["view"], made["size_mm"], made["issues"]]);
+    assert_eq!(said, json!(["dxf", "part", "Body1", "top", [40, 20], []]));
+    let file = std::fs::read(here.0.join("out/part.dxf")).unwrap();
+    assert_eq!((made["bytes"].as_u64(), file.ends_with(b"EOF\r\n")), (Some(file.len() as u64), true));
+    assert_eq!(here.ma(&["export", "side", "--format", "dxf", "--view", "right"])["size_mm"], json!([20, 10]));
+    assert_eq!(here.ma(&["export", "part.dxf", "--sketch", "Sketch1"])["sketch"], "Sketch1");
+    assert_eq!(here.fails(&["export", "../part.dxf"])["code"], "OUTSIDE_PROJECT");
+    for (args, says) in [
+        (["part.dxf", "--sketch", "Sketch2"], "There are: Sketch1."),
+        (["part.dxf", "--body", "Body2"], "There are: Body1."),
+        (["part.dxf", "--view", "iso"], "left"),
+        (["part.step", "--view", "top"], "Leave them out"),
+        (["part.txt", "--view", "top"], "dxf"),
+    ] {
+        let error = here.fails(&[&["export"], &args[..]].concat());
+        assert_eq!(error["code"], "BAD_PARAMS", "{error}");
+        assert!(error.to_string().contains(says), "{error}");
+    }
+
+    let second = "const s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchCircles.addByCenterRadius(point(9, 1, 0), 1)
+        root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)";
+    here.ma(&["run", "-e", second]);
+    let error = here.fails(&["export", "part.dxf"]);
+    assert_eq!(error["message"], "A dxf is of one flat face, and there are 2 bodies: Body1 in part, Body2 in part.");
+    assert_eq!(here.ma(&["export", "part.dxf", "--body", "Body2"])["size_mm"], json!([20, 20]));
+    here.ma(&["new", "none"]);
+    assert!(here.fails(&["export", "a.dxf", "-d", "none"])["hint"].as_str().unwrap().contains("`sketch`"));
+
+    // An edge that came after its sketch is told, and one that somebody took out is not.
+    let later = "const f = root.features.extrudeFeatures, on = (z) => root.bRepBodies.item(0).faces.toArray().sort((a, b) => b.centroid.z - a.centroid.z)[0]
+        const s = root.sketches.add(root.xYConstructionPlane); s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(4, 3, 0))
+        f.addSimple(s.profiles.item(0), value(1), 3)
+        const h = root.sketches.add(root.xYConstructionPlane); h.sketchCurves.sketchCircles.addByCenterRadius(point(1, 1, 0), 0.5)
+        const hole = f.addSimple(h.profiles.item(0), value(1), 1); hole.isSuppressed = true
+        root.sketches.add(on()).name = 'on'; hole.isSuppressed = false; root.sketches.add(on()).name = 'new'
+        root.sketches.itemByName('new').sketchCurves.sketchCircles.item(0).deleteMe()";
+    here.ma(&["new", "later"]);
+    here.ma(&["run", "-d", "later", "-e", later]);
+    let error = here.fails(&["export", "a.dxf", "-d", "later", "--sketch", "on"]);
+    assert_eq!(error["code"], "NEEDS_FUSION");
+    assert!(error["message"].as_str().unwrap().contains("(15.000, 10.000, 10.000) mm"), "{error}");
+    here.ma(&["export", "a.dxf", "-d", "later", "--sketch", "new"]);
+
+    // A part is the same wherever it is placed, and however often. What is in a component is found by its name.
+    let placed = "const at = adsk.core.Matrix3D.create(); at.setToRotation(1, vector(1, 2, 3), point(4, 5, 6))
+        const arm = root.occurrences.addNewComponent(at); arm.component.name = 'arm'
+        const pad = arm.component.occurrences.addNewComponent(at).component; pad.name = 'pad'
+        const s = pad.sketches.add(pad.xYConstructionPlane); s.name = 'own'
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(1, 1, 0), point(4, 3, 0))
+        pad.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3)
+        root.occurrences.addExistingComponent(arm.component, adsk.core.Matrix3D.create())";
+    here.ma(&["run", "-d", "none", "-e", placed]);
+    for args in
+        [vec![], vec!["--component", "arm"], vec!["--view", "top"], vec!["--component", "arm", "--sketch", "own"]]
+    {
+        let made = here.ma(&[&["export", "a.dxf", "-d", "none"], &args[..]].concat());
+        assert_eq!((&made["component"], &made["size_mm"]), (&json!("pad"), &json!([30, 20])), "{args:?}");
+        let file = std::fs::read_to_string(here.0.join("a.dxf")).unwrap();
+        assert!(file.contains("$EXTMIN\r\n 10\r\n10.0\r\n 20\r\n10.0\r\n"), "{args:?}: it is not where it was drawn");
+    }
+}
+
+#[test]
 fn mistakes_are_explained() {
     let here = Folder::new();
     here.ma(&["new", "part"]);

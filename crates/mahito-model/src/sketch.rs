@@ -23,6 +23,14 @@ pub struct Sketch {
     pub constraints: Vec<Constraint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dimensions: Vec<Dimension>,
+    /// Whether it has the edges of the face it is on, as one that is made with them, until somebody deletes
+    /// one. Where nothing says so, it is told by the curves it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<bool>,
+    /// The middles of the edges that it should have a curve for and has none that is right. Worked out with
+    /// the sketch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lacks: Vec<[f64; 3]>,
     #[serde(default)]
     pub next: u32,
 }
@@ -240,6 +248,8 @@ impl Sketch {
             curves: Vec::new(),
             constraints: Vec::new(),
             dimensions: Vec::new(),
+            edges: None,
+            lacks: Vec::new(),
             next: 1,
         }
     }
@@ -508,6 +518,9 @@ impl Sketch {
 
     /// Removes a curve or point with whatever depended on it.
     pub fn remove(&mut self, id: &str) {
+        if self.curve(id).is_some_and(|c| c.projected.is_some()) {
+            self.edges = Some(false);
+        }
         for line in self.lines_of(id) {
             self.remove(&line);
         }

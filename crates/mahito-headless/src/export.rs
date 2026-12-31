@@ -30,7 +30,7 @@ pub(crate) fn fineness(refinement: usize) -> usize {
 }
 
 /// Model units are centimetres; every file is in millimetres.
-const MM: f64 = 10.0;
+pub(crate) const MM: f64 = 10.0;
 
 // --- meshes ------------------------------------------------------------------------------------
 
