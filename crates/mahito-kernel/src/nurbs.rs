@@ -95,6 +95,15 @@ pub struct NurbsCurve {
 }
 
 impl NurbsCurve {
+    /// The same from its end to its beginning.
+    pub fn reversed(&self) -> NurbsCurve {
+        let mut out = self.clone();
+        out.points.reverse();
+        out.weights.reverse();
+        out.knots = self.knots.iter().rev().map(|k| 1.0 - k).collect();
+        out
+    }
+
     pub fn new(degree: usize, knots: Vec<f64>, points: Vec<V3>, weights: Vec<f64>) -> Result<NurbsCurve> {
         check_knots(&knots, degree, points.len())?;
         if weights.len() != points.len() || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {

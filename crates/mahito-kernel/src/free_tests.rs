@@ -460,6 +460,58 @@ impl Dice {
             .collect()
     }
 
+    /// What the feature gets: circles or polygons above each other, the last of which can be a point, and
+    /// how it leaves the ends.
+    fn sections(&mut self) -> (Vec<Section>, [Leave; 2]) {
+        let (corners, count, point) = ([0, 3, 4, 5, 6][self.one_of(5)], 2 + self.one_of(3), self.one_of(4) == 0);
+        // Circles beside each other are only made without a condition, and with no point after them.
+        let aside = if corners == 0 && count > 2 && point { 0.0 } else { 0.5 };
+        let mut z = -2.0;
+        let mut turn = self.within(0.0, TAU);
+        let mut list: Vec<Section> = (0..count - usize::from(point))
+            .map(|_| {
+                let plane = Frame::translation(v3(self.within(-aside, aside), self.within(-aside, aside), z));
+                z += self.within(0.8, 4.0) / (count - 1) as f64;
+                turn += self.within(-0.2, 0.2);
+                let r = self.within(0.7, 2.0);
+                let corner = |i: usize| {
+                    let (s, c) = (turn + TAU * (i % corners) as f64 / corners as f64).sin_cos();
+                    v2(r * c, r * s)
+                };
+                let curves = match corners {
+                    0 => vec![Curve::circle(v2(0.0, 0.0), r)],
+                    _ => (0..corners).map(|i| Curve::Line { a: corner(i), b: corner(i + 1) }).collect(),
+                };
+                let named = |(i, c)| (c, format!("side:{i}").into());
+                Section::Region { plane, outline: curves.into_iter().enumerate().map(named).collect() }
+            })
+            .collect();
+        let mut leave = [Leave::Free, Leave::Free];
+        if point {
+            list.push(Section::Point {
+                at: v3(self.within(-aside, aside), self.within(-aside, aside), z),
+                normal: V3::Z,
+            });
+            if self.one_of(2) == 0 {
+                leave[1] = Leave::Level { weight: self.within(0.4, 1.5) };
+            }
+        } else if count == 2 && self.one_of(2) == 0 {
+            leave[self.one_of(2)] = Leave::Direction { angle: self.within(-0.9, 0.9), weight: self.within(0.4, 1.2) };
+            // That takes a section like the first, larger or smaller, right above it.
+            let k = self.within(0.5, 1.6);
+            if let [Section::Region { plane: low, outline: first }, Section::Region { plane, outline }] = &mut list[..]
+            {
+                *plane = Frame::translation(v3(low.o.x, low.o.y, plane.o.z));
+                let larger = |curve: &Curve| match *curve {
+                    Curve::Line { a, b } => Curve::Line { a: a * k, b: b * k },
+                    Curve::Arc { c, r, start, sweep } => Curve::Arc { c: c * k, r: r * k, start, sweep },
+                };
+                *outline = first.iter().map(|(curve, label)| (larger(curve), label.clone())).collect();
+            }
+        }
+        (list, leave)
+    }
+
     /// A box, a rod or a ball that is level with a side of a loft somewhere, a little in or out.
     fn grazing(&mut self, rows: &[Vec<NurbsCurve>], registry: &mut Registry) -> Result<Solid> {
         let patches = sides(rows, rows.len() - 1, &[]);
@@ -536,33 +588,58 @@ fn edges_are_on_their_surfaces(b: &Brep) -> [f64; 2] {
     worst
 }
 
-/// More of the same, a range of them, and with `GRAZE` set those that graze:
+/// Which two bodies `random_body` cuts.
+#[derive(Clone, Copy)]
+enum Pair {
+    Loose,
+    Grazing,
+    /// The first is what the feature makes.
+    Feature,
+}
+
+/// More of the same, a range of them, and with `FROM` set to `grazing` those that graze, or to `feature`
+/// those of the feature:
 /// `SEEDS=0..100 cargo test --release -p mahito-kernel --lib -- --ignored --nocapture random_bodies`
 #[test]
 #[ignore]
 fn random_bodies() {
     let seeds = std::env::var("SEEDS").unwrap_or("0..100".into());
     let (from, to) = seeds.split_once("..").unwrap();
-    let graze = std::env::var("GRAZE").is_ok();
+    let pair = match std::env::var("FROM").as_deref() {
+        Ok("grazing") => Pair::Grazing,
+        Ok("feature") => Pair::Feature,
+        _ => Pair::Loose,
+    };
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
         let clock = std::time::Instant::now();
-        let told = std::panic::catch_unwind(|| random_body(seed, graze, &[72, 144]));
+        let told = std::panic::catch_unwind(|| random_body(seed, pair, &[72, 144]));
         println!("{seed}: {} T{}", told.unwrap_or_else(|_| "PANIC".into()), clock.elapsed().as_millis());
     }
 }
 
 /// Cuts a random body with another, in facets of each fineness: `ok`, or what is wrong.
-fn random_body(seed: u64, graze: bool, turns: &[usize]) -> String {
+fn random_body(seed: u64, pair: Pair, turns: &[usize]) -> String {
     let mut said = Vec::new();
     for &turn in turns {
         let mut dice = Dice(seed * 7919);
         let mut registry = Registry::dividing(turn);
-        let rows = dice.loft();
-        let a = match try_loft(&mut registry, &rows, rows.len() - 1, &[]) {
+        let mut rows = Vec::new();
+        let a = if let Pair::Feature = pair {
+            let (sections, leave) = dice.sections();
+            loft::loft(&sections, leave, false, &ends()).and_then(|(sides, caps)| sew(&mut registry, &sides, &caps))
+        } else {
+            rows = dice.loft();
+            try_loft(&mut registry, &rows, rows.len() - 1, &[])
+        };
+        let a = match a {
             Ok(a) => a,
             Err(e) => return format!("loft: {e}"),
         };
-        let b = match if graze { dice.grazing(&rows, &mut registry) } else { dice.tool(&mut registry) } {
+        let b = match pair {
+            Pair::Grazing => dice.grazing(&rows, &mut registry),
+            _ => dice.tool(&mut registry),
+        };
+        let b = match b {
             Ok(b) => b,
             Err(e) => return format!("tool: {e}"),
         };
@@ -610,11 +687,14 @@ fn random_body(seed: u64, graze: bool, turns: &[usize]) -> String {
 fn a_few_random_bodies() {
     // In 1094 two lines of a cut come so close that coarse facets join up the wrong ends.
     for seed in [1, 2, 5, 8, 1094] {
-        assert_eq!(random_body(seed, false, &[72]), "ok", "seed {seed}");
+        assert_eq!(random_body(seed, Pair::Loose, &[72]), "ok", "seed {seed}");
     }
     // A hair more or less than touching.
     for seed in [2, 4, 7, 171, 284] {
-        assert_eq!(random_body(seed, true, &[72]), "ok", "seed {seed}");
+        assert_eq!(random_body(seed, Pair::Grazing, &[72]), "ok", "seed {seed}");
+    }
+    for seed in [0, 3, 4, 5, 8, 10, 14, 18] {
+        assert_eq!(random_body(seed, Pair::Feature, &[72]), "ok", "seed {seed}");
     }
 }
 
