@@ -168,6 +168,8 @@ of its features. Some of what all that settled:
   bodies only look at their own kind in the component, other features at all of its features, and
   components at the whole design with its root. Of the names Fusion gives out itself, only those of
   sketches, bodies and components are numbered.
+- Joints of every kind are numbered together, and the name Fusion gave one follows its motion: `Revolute 1`
+  made rigid is `Rigid 1`, and `hinge` stays `hinge`.
 - With its profile in the middle of the path, the first distance of a sweep is for the side the profile's
   plane looks to, whichever way the path was drawn. A path that begins past the profile moves it from
   where it is, as if the two were tied together.
