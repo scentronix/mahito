@@ -2737,6 +2737,19 @@ fn only_a_pattern_that_turned_otherwise_needs_the_fifth_format() {
     }
 }
 
+/// As in Fusion, where a pattern goes about one.
+#[test]
+fn a_revolve_about_a_round_edge_is_refused() {
+    let out = built(
+        &open(),
+        r#"
+        const rim = rod(0, 0, 1, "20 mm").bodies.item(0).edges.item(0), s = sketch(XZ), list = root.features.revolveFeatures; rect(s, 4, 4, 5, 5)
+        try { const i = list.createInput(prof(s), rim, NEW); i.setAngleExtent(false, value("90 deg")); list.add(i) } catch (e) { return [e.code, e.message, root.bRepBodies.count] }"#,
+    );
+    assert_eq!(out[0], "MODEL_ERROR", "{out}");
+    assert!(out[1].as_str().is_some_and(|why| why.contains("round edge")) && out[2] == 1, "{out}");
+}
+
 /// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own
 /// way, and a document of that time has to keep its shape.
 #[test]

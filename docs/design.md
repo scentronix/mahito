@@ -523,6 +523,7 @@ of its features. Some of what all that settled:
   about a mirrored face the other way. A push of one has its angle below zero, or says that it does not know.
 - The high and the low end of a thread stay where they are in a mirror, though it turns the axis of the face over. The
   first parameter of the face still runs to the high end then, and the second about the axis by the right hand.
+- A round edge is an axis for a pattern, but not for a revolve.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
 - With a second direction, also for one row, both directions of a rectangular pattern go away from where their

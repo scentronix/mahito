@@ -24,7 +24,7 @@ use crate::place::Axes;
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
 use crate::units::{Kind, Units, names};
 use mahito_kernel::curves::Drawn;
-use mahito_kernel::{Frame, Op, Solid, V2, V3, combine, v2};
+use mahito_kernel::{EdgeCurve, Frame, Op, Solid, V2, V3, combine, v2};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -178,6 +178,15 @@ impl Model {
             }
             _ => false,
         }
+    }
+
+    /// The first revolve about a round edge, which Mahito took up to 0.1.4 and Fusion does not.
+    pub fn about_round_edge(&self) -> Option<&Feature> {
+        self.doc.timeline.iter().enumerate().find_map(|(i, f)| {
+            let What::Revolve(Revolve { axis: AxisRef::Edge(edge), .. }) = &f.what else { return None };
+            let (body, e) = find_edge(self.bodies_after(i).iter(), edge)?;
+            (!matches!(body.brep().edges[e].curve, EdgeCurve::Line)).then_some(f)
+        })
     }
 
     /// The document, with everything it refers to told by where it is.

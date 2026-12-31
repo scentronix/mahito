@@ -342,6 +342,12 @@ fn push(context: &Context, sheet_metal: bool) -> Result<Json, Failure> {
         return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
     }
+    if let Some(revolve) = model.about_round_edge() {
+        let name = model.doc.feature_name(revolve);
+        let message = format!("{name} turns about a round edge, and Fusion takes none for a revolve.");
+        return Err(Failure::new("MODEL_ERROR", message)
+            .hint("Make it anew about the round face beside that edge, or about a construction axis."));
+    }
     let sheet = model.doc.timeline.iter().find(|f| matches!(f.what, What::Sheet(_)));
     if let Some(flange) = sheet.filter(|_| !sheet_metal) {
         let message = format!(
