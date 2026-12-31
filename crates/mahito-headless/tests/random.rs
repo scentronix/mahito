@@ -74,7 +74,7 @@ enum Sign {
 }
 
 /// The seeds up to 3200 whose parts come out wrong: why, how it shows, and which. They are told, but
-/// fail only if it shows in another way.
+/// fail only if it shows in another way. What no seed shows was found with parts made for it.
 const KNOWN: &[(&str, &[Sign], &[u64])] = &[
     (
         "a flat face folds over itself in the mesh, or the mesh stays open there",
@@ -88,6 +88,12 @@ const KNOWN: &[(&str, &[Sign], &[u64])] = &[
     ),
     ("two cuts divide the same shape into other faces in the other order", &[Sign::Order], &[791]),
     ("the area along a free-form edge is off by up to 1 in 15 000", &[Sign::Area], &[682, 1336, 1904, 2277, 2896]),
+    (
+        "a wall or a step thinner than the height of a facet is not there, or in part: 5 µm between a ball and the \
+         rod it is cut out of, a hole that breaks out by 5 µm, a ball that stands 4 µm out of a rod",
+        &[Sign::Volume, Sign::Place, Sign::Box],
+        &[],
+    ),
 ];
 
 /// How near two volumes in cm³ or areas in cm² have to be that are the same by reason. The parts are a
