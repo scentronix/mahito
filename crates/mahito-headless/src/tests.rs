@@ -2060,6 +2060,20 @@ fn a_hole_keeps_its_bodies() {
     assert_eq!(back(&host.model()).doc.to_json(), host.model().doc.to_json());
 }
 
+/// A sketch across a curve lies askew. What is in it is not turned when it comes back into the same plane.
+#[test]
+fn points_of_a_sketch_across_a_curve_keep_their_numbers() {
+    let host = open();
+    built(
+        &host,
+        "const path = sketch(), i = root.constructionPlanes.createInput()
+        i.setByDistanceOnPath(turning(path, point(-5, 0, 0), point(-3, 0, 0), Math.PI / 2), value(0.4))
+        const on = sketch(root.constructionPlanes.add(i)); for (let k = 1; k < 40; k += 1) circle(on, k / 10, k * 0.7, 0.01)",
+    );
+    let back = Model::from_outline(&host.model().outline()).unwrap().0;
+    assert_eq!(back.doc.to_json(), host.model().doc.to_json());
+}
+
 /// Measured in Fusion 2707.1.38: the bodies of a cut are chosen when it is made, those it changes.
 #[test]
 fn a_cut_keeps_to_the_bodies_it_was_made_on() {
