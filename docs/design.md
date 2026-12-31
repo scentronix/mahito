@@ -182,6 +182,11 @@ of its features. Some of what all that settled:
 - A partial revolution starts towards the sketch's normal, whichever way its axis was drawn.
 - `setAllExtent` with the symmetric direction cuts one way only, without a word, and so does
   `setOneSideExtent` through all in the negative direction. Mahito refuses both and says what to use.
+- Through all fails in a component that stands away from the origin: "body not found to extrude through".
+  `push` moves the component to the origin just before the cut and reverts that after it. Making the cut puts
+  back a component that is grounded to its parent, and undoes what joints were driven to: `push` drives those again.
+- A cut in a component that also stands in a component older than it finds "No target body!", unless its profile or
+  its points are proxies in the first occurrence there is from the root down. `push` gives those there.
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
 - Fusion's best measure of a body with a free-form edge is off by up to 1 in 50 000 in the parity cases, and
   by 1 in 5000 for some random parts. `push`, `pull` and `verify` therefore call a difference below 1 in

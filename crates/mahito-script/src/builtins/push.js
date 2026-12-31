@@ -101,19 +101,39 @@
     return found;
   };
   // The first occurrence of a component that is met from the root down, seen from there. The root itself has none.
-  const firstOf = (id, within = "root", above = null) => {
+  const meet = (id, within = "root", above = null) => {
     for (const f of outline.timeline) {
       if (f.type !== "occurrence" || f.component !== within || !done.has(f.id)) continue;
       const own = done.get(f.id), seen = above === null ? own : own.createForAssemblyContext(above);
-      const found = f.places === id ? seen : firstOf(id, f.places, seen);
+      const found = f.places === id ? { id: f.id, seen } : meet(id, f.places, seen);
       if (found !== null) return found;
     }
     return null;
   };
+  const firstOf = (id) => meet(id)?.seen ?? null;
   const stands = (id) => firstOf(id)?.transform2 ?? C.Matrix3D.create();
   const inverse = (m) => { const out = m.copy(); out.invert(); return out; };
   // Rolling the timeline back undoes what joints were driven to.
   const forward = () => { design.timeline.moveToEnd(); for (const drive of driven) drive(); };
+  // Mahito's own modeller, which the tests push to, cuts a component where it is and needs neither of the next two.
+  const mahito = !("snapshots" in design);
+  // When a component also stands in a part that is older than it, a cut finds no body in it unless what it is cut with is
+  // seen in the occurrence that is met first.
+  const inFirst = (id, it) => {
+    const first = meet(id), oldest = outline.timeline.find((f) => f.type === "occurrence" && f.places === id && done.has(f.id));
+    return mahito || first === null || first.id === oldest.id ? it : it.createForAssemblyContext(first.seen);
+  };
+  // Away from the origin Fusion finds nothing to cut through all, so the component goes there for that. Once the feature is
+  // made Fusion puts back only what is grounded to its parent.
+  const atOrigin = (id, make) => {
+    const first = firstOf(id), origin = C.Matrix3D.create();
+    if (mahito || first === null || first.transform2.isEqualTo(origin)) return make();
+    first.transform2 = origin;
+    const made = make();
+    if (design.snapshots.hasPendingSnapshot) design.snapshots.revertPendingSnapshot();
+    forward();
+    return made;
+  };
   const product = (...all) => all.reduceRight((inner, m) => { const out = inner.copy(); out.transformBy(m); return out; });
   const profileAt = ({ sketch, centre, area }) => {
     const { sketch: drawing } = sketches.get(sketch);
@@ -143,7 +163,10 @@
     return ref.feature ? done.get(ref.feature) : cornerAt(ref.vertex);
   };
   const curveOf = ({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge));
-  const profiles = (f) => (f.profiles.length === 1 ? profileAt(f.profiles[0]) : collection(f.profiles.map(profileAt)));
+  const profiles = (f) => {
+    const all = f.profiles.map((p) => inFirst(f.component, profileAt(p)));
+    return all.length === 1 ? all[0] : collection(all);
+  };
   const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];
   const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : what.features.map((id) => done.get(id)));
 
@@ -405,7 +428,7 @@
     },
     extrude(component, f) {
       const { distance: one, symmetric, sides, all } = f.extent, { operation, bodies } = doing(f);
-      const made = feature(component, "extrude", [profiles(f), operation], (input) => {
+      const make = () => feature(component, "extrude", [profiles(f), operation], (input) => {
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
@@ -415,6 +438,8 @@
         else input.setAllExtent(F.ExtentDirections[all.direction === "positive" ? "PositiveExtentDirection" : "NegativeExtentDirection"]);
         if (bodies.length > 0) input.participantBodies = bodies;
       });
+      // Without a list Fusion takes what is in the way, which at the origin may be something else.
+      const made = all && bodies.length > 0 ? atOrigin(f.component, make) : make();
       if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
       if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }
       if (sides) {
@@ -456,7 +481,7 @@
       const input = bore ? list.createCounterboreInput(amount(f.diameter), amount(bore.diameter), amount(bore.depth))
         : sink ? list.createCountersinkInput(amount(f.diameter), amount(sink.diameter), amount(sink.angle)) : list.createSimpleInput(amount(f.diameter));
       input.tipAngle = amount(f.tip);
-      const points = f.points.map((id) => sketches.get(f.sketch).points.get(id));
+      const points = f.points.map((id) => inFirst(f.component, sketches.get(f.sketch).points.get(id)));
       if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
       if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
       const { bodies } = doing(f);
