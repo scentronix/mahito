@@ -236,7 +236,9 @@ of its features. Some of what all that settled:
 - The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that
   moment. Grounding a part that was moved puts it back to where it was placed.
 - `addExistingComponent` with an identity matrix puts the copy where the first one is, seen from the root, and not in
-  the origin.
+  the origin. Any other matrix M counts as it is in the root only. In a component the copy gets `W⁻¹·S·W·S⁻¹·M`, where
+  W is where the component is and S where the first one is, both seen from the root. The first is not the oldest, but
+  the one that is met first from the root down, each with all that is in it before the next.
 - `initialTransform` is set as seen from the root.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
