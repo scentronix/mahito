@@ -46,9 +46,9 @@ a *host* for members by name and gets values and objects back:
 
 The commands `inspect`, `measure`, `interference`, `clearance`, `preview`, `export`, `push` and `pull`
 are scripts too (`mahito-script/src/builtins`), so there is one of each, and what they report means the
-same on both sides. They get a few services that scripts do not, such as checked file paths. Only DXF is
-Mahito's alone: Fusion's API has no way to write a face as one, and its export of a sketch is a preview, which
-may change or go.
+same on both sides. They get a few services that scripts do not, such as checked file paths. DXF and
+flat patterns are Mahito's alone: Fusion's API has no way to write a face as DXF, its export of a sketch is a
+preview, which may change or go, and that of a flat pattern crashed Fusion twice: do not call it.
 
 Scripts run in [Psychoscript](https://crates.io/crates/psychoscript), an interpreter with no file,
 network or process access. A run works on a copy: a document changes when a script has finished, or
@@ -565,6 +565,8 @@ of its features. Some of what all that settled:
   sketch on a part that was unfolded has other axes, also after the refold. So Mahito makes none there, nor a
   construction plane, nor anything that goes by which way an edge or the axis of a round face runs. The face that
   stays can only be read right before the unfold.
+- A flat pattern has one face on each side, however many bends there are, with the longest straight edge along x
+  from the origin. Bends are lines in the middle of what they take up.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

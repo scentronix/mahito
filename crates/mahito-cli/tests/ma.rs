@@ -485,6 +485,36 @@ fn sheet_metal_is_told_and_not_pushed() {
 }
 
 #[test]
+fn a_flat_pattern_is_written_with_its_bends() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = "const flanges = root.features.flangeFeatures, s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(6, 4, 0))
+        const plate = flanges.add(flanges.createBaseFlangeInput([s.profiles.item(0)])).bodies.item(0)
+        const edge = plate.edges.toArray().find((e) => Math.abs(e.pointOnEdge.x - 6) < 1e-6 && Math.abs(e.pointOnEdge.z) < 1e-6 && e.length > 3)
+        flanges.add(flanges.createEdgeFlangeInput([edge], value('15 mm')))";
+    here.ma(&["run", "-e", script]);
+    let made = here.ma(&["export", "part.dxf", "--flat-pattern"]);
+    assert_eq!(
+        made["bends"],
+        json!([{ "way": "down", "angle_deg": 90, "radius_mm": 2.5, "lines_mm": [[[62.827433, 0], [62.827433, 40]]] }])
+    );
+    assert_eq!((&made["view"], &made["size_mm"]), (&json!("top"), &json!([75.654867, 40])));
+    // The outline is on layer 0, and the line where it is bent on one of its own.
+    let file = std::fs::read_to_string(here.0.join("part.dxf")).unwrap();
+    let (_, drawn) = file.split_once("ENTITIES").unwrap();
+    let layers: Vec<&str> = drawn.split("AcDbEntity\r\n").skip(1).map(|e| e.split("\r\n").nth(1).unwrap()).collect();
+    assert_eq!(layers, ["0", "BEND_DOWN"]);
+    let below = here.ma(&["export", "part.step", "--flat-pattern", "--view", "bottom"]);
+    assert_eq!((&below["bends"][0]["way"], &below["bends"][0]["lines_mm"][0][0][0]), (&json!("up"), &json!(12.827433)));
+    assert_eq!(here.fails(&["export", "part.stl", "--flat-pattern"])["code"], "BAD_PARAMS");
+    let plain = Folder::new();
+    plain.ma(&["new", "plain"]);
+    make_box(&plain);
+    assert_eq!(plain.fails(&["export", "a.dxf", "--flat-pattern"])["code"], "MODEL_ERROR");
+}
+
+#[test]
 fn a_change_of_a_sheet_metal_rule_is_told() {
     let here = Folder::new();
     here.ma(&["new", "part"]);

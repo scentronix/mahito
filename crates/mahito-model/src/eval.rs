@@ -25,7 +25,7 @@ mod datum;
 mod pattern;
 mod sheet;
 pub(crate) use sheet::Unrolled;
-pub use sheet::bends;
+pub use sheet::{BendLine, FlatPattern, bends};
 
 pub use datum::{find_vertex, origin_seat, vertex_ref};
 pub(crate) use pattern::Course;
@@ -58,6 +58,8 @@ pub enum Way {
     HemPosition,
     /// Refold a part that is still unfolded.
     RefoldFirst,
+    /// Take the flat pattern without what stands in its way.
+    PlainSheet,
     /// Nothing that is known, and `push` does not send sheet metal.
     OtherSheet,
 }

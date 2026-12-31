@@ -772,6 +772,15 @@ impl State {
                 write(path, &file)?;
                 Ok((&about).into())
             }
+            "flat_dxf" | "flat_step" => {
+                let [Value::Str(path), Value::Object(what), view] = args else {
+                    return Err(Failure::new("INTERNAL", "A flat pattern is of one body."));
+                };
+                let view = if let Value::Str(view) = view { Some(view.as_str()) } else { None };
+                let (file, about) = self.flat_pattern(&self.at(what.handle)?.clone(), view, name == "flat_step")?;
+                write(path, &file)?;
+                Ok((&about).into())
+            }
             "document" => Ok(self.model.doc.to_json().into()),
             // Where the threads of a component are, each with its place among its `threadFeatures`.
             #[cfg(test)]
