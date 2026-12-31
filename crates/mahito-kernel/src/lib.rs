@@ -25,6 +25,7 @@ pub mod shell;
 pub mod solid;
 pub mod surface;
 pub mod sweep;
+mod taper;
 mod tree;
 
 pub use blend::{Blend, Blending, blend, tangent_chain};
@@ -40,7 +41,7 @@ pub use nurbs::{Nurbs, NurbsCurve};
 pub use overlap::{Overlap, overlap};
 pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
-pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
+pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid, UNKNOWN};
 pub use surface::Surface;
 pub use sweep::{Leg, Path, sweep};
 

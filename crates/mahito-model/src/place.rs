@@ -2,7 +2,7 @@
 //! the face or the plane changes later, the sketch goes with it as little as it can, so it depends on where
 //! it was before, and a document has to hold it.
 
-use mahito_kernel::{Bounds, Brep, Frame, NurbsCurve, V3};
+use mahito_kernel::{Bounds, Brep, Frame, NurbsCurve, UNKNOWN, V3};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::Base;
@@ -37,9 +37,10 @@ impl Axes {
     }
 
     /// Of a new sketch on a flat face: the origin is the component's, dropped onto it.
-    pub fn new(brep: &Brep, f: usize) -> Axes {
+    pub fn new(brep: &Brep, f: usize) -> Result<Axes> {
+        known(brep, f)?;
         let (n, x) = laid(brep, f);
-        Axes::of(&Frame { o: n * n.dot(brep.faces[f].inside), x, y: n.cross(x), z: n })
+        Ok(Axes::of(&Frame { o: n * n.dot(brep.faces[f].inside), x, y: n.cross(x), z: n }))
     }
 
     /// Whether a face only slid since a sketch lay on it here.
@@ -102,8 +103,17 @@ impl Axes {
 }
 
 /// A flat face as the plane it lies in, with the x axis of a new sketch on it.
-pub fn plane_of(brep: &Brep, f: usize) -> Frame {
-    Axes::new(brep, f).frame()
+pub fn plane_of(brep: &Brep, f: usize) -> Result<Frame> {
+    Ok(Axes::new(brep, f)?.frame())
+}
+
+/// Refuses a face of which nobody knows what axes a sketch gets on it in Fusion. Its middle goes by them as well.
+fn known(brep: &Brep, f: usize) -> Result<()> {
+    if brep.solid.faces[brep.faces[f].source as usize].up == UNKNOWN {
+        let why = "A sketch, a plane or a joint on a face made in this way, as it is not known how Fusion turns it,";
+        return Err(ModelError::needs_fusion(why));
+    }
+    Ok(())
 }
 
 /// The normal of a flat face, and the x axis of a new sketch on it.
@@ -116,6 +126,7 @@ fn laid(brep: &Brep, f: usize) -> (V3, V3) {
 /// of all pieces of the edges about it. Those of an arc lie outside it. Those of a hole do not count, wherever
 /// they are. An error if an edge can reach furthest whose control points in Fusion are not known.
 pub fn middle(brep: &Brep, f: usize) -> Result<V3> {
+    known(brep, f)?;
     let (n, x) = laid(brep, f);
     let seen = Frame { o: brep.faces[f].inside, x, y: n.cross(x), z: n };
     let (mut points, mut others) = (Vec::new(), Vec::new());
@@ -191,7 +202,14 @@ mod tests {
         let bar = sew(&mut registry, &[0, 1, 2].map(side), &[cap(0.0, -1, -V3::Z), cap(3.0, 1, V3::ZERO)]).unwrap();
         let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)].map(|(x, y)| v2(x, y));
         let round = (0..4).map(|i| (Curve::Line { a: square[i], b: square[(i + 1) % 4] }, "cut".into())).collect();
-        let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::X };
+        let ends = Ends {
+            start: "s".into(),
+            end: "e".into(),
+            ranks: [-1, 1],
+            ways: Ways::RANKS,
+            up: V3::X,
+            unknown: [false; 3],
+        };
         let plane = Frame::new(v3(0.0, 2.0, 0.0), V3::Y, V3::Z);
         let block = prism(&mut registry, &plane, &Profile::new(vec![round]), 0.0, 5.0, 0.0, &ends).unwrap();
         let cut = combine(&bar, &block, Op::Difference).unwrap();
@@ -204,7 +222,7 @@ mod tests {
             let brep = Brep::of(solid);
             let on = |f: &usize| brep.surface(*f).is_plane() && brep.normal(*f, brep.faces[*f].inside).dist(n) < 1e-9;
             let f = (0..brep.faces.len()).find(on).unwrap();
-            let axes = Axes::new(&brep, f).frame();
+            let axes = Axes::new(&brep, f).unwrap().frame();
             assert!(axes.y.dist(up) < 1e-9 && axes.z.dist(n) < 1e-9 && axes.o.dist(V3::Y * y) < 1e-9, "{axes:?}");
             let middle = middle(&brep, f).unwrap();
             assert!(middle.dist(v3(0.0, y, high * 0.5)) < 1e-8, "{middle:?}");

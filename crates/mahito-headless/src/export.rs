@@ -489,7 +489,14 @@ mod tests {
         let hole = |y: f64| polygon([(0.6, y), (0.5, y + 0.1), (0.4, y), (0.5, y - 0.1)]);
         let mut loops = vec![polygon([(0.0, 0.0), (1.0, 0.0), (1.0, 6.0), (0.0, 6.0)])];
         loops.extend((0..6).map(|i| hole(f64::from(i) + 0.5)));
-        let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
+        let ends = Ends {
+            start: "start".into(),
+            end: "end".into(),
+            ranks: [-1, 1],
+            ways: Ways::RANKS,
+            up: V3::ZERO,
+            unknown: [false; 3],
+        };
         let plate = prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, 0.0, &ends)
             .expect("a plate");
         let file = stl(&[Part { name: "plate".into(), brep: Arc::new(Brep::of(&plate)) }], true);

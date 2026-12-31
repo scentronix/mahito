@@ -10,6 +10,7 @@ use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::solid::{Back, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
+use crate::taper::{apart, closing};
 
 /// Facets round a full turn. A multiple of 8, so quarter and eighth turns fall on facet edges.
 const TURN: usize = 72;
@@ -213,6 +214,32 @@ impl Profile {
     pub fn plain(&self) -> Option<Vec<Loop<Curve>>> {
         let plain = |l: &Loop| l.iter().map(|(c, label)| Some((c.plain()?, label.clone()))).collect();
         self.loops.iter().map(plain).collect()
+    }
+
+    /// The same, for what is only known of those.
+    pub(crate) fn plain_for(&self, doing: &str) -> Result<Vec<Loop<Curve>>> {
+        let bent = || KernelError::Unsupported(format!("{doing} a profile with an ellipse or a spline round it"));
+        self.plain().ok_or_else(bent)
+    }
+
+    /// With every curve moved so far out of the material, corners kept sharp.
+    pub fn grown(&self, by: f64) -> Result<Profile> {
+        if by == 0.0 {
+            return Ok(self.clone());
+        }
+        let loops: Option<Vec<_>> =
+            self.plain_for("Tapering")?.iter().map(|l| offset_loop(l, by)).collect::<Result<_>>()?;
+        let loops = loops.unwrap_or_default();
+        if loops.is_empty() || !apart(&rough(&loops)) {
+            return Err(KernelError::Unsupported("A taper that brings walls together before the solid begins".into()));
+        }
+        Ok(Profile::of(loops))
+    }
+
+    /// From loops that are as they have to be: the outside first, and the material on the left of all.
+    pub(crate) fn of(loops: Vec<Loop<Curve>>) -> Profile {
+        let any = |l: Loop<Curve>| l.into_iter().map(|(c, label)| (c.into(), label)).collect();
+        Profile { loops: loops.into_iter().map(any).collect() }
     }
 
     /// The profile seen in other coordinates of its plane.
@@ -701,6 +728,8 @@ pub struct Ends {
     pub ways: Ways,
     /// The way y points in the sketch the profile is from, which it does on an end in that plane too.
     pub up: V3,
+    /// Whether nobody knows how Fusion lays a sketch on the sides, the start and the end, see `Face::up`.
+    pub unknown: [bool; 3],
 }
 
 impl Ends {
@@ -908,15 +937,11 @@ fn tapered(
     taper: f64,
     ends: &Ends,
 ) -> Result<Solid> {
-    let Some(loops) = profile.plain() else {
-        return Err(KernelError::Unsupported("Tapering a profile with an ellipse or a spline round it".into()));
-    };
+    let loops = profile.plain_for("Tapering")?;
     let height = to - from;
     let grow = height * taper.tan();
-    let mut far = Vec::new();
-    for curves in &loops {
-        far.push(offset_loop(curves, grow)?);
-    }
+    let far: Option<Vec<_>> = loops.iter().map(|l| offset_loop(l, grow)).collect::<Result<_>>()?;
+    let Some(far) = far else { return closing(registry, plane, &loops, (from, to), taper.tan(), ends) };
     let near_outline = outline(&profile.loops, |c| registry.stops_of(plane, c));
     // The far end's points: the same fractions of the matching far curve.
     let mut shifted = Vec::new();
@@ -927,6 +952,9 @@ fn tapered(
             points.extend(ts[..ts.len() - 1].iter().map(|&t| other.at(t)));
         }
         shifted.push(points);
+    }
+    if !apart(&shifted) {
+        return closing(registry, plane, &loops, (from, to), taper.tan(), ends);
     }
     let faces: Vec<Face> = loops
         .iter()
@@ -980,9 +1008,16 @@ fn tapered(
     Ok(solid)
 }
 
-/// A loop moved `d` away from its material, corners kept sharp.
-fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Loop<Curve>> {
-    let fold = || KernelError::Impossible("The taper is too steep: the profile closes up before the end.".to_owned());
+/// Loops as points, close enough to tell whether they cross.
+fn rough(loops: &[Loop<Curve>]) -> Vec<Vec<V2>> {
+    let parts = |c: &Curve| if matches!(c, Curve::Line { .. }) { 1 } else { TURN };
+    let points = |c: &Curve| (0..parts(c)).map(|i| c.at(i as f64 / parts(c) as f64)).collect::<Vec<_>>();
+    loops.iter().map(|l| l.iter().flat_map(|(c, _)| points(c)).collect()).collect()
+}
+
+/// A loop moved `d` away from its material, corners kept sharp. None if one of its curves has no length
+/// left then.
+fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Option<Loop<Curve>>> {
     let mut moved = Vec::new();
     for (curve, label) in curves {
         moved.push((
@@ -994,7 +1029,7 @@ fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Loop<Curve>> {
                 Curve::Arc { c, r, start, sweep } => {
                     let r = r + d * sweep.signum();
                     if r < WELD {
-                        return Err(fold());
+                        return Ok(None);
                     }
                     Curve::Arc { c, r, start, sweep }
                 }
@@ -1004,7 +1039,7 @@ fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Loop<Curve>> {
     }
     let n = moved.len();
     if n == 1 {
-        return Ok(moved);
+        return Ok(Some(moved));
     }
     let corners: Vec<V2> = (0..n)
         .map(|i| {
@@ -1031,11 +1066,11 @@ fn offset_loop(curves: &Loop<Curve>, d: f64) -> Result<Loop<Curve>> {
             let before = *b - *a;
             (*a, *b) = (corners[i], corners[(i + 1) % n]);
             if (*b - *a).dot(before) <= 0.0 {
-                return Err(fold());
+                return Ok(None);
             }
         }
     }
-    Ok(moved)
+    Ok(Some(moved))
 }
 
 /// Adds a facet, as triangles when its corners are not in one plane.

@@ -2564,6 +2564,9 @@ fn what_needs_the_fifth_format() {
     let (part, full, both) = (turned(false, "90"), turned(false, "360"), turned(true, "50"));
     let down = "const s = sketch(); rect(s, 0, 0, 4, 3); const l = root.features.extrudeFeatures, i = l.createInput(prof(s), NEW)
         i.setDistanceExtent(false, value(-1)); i.taperAngle = value('5 deg'); l.add(i)";
+    let (ridge, point) =
+        (down.replace("'5 deg'", "'-85 deg'"), down.replace("rect(s, 0, 0, 4, 3)", "circle(s, 0, 0, 1)"));
+    let point = point.replace("'5 deg'", "'-85 deg'");
     let flush = cut.replace("CUT", "INTERSECT");
     let edges = [
         // What is joined in one plane ran by the body it was joined to.
@@ -2574,6 +2577,8 @@ fn what_needs_the_fifth_format() {
             "box(0, 0, 4, 3, 2); box(3, 1, 6, 2, 1); const c = root.features.combineFeatures; c.add(c.createInput(body(0), collection([body(1)])))",
         ),
         (5, down),
+        (5, &ridge),
+        (5, &point),
         (3, &flush),
         (5, &part),
         (1, &full),
@@ -2603,8 +2608,11 @@ fn what_needs_the_fifth_format() {
     }
     // What is suppressed or fails needs it if it would when it is there. Of a join that is taken for granted.
     let suppressed = "design.timeline.item(design.timeline.count - 1).isSuppressed = true";
+    // The walls of an L cannot go on where they meet.
+    let corner = "[[0, 0], [4, 0], [4, 3], [2, 3], [2, 1], [0, 1]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+        .forEach((p, i, all) => line(s, p, all[(i + 1) % 6]))";
     let steep = |script: &str| {
-        let given = script.replace("value('5 deg')", "value('t')");
+        let given = script.replace("value('5 deg')", "value('t')").replace("rect(s, 0, 0, 4, 3)", corner);
         format!(
             "design.userParameters.add('t', value('5 deg'), 'deg', ''); {given}
             design.userParameters.itemByName('t').expression = '-85 deg'"

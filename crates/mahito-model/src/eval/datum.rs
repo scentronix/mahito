@@ -216,7 +216,7 @@ impl Work<'_> {
                 let p = self.point(point)?;
                 let (body, f) = self.face(face)?;
                 let flat = if body.brep().surface(f).is_plane() {
-                    plane_of(body.brep(), f)
+                    plane_of(body.brep(), f)?
                 } else {
                     let round = self.round(face)?;
                     let Surface::Cylinder { r, .. } = round.surface else {
@@ -342,7 +342,7 @@ impl Work<'_> {
                         "A construction plane on a body with a flange that was unfolded",
                     ));
                 }
-                Ok(plane_of(body.brep(), f))
+                plane_of(body.brep(), f)
             }
         }
     }

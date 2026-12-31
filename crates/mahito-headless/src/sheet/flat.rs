@@ -112,7 +112,14 @@ fn through(sheet: &Brep, flat: &FlatPattern) -> Got<(Vec<Path>, usize)> {
         return Ok((outline(sheet, *top, &plane)?, 0));
     }
 
-    let ends = Ends { start: "low".into(), end: "high".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
+    let ends = Ends {
+        start: "low".into(),
+        end: "high".into(),
+        ranks: [-1, 1],
+        ways: Ways::RANKS,
+        up: V3::ZERO,
+        unknown: [false; 3],
+    };
     let plate = |loops| prism(&mut Registry::default(), &plane, &Profile::new(loops), deep, 0.0, 0.0, &ends);
     let both = |a: &Solid, b: &Solid, op: Op| combine(a, b, op).map_err(broken);
     // What stands on both sides of the sheet at one place is material in it, though neither side has a face there.

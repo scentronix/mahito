@@ -498,9 +498,7 @@ pub fn sweep(
     let local = |p: V2| here.flat(plane.at(p));
     let mirrored = here.z.dot(plane.z) < 0.0;
     let profile = profile.mapped(local, mirrored);
-    let Some(loops) = profile.plain() else {
-        return Err(KernelError::Unsupported("Sweeping a profile with an ellipse or a spline round it".into()));
-    };
+    let loops = profile.plain_for("Sweeping")?;
 
     // Each arc with the half plane it turns: its frame, and the profile there as distance from the
     // axis and height.
@@ -786,8 +784,14 @@ impl Tube<'_> {
     fn united(&self, spans: &[(usize, usize)], cuts: &[usize], ends: Option<&Ends>) -> Result<Solid> {
         let mut parts = Vec::new();
         for w in cuts.windows(2) {
-            let mut own =
-                Ends { start: "joint".into(), end: "joint".into(), ranks: [0, 0], ways: Ways::RANKS, up: V3::ZERO };
+            let mut own = Ends {
+                start: "joint".into(),
+                end: "joint".into(),
+                ranks: [0, 0],
+                ways: Ways::RANKS,
+                up: V3::ZERO,
+                unknown: [false; 3],
+            };
             if let Some(ends) = ends {
                 if w[0] == 0 {
                     (own.start, own.ranks[0]) = (ends.start.clone(), ends.ranks[0]);
@@ -818,7 +822,14 @@ fn into_itself() -> KernelError {
 fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube) -> Result<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     let n = pieces.len();
-    let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], ways: Ways::RANKS, up: V3::ZERO };
+    let ends = Ends {
+        start: "start".into(),
+        end: "end".into(),
+        ranks: [0, 0],
+        ways: Ways::RANKS,
+        up: V3::ZERO,
+        unknown: [false; 3],
+    };
     let bounds: Vec<Bounds> =
         spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();
     let wide = |i: usize| matches!(pieces[i], Leg::Arc { sweep, .. } if sweep > PI + SMOOTH);

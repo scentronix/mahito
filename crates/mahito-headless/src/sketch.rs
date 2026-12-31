@@ -12,7 +12,7 @@ use mahito_model::sketch::{Constraint, Dimension, Entity, Measure, Point, Rule, 
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
-use crate::{Args, Got, List, Obj, State, needs_fusion, svg};
+use crate::{Args, Got, List, Obj, State, failure, needs_fusion, svg};
 
 /// The most bytes that an SVG file can have.
 const LARGEST: u64 = 16 << 20;
@@ -616,7 +616,7 @@ impl State {
                             "Draw it on a plane of the origin, or on a construction plane at the height of the face.",
                         ));
                     }
-                    let axes = Axes::new(&site.brep, i);
+                    let axes = Axes::new(&site.brep, i).map_err(failure)?;
                     sketch.frame = Some(axes);
                     if name == "add" {
                         draw_face(&mut sketch, &axes.frame(), &site.own, &site.brep, i);

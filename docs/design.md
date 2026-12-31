@@ -306,6 +306,9 @@ of its features. Some of what all that settled:
   curve by a rule that was not found. A spline whose control points are not those Mahito finds is refused.
 - A revolution by more than 360 degrees is a full turn, and so is a symmetric one, whose angle counts for
   each side, from 180 degrees on. The angle stays as it was written. Only 0 degrees is refused.
+- The profile of an extrusion is the section its tapers lean from, on both sides, also where the solid does
+  not reach it. The walls of the two sides are faces of their own, unless they go straight on. Walls that
+  lean inwards until they meet end there, in a point or a ridge.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
 - A name that is taken gets the lowest number that is free: `lid (1)`. Sketches, planes, joints and

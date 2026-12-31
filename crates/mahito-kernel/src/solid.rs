@@ -96,6 +96,9 @@ impl Back {
     }
 }
 
+/// Stands for [`Face::up`] where nobody knows how Fusion lays a sketch.
+pub const UNKNOWN: V3 = V3 { x: f64::MAX, y: f64::MAX, z: f64::MAX };
+
 impl Face {
     pub fn new(surface: Surface, flip: bool, label: Label) -> Face {
         Face {
@@ -404,6 +407,7 @@ impl Solid {
                     });
                     // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
                     let up = match f.surface {
+                        _ if f.up == UNKNOWN => UNKNOWN,
                         Surface::Plane { n, .. } => by.dir(f.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
                         _ => by.dir(f.up),
                     };

@@ -9,8 +9,8 @@ use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize, revolve,
-    sew, shell, sweep, tangent_chain, v2, v3,
+    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, UNKNOWN, United, V2, V3, Ways, combine, prism, resize,
+    revolve, sew, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -29,6 +29,7 @@ mod datum;
 mod parts;
 mod pattern;
 mod sheet;
+mod spans;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
@@ -393,7 +394,7 @@ pub(crate) enum Recipe {
 
 impl Recipe {
     fn build(&self, registry: &mut Registry) -> Result<Solid> {
-        Ok(match self {
+        let mut solid = match self {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
                 prism(registry, plane, profile, *from, *to, *taper, ends)?
             }
@@ -428,7 +429,20 @@ impl Recipe {
                 solid
             }
             Recipe::Again { .. } => Solid::default(),
-        })
+        };
+        let ends = match self {
+            Recipe::Lofted { .. } | Recipe::Again { .. } => return Ok(solid),
+            Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. } => ends,
+        };
+        if ends.unknown != [false; 3] {
+            for face in &mut solid.faces {
+                let which = [2, 1].into_iter().find(|i| face.label == *[&ends.start, &ends.end][i - 1]).unwrap_or(0);
+                if ends.unknown[which] {
+                    face.up = if face.surface.is_plane() { UNKNOWN } else { V3::ZERO };
+                }
+            }
+        }
+        Ok(solid)
     }
 
     /// The same solid moved, or reflected, with `suffix` on its face labels.
@@ -446,6 +460,7 @@ impl Recipe {
                 Ways::Settled(all) => Ways::Settled(all.iter().map(|(l, left)| (mark(l), *left != mirrored)).collect()),
             },
             up: up(e.up),
+            unknown: e.unknown,
         };
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
@@ -2510,7 +2525,7 @@ impl Work<'_> {
     /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
     /// from what it makes: see `Face::rank`.
     fn ends(&self, ranks: [i32; 2], ways: Ways, up: V3) -> Ends {
-        Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up }
+        Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up, unknown: [false; 3] }
     }
 
     /// How the edges run that a sweep has with its start: those of the outline as their curves were drawn, and those
@@ -2583,6 +2598,7 @@ impl Work<'_> {
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
         let (plane, profiles) = self.profiles(&mut e.profiles)?;
+        self.within_reach(&e.extent)?;
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         // Up or down from the sketch. To both sides it has no edges in the plane of that.
         let up = match &e.extent {
@@ -2590,7 +2606,7 @@ impl Work<'_> {
             Extent::All { direction } => *direction != Direction::Negative,
             _ => true,
         };
-        let mut tools = Vec::new();
+        let mut shapes = Vec::new();
         for profile in profiles {
             let profile = self.owned(profile, e.joined);
             self.otherwise |= e.forward && tapered && profile.loops.len() > 1;
@@ -2598,14 +2614,7 @@ impl Work<'_> {
                 if e.forward { Ways::Settled(self.settled(&e.profiles, &plane, &profile, up)) } else { Ways::Old };
             let ends = |ranks, ways| self.ends(if tapered { [-1, -1] } else { ranks }, ways, plane.y);
             let mut add = |plane: Frame, profile: Profile, from: f64, to: f64, taper: f64, ends: Ends| {
-                tools.push(Tool {
-                    shape: Recipe::Prism { plane, profile, from, to, taper, ends },
-                    operation: e.operation,
-                    bodies: e.bodies.clone(),
-                    first: false,
-                    own: Vec::new(),
-                    copy: None,
-                });
+                shapes.push(Recipe::Prism { plane, profile, from, to, taper, ends });
             };
             let (behind, flipped) = backwards(&plane, &profile);
             match &e.extent {
@@ -2623,15 +2632,17 @@ impl Work<'_> {
                     if t.abs() < 1e-12 {
                         add(plane, profile, -d, d, 0.0, ends([1, 1], Ways::RANKS));
                     } else {
-                        return Err(ModelError::needs_fusion("A symmetric extrusion with a taper"));
+                        shapes.extend(self.leaning(plane, &profile, [d.abs(), d.abs()], [t, t])?);
                     }
                 }
                 Extent::Sides { one, two } => {
                     let (a, b) = (self.value(&one.distance), self.value(&two.distance));
-                    if self.value(&one.taper).abs() + self.value(&two.taper).abs() > 1e-12 {
-                        return Err(ModelError::needs_fusion("A two-sided extrusion with a taper"));
+                    let tapers = [self.value(&one.taper), self.value(&two.taper)];
+                    if tapers.iter().any(|t| t.abs() > 1e-12) {
+                        shapes.extend(self.leaning(plane, &profile, [a, b], tapers)?);
+                    } else {
+                        add(plane, profile, -b, a, 0.0, ends([1, 1], Ways::RANKS));
                     }
-                    add(plane, profile, -b, a, 0.0, ends([1, 1], Ways::RANKS));
                 }
                 Extent::All { direction } => {
                     let bounds = Bounds::of(self.own().flat_map(|b| {
@@ -2650,7 +2661,15 @@ impl Work<'_> {
                 }
             }
         }
-        self.apply(tools)
+        let tool = |shape| Tool {
+            shape,
+            operation: e.operation,
+            bodies: e.bodies.clone(),
+            first: false,
+            own: Vec::new(),
+            copy: None,
+        };
+        self.apply(shapes.into_iter().map(tool).collect())
     }
 
     fn revolve(&mut self, r: &mut Revolve) -> Result<()> {
@@ -4530,7 +4549,14 @@ mod tests {
             let mut registry = Registry::default();
             let solid = sew(&mut registry, &sides, &[cap(0.0, "start", -1), cap(high, "end", 1)]).unwrap();
             let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, rod), 0.3), "hole".into())]]);
-            let ends = Ends { start: "s".into(), end: "e".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO };
+            let ends = Ends {
+                start: "s".into(),
+                end: "e".into(),
+                ranks: [-1, 1],
+                ways: Ways::RANKS,
+                up: V3::ZERO,
+                unknown: [false; 3],
+            };
             let along = Frame::new(V3::ZERO, V3::X, V3::Y);
             let mut tool = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();
             if k == 1 {
