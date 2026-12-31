@@ -19,7 +19,11 @@
   if (design.designType !== F.DesignTypes.ParametricDesignType) throw new Error("This design keeps no history, so there is no timeline to read.");
   const timeline = design.timeline, end = timeline.markerPosition;
 
-  const components = [{ id: "root", name: root.name }], ids = new Map([[root.id, "root"]]);
+  const named = (id, c) => {
+    const number = read(c, "partNumber") ?? "", description = read(c, "description") ?? "";
+    return { id, name: c.name, part_number: MADE_UP.test(number) ? "" : number, description };
+  };
+  const components = [named("root", root)], ids = new Map([[root.id, "root"]]);
   const idOf = (entity) => `f${entity.timelineObject.index + 1}`;
 
   // --- telling things by where they are ---------------------------------------------------------
@@ -475,7 +479,7 @@
       const own = f.component;
       if (!ids.has(own.id)) {
         ids.set(own.id, `c${components.length}`);
-        components.push({ id: `c${components.length}`, name: own.name });
+        components.push(named(`c${components.length}`, own));
       }
       return {
         type: "occurrence", places: ids.get(own.id), number: Number(/:(\d+)$/.exec(f.name)?.[1] ?? 1),

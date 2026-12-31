@@ -533,8 +533,10 @@
       }
       const made = known ? component.occurrences.addExistingComponent(known, given) : component.occurrences.addNewComponent(matrix);
       if (!known) {
+        const told = outline.components.find((c) => c.id === f.places);
         components.set(f.places, made.component);
-        call(made.component, outline.components.find((c) => c.id === f.places).name);
+        call(made.component, told.name);
+        number(made.component, told);
       }
       // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. It can be put elsewhere
       // from just after it, seen from the root, with the timeline rolled back.
@@ -576,6 +578,13 @@
       return made;
     },
   };
+
+  // Fusion takes no empty part number, and has the time the component was made for one.
+  const number = (component, told) => {
+    if (told.part_number) component.partNumber = told.part_number;
+    if (told.description) component.description = told.description;
+  };
+  number(root, outline.components[0]);
 
   // One that is there with that name and density will do, wherever it comes from. Any other is a copy, so
   // that nothing depends on what libraries a person has.

@@ -876,6 +876,22 @@ extrudes.addSimple(s.profiles.item(0), value('thick'), F.NewBodyFeatureOperation
 extrudes.addSimple(round('hole', 1, 2, 0.5), value('10 mm'), F.CutFeatureOperation).name = 'drill'
 extrudes.addSimple(round('pin', 9, 2, 1), value('10 mm'), F.NewBodyFeatureOperation).bodies.item(0).name = 'pin'";
 
+/// The shape is the same, and still something was changed.
+#[test]
+fn a_diff_tells_of_a_part_number() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    make_box(&here);
+    here.ma(&["run", "-e", "root.partNumber = 'A-1'"]);
+    let told = here.ma(&["diff"]);
+    assert_eq!((&told["same"], &told["components"]), (&json!(true), &json!({ "part": { "part_number": " -> A-1" } })));
+    here.ma(&["run", "-e", "root.description = 'a box'; root.partNumber = 'A-2'"]);
+    let told = here.ma(&["diff"])["components"].take();
+    assert_eq!(told, json!({ "part": { "part_number": "A-1 -> A-2", "description": " -> a box" } }));
+    make_box(&here);
+    assert!(here.ma(&["diff"]).get("components").is_none());
+}
+
 #[test]
 fn a_diff_says_what_happened() {
     let here = Folder::new();
@@ -1661,7 +1677,8 @@ impl Design {
                 out["result"]["design"] = json!(format!("design {}", self.id));
             }
             "measure" => {
-                for face in out["result"]["bodies"][0]["each_face"].as_array_mut().into_iter().flatten() {
+                let faces = out.pointer_mut("/result/bodies/0/each_face").and_then(Json::as_array_mut);
+                for face in faces.into_iter().flatten() {
                     face["centre"][0] = json!(face["centre"][0].as_f64().unwrap() + self.off);
                 }
             }
@@ -1675,6 +1692,28 @@ impl Drop for Fusion {
     fn drop(&mut self) {
         self.server.stop();
     }
+}
+
+/// Part numbers and descriptions go along to Fusion and back, and count when the two are compared.
+#[test]
+fn part_numbers_are_the_same_there() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "frame"]);
+    let script = "const lid = root.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component
+        lid.name = 'Lid'; lid.partNumber = 'L-1'; root.description = 'All of it'";
+    here.ma(&["run", "-e", script]);
+    assert_eq!(here.ma(&["push"])["same"], true);
+    fusion.change("root.occurrences.item(0).component.partNumber = 'L-2'; root.description = ''");
+    let verified = here.ma(&["verify"]);
+    let wanted = [
+        "frame: its description is \"All of it\" here and \"\" in Fusion.",
+        "Lid: its part number is \"L-1\" here and \"L-2\" in Fusion.",
+    ];
+    assert_eq!((&verified["same"], &verified["differences"]), (&json!(false), &json!(wanted)));
+    here.ma(&["pull", "-d", "back"]);
+    let parts = here.ma(&["inspect", "components", "-d", "back"])["components"]["items"].take();
+    assert_eq!((&parts[1]["part_number"], parts[0].get("description")), (&json!("L-2"), None));
 }
 
 /// A hole that skips a body comes back as one, and the body it skips under its name.

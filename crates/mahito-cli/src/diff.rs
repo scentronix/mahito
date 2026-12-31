@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use mahito_headless::Placed;
 use mahito_kernel::{Bounds, Brep, Op, Solid, combine};
-use mahito_model::doc::{Feature, Parameter, What};
+use mahito_model::doc::{Component, Feature, Parameter, What};
 use mahito_model::material::STEEL;
 use mahito_model::sketch::{Shape, Sketch};
 use mahito_model::units::{names, renamed};
@@ -399,6 +399,18 @@ fn contents(out: &mut Json, before: &Document, after: &Document, models: [Option
     {
         if was != now {
             out[key] = json!(format!("{was} -> {now}"));
+        }
+    }
+    let by_id = |a: &Component, b: &Component| !pulled && a.id == b.id;
+    let by_name = |a: &Component, b: &Component| a.name == b.name;
+    for (i, j) in pairs(&before.components, &after.components, &[&by_id, &by_name]) {
+        let Some((was, now)) = i.zip(j).map(|(i, j)| (&before.components[i], &after.components[j])) else { continue };
+        for (key, was, own) in
+            [("part_number", &was.part_number, &now.part_number), ("description", &was.description, &now.description)]
+        {
+            if was != own {
+                out["components"][&now.name][key] = json!(format!("{was} -> {own}"));
+            }
         }
     }
     let kind = |f: &Feature| if matches!(f.what, What::Joint(_)) { "Joint" } else { f.what.word() };

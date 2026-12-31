@@ -194,7 +194,7 @@ The add-in has not been tried in a Fusion on Windows.
 | With Fusion | What it does |
 | --- | --- |
 | `ma push` | Rebuild the document in a new design in Fusion |
-| `ma verify` | Compare the shapes, threads and densities of the two |
+| `ma verify` | Compare the shapes, threads, densities and part numbers of the two |
 | `ma pull` | Bring the design back into the document, as one step |
 | `ma fusion inspect` | Describe what is open in Fusion |
 | `ma fusion cam generate` | Compute the toolpaths |

@@ -380,6 +380,8 @@ of its features. Some of what all that settled:
   turns the axis of an extruded wall over.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
+- A component that nobody gave a part number has the time it was made for one. Setting an empty one does
+  nothing. Fusion's STEP import takes both of them from the `PRODUCT` in the file.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

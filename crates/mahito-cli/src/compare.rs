@@ -119,6 +119,29 @@ pub fn bodies(ours: &Json, theirs: &Json, widths: &Widths) -> Vec<String> {
     out
 }
 
+/// The components with another part number or description there.
+pub fn parts(ours: &Json, theirs: &Json) -> Vec<String> {
+    let list = |json: &Json| json.as_array().cloned().unwrap_or_default();
+    let theirs = list(theirs);
+    let mut out = Vec::new();
+    for part in list(ours) {
+        // The whole design goes by the name of its document there.
+        let same = |other: &&Json| match part["root"] == true {
+            true => other["root"] == true,
+            false => other["root"] != true && other["name"] == part["name"],
+        };
+        let Some(other) = theirs.iter().find(same) else { continue };
+        for (key, what) in [("part_number", "part number"), ("description", "description")] {
+            let [here, there] = [&part, other].map(|part| part[key].as_str().unwrap_or_default().trim());
+            if here != there {
+                let name = part["name"].as_str().unwrap_or_default();
+                out.push(format!("{name}: its {what} is {here:?} here and {there:?} in Fusion."));
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 struct Face<'a> {
     kind: &'a str,

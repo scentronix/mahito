@@ -369,9 +369,11 @@ pub const COMMANDS: &[Command] = &[
                   that was added and that was removed, each with the box it is in: a hole that moved shows there. \
                   `before` and `after` have `material` and `mass_kg` too where it is made of something else. \
                   One that is the same, by what `ma verify` calls the same and by the name of its material, is only \
-                  counted. `same` says that all of them are, though names may differ. `features`, `sketches`, \
+                  counted. `same` says that all of them are, though names, part numbers and descriptions may differ. \
+                  `components` has the part numbers and descriptions that are others now. `features`, `sketches`, \
                   `parameters` and `materials` have what was changed itself, not what only followed from that. \
-                  `issues` lists the features with a warning or an error in the later step. A `problem` is something that could not be compared, and why.",
+                  `issues` lists the features with a warning or an error in the later step. A `problem` is something \
+                  that could not be compared, and why.",
         params: &[
             param("from", Kind::Whole, "The step to compare from, as `history` numbers them.").subject().default("the one before the other"),
             param("to", Kind::Whole, "The step to compare it with.").subject().default("the document as it is now"),
@@ -387,8 +389,8 @@ pub const COMMANDS: &[Command] = &[
         summary: "Rebuild the document in Fusion as a native design, with its timeline.",
         details: "Opens a new design in Fusion and makes every parameter, sketch, feature, component and joint there \
                   with the names and expressions they have here, so that a person can go on editing it. Then it \
-                  measures both and says whether the shapes, threads, densities, planes, axes and points are the same. The new design belongs to a session with \
-                  the document's name (or --session).",
+                  measures both and says whether the shapes, threads, densities, part numbers, descriptions, planes, axes \
+                  and points are the same. The new design belongs to a session with the document's name (or --session).",
         params: &[],
         examples: &["push", "push -d plate.mahito"],
     },
@@ -408,8 +410,9 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "verify",
         places: &[Document],
-        summary: "Compare the document's shapes, threads, densities, planes, axes and points with those of the design in Fusion.",
-        details: "Measures every body and every face in both, reads every thread, the density of each body and every construction plane, axis and point, and lists what differs.",
+        summary: "Compare the document's shapes, threads, densities, part numbers, planes, axes and points with those of the design in Fusion.",
+        details: "Measures every body and every face in both, reads every thread, the density of each body, every part \
+                  number and description, and every construction plane, axis and point, and lists what differs.",
         params: &[],
         examples: &["verify"],
     },
