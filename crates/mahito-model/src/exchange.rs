@@ -149,6 +149,37 @@ impl Model {
         away.map(|(id, name)| (&**name, doc.material_of(id))).filter(|(_, material)| own(material)).collect()
     }
 
+    /// The features that are suppressed, and of which the document's own outline cannot tell where they go: sketches,
+    /// and what is made on something that is not there either.
+    pub fn adrift<'a>(&self, outline: &'a Json) -> Vec<&'a str> {
+        let features = outline["timeline"].as_array().into_iter().flatten();
+        let off = features.filter(|f| f["suppressed"] == true);
+        let adrift = off.filter(|f| {
+            let unseen = f["type"] == "sketch" && f["frame"].is_null();
+            unseen || self.loses(f)
+        });
+        adrift.filter_map(|f| f["name"].as_str()).collect()
+    }
+
+    /// Whether a part of the outline names a feature that is suppressed, or a body, face, edge, corner or profile that
+    /// is not there. Those that are there are told by where they are.
+    fn loses(&self, json: &Json) -> bool {
+        match json {
+            Json::String(id) => self.doc.bodies.contains_key(id) || self.doc.feature(id).is_some_and(|f| f.suppressed),
+            Json::Array(list) => list.iter().any(|item| self.loses(item)),
+            Json::Object(map) => {
+                let refers =
+                    map.contains_key("at") && ["face", "between", "corner"].iter().any(|k| map.contains_key(*k));
+                // What a feature is called itself, the bodies it does without, and when a part was pinned.
+                let own = ["id", "name", "expression", "comment", "away", "after"];
+                (refers && !map.contains_key("body"))
+                    || map.get("profiles").and_then(Json::as_array).is_some_and(Vec::is_empty)
+                    || map.iter().any(|(key, item)| !own.contains(&key.as_str()) && self.loses(item))
+            }
+            _ => false,
+        }
+    }
+
     /// The document, with everything it refers to told by where it is.
     pub fn outline(&self) -> Json {
         let mut out = serde_json::to_value(&self.doc).unwrap_or_default();
