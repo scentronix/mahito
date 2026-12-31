@@ -238,7 +238,8 @@ of its features. Some of what all that settled:
 - `addExistingComponent` with an identity matrix puts the copy where the first one is, seen from the root, and not in
   the origin. Any other matrix M counts as it is in the root only. In a component the copy gets `W⁻¹·S·W·S⁻¹·M`, where
   W is where the component is and S where the first one is, both seen from the root. The first is not the oldest, but
-  the one that is met first from the root down, each with all that is in it before the next.
+  the one that is met first from the root down, each with all that is in it before the next. A document has the place
+  that comes of it, and `ma push` works out the matrix for that.
 - `initialTransform` is set as seen from the root.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 

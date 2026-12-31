@@ -73,8 +73,21 @@
     return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
   };
   const faceAt = spot("Face"), edgeAt = spot("Edge");
+  // The first occurrence of a component that is met from the root down, seen from there. The root itself has none.
+  const firstOf = (id, within = "root", above = null) => {
+    for (const f of outline.timeline) {
+      if (f.type !== "occurrence" || f.component !== within || !done.has(f.id)) continue;
+      const own = done.get(f.id), seen = above === null ? own : own.createForAssemblyContext(above);
+      const found = f.places === id ? seen : firstOf(id, f.places, seen);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const stands = (id) => firstOf(id)?.transform2 ?? C.Matrix3D.create();
+  const inverse = (m) => { const out = m.copy(); out.invert(); return out; };
   // Rolling the timeline back undoes what joints were driven to.
   const forward = () => { design.timeline.moveToEnd(); for (const drive of driven) drive(); };
+  const product = (...all) => all.reduceRight((inner, m) => { const out = inner.copy(); out.transformBy(m); return out; });
   const profileAt = ({ sketch, centre, area }) => {
     const { sketch: drawing } = sketches.get(sketch);
     const miss = (p) => {
@@ -402,7 +415,13 @@
     occurrence(component, f) {
       const matrix = C.Matrix3D.create(), known = components.get(f.places);
       matrix.setWithArray(f.transform);
-      const made = known ? component.occurrences.addExistingComponent(known, matrix) : component.occurrences.addNewComponent(matrix);
+      let given = matrix;
+      if (known && f.component !== "root") {
+        // In a component Fusion takes a matrix M for W⁻¹·S·W·S⁻¹·M: W is where the component is, and S the first one.
+        const W = stands(f.component), S = stands(f.places);
+        given = product(S, inverse(W), inverse(S), W, matrix);
+      }
+      const made = known ? component.occurrences.addExistingComponent(known, given) : component.occurrences.addNewComponent(matrix);
       if (!known) {
         components.set(f.places, made.component);
         call(made.component, outline.components.find((c) => c.id === f.places).name);
