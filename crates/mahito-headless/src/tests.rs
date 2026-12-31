@@ -716,6 +716,43 @@ fn where_a_part_was_put_can_be_changed_from_just_after_it() {
     assert_eq!(seen, json!([[[0, 0, 0], [0, 0, 0]], there, "MODEL_ERROR", there]));
 }
 
+/// As Fusion 2707.1.38 has it: an identity matrix says nothing of where a copy goes.
+#[test]
+fn a_copy_without_a_place_is_where_the_first_one_is() {
+    let seen = jointed(
+        &open(),
+        "const way = (o) => [...at(o), ...rows(o).filter((_, i) => i === 0 || i === 4)], first = put(1, 2, 3, [0, 0, 1], 0.7 * 180 / Math.PI)
+         const nest = root.occurrences.addNewComponent(put(0)).component
+         return [root, nest].map((to) => { const own = part(first, to).component
+           return [put(0), put(5, 0, 1, [0, 0, 1], -0.4 * 180 / Math.PI)].map((m) => to.occurrences.addExistingComponent(own, m)).map((o) => [way(o), way({ transform2: o.initialTransform })]) })",
+    );
+    for copies in seen.as_array().unwrap() {
+        for (i, there) in
+            [[1.0, 2.0, 3.0, 0.7648422, 0.6442177], [5.0, 0.0, 1.0, 0.921061, -0.3894183]].iter().enumerate()
+        {
+            assert!(near(&copies[i][0], there) && near(&copies[i][1], there), "{seen}");
+        }
+    }
+    // Where it is seen from the root, with all that is above it.
+    let seen = jointed(
+        &open(),
+        "const nest = root.occurrences.addNewComponent(put(0, 80, 0, [0, 0, 1], 90)).component, first = part(put(3), nest)
+         const o = root.occurrences.addExistingComponent(first.component, put(0)); return [...at(o), ...rows(o).slice(0, 2)]",
+    );
+    assert_eq!(seen, json!([0, 83, 0, 0, -1]));
+    let seen = jointed(
+        &open(),
+        "const way = (o) => [...at(o), ...rows(o).slice(0, 2)], nest = (...m) => root.occurrences.addNewComponent(put(...m)).component, Z = [0, 0, 1]
+         const copy = (o, to = root) => way(to.occurrences.addExistingComponent(o.component, put(0)))
+         const a = part(put(3, 70)), n = nest(0, 80, 0, Z, 90), into = copy(a, n)
+         const m = nest(20, 95, 1), b = part(put(3), nest(0, 90, 0, Z, 90)), across = copy(b, m)
+         a.timelineObject.isSuppressed = true; let why; try { copy(a) } catch (e) { why = e.message }
+         return [into, across, why]",
+    );
+    assert_eq!((&seen[0], &seen[1]), (&json!([-10, -3, 0, 0, 1]), &json!([-20, -2, -1, 0, -1])));
+    assert!(seen[2].as_str().unwrap().contains("suppressed"), "{seen}");
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();
