@@ -2382,6 +2382,29 @@ fn a_tapped_hole_takes_two_more_dimensions() {
     assert_eq!(said, wanted);
 }
 
+/// The round edges of a rod with a hole and a flat, made longer at its top and at its foot by the outline of that
+/// end: their height, radius and normal in Fusion 2707.1.38.
+#[test]
+fn a_rod_that_grows_keeps_the_ways_of_its_edges() {
+    let edges = built(
+        &open(),
+        r#"
+        const grown = (x, top) => {
+          rod(x, 0, 1, "20 mm"); rod(x, 0, 0.4, "20 mm", CUT); box(x + 0.6, -2, x + 2, 2, "20 mm", CUT)
+          const last = () => body(root.bRepBodies.count - 1), s = sketch(flat(last(), "z", top))
+          extrude(s.profiles.toArray().sort((a, b) => area(b) - area(a))[0], "3 mm", JOIN)
+          const round = last().edges.toArray().filter((e) => !isLine(e)).map((e) => e.geometry)
+          return round.map((c) => [c.center.z, c.radius, c.normal.z].map((v) => Number(v.toFixed(4)))).sort((a, b) => a[0] - b[0] || a[1] - b[1])
+        }
+        return [grown(0, true), grown(10, false)]"#,
+    );
+    let wanted = json!([
+        [[0, 0.4, 1], [0, 1, 1], [2.3, 0.4, -1], [2.3, 1, 1]],
+        [[-0.3, 0.4, 1], [-0.3, 1, -1], [2, 0.4, -1], [2, 1, 1]],
+    ]);
+    assert_eq!(edges, wanted);
+}
+
 /// What a thread cannot be is said before anything is made, with what there is instead.
 #[test]
 fn a_thread_says_what_there_is() {

@@ -268,6 +268,8 @@ of its features. Some of what all that settled:
 - Copies of new bodies that touch each other stay bodies of their own. Up to 0.1.3 they were one, so a document
   says which patterns have such copies (`touching`). In one that does not, what names a body of that pattern has
   lost it, and is listed in `issues`: it could mean another now.
+- Where all of an end of one body is joined to all of an end of another, the round edge between them runs as it did on
+  the one that was there first, and those at the new end run as they did on the other.
 - The round edges of a mirrored feature run as those of the first do in the mirror. A joint on one looks the way
   it runs, so it stands as in the mirror too.
 - The x axis of a joint on a face or a round edge follows from the way z that it looks: Z if z lies along X, X if z
