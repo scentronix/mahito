@@ -98,7 +98,7 @@ fn record(case: &str, script: &str, folder: &Path) -> Got<String> {
     let measured = closing(folder, ready.and_then(measure))?;
     let measured = &measured["result"];
     // As when Fusion was taken before the push had made anything.
-    if *measured == json!([]) {
+    if *measured == json!([]) || measured.is_null() {
         return Err("there is nothing to measure".to_owned());
     }
     std::fs::write(format!("{HERE}/golden/{case}.json"), golden(measured)).map_err(say("the golden file"))?;
