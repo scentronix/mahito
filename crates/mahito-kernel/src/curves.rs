@@ -225,6 +225,13 @@ impl Drawn {
         Stretch { curve: self.clone(), from: 0.0, to: 1.0 }.spread()
     }
 
+    /// A box that all of it is in, and all that is `ALIKE` to it. Curves whose boxes are apart have nothing
+    /// to do with each other.
+    pub fn room(&self) -> [V2; 2] {
+        let (whole, more) = (Chords::of(self).whole, v2(ALIKE, ALIKE));
+        [whole.low - more, whole.high + more]
+    }
+
     /// The parameters where it runs straight up or across.
     fn turns(&self) -> Vec<f64> {
         let mut out = Vec::new();
