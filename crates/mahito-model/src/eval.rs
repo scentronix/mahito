@@ -184,6 +184,19 @@ pub(crate) struct Tool {
     pub operation: Operation,
     /// The bodies it keeps to, of those that are there. Missing: all of them.
     pub bodies: Option<Vec<String>>,
+    /// Whether it is the first of those that were put to work together, and the bodies of their own that they
+    /// came to.
+    pub first: bool,
+    pub own: Vec<Own>,
+    /// For a copy: the feature it repeats, and the how manieth copy it is.
+    pub copy: Option<(String, usize)>,
+}
+
+/// A body as it was when it was made, or cut off another.
+#[derive(Clone, Debug)]
+pub(crate) struct Own {
+    pub body: String,
+    pub faces: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -295,6 +308,8 @@ pub struct Model {
 pub(crate) struct Origin {
     /// The document as it was read, and afterwards. Both have the same features.
     pub before: Document,
+    /// The patterns whose copies were one body in the text it was read from, see [`Document::part`].
+    pub parted: Vec<String>,
     pub after: Document,
     pub registry: Registry,
     pub values: BTreeMap<String, (f64, Kind)>,
@@ -304,7 +319,7 @@ pub(crate) struct Origin {
 
 impl Model {
     pub fn new(doc: Document) -> Result<Model> {
-        Model::unsettled(doc).settled(0)
+        Model::unsettled(doc).settled(0)?.renewed()
     }
 
     pub(crate) fn unsettled(doc: Document) -> Model {
@@ -323,10 +338,11 @@ impl Model {
 
     /// Works out the features from one on, those before it being worked out, and notes it as an origin.
     fn settled(mut self, from: usize) -> Result<Model> {
-        let before = self.doc.clone();
+        let (before, parted) = (self.doc.clone(), Vec::new());
         let once = self.update(from)?;
         self.origin = Some(Arc::new(Origin {
             before,
+            parted,
             after: self.doc.clone(),
             registry: self.registry.clone(),
             values: self.values.clone(),
@@ -334,6 +350,29 @@ impl Model {
         }));
         self.unchanged = self.steps.len();
         Ok(self)
+    }
+
+    /// A document of the third format says which copies touch. In an older one they were one body, also those
+    /// of a pattern that is suppressed now, and it is worked out again without that body.
+    fn renewed(self) -> Result<Model> {
+        let Some(origin) = self.origin.as_ref().filter(|origin| origin.before.mahito < 3) else { return Ok(self) };
+        let mut doc = origin.before.clone();
+        let mut touching = self.doc.touching.clone();
+        let (mut all, mut suppressed) = (doc.clone(), false);
+        all.timeline.iter_mut().for_each(|f| suppressed |= std::mem::take(&mut f.suppressed));
+        if suppressed && doc.timeline.iter().any(|f| f.what.repeats() && !touching.contains(&f.id)) {
+            touching.extend(self.like(all).map(|model| model.doc.touching).unwrap_or_default());
+        }
+        touching.retain(|id| !doc.touching.contains(id));
+        if touching.is_empty() {
+            return Ok(self);
+        }
+        touching.iter().for_each(|pattern| doc.part(pattern));
+        let mut model = self.like(doc)?;
+        if let Some(origin) = model.origin.as_mut().and_then(Arc::get_mut) {
+            origin.parted = touching.into_iter().collect();
+        }
+        Ok(model)
     }
 
     /// Goes on from an origin, whose steps this has.
@@ -344,12 +383,17 @@ impl Model {
 
     /// The model that the text of the document works out to. This one can differ from it in how round
     /// faces are divided, when a feature is gone that asked for a division.
-    ///
-    /// Only what differs is worked out: features that are as they were at the origin, with nothing
-    /// different before them, and jobs that were done before, are taken over.
     pub fn afresh(&self) -> Result<Model> {
         let text = self.doc.to_json();
         let doc = Document::from_json(&text).map_err(|e| ModelError::new("BAD_DOCUMENT", e))?;
+        self.like(doc)?.renewed()
+    }
+
+    /// What another document works out to.
+    ///
+    /// Only what differs is worked out: features that are as they were at the origin, with nothing
+    /// different before them, and jobs that were done before, are taken over.
+    fn like(&self, doc: Document) -> Result<Model> {
         let mut model = Model::unsettled(doc);
         model.known = self.steps.iter().map(|step| step.made.clone()).collect();
         model.values = values(&model.doc)?;
@@ -407,8 +451,8 @@ impl Model {
         let before = &origin.before;
         // Going on from the middle, the document has to be as it was there.
         let known = origin.once && {
-            let Document { bodies, splits, counters, .. } = &origin.after;
-            (bodies, splits, counters) == (&before.bodies, &before.splits, &before.counters)
+            let Document { bodies, splits, touching, counters, .. } = &origin.after;
+            (bodies, splits, touching, counters) == (&before.bodies, &before.splits, &before.touching, &before.counters)
         };
         let mut model = Model::unsettled(before.clone());
         (model.registry, model.values) = (origin.registry.clone(), origin.values.clone());
@@ -556,6 +600,11 @@ impl Model {
         let listed = with_pieces(&self.doc, &list, |by, piece| by != id && !there.contains(piece));
         let Some(bodies) = self.doc.timeline[at].what.participants_mut() else { return };
         *bodies = Some(listed);
+        // Patterns take them from here. The bodies after this feature are the same either way.
+        let list: Vec<String> = list.into_iter().filter(|b| there.contains(b)).collect();
+        for tool in &mut self.steps[at].output.tools {
+            tool.bodies = Some(list.clone());
+        }
     }
 
     /// Takes a feature out. What is built on it has to do without.
@@ -565,6 +614,7 @@ impl Model {
             let gone = doc.timeline.remove(at);
             let prefix = format!("{}:", gone.id);
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
+            doc.touching.remove(&gone.id);
             // What a list still names, and what that was cut from: it goes on standing for it.
             let listed: BTreeSet<&String> =
                 doc.timeline.iter().filter_map(|feature| feature.what.participants()).flatten().collect();
@@ -781,6 +831,7 @@ impl Model {
             feature: String::new(),
             splits: Vec::new(),
             known: Vec::new(),
+            images: BTreeMap::new(),
         }
     }
 
@@ -841,13 +892,14 @@ fn written(feature: &Feature) -> String {
     serde_json::to_string(&Feature { name: String::new(), ..feature.clone() }).unwrap_or_default()
 }
 
-/// Which bodies of these features have names, and what is noted of pieces they left.
+/// Which bodies of these features have names, and what is noted of pieces they left and of their copies.
 fn given_to(doc: &Document, features: &[Feature]) -> String {
     let own =
         |key: &String| features.iter().any(|f| key.strip_prefix(&f.id).is_some_and(|k| k.starts_with([':', ' '])));
     let bodies: Vec<&String> = doc.bodies.keys().filter(|key| own(key)).collect();
     let splits: Vec<_> = doc.splits.iter().filter(|(key, _)| own(key)).collect();
-    serde_json::to_string(&(bodies, splits)).unwrap_or_default()
+    let touching: Vec<&String> = doc.touching.iter().filter(|id| features.iter().any(|f| f.id == **id)).collect();
+    serde_json::to_string(&(bodies, splits, touching)).unwrap_or_default()
 }
 
 /// Every parameter's value.
@@ -1218,6 +1270,8 @@ pub(crate) struct Work<'a> {
     /// The bodies it has cut so far, as the document keeps their pieces.
     splits: Vec<String>,
     known: Vec<Arc<Made>>,
+    /// For each copy it makes of other features, which body there stands for which of the original's.
+    images: BTreeMap<usize, BTreeMap<String, String>>,
 }
 
 impl Work<'_> {
@@ -1245,6 +1299,18 @@ impl Work<'_> {
         };
         self.step.made.push(made.clone());
         Ok(made)
+    }
+
+    /// Whether some of these solids would be one body if they were put together.
+    fn touch(&mut self, solids: &[Arc<Solid>]) -> bool {
+        let mut bounds: Vec<_> = solids.iter().map(|solid| solid.bounds()).collect();
+        bounds.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let close = bounds.iter().enumerate().any(|(i, one)| {
+            let mut beside = bounds[i + 1..].iter().take_while(|b| b.min.x <= one.max.x + 1e-6);
+            beside.any(|b| b.touches(one, 1e-6))
+        });
+        let apart = || solids.iter().map(|solid| lumps(solid).len()).sum();
+        close && self.made(Job::United(solids.to_vec())).is_ok_and(|whole| whole.lumps().len() < apart())
     }
 
     fn boundary(&self, solid: &Arc<Solid>) -> Arc<Brep> {
@@ -1520,6 +1586,9 @@ impl Work<'_> {
                     shape: Recipe::Prism { plane, profile, from, to, taper, ends },
                     operation: e.operation,
                     bodies: e.bodies.clone(),
+                    first: false,
+                    own: Vec::new(),
+                    copy: None,
                 });
             };
             // Backwards is forwards on the plane's other side.
@@ -1607,6 +1676,9 @@ impl Work<'_> {
                 },
                 operation: r.operation,
                 bodies: r.bodies.clone(),
+                first: false,
+                own: Vec::new(),
+                copy: None,
             });
         }
         self.apply(tools)
@@ -1708,6 +1780,9 @@ impl Work<'_> {
             },
             operation: s.operation,
             bodies: s.bodies.clone(),
+            first: false,
+            own: Vec::new(),
+            copy: None,
         });
         self.apply(tools.collect())
     }
@@ -1788,6 +1863,9 @@ impl Work<'_> {
                 },
                 operation: Operation::Cut,
                 bodies: h.bodies.clone(),
+                first: false,
+                own: Vec::new(),
+                copy: None,
             });
         }
         self.apply(tools)?;
@@ -1853,23 +1931,61 @@ impl Work<'_> {
     }
 
     /// Puts the tools to work on the component's bodies.
-    fn apply(&mut self, tools: Vec<Tool>) -> Result<()> {
+    fn apply(&mut self, mut tools: Vec<Tool>) -> Result<()> {
+        if !self.model.doc.touching.is_empty() {
+            let mut listed = tools.iter().filter_map(|tool| tool.bodies.as_ref()).flatten();
+            listed.try_for_each(|id| self.parted(id).map_or(Ok(()), Err))?;
+        }
         let mut at = 0;
+        let mut hit = false;
+        let mut copies: Vec<Arc<Solid>> = Vec::new();
         while at < tools.len() {
-            // Tools with the same job go together: one boolean instead of one each.
-            let end = (at..tools.len())
-                .find(|&i| tools[i].operation != tools[at].operation || tools[i].bodies != tools[at].bodies)
-                .unwrap_or(tools.len());
-            let solid = self.united(&tools[at..end])?;
             let (operation, only) = (tools[at].operation, self.keeps_to(&tools[at]));
-            let hit = self.operate(&solid, operation, only.as_ref().map(|list| list.iter().collect()))?;
-            if !hit && matches!(operation, Operation::Cut | Operation::Intersect) {
-                return Err(ModelError::model(if only.is_none() {
-                    "There is no body there to cut or intersect."
-                } else {
-                    "None of the bodies it keeps to is there to cut or intersect: those given as \
-                     `participantBodies` or changed when it was made."
-                }));
+            // Tools with the same job go together: one boolean instead of one each. But what is a body of its
+            // own in the original is one in every copy, and of a body that is copied along, the pieces that the
+            // next one keeps to are only known after this one.
+            let joins = |tool: &Tool| {
+                let listed = only.is_some() && !(tool.own.is_empty() && self.images.is_empty());
+                let alone = tool.first && (operation == Operation::New || listed);
+                let same = tool.copy == tools[at].copy && tool.bodies == tools[at].bodies;
+                tool.operation == operation && !alone && (same || self.keeps_to(tool) == only)
+            };
+            let end = (at + 1..tools.len()).find(|&i| !joins(&tools[i])).unwrap_or(tools.len());
+            let solid = self.united(&tools[at..end])?;
+            if operation == Operation::New && tools[at].copy.is_some() {
+                copies.push(solid.clone());
+            }
+            let (bodies, splits) = (self.step.output.bodies.len(), self.splits.len());
+            let there: BTreeSet<&String> = self.step.bodies.iter().map(|b| &b.id).collect();
+            let present: Option<Vec<String>> =
+                only.as_ref().map(|only| only.iter().filter(|id| there.contains(id)).cloned().collect());
+            let met = self.operate(&solid, operation, present.as_ref().map(|list| list.iter().collect()))?;
+            let own = if met { Vec::new() } else { self.own_since(bodies) };
+            if let Some((of, nth)) = tools[at].copy.clone() {
+                self.pair(nth, &tools[at].own, &own);
+                self.pair_pieces(&of, nth, splits);
+            }
+            for tool in &mut tools[at..end] {
+                (tool.bodies, tool.first, tool.own) = (present.clone(), false, Vec::new());
+            }
+            (tools[at].first, tools[at].own) = (true, own);
+            // Some copies may miss, but not all.
+            hit |= met;
+            if tools.get(end).is_none_or(|next| next.operation != operation) {
+                if !hit && matches!(operation, Operation::Cut | Operation::Intersect) {
+                    return Err(ModelError::model(if only.is_none() {
+                        "There is no body there to cut or intersect."
+                    } else {
+                        "None of the bodies it keeps to is there to cut or intersect: those given as \
+                         `participantBodies` or changed when it was made. Copies in patterns and mirrors keep \
+                         to them too, and take none that was added later."
+                    }));
+                }
+                hit = false;
+                if !self.model.doc.touching.contains(&self.feature) && self.touch(&copies) {
+                    self.model.doc.touching.insert(self.feature.clone());
+                }
+                copies.clear();
             }
             at = end;
         }
@@ -1896,12 +2012,70 @@ impl Work<'_> {
         Ok(Arc::new(all.finish()))
     }
 
-    /// The bodies that a tool keeps to now, if it has a list: those, and the pieces cut off them since.
+    /// The bodies that a tool keeps to now, if it has a list: those, and the pieces cut off them since. In a
+    /// copy, a body that is copied along has its copy in its place.
     fn keeps_to(&self, tool: &Tool) -> Option<Vec<String>> {
+        let list = tool.bodies.as_ref()?;
         let doc = &self.model.doc;
-        let since = doc.position(&self.feature);
-        let takes = |by: &str, _: &str| doc.position(by) >= since;
-        Some(standing(doc, &self.step, &with_pieces(doc, tool.bodies.as_ref()?, takes)))
+        let (of, none) = (tool.copy.as_ref(), BTreeMap::new());
+        let since = doc.position(of.map_or(&self.feature, |(of, _)| of));
+        let images = of.and_then(|(_, nth)| self.images.get(nth)).unwrap_or(&none);
+        let copied: Vec<String> = list.iter().map(|id| images.get(id).unwrap_or(id).clone()).collect();
+        // A piece that the original left out is left out in the copy.
+        let left_out = images.iter().filter(|(was, _)| !list.contains(was)).map(|(_, now)| now.as_str());
+        let left_out: BTreeSet<&str> = left_out.collect();
+        let takes = |by: &str, piece: &str| doc.position(by) >= since && !left_out.contains(piece);
+        Some(standing(doc, &self.step, &with_pieces(doc, &copied, takes)))
+    }
+
+    /// The bodies it has made since there were so many, as they are now.
+    fn own_since(&self, count: usize) -> Vec<Own> {
+        let made = self.step.output.bodies[count..].iter();
+        let made = made.filter_map(|id| self.step.bodies.iter().find(|b| b.id == *id));
+        made.map(|b| Own { body: b.id.clone(), faces: names_in(&b.solid) }).collect()
+    }
+
+    /// Notes which bodies of a copy stand for which of the original's: those whose faces came from the same.
+    fn pair(&mut self, nth: usize, originals: &[Own], copies: &[Own]) {
+        let suffix = format!("#{}.{}", self.feature, nth + 1);
+        let mut fits: Vec<(usize, usize, usize)> = Vec::new();
+        for (j, copy) in copies.iter().enumerate() {
+            let faces: Vec<String> =
+                copy.faces.iter().map(|l| l.strip_suffix(&*suffix).unwrap_or(l).to_owned()).collect();
+            fits.extend(originals.iter().enumerate().map(|(i, was)| (unlike(&was.faces, &faces), i, j)));
+        }
+        fits.sort_unstable();
+        let images = self.images.entry(nth).or_default();
+        let mut taken: BTreeSet<&String> = BTreeSet::new();
+        let mut found: BTreeSet<&String> = BTreeSet::new();
+        for (_, i, j) in fits {
+            let (was, now) = (&originals[i].body, &copies[j].body);
+            if !found.contains(was) && !taken.contains(now) {
+                found.insert(was);
+                taken.insert(now);
+                images.insert(was.clone(), now.clone());
+            }
+        }
+    }
+
+    /// The same for the pieces of a body that was copied along, which the copy has just cut apart.
+    fn pair_pieces(&mut self, of: &str, nth: usize, since: usize) {
+        for i in since..self.splits.len() {
+            let doc = &self.model.doc;
+            let made = |s: &Split| -> Vec<Own> {
+                s.pieces.iter().map(|p| Own { body: p.body.clone(), faces: p.faces.clone() }).collect()
+            };
+            let Some(split) = doc.apart().find(|s| s.key == self.splits[i]) else { continue };
+            let Some((was, _)) = self.images.get(&nth).and_then(|all| all.iter().find(|(_, now)| *now == split.body))
+            else {
+                continue;
+            };
+            let originals: Vec<Own> =
+                doc.apart().filter(|s| s.by == of && s.body == was).flat_map(|s| made(&s)).collect();
+            let there = |m: &Own| self.step.bodies.iter().any(|b| b.id == m.body);
+            let copies: Vec<Own> = made(&split).into_iter().filter(there).collect();
+            self.pair(nth, &originals, &copies);
+        }
     }
 
     /// Does it with the bodies of the component, or only some. Returns whether it met one.
@@ -1969,9 +2143,10 @@ impl Work<'_> {
     }
 
     fn new_body(&mut self, solid: Lump) -> String {
-        // The pieces this feature left before are bodies too, also while they are gone.
+        // The pieces this feature cut off before are bodies too, also while they are gone. What it cut them off
+        // can be one it makes itself, and gets the same id again.
         let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
-        let kept = |id: &str| splits().any(|split| split.pieces.iter().any(|piece| piece.body == id));
+        let kept = |id: &str| splits().any(|split| split.off().any(|(piece, _)| piece == id));
         let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
         let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
         self.add_body(id.clone(), solid);
@@ -2158,12 +2333,20 @@ impl Work<'_> {
     }
 
     fn body(&self, id: &str) -> Result<Arc<Body>> {
-        self.step
-            .bodies
-            .iter()
-            .find(|b| b.id == id)
-            .cloned()
-            .ok_or_else(|| ModelError::new("LOST_REFERENCE", format!("The body '{id}' is not there.")))
+        self.step.bodies.iter().find(|b| b.id == id).cloned().ok_or_else(|| {
+            let gone = || ModelError::new("LOST_REFERENCE", format!("The body '{id}' is not there."));
+            self.parted(id).unwrap_or_else(gone)
+        })
+    }
+
+    /// What is wrong with naming a body that was several copies in an older document.
+    fn parted(&self, id: &str) -> Option<ModelError> {
+        let name = self.model.doc.parted(id)?;
+        let why = format!(
+            "'{name}' was several copies that touch each other, or a piece of them. They are bodies of their own \
+             now, as in Fusion. Make the feature again with those it is for."
+        );
+        Some(ModelError::new("LOST_REFERENCE", why))
     }
 
     fn combine(&mut self, c: &Combine) -> Result<()> {
@@ -2205,6 +2388,13 @@ impl Work<'_> {
                 Ok(())
             }
             Repeated::Features(ids) => {
+                let mut ids: Vec<&String> = ids.iter().collect();
+                // In the order they were made in, for a copy to find the copy of the body it keeps to, whatever
+                // order they were picked in. That of an older document stays.
+                let doc = &self.model.doc;
+                if ids.iter().any(|id| doc.feature(id).is_some_and(|f| f.what.participants().is_some())) {
+                    ids.sort_by_key(|id| doc.position(id));
+                }
                 let mut tools = Vec::new();
                 for id in ids {
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
@@ -2212,8 +2402,7 @@ impl Work<'_> {
                     for (k, by) in moves.iter().enumerate() {
                         tools.extend(output.tools.iter().map(|t| Tool {
                             shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
-                            // The copies take all they meet.
-                            bodies: None,
+                            copy: Some((id.clone(), k)),
                             ..t.clone()
                         }));
                     }

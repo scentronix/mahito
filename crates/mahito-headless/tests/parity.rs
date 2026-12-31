@@ -470,6 +470,82 @@ fn kept_designs_are_the_same() {
     });
 }
 
+/// So is one of a document from before lists of bodies and copies that touch, which is changed when it is read:
+/// also if its patterns are suppressed, and when they are not any more.
+#[test]
+fn kept_older_designs_are_the_same() {
+    let bytes_of = |model: &Model| {
+        let _ = model.outline();
+        (model.packed(), model.doc.to_json())
+    };
+    let read = |text: &str| Model::new(Document::from_json(text).expect("it reads")).expect("it works out");
+    let older = |name: &str, model: &Model| {
+        let mut wrong = String::new();
+        for (listed, suppressed) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut doc = model.doc.clone();
+            doc.touching.clear();
+            let mut patterns = Vec::new();
+            for (i, feature) in doc.timeline.iter_mut().enumerate() {
+                if let Some(bodies) = feature.what.participants_mut().filter(|_| !listed) {
+                    *bodies = None;
+                }
+                if suppressed && ["R-Pattern", "C-Pattern", "Mirror"].contains(&feature.what.word()) {
+                    feature.suppressed = true;
+                    patterns.push(i);
+                }
+            }
+            if suppressed && patterns.is_empty() {
+                continue;
+            }
+            let text = doc.to_json();
+            let text = ["2,", "3,"]
+                .iter()
+                .fold(text, |text, n| text.replacen(&format!("\"mahito\": {n}"), "\"mahito\": 1,", 1));
+            let fresh = read(&text);
+            let back = Model::unpacked(&text, &fresh.packed().expect("nothing was changed")).expect("it reads");
+            if bytes_of(&back) != bytes_of(&fresh) || back.outline() != fresh.outline() {
+                let _ = writeln!(wrong, "{name}, {listed} {suppressed}: read back it is another one");
+            }
+            // Whichever one goes on from, the next command has the same.
+            for mut live in [back, fresh] {
+                let at = patterns.first().copied().unwrap_or_default();
+                let wake = |doc: &mut Document| {
+                    patterns.iter().for_each(|i| doc.timeline[*i].suppressed = false);
+                    Ok(())
+                };
+                live.change(at, wake).expect("it works out");
+                let next = read(&live.doc.to_json());
+                if bytes_of(&live.afresh().expect("it works out")) != bytes_of(&next) {
+                    let _ = writeln!(wrong, "{name}, {listed} {suppressed}: taken over it is another one");
+                }
+                if live.first_issue() != next.first_issue() {
+                    let _ = writeln!(wrong, "{name}, {listed} {suppressed}: the next one says otherwise");
+                }
+            }
+        }
+        wrong
+    };
+    every_case(|name, host, _| older(name, &host.model()));
+
+    // What names a body that several copies were is lost, also for the features in the middle of the timeline.
+    let row = r#"
+        const rows = root.features.rectangularPatternFeatures, all = root.features.combineFeatures
+        const row = (distance) => rows.add(rows.createInput(collection([box(0, 0, 2, 2, "10 mm")]), root.xConstructionAxis, value("3"), value(distance), F.PatternDistanceType.SpacingPatternDistanceType))
+        const at = (x) => root.bRepBodies.toArray().find((b) => Math.abs(b.boundingBox.minPoint.x - x) < 1e-6)
+        const join = (x) => all.add(all.createInput(at(0), collection([at(x)])))"#;
+    let named = build(&format!(
+        "{row}\nrow('20 mm'); join(2); for (let i = 1; i < 8; i += 1) box(0.2 * i, 0.5, 0.2 * i + 0.1, 1, '10 mm', CUT)"
+    ));
+    // Nobody has seen yet that these copies touch.
+    let asleep = build(&format!(
+        "{row}\nconst it = row('60 mm'); join(6); it.isSuppressed = true; it.distanceOne.expression = '20 mm'"
+    ));
+    let wrong = [("named", &named), ("asleep", &asleep)].map(|(name, model)| older(name, model)).concat();
+    assert!(wrong.is_empty(), "{wrong}");
+    assert!(asleep.doc.touching.is_empty());
+    assert_eq!(bytes_of(&asleep.afresh().expect("it works out")), bytes_of(&read(&asleep.doc.to_json())));
+}
+
 /// What has to be the same in two documents that mean the same.
 fn facts(headless: Headless) -> Value {
     let host: Arc<dyn Host> = Arc::new(headless);

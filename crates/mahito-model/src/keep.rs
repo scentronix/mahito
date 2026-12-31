@@ -9,10 +9,11 @@ use std::sync::Arc;
 use mahito_kernel::{Frame, Keep, Registry, Solid, keep};
 
 use crate::doc::{Document, Operation};
-use crate::eval::{Body, Lump, Model, ModelError, Origin, Output, Recipe, Step, Tool, values};
+use crate::eval::{Body, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, Tool, values};
 
 keep!(struct Output { frame, bodies, tools });
-keep!(struct Tool { shape, operation, bodies });
+keep!(struct Tool { shape, operation, bodies, first, own, copy });
+keep!(struct Own { body, faces });
 keep!(enum Recipe {
     0 Prism { plane, profile, from, to, taper, ends },
     1 Turned { axis, profile, start, sweep, ends },
@@ -67,6 +68,7 @@ impl Model {
         }
         let mut out = Vec::new();
         serde_json::to_string(&origin.after).ok()?.put(&mut out);
+        origin.parted.put(&mut out);
         origin.registry.put(&mut out);
         origin.once.put(&mut out);
         // Every field is named, here and below, so that a new one does not compile until it is kept.
@@ -121,12 +123,14 @@ impl Model {
     /// they only have to for the same text and the same build of Mahito.
     pub fn unpacked(text: &str, mut from: &[u8]) -> Option<Model> {
         let from = &mut from;
-        let before = Document::from_json(text).ok()?;
+        let mut before = Document::from_json(text).ok()?;
         let after: Document = serde_json::from_str(&String::take(from)?).ok()?;
         // Whoever goes by the one goes through the other with it.
         if after.timeline.len() != before.timeline.len() {
             return None;
         }
+        let parted: Vec<String> = Vec::take(from)?;
+        parted.iter().for_each(|pattern| before.part(pattern));
         let registry = Registry::take(from)?;
         let once = bool::take(from)?;
         let mut steps = Vec::with_capacity(after.timeline.len());
@@ -152,7 +156,7 @@ impl Model {
             return None;
         }
         let values = values(&after).ok()?;
-        let origin = Origin { before, after, registry, values, once };
+        let origin = Origin { before, parted, after, registry, values, once };
         let mut model = Model::unsettled(origin.after.clone());
         (model.unchanged, model.steps) = (steps.len(), steps);
         model.resume(origin);
