@@ -478,6 +478,28 @@ fn a_joint_with_its_first_part_pinned_is_pushed_and_pulled() {
     }
 }
 
+/// Fusion puts a copy that is to be in the origin where the first one is.
+#[test]
+fn a_copy_in_the_origin_is_pushed_there() {
+    let model = build(
+        r#"const shift = (x) => { const m = C.Matrix3D.create(); m.translation = vector(x, 0, 0); return m }
+        const part = (x) => {
+          const o = root.occurrences.addNewComponent(shift(x)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return o }
+        const side = (o, high) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", high), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const input = root.joints.createInput(side(part(9), false), side(part(5), true))
+        input.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection)
+        root.joints.add(input).jointMotion.rotationValue = 0.5
+        const copy = root.occurrences.addExistingComponent(root.occurrences.item(1).component, shift(20)); copy.transform2 = shift(0)"#,
+    );
+    let (report, there) = pushed(&model);
+    let note = "Component2:2: put where it is now. Where it was before that was left out, so grounding does not bring it back there";
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([note])));
+    let mut wrong = String::new();
+    compare("copy", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
+}
+
 /// Fusion puts a copy in a turned component somewhere else than its matrix says.
 #[test]
 fn copies_in_turned_components_are_pushed_to_where_they_are() {
@@ -493,10 +515,14 @@ fn copies_in_turned_components_are_pushed_to_where_they_are() {
         root.occurrences.addExistingComponent(one, at(0, 50, 0, 35)) // from here on both are there twice
         const inTwo = part(at(7, 8, 9, -50), two), copies = []
         for (const to of [root, one, two]) for (const own of [inRoot, inOne, inTwo])
-          for (const place of [at(5, 6, 7, 10), at(9, 9, 9)]) copies.push(to.occurrences.addExistingComponent(own, place))"#,
+          for (const place of [at(5, 6, 7, 10), at(9, 9, 9)]) copies.push(to.occurrences.addExistingComponent(own, place))
+        // Every second one is in the origin of its component.
+        copies.filter((_, i) => i % 2 === 1).forEach((o) => { o.isGroundToParent = false; o.transform2 = at(0, 0, 0) })"#,
     );
     let (report, there) = pushed(&model);
-    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    // The parts that were moved are told in one.
+    let notes = report["result"]["notes"].as_array().map(Vec::len);
+    assert_eq!((&report["error"], notes), (&json!(null), Some(1)));
     let mut wrong = String::new();
     compare("copies", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
     assert_eq!(wrong, "");

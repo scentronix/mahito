@@ -426,6 +426,17 @@
         components.set(f.places, made.component);
         call(made.component, outline.components.find((c) => c.id === f.places).name);
       }
+      // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. It can be put elsewhere
+      // from just after it, seen from the root, with the timeline rolled back.
+      if (known && made.initialTransform.asArray().some((v, i) => Math.abs(v - f.transform[i]) > 1e-9)) {
+        const last = component.sketches.add(component.xYConstructionPlane); // there has to be something to roll back
+        made.timelineObject.rollTo(false);
+        const within = firstOf(f.component), seen = within === null ? made : made.createForAssemblyContext(within);
+        seen.initialTransform = product(stands(f.component), matrix);
+        design.timeline.moveToEnd();
+        last.deleteMe();
+        forward();
+      }
       if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
       return made;
     },

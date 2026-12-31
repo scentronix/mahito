@@ -241,6 +241,7 @@ of its features. Some of what all that settled:
   the one that is met first from the root down, each with all that is in it before the next. A document has the place
   that comes of it, and `ma push` works out the matrix for that.
 - `initialTransform` is set as seen from the root.
+- Rolling the timeline back undoes what joints were driven to. In Mahito they stay as they are.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
