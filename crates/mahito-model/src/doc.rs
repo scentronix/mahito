@@ -19,9 +19,10 @@ use crate::units::{Kind, Units};
 /// the fifth with materials, with where a sketch on a face or on a plane parallel to one lies, with which face a curve
 /// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
 /// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
-/// which they do not know, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
-/// would turn round, or with a side of several curves that is one face, which they would cut up, and the sixth with
-/// sheet metal, which they cannot read. All others are of the first.
+/// which they do not know, or with a joint that they have beside the middle of a face, or with a curve from a
+/// file that looks down or an edge that runs as in Fusion, which they would turn round, or with a side of several
+/// curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read. All
+/// others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +137,9 @@ pub struct Feature {
     /// mirror or where a join makes two ends one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otherwise: bool,
+    /// The same of a joint: whether it sits elsewhere on a face than up to 0.1.4, or may do so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     #[serde(flatten)]
     pub what: What,
 }
@@ -208,13 +212,15 @@ impl What {
         }
     }
 
-    /// Whether its edges run, or its copies turn, as in Fusion: see [`Extrude::forward`] and [`Circular::forward`].
+    /// Whether its edges run, its copies turn or its ends sit as in Fusion: see [`Extrude::forward`],
+    /// [`Circular::forward`] and [`JointEnd::centred`].
     pub(crate) fn is_forward(&self) -> bool {
         match self {
             What::Extrude(Extrude { forward, .. })
             | What::Revolve(Revolve { forward, .. })
             | What::Sweep(Sweep { forward, .. })
             | What::Circular(Circular { forward, .. }) => *forward,
+            What::Joint(j) => j.one.centred || j.two.centred,
             _ => false,
         }
     }
@@ -858,6 +864,10 @@ pub struct JointEnd {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<String>,
     pub on: Spot,
+    /// Whether it is in the middle that Fusion gives a flat face. In a document of before the fifth format it can
+    /// be beside that on a face with a slant or an arc, and has to stay where it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub centred: bool,
 }
 
 /// The middle of a flat face or of a round edge, or a point.
@@ -1012,7 +1022,14 @@ impl Document {
         };
         let of = |f: &Feature| match &f.what {
             What::Sheet(_) => 6,
-            what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) || f.otherwise => 5,
+            what if newest(what)
+                || self.long_sides(what) == Some(true)
+                || names_long_sides(what)
+                || f.otherwise
+                || f.elsewhere =>
+            {
+                5
+            }
             What::Sketch(s) if s.curves.iter().any(|c| c.fixed || c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,

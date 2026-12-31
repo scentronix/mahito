@@ -15,7 +15,7 @@ use mahito_kernel::{
 
 use crate::datum::VertexRef;
 use crate::doc::*;
-use crate::place::Axes;
+use crate::place::{Axes, middle};
 use crate::sheet::{Length, Rule};
 use crate::sketch::{Entity, Found, Meant, REGROUPED, Shape, Sketch};
 use crate::thread::measures;
@@ -789,6 +789,7 @@ impl Model {
                 component: component.to_owned(),
                 suppressed: false,
                 otherwise: false,
+                elsewhere: false,
                 what,
             });
             Ok(id)
@@ -1070,6 +1071,7 @@ impl Model {
             places: Vec::new(),
             copied: BTreeMap::new(),
             otherwise: false,
+            elsewhere: false,
             unsure: false,
             asleep: false,
         }
@@ -1111,7 +1113,9 @@ impl Model {
                     Work { step: before.clone(), feature: id, asleep: true, ..self.work(&feature.component) };
                 // One that lacks its profile could not be made by an older Mahito either.
                 let _ = work.run(&mut feature.what);
-                self.doc.timeline[i].otherwise = work.otherwise || work.unsure;
+                let (otherwise, elsewhere) = (work.otherwise || work.unsure, work.elsewhere);
+                let feature = &mut self.doc.timeline[i];
+                (feature.otherwise, feature.elsewhere) = (otherwise, elsewhere);
             }
             if let What::Rectangular(p) = &mut feature.what {
                 let work = Work { step: before, feature: feature.id.clone(), ..self.work(&feature.component) };
@@ -1126,6 +1130,7 @@ impl Model {
         let mut step = match work.run(&mut feature.what).and_then(|()| work.measured()) {
             Ok(()) => {
                 feature.otherwise = work.otherwise || work.changed().any(|b| b.solid.runs_otherwise());
+                feature.elsewhere = work.elsewhere;
                 work.keep_threads(&before.bodies);
                 let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
@@ -1133,7 +1138,9 @@ impl Model {
                 step
             }
             Err(e) => {
-                self.doc.timeline[i].otherwise = asked && (work.otherwise || work.unsure);
+                let (otherwise, elsewhere) = (asked && (work.otherwise || work.unsure), work.elsewhere);
+                let feature = &mut self.doc.timeline[i];
+                (feature.otherwise, feature.elsewhere) = (otherwise, elsewhere);
                 Step { issue: Some(e), lines: self.registry.count(), ..before }
             }
         };
@@ -1696,6 +1703,8 @@ pub(crate) struct Work<'a> {
     copied: BTreeMap<String, (String, usize)>,
     /// Whether edges run another way than up to 0.1.4 because their faces rank otherwise.
     otherwise: bool,
+    /// Whether a joint sits elsewhere on a face than up to 0.1.4.
+    elsewhere: bool,
     /// Whether that may be so by what the feature sweeps, for one that is not made.
     unsure: bool,
     /// It is suppressed: nothing comes of it but that.
@@ -2027,7 +2036,14 @@ impl Work<'_> {
                 self.step.output.frame = Some(at);
                 Ok(())
             }
-            What::Joint(j) => self.joint(j),
+            What::Joint(j) => {
+                let made = self.joint(j);
+                if made.is_err() || self.asleep {
+                    // Where its ends are may not have been looked at, and the format goes by that.
+                    let _ = [&j.one, &j.two].map(|end| self.joint_end(&mut end.clone()));
+                }
+                made
+            }
         }
     }
 
@@ -2041,9 +2057,7 @@ impl Work<'_> {
                 if !known && !axes.is_along(brep, f) {
                     return Err(ModelError::needs_fusion("A sketch on this face of sheet metal, which has turned,"));
                 }
-                *axes = axes
-                    .followed(brep, f)
-                    .ok_or_else(|| ModelError::needs_fusion("A sketch on a face that has turned nearly right over"))?;
+                *axes = axes.followed(brep, f)?;
                 axes.frame()
             }
             (plane @ PlaneRef::Feature(_), Some(axes)) => {
@@ -3601,7 +3615,7 @@ impl Work<'_> {
     }
 
     /// A joint's frame on one side: in its component, and where that component is.
-    fn joint_end(&self, end: &mut JointEnd) -> Result<(Frame, Frame)> {
+    fn joint_end(&mut self, end: &mut JointEnd) -> Result<(Frame, Frame)> {
         let (component, place) = match &end.occurrence {
             None => (self.component.clone(), Frame::WORLD),
             Some(id) => match self.model.doc.feature(id).map(|f| &f.what) {
@@ -3618,8 +3632,14 @@ impl Work<'_> {
             Spot::Face(r) => {
                 let (body, f) = find_face(bodies.clone(), r).ok_or_else(|| lost("face"))?;
                 renew_face(r, face_ref(bodies, body.brep(), f, &Frame::WORLD));
-                face_spot(body.brep(), f)
-                    .ok_or_else(|| ModelError::needs_fusion("A joint on a face that is not flat"))?
+                let older = face_spot(body.brep(), f, false)?;
+                if end.centred {
+                    let spot = face_spot(body.brep(), f, true);
+                    self.elsewhere |= !spot.as_ref().is_ok_and(|(o, _)| o.dist(older.0) < 1e-6);
+                    spot?
+                } else {
+                    older
+                }
             }
             Spot::Edge(r) => {
                 let (body, e) = find_edge(bodies.clone(), r).ok_or_else(|| lost("edge"))?;
@@ -3723,9 +3743,13 @@ fn along(brep: &Brep, f: usize, o: V3, way: V3) -> (f64, f64) {
     heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| (low.min(h), high.max(h)))
 }
 
-/// Where a joint on a flat face sits, and the way it points.
-pub fn face_spot(brep: &Brep, f: usize) -> Option<(V3, V3)> {
-    brep.surface(f).is_plane().then(|| (middle(brep, f), brep.normal(f, brep.faces[f].inside)))
+/// Where a joint on a flat face sits, and the way it points: see [`JointEnd::centred`].
+pub fn face_spot(brep: &Brep, f: usize, centred: bool) -> Result<(V3, V3)> {
+    if !brep.surface(f).is_plane() {
+        return Err(ModelError::needs_fusion("A joint on a face that is not flat"));
+    }
+    let o = if centred { middle(brep, f)? } else { older_middle(brep, f) };
+    Ok((o, brep.normal(f, brep.faces[f].inside)))
 }
 
 /// The same for a round edge: its centre, and the axis the edge turns about.
@@ -3737,9 +3761,9 @@ pub fn edge_spot(brep: &Brep, e: usize) -> Option<(V3, V3)> {
     }
 }
 
-/// The point Fusion calls the centre of a flat face: a round face's own centre, and otherwise
-/// the middle of what its outer boundary spans.
-fn middle(brep: &Brep, f: usize) -> V3 {
+/// Where Mahito had a joint on a flat face before the fifth format: in the middle of the points its outer
+/// boundary is known at, along axes of its own.
+fn older_middle(brep: &Brep, f: usize) -> V3 {
     let face = &brep.faces[f];
     if let Some(outer) = face.loops.first() {
         if let [(e, _)] = outer[..]

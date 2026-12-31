@@ -10,7 +10,7 @@ use mahito_script::{Failure, Value};
 
 use crate::brep::no_path;
 use crate::features::Input;
-use crate::{Args, Got, List, Obj, Path, State, needs_fusion};
+use crate::{Args, Got, List, Obj, Path, State, failure, needs_fusion};
 
 /// One side of a joint: a frame on a part.
 #[derive(Clone, Debug)]
@@ -320,11 +320,11 @@ impl State {
                 _ => return Ok(None),
             },
         };
-        Ok(self.joint_side(entity).ok())
+        Ok(self.joint_side(entity, end.centred).ok())
     }
 
-    /// The joint frame on a face, an edge or a point.
-    fn joint_side(&mut self, entity: Obj) -> Got<Side> {
+    /// The joint frame on a face, an edge or a point. On a face in the middle that Fusion gives it if it is `centred`.
+    fn joint_side(&mut self, entity: Obj, centred: bool) -> Got<Side> {
         let anything = || needs_fusion("A joint on anything but a flat face, a round edge or a point");
         let (path, home) = match &entity {
             Obj::Face(site, _) | Obj::Edge(site, _) | Obj::Vertex(site, _) => {
@@ -346,19 +346,16 @@ impl State {
         // The point is where it is in the assembly, but the axes are as they are in the part:
         // that is how Fusion tells them, and what it lines up.
         let place = self.frame_at(&path);
-        let square = |spot: Option<(V3, V3)>| {
-            let (o, n) = spot.ok_or_else(anything)?;
-            Ok::<_, Failure>(joint_frame(o, place.inverse().dir(n)))
-        };
+        let square = |(o, n): (V3, V3)| joint_frame(o, place.inverse().dir(n));
         let point = |o: V3| Frame { o, ..Frame::WORLD };
         let (on, frame) = match &entity {
             Obj::Face(site, f) => {
                 let (site, f) = self.current_face(site, *f)?;
-                (Spot::Face(self.face_of(&site, f)), square(face_spot(&site.brep, f))?)
+                (Spot::Face(self.face_of(&site, f)), square(face_spot(&site.brep, f, centred).map_err(failure)?))
             }
             Obj::Edge(site, e) => {
                 let (site, e) = self.current_edge(site, *e)?;
-                (Spot::Edge(self.edge_of(&site, e)), square(edge_spot(&site.brep, e))?)
+                (Spot::Edge(self.edge_of(&site, e)), square(edge_spot(&site.brep, e).ok_or_else(anything)?))
             }
             Obj::Vertex(site, v) => {
                 let (site, v) = self.current_vertex(site, *v)?;
@@ -367,7 +364,8 @@ impl State {
             Obj::Place(_, id) => (Spot::Point(self.point_ref(&entity)?), point(place.point(self.frame_of(id)?.o))),
             _ => (Spot::Point(self.point_ref(&entity)?), point(place.o)),
         };
-        Ok(Side { end: JointEnd { occurrence, on }, frame, entity: Box::new(entity) })
+        let centred = centred && matches!(on, Spot::Face(_));
+        Ok(Side { end: JointEnd { occurrence, on, centred }, frame, entity: Box::new(entity) })
     }
 
     pub(crate) fn joint_geometry(&mut self, name: &str, args: &Args) -> Got<Option<Value>> {
@@ -375,7 +373,7 @@ impl State {
             let wanted = "a BRepVertex or a ConstructionPoint";
             let entity = self.obj(args, 0, wanted)?;
             let side = match &entity {
-                Obj::Vertex(..) | Obj::Place(..) | Obj::OriginPoint(..) => self.joint_side(entity)?,
+                Obj::Vertex(..) | Obj::Place(..) | Obj::OriginPoint(..) => self.joint_side(entity, true)?,
                 Obj::SketchPoint(..) => return Err(needs_fusion("A joint on a sketch point")),
                 _ => return Err(args.wrong(0, wanted)),
             };
@@ -399,7 +397,7 @@ impl State {
             return Err(needs_fusion("A joint anywhere but at the centre")
                 .hint("Use adsk.fusion.JointKeyPointTypes.CenterKeyPoint."));
         }
-        let side = self.joint_side(entity)?;
+        let side = self.joint_side(entity, true)?;
         Ok(Some(self.put(Obj::JointSide(side))))
     }
 

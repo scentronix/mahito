@@ -469,6 +469,11 @@ of its features. Some of what all that settled:
 - An outline has one line along a side of several (`joined`). Its curves keep the names they came with. While those
   have come apart or together since, nothing is made with the outline (`regrouped`), as what Fusion has then is not
   known, and a sketch with something on it is refused.
+- The middle of a face, for that and for a joint, is that of a box in the axes of a sketch on it. The box is round
+  the control points of the edges, each piece of a B-spline and each quarter turn of an arc with its own. Those
+  of an arc are outside it, so the middle is a little off, and those of a hole do not count. Where an edge without a
+  formula can reach furthest, Fusion's points are not known, and it is refused. An older joint without `centred` stays
+  where Mahito had it, and a push says so if that is elsewhere. Only where it is a document needs the fifth format.
 - A face that turns nearly right over can leave its sketch the other way round. That was seen at 167 and 170
   degrees, not up to 120, with nothing measured between those, and it depends on the turns on the way. So over
   160 degrees such a sketch is refused, unless its y stays as it was, as on an upright side that turns about Z.

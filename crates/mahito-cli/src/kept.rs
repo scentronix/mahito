@@ -155,6 +155,7 @@ mod tests {
             component: "root".into(),
             suppressed: false,
             otherwise: false,
+            elsewhere: false,
             what: What::Plane(Plane {
                 from: PlaneRef::Origin("XY".into()),
                 offset: Quantity { name: format!("d{i}"), expression: "5 mm".into() },

@@ -829,6 +829,8 @@
   for (const [parameter, expression] of later) parameter.expression = expression;
   for (const [made, name] of waiting) call(made, name);
   if (rounded.length > 0) notes.push(`${rounded.join(", ")}: turned a little otherwise there, as Fusion rounds the angle a joint is driven to`);
+  const beside = outline.timeline.filter((f) => f.beside).map((f) => f.name);
+  if (beside.length > 0) notes.push(`${beside.join(", ")}: in the middle that Fusion gives the face there, and a little beside that here, as Mahito had it up to 0.1.4`);
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
