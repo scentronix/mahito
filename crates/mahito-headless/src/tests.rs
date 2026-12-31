@@ -2983,6 +2983,25 @@ const cube = (c, x = 0) => {
 }
 "#;
 
+/// Every script ends with reading what each body is called and made of, which must not wait for the shape of a
+/// large one. A placed body tells when that is made.
+#[test]
+fn a_name_and_a_material_are_read_without_the_shape() {
+    let host = open();
+    built(
+        &host,
+        "const at = C.Matrix3D.create(); at.translation = vector(5, 0, 0)
+        const o = root.occurrences.addNewComponent(at), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+        circle(s, 0, 0, 1); own.features.extrudeFeatures.addSimple(prof(s), value(1), NEW)",
+    );
+    let shapes = |read: &str| {
+        run(&host, &format!("const b = root.occurrences.item(0).bRepBodies.item(0); {read}"));
+        host.state().placed.len()
+    };
+    let cheap = "b.name; b.material.name; b.isSolid; b.isVisible; b.parentComponent; b.assemblyContext; b.nativeObject";
+    assert_eq!((shapes(cheap), shapes("b.volume")), (0, 1));
+}
+
 /// What Fusion 2707.1.38 does with the material of a body that is cut, joined, copied or made anew.
 #[test]
 fn a_body_keeps_its_material() {
