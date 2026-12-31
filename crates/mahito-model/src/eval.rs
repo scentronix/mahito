@@ -1568,7 +1568,7 @@ impl Work<'_> {
                     EdgeCurve::Line => {
                         Ok((edge.points[0], (edge.points[edge.points.len() - 1] - edge.points[0]).unit()))
                     }
-                    EdgeCurve::Circle { frame, .. } => Ok((frame.o, frame.z)),
+                    EdgeCurve::Circle { frame, .. } if !edge.inside => Ok((frame.o, frame.z)),
                     _ => Err(ModelError::model("That edge has no axis.")),
                 }
             }
@@ -1917,7 +1917,7 @@ impl Work<'_> {
                 let edge = &body.brep().edges[e];
                 match &edge.curve {
                     EdgeCurve::Line => Leg::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
-                    EdgeCurve::Circle { frame, r, start, sweep } => Leg::Arc {
+                    EdgeCurve::Circle { frame, r, start, sweep } if !edge.inside => Leg::Arc {
                         c: frame.o,
                         z: frame.z,
                         a: frame.at(v2(r * start.cos(), r * start.sin())),
@@ -2879,8 +2879,9 @@ pub fn face_spot(brep: &Brep, f: usize) -> Option<(V3, V3)> {
 
 /// The same for a round edge: its centre, and the axis the edge turns about.
 pub fn edge_spot(brep: &Brep, e: usize) -> Option<(V3, V3)> {
-    match &brep.edges[e].curve {
-        EdgeCurve::Circle { frame, .. } => Some((frame.o, frame.z)),
+    let edge = &brep.edges[e];
+    match &edge.curve {
+        EdgeCurve::Circle { frame, .. } if !edge.inside => Some((frame.o, frame.z)),
         _ => None,
     }
 }
@@ -2919,7 +2920,7 @@ pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
             let (a, b) = (plane.flat(edge.points[0]), plane.flat(edge.points[edge.points.len() - 1]));
             (a.dist(b) > 1e-6).then_some(Curve::Line { a, b })?
         }
-        EdgeCurve::Circle { frame, r, start, sweep } if frame.z.cross(plane.z).len() < 1e-7 => {
+        EdgeCurve::Circle { frame, r, start, sweep } if !edge.inside && frame.z.cross(plane.z).len() < 1e-7 => {
             let c = plane.flat(frame.o);
             if edge.closed() {
                 return Some(Curve::circle(c, *r).into());
@@ -2929,7 +2930,9 @@ pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
             let from = if frame.z.dot(plane.z) > 0.0 { *start } else { start + sweep };
             Curve::Arc { c, r: *r, start: (point(from) - c).angle(), sweep: *sweep }
         }
-        EdgeCurve::Ellipse { frame, major, minor, start, sweep } if frame.z.cross(plane.z).len() < 1e-7 => {
+        EdgeCurve::Ellipse { frame, major, minor, start, sweep }
+            if !edge.inside && frame.z.cross(plane.z).len() < 1e-7 =>
+        {
             let long = plane.local_dir(frame.x) * *major;
             let minor = minor * frame.z.dot(plane.z).signum();
             return Some(Drawn::Oval(Oval {

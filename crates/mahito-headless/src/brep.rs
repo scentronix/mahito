@@ -537,8 +537,13 @@ pub(crate) fn smooth_neighbours(brep: &Brep, face: usize) -> Vec<usize> {
 /// An edge's curve as the API describes it.
 pub(crate) fn curve_of(brep: &Brep, i: usize) -> Got<Curve3> {
     let edge = &brep.edges[i];
+    let spline = || {
+        let curve = brep.spline(i).map_err(|e| crate::failure(e.into()))?;
+        Ok(Curve3::Spline { curve: Arc::new(curve), closed: edge.closed(), periodic: false })
+    };
     Ok(match &edge.curve {
         EdgeCurve::Line => Curve3::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
+        EdgeCurve::Circle { .. } | EdgeCurve::Ellipse { .. } if edge.inside => spline()?,
         EdgeCurve::Circle { frame, r, .. } if edge.closed() => Curve3::Circle { frame: *frame, r: *r },
         EdgeCurve::Circle { frame, r, start, sweep } => {
             Curve3::Arc { frame: *frame, r: *r, start: *start, sweep: *sweep }
@@ -549,10 +554,7 @@ pub(crate) fn curve_of(brep: &Brep, i: usize) -> Got<Curve3> {
         EdgeCurve::Ellipse { frame, major, minor, start, sweep } => {
             Curve3::EllipseArc { frame: *frame, major: *major, minor: *minor, start: *start, sweep: *sweep }
         }
-        EdgeCurve::Free => {
-            let curve = brep.spline(i).map_err(|e| crate::failure(e.into()))?;
-            Curve3::Spline { curve: Arc::new(curve), closed: edge.closed(), periodic: false }
-        }
+        EdgeCurve::Free => spline()?,
     })
 }
 
