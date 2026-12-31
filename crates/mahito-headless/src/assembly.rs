@@ -671,7 +671,7 @@ impl State {
                         let name = doc.free_component_name(&format!("Component{n}"), &id);
                         // What comes in it will be of the same as in the component it is made in.
                         let material = doc.component(parent).and_then(|c| c.material.clone());
-                        doc.components.push(Component { id: id.clone(), name, material });
+                        doc.components.push(Component { material, ..Component::new(&id, &name) });
                         Ok(id)
                     })?
                 } else {

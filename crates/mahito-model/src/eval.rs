@@ -14,6 +14,7 @@ use mahito_kernel::{
 
 use crate::datum::VertexRef;
 use crate::doc::*;
+use crate::files::Files;
 use crate::place::Axes;
 use crate::sketch::{Entity, Found, Shape, Sketch};
 use crate::thread::measures;
@@ -109,6 +110,8 @@ enum Job {
     Hollowed(Arc<Solid>, Vec<usize>, f64),
     /// With these cylinders at this radius.
     Resized(Arc<Solid>, Vec<usize>, f64),
+    /// The body that is called this, with its faces divided so.
+    Imported(String, Vec<f64>),
 }
 
 impl Job {
@@ -123,6 +126,7 @@ impl Job {
             | (Job::Resized(a, faces, t), Job::Resized(b, others, u)) => {
                 faces == others && t.is_exactly(u) && a.is_exactly(b)
             }
+            (Job::Imported(a, at), Job::Imported(b, other)) => a == b && at.is_exactly(other),
             _ => false,
         }
     }
@@ -328,6 +332,7 @@ pub struct Model {
     /// Jobs done before for the feature at the same place in the timeline. One that comes up again to
     /// the last bit has the same result.
     known: Vec<Vec<Arc<Made>>>,
+    files: Files,
 }
 
 /// What a model was when it was worked out from the start.
@@ -345,11 +350,25 @@ pub(crate) struct Origin {
 }
 
 impl Model {
+    /// Of a document that is in no folder, and so has no files to go with it.
     pub fn new(doc: Document) -> Result<Model> {
-        Model::unsettled(doc).settled(0)?.renewed()
+        Model::in_folder(doc, Files::default())
     }
 
-    pub(crate) fn unsettled(doc: Document) -> Model {
+    pub fn in_folder(doc: Document, files: Files) -> Result<Model> {
+        Model::unsettled(doc, files).settled(0)?.renewed()
+    }
+
+    /// Goes on with the files as they are now. Those it needs have to be what they were.
+    pub fn with_files(self, files: Files) -> Model {
+        Model { files, ..self }
+    }
+
+    pub fn files(&self) -> &Files {
+        &self.files
+    }
+
+    pub(crate) fn unsettled(doc: Document, files: Files) -> Model {
         Model {
             doc,
             steps: Vec::new(),
@@ -360,6 +379,7 @@ impl Model {
             unchanged: 0,
             full: Arc::default(),
             known: Vec::new(),
+            files,
         }
     }
 
@@ -421,7 +441,7 @@ impl Model {
     /// Only what differs is worked out: features that are as they were at the origin, with nothing
     /// different before them, and jobs that were done before, are taken over.
     fn like(&self, doc: Document) -> Result<Model> {
-        let mut model = Model::unsettled(doc);
+        let mut model = Model::unsettled(doc, self.files.clone());
         model.known = self.steps.iter().map(|step| step.made.clone()).collect();
         model.values = values(&model.doc)?;
         let same = self.unchanged_in(&model);
@@ -487,7 +507,7 @@ impl Model {
             let Document { bodies, splits, touching, counters, .. } = &origin.after;
             (bodies, splits, touching, counters) == (&before.bodies, &before.splits, &before.touching, &before.counters)
         };
-        let mut model = Model::unsettled(before.clone());
+        let mut model = Model::unsettled(before.clone(), self.files.clone());
         (model.registry, model.values) = (origin.registry.clone(), origin.values.clone());
         for (i, was) in self.steps[..count].iter().enumerate() {
             let step = if known && (i < from || !was.bare) {
@@ -531,7 +551,8 @@ impl Model {
     /// The same model with every circle divided into this many facets, for a finer or coarser mesh. With
     /// it the features that work out here and not there: the component each is in, and why.
     pub fn dividing(&self, turn: usize) -> Result<(Model, Vec<(String, ModelError)>)> {
-        let mut model = Model { registry: Registry::dividing(turn), ..Model::unsettled(self.doc.clone()) };
+        let empty = Model::unsettled(self.doc.clone(), self.files.clone());
+        let mut model = Model { registry: Registry::dividing(turn), ..empty };
         model.marker = self.marker;
         model.update(0)?;
         let steps = self.steps.iter().zip(&model.steps).zip(&self.doc.timeline);
@@ -1405,6 +1426,7 @@ impl Work<'_> {
                     Job::Resized(solid, faces, radius) => {
                         resize(&self.boundary(solid), faces, *radius, is_blend_or_tip)?
                     }
+                    Job::Imported(..) => unreachable!("`import` does these itself"),
                 };
                 Arc::new(Made { job, solid: Arc::new(solid), lumps: OnceLock::new() })
             }
@@ -1613,7 +1635,35 @@ impl Work<'_> {
                 Ok(())
             }
             What::Joint(j) => self.joint(j),
+            What::Import(i) => self.import(i),
         }
+    }
+
+    /// The bodies of a STEP file. One whose faces are divided as they were is the same as before.
+    fn import(&mut self, import: &Import) -> Result<()> {
+        let component = self.model.doc.component(&self.component);
+        let component = component.ok_or_else(|| ModelError::model("Its component is not there."))?;
+        let read = self.model.files.again(import, component)?;
+        let mut faces = 0;
+        for (n, part) in read.bodies.iter().enumerate() {
+            let plan = part.outline.plan(&mut self.model.registry)?;
+            let job = Job::Imported(format!("{}:{n} {}", self.feature, import.sum), plan.divisions());
+            let made = match self.known.iter().find(|made| made.job.is_exactly(&job)) {
+                Some(made) => made.clone(),
+                None => {
+                    let (solid, brep) = plan.solid(|f| self.label(&format!("face:{}", faces + f)))?;
+                    let solid = Arc::new(solid);
+                    let lump = Lump { solid: solid.clone(), brep: Arc::new(OnceLock::from(Arc::new(brep))) };
+                    Arc::new(Made { job, solid, lumps: OnceLock::from(vec![lump]) })
+                }
+            };
+            faces += plan.faces();
+            self.step.made.push(made.clone());
+            for lump in made.lumps() {
+                self.new_body_called(&part.name, lump.clone(), None);
+            }
+        }
+        Ok(())
     }
 
     fn sketch(&mut self, s: &mut Sketch) -> Result<()> {
@@ -2370,17 +2420,22 @@ impl Work<'_> {
 
     /// `like` is the body it is a piece or a copy of, of whose material it is.
     fn new_body(&mut self, solid: Lump, like: Option<&str>) -> String {
+        self.new_body_called("", solid, like)
+    }
+
+    /// With the name it is to have, if it has one.
+    fn new_body_called(&mut self, name: &str, solid: Lump, like: Option<&str>) -> String {
         // The pieces this feature cut off before are bodies too, also while they are gone. What it cut them off
         // can be one it makes itself, and gets the same id again.
         let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
         let kept = |id: &str| splits().any(|split| split.off().any(|(piece, _)| piece == id));
         let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
         let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
-        self.add_body(id.clone(), solid, like);
+        self.add_body(id.clone(), name, solid, like);
         id
     }
 
-    fn add_body(&mut self, id: String, solid: Lump, like: Option<&str>) {
+    fn add_body(&mut self, id: String, name: &str, solid: Lump, like: Option<&str>) {
         // The id of a copy that is gone is free for another body.
         let gone = self.model.doc.copies.get(&id).is_some_and(String::is_empty);
         if gone || !self.model.doc.bodies.contains_key(&id) {
@@ -2393,9 +2448,12 @@ impl Work<'_> {
             self.fresh.insert(id.clone());
         }
         if !self.model.doc.bodies.contains_key(&id) {
-            let n = self.model.doc.count(&format!("body:{}", self.component));
+            let name = match name {
+                "" => format!("Body{}", self.model.doc.count(&format!("body:{}", self.component))),
+                name => name.to_owned(),
+            };
             let own = self.own().map(|b| &b.id);
-            let name = self.model.doc.free_body_name(&format!("Body{n}"), &id, own);
+            let name = self.model.doc.free_body_name(&name, &id, own);
             self.model.doc.bodies.insert(id.clone(), name);
         }
         self.step.output.bodies.push(id.clone());
@@ -2436,7 +2494,7 @@ impl Work<'_> {
                     body
                 }
                 Some(body) => {
-                    self.add_body(body.clone(), lump, Some(id));
+                    self.add_body(body.clone(), "", lump, Some(id));
                     body
                 }
                 None => self.new_body(lump, Some(id)),

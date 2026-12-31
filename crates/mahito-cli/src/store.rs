@@ -76,12 +76,9 @@ pub fn parse(path: &Path, text: &str) -> Result<Document, Failure> {
     })
 }
 
-/// Tells one text of a document from another, on any machine and in any version of Mahito (FNV-1a).
-/// How its lines end is no part of it: version control may change that.
+/// Tells one text of a document from another.
 pub fn digest(text: &str) -> String {
-    let bytes = text.bytes().filter(|b| *b != b'\r');
-    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    format!("{hash:016x}")
+    mahito_model::files::digest(text.as_bytes())
 }
 
 /// Whether a step is a pull. Before `diff`, `ma` did not note that, and only what it called the step

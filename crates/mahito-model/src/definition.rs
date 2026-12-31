@@ -4,9 +4,9 @@ use serde_json::Value as Json;
 
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
-    AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, Thread,
-    Threaded, What,
+    AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Import, Joint,
+    JointEnd, Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep,
+    Thread, Threaded, What,
 };
 use crate::eval::Model;
 use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
@@ -188,6 +188,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
+        What::Import(Import { file: _, sum: _, supplier: _ }) => {}
         What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {
             visit(Reference::Profiles(profiles), None)
         }

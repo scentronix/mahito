@@ -18,6 +18,7 @@ use crate::doc::{
 use crate::eval::{
     Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
 };
+use crate::files::Files;
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
@@ -313,6 +314,11 @@ impl Model {
 
     /// Builds the document an outline describes. Also says what had to be left out of it.
     pub fn from_outline(outline: &Json) -> Result<(Model, Vec<String>)> {
+        Model::from_outline_in(outline, Files::default())
+    }
+
+    /// The same, with the files that it names.
+    pub fn from_outline_in(outline: &Json, files: Files) -> Result<(Model, Vec<String>)> {
         let read = |key: &str| outline.get(key).cloned().unwrap_or(json!([]));
         let units: Units = serde_json::from_value(read("units")).map_err(bad)?;
         let parameters: Vec<Parameter> = serde_json::from_value(read("parameters")).map_err(bad)?;
@@ -335,7 +341,7 @@ impl Model {
             };
             doc.parameters.push(Parameter { expression: format!("{value}{unit}"), ..p.clone() });
         }
-        let mut model = Model::new(doc)?;
+        let mut model = Model::in_folder(doc, files)?;
         let mut notes = Vec::new();
         let mut left: Vec<LeftOut> = Vec::new();
         for given in read("timeline").as_array_mut().into_iter().flatten() {

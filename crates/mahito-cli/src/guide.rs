@@ -47,6 +47,7 @@ const ERRORS: &[(&str, &str)] = &[
     ("DENIED", "The script reached for something that has to be allowed first. See `ma guide confinement`."),
     ("OUTSIDE_PROJECT", "A file path leaves the project folder."),
     ("FILE_ERROR", "A file could not be read or written."),
+    ("MISSING_FILE", "A part comes from a STEP file that is gone or has changed. Put it back, or import it again."),
     ("BUSY", "Another command is running. Try again when it is done."),
     ("NOT_RUNNING", "Fusion is not running, or the add-in is not started in it."),
     ("UNAUTHORIZED", "The token is not that of the running add-in."),

@@ -10,6 +10,7 @@ use mahito_kernel::{Frame, Keep, Registry, Solid, keep};
 
 use crate::doc::{Document, Operation};
 use crate::eval::{Body, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, Tool, values};
+use crate::files::Files;
 
 keep!(struct Output { frame, older, bodies, tools });
 keep!(struct Tool { shape, operation, bodies, first, own, copy });
@@ -57,7 +58,7 @@ keep!(struct Whole { id, component, solid });
 keep!(struct State { step, places, split_off, bodies });
 
 /// What a feature can fail with. A model with an issue that is not in here is not kept.
-const CODES: [&str; 4] = ["MODEL_ERROR", "NEEDS_FUSION", "LOST_REFERENCE", "BAD_EXPRESSION"];
+const CODES: [&str; 5] = ["MODEL_ERROR", "NEEDS_FUSION", "LOST_REFERENCE", "BAD_EXPRESSION", "MISSING_FILE"];
 
 impl Model {
     /// All that [`Model::unpacked`] needs besides the text of the document this was worked out from.
@@ -120,8 +121,10 @@ impl Model {
         held
     }
 
-    /// The model that the document with this text works out to. None if the bytes do not read, which
-    /// they only have to for the same text and the same build of Mahito.
+    /// The model that the document with this text works out to, with its files in the same [`state`]. None if
+    /// the bytes do not read, which they only have to for the same text and the same build of Mahito.
+    ///
+    /// [`state`]: crate::Files::state
     pub fn unpacked(text: &str, mut from: &[u8]) -> Option<Model> {
         let from = &mut from;
         let mut before = Document::from_json(text).ok()?;
@@ -160,7 +163,7 @@ impl Model {
         }
         let values = values(&after).ok()?;
         let origin = Origin { before, parted, after, registry, values, once };
-        let mut model = Model::unsettled(origin.after.clone());
+        let mut model = Model::unsettled(origin.after.clone(), Files::default());
         (model.unchanged, model.steps) = (steps.len(), steps);
         model.resume(origin);
         Some(model)

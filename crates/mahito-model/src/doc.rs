@@ -9,15 +9,15 @@ use crate::material::Material;
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
-/// The versions of the file format that are read. A document is of the oldest that says all there is in it:
-/// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
-/// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
-/// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
-/// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
-/// materials or with where a sketch on a face or on a plane parallel to one lies, which they leave out, or with what
-/// is there for construction but planes parallel to an origin plane or a face, and what is built on it, or a joint on
-/// a corner or on the origin of a part, which they do not know, or with a revolve whose edges run as in Fusion,
-/// which they would turn round. All others are of the first.
+/// The versions of the file format that are read. A document is of the oldest that says all there is in it: the
+/// second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it was
+/// moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps to,
+/// which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth with an
+/// ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with materials, an
+/// import, a part number or a description, or with where a sketch on a face or on a plane parallel to one lies,
+/// which they leave out, or with what is there for construction but planes parallel to an origin plane or a face,
+/// and what is built on it, or a joint on a corner or on the origin of a part, which they do not know, or with a
+/// revolve whose edges run as in Fusion, which they would turn round. All others are of the first.
 pub const FORMAT: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +110,11 @@ pub struct Component {
     /// What new bodies in it will be made of, where that is not steel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// Empty until somebody gives it one. Fusion then has the time it was made.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,6 +162,7 @@ pub enum What {
     Mirror(Mirror),
     Rectangular(Rectangular),
     Circular(Circular),
+    Import(Import),
     /// A component placed in another.
     Occurrence(Occurrence),
     Joint(Joint),
@@ -245,6 +251,8 @@ impl What {
             What::Mirror(_) => "Mirror",
             What::Rectangular(_) => "R-Pattern",
             What::Circular(_) => "C-Pattern",
+            // In Fusion the bodies are in one of these.
+            What::Import(_) => "Base Feature",
             What::Occurrence(_) => "Component",
             What::Joint(j) => match j.motion {
                 Motion::Rigid => "Rigid",
@@ -662,6 +670,18 @@ pub struct Circular {
     pub symmetric: bool,
 }
 
+/// The bodies of a STEP file, which are worked out from that file every time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Import {
+    /// From the folder the document is in, with `/` on every system.
+    pub file: String,
+    /// What `files::digest` made of it.
+    pub sum: String,
+    /// Whose part it is, if its file may not be passed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Occurrence {
     /// The component placed here.
@@ -774,6 +794,13 @@ fn numbered(name: &str, taken: impl Fn(&str) -> bool) -> String {
     std::iter::once(name.to_owned()).chain(others).find(|name| !taken(name)).unwrap_or_default()
 }
 
+impl Component {
+    pub fn new(id: &str, name: &str) -> Component {
+        let (part_number, description) = Default::default();
+        Component { id: id.to_owned(), name: name.to_owned(), material: None, part_number, description }
+    }
+}
+
 impl Document {
     pub fn new(name: &str, units: Units) -> Document {
         Document {
@@ -781,7 +808,7 @@ impl Document {
             name: name.to_owned(),
             units,
             parameters: Vec::new(),
-            components: vec![Component { id: ROOT.into(), name: name.to_owned(), material: None }],
+            components: vec![Component::new(ROOT, name)],
             timeline: Vec::new(),
             bodies: Default::default(),
             splits: Default::default(),
@@ -836,7 +863,7 @@ impl Document {
         }
         let newest = |what: &What| match what {
             What::Sketch(s) => s.frame.is_some(),
-            What::Datum(_) => true,
+            What::Datum(_) | What::Import(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => constructed(&p.axis),
             What::Rectangular(p) => std::iter::once(&p.one).chain(&p.two).any(|row| constructed(&row.axis)),
@@ -851,8 +878,9 @@ impl Document {
             What::Occurrence(o) if o.placed.is_some() || !o.pins.is_empty() => 2,
             _ => 1,
         };
+        let told = self.components.iter().any(|c| !(c.part_number.is_empty() && c.description.is_empty()));
         let touching = if self.touching.is_empty() { 1 } else { 3 };
-        self.timeline.iter().map(of).max().unwrap_or(1).max(touching)
+        self.timeline.iter().map(of).max().unwrap_or(1).max(touching).max(if told { 5 } else { 1 })
     }
 
     pub fn to_json(&self) -> String {
@@ -1250,7 +1278,7 @@ macro_rules! walk_quantities {
                 visit("Offset", Kind::Length, & $($m)? j.offset);
                 visit("Angle", Kind::Angle, & $($m)? j.angle);
             }
-            What::Combine(_) | What::Mirror(_) | What::Occurrence(_) => {}
+            What::Combine(_) | What::Mirror(_) | What::Import(_) | What::Occurrence(_) => {}
         }
     }};
 }
