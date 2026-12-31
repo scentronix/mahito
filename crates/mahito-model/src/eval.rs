@@ -2428,9 +2428,10 @@ impl Work<'_> {
         // The pieces this feature cut off before are bodies too, also while they are gone. What it cut them off
         // can be one it makes itself, and gets the same id again.
         let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
-        let kept = |id: &str| splits().any(|split| split.off().any(|(piece, _)| piece == id));
-        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
-        let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
+        let kept = splits().flat_map(|split| split.off().map(|(piece, _)| piece));
+        // Looked up once: an import can have thousands.
+        let taken: HashSet<&str> = self.step.bodies.iter().map(|b| b.id.as_str()).chain(kept).collect();
+        let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken.contains(&**id)).unwrap_or_default();
         self.add_body(id.clone(), name, solid, like);
         id
     }

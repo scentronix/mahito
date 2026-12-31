@@ -1,6 +1,8 @@
 //! The document: what a project file holds. Everything in it is text meant to be read, compared
 //! and kept in version control; all geometry is worked out from it.
 
+use std::collections::HashSet;
+
 use mahito_kernel::{Frame, V3};
 use serde::{Deserialize, Serialize};
 
@@ -970,9 +972,10 @@ impl Document {
     }
 
     /// The same for a body, among those that are in its component.
-    pub fn free_body_name<'a>(&self, name: &str, id: &str, among: impl Iterator<Item = &'a String> + Clone) -> String {
+    pub fn free_body_name<'a>(&self, name: &str, id: &str, among: impl Iterator<Item = &'a String>) -> String {
         let others = among.filter(|other| *other != id).filter_map(|other| self.bodies.get(other));
-        numbered(name, |name| others.clone().any(|other| other == name))
+        let others: HashSet<&str> = others.map(String::as_str).collect();
+        numbered(name, |name| others.contains(name))
     }
 
     /// The name of a feature. A placement is called after its component.
