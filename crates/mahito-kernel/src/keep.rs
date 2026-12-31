@@ -87,7 +87,7 @@ keep!(enum Surface {
     5 Free(surface),
 });
 keep!(enum Curve { 0 Line { a, b }, 1 Arc { c, r, start, sweep } });
-keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {} });
+keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {}, 3 Attach {} });
 keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });

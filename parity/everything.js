@@ -1,4 +1,5 @@
-// Makes one of every kind of thing the modeller knows, for the test that visits them all.
+// Makes one of every kind of thing the modeller knows, for the test that visits them all. Sheet metal has a
+// script of its own, `crates/mahito-headless/src/sheet/everything.js`.
 const F = adsk.fusion, C = adsk.core, V = (t) => C.ValueInput.createByString(t), P = point
 const NEW = F.FeatureOperations.NewBodyFeatureOperation, CUT = F.FeatureOperations.CutFeatureOperation
 const features = root.features, all = (...items) => collection(items)

@@ -214,6 +214,11 @@ impl Model {
             {
                 it["profiles"] = self.told(profiles);
             }
+            if let What::Sheet(sheet) = &feature.what
+                && !sheet.profiles().is_empty()
+            {
+                it["profiles"] = self.told(sheet.profiles());
+            }
             // Fusion looks for the bodies of a partial revolution on the wrong side of the sketch, and
             // then cuts on the right one. It has to be told which they are.
             if let What::Revolve(r) = &feature.what
@@ -321,8 +326,9 @@ impl Model {
             return Err(bad("the first component is not the root"));
         }
         let materials: Vec<Material> = serde_json::from_value(read("materials")).map_err(bad)?;
+        let rules = serde_json::from_value(read("rules")).map_err(bad)?;
         let empty = Document::new(outline["name"].as_str().unwrap_or("design"), units);
-        let mut doc = Document { components, materials, ..empty };
+        let mut doc = Document { components, materials, rules, ..empty };
         doc.drop_steel();
         // A parameter may use a dimension of a feature that is still to come, so until everything
         // is there each stands for its value.
@@ -448,10 +454,13 @@ impl Model {
             }
             Ok(None)
         })?;
+        let sheet = given["type"] == "sheet"; // What that makes is its own.
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
         let (frame, axes, unlisted) = (take("frame"), take("axes"), take("unlisted"));
         take("along");
-        take("makes");
+        if !sheet {
+            take("makes");
+        }
         let curves = given["curves"].clone();
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
         if let What::Occurrence(_) = feature.what {
@@ -657,9 +666,13 @@ impl Document {
             seen.extend(tail(&f.id).map(|(_, n)| ("feature".into(), n)));
             let joint = matches!(f.what, What::Joint(_));
             // An older document has joints that are called by a motion they no longer have.
-            let own = |word: &str| word == f.what.word() || joint && ["Rigid", "Revolute", "Slider"].contains(&word);
+            let own = |word: &str| word == f.what.called() || joint && ["Rigid", "Revolute", "Slider"].contains(&word);
             if let Some((_, n)) = tail(&f.name).filter(|(word, _)| own(word)) {
                 seen.push((f.what.counter(&f.component), n));
+            }
+            if let What::Sheet(_) = f.what {
+                // The first of them used up a number along with its rule.
+                seen.push(("d".into(), 1));
             }
             if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
                 seen.push(("Thread".into(), thread.number));
@@ -671,6 +684,7 @@ impl Document {
         }
         seen.extend((reached > 0).then(|| ("d".into(), reached)));
         seen.extend(self.components.iter().filter_map(|c| tail(&c.name)).filter(|(word, _)| word == "Component"));
+        seen.extend(self.rules.iter().filter_map(|rule| tail(&rule.id)).map(|(_, n)| ("rule".into(), n)));
         seen.extend(self.names_in_use().iter().filter_map(|n| tail(n)).filter(|(word, _)| word == "d"));
         for (id, name) in &self.bodies {
             let owner = id.split(':').next().and_then(|f| self.feature(f));

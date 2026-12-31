@@ -1,12 +1,13 @@
 //! What happened to a document between two of its steps: to its shapes, and to what they are made from.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mahito_headless::Placed;
 use mahito_kernel::{Bounds, Brep, Op, Solid, combine};
 use mahito_model::doc::{Feature, Parameter, What};
 use mahito_model::material::STEEL;
+use mahito_model::sheet::Rule;
 use mahito_model::sketch::{Shape, Sketch};
 use mahito_model::units::{names, renamed};
 use mahito_model::{Definition, Document, Model};
@@ -518,6 +519,9 @@ fn contents(out: &mut Json, before: &Document, after: &Document, models: [Option
     if let Some(materials) = materials(before, after, pulled) {
         out["materials"] = materials;
     }
+    if !(before.rules.is_empty() && after.rules.is_empty()) {
+        out["sheet_metal_rules"] = rules(before, after, pulled);
+    }
 }
 
 /// What differs in the list of materials, and in what components were given for new bodies.
@@ -544,6 +548,53 @@ fn materials(before: &Document, after: &Document, pulled: bool) -> Option<Json> 
         }
     }
     (!lists.lists.is_empty()).then(|| lists.told())
+}
+
+/// What was changed in the rules of sheet metal, by the names they have in the file, and which components follow others.
+fn rules(before: &Document, after: &Document, pulled: bool) -> Json {
+    let mut lists = Lists::default();
+    let by_id = |a: &Rule, b: &Rule| !pulled && a.id == b.id;
+    let by_name = |a: &Rule, b: &Rule| a.name == b.name;
+    for (i, j) in pairs(&before.rules, &after.rules, &[&by_id, &by_name]) {
+        match (i.map(|i| &before.rules[i]), j.map(|j| &after.rules[j])) {
+            (Some(was), Some(now)) => {
+                let [old, new] = [was, now].map(|rule| flat(&json!(rule)));
+                let differs = old.iter().filter(|(key, value)| key.as_str() != "id" && new.get(*key) != Some(value));
+                let set: Map<String, Json> =
+                    differs.map(|(key, value)| (key.clone(), json!(format!("{value} -> {}", new[key])))).collect();
+                if set.is_empty() {
+                    lists.same += 1;
+                } else {
+                    lists.set("changed", &now.name, set);
+                }
+            }
+            (None, Some(now)) => lists.add("added", json!(now.name)),
+            (Some(was), None) => lists.add("removed", json!(was.name)),
+            (None, None) => {}
+        }
+    }
+    for now in &after.components {
+        let name = |doc: &Document| doc.rule(&now.id).map(|rule| (rule.id.clone(), rule.name.clone()));
+        if let (true, Some((old, was)), Some((new, is))) = (!pulled, name(before), name(after))
+            && old != new
+        {
+            lists.set("followed", &now.name, format!("{was} -> {is}"));
+        }
+    }
+    lists.told()
+}
+
+/// What is in the parts of an object, with `relief.depth` for the depth of its relief.
+fn flat(json: &Json) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (key, value) in json.as_object().into_iter().flatten() {
+        match value {
+            Json::Object(_) => out.extend(flat(value).into_iter().map(|(inner, v)| (format!("{key}.{inner}"), v))),
+            Json::String(text) => _ = out.insert(key.clone(), text.clone()),
+            other => _ = out.insert(key.clone(), other.to_string()),
+        }
+    }
+    out
 }
 
 /// What was changed in a feature itself: its dimensions, as `set`, and what else there is to it.

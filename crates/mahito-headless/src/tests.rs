@@ -134,8 +134,53 @@ const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
 fn every_member_has_code() {
+    // Sheet metal has a design of its own, as each change makes all that comes after it again.
+    let [(mut seen, mut tried, mut problems), sheet] = std::thread::scope(|s| {
+        [EVERYTHING, include_str!("sheet/everything.js")]
+            .map(|script| s.spawn(|| members(script)))
+            .map(|half| half.join().expect("both halves"))
+    });
+    assert!(tried.len() > 150);
+    seen.extend(sheet.0);
+    tried.extend(sheet.1);
+    problems.extend(sheet.2);
+    let mut left: Vec<String> = Vec::new();
+    for class in api().classes().filter(|c| c.kind == Kind::Instance) {
+        // What only others inherit from is never handed out itself.
+        let base = [
+            "Base",
+            "Curve3D",
+            "Surface",
+            "Document",
+            "Product",
+            "UnitsManager",
+            "Feature",
+            "SketchEntity",
+            "SketchCurve",
+            "GeometricConstraint",
+            "SketchDimension",
+            "ExtentDefinition",
+            "JointMotion",
+            "Parameter",
+            "ExportOptions",
+            "FlangeEdgeDefinition",
+            "HemFeatureDefinition",
+        ];
+        let name = class.qualified().trim_start_matches("adsk.").to_owned();
+        if !base.contains(&class.name.as_str()) && !seen.contains_key(&name) {
+            left.push(name);
+        }
+    }
+    assert!(left.is_empty(), "never seen: {left:?}");
+    problems.sort();
+    problems.dedup();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Tries every member of what a script leaves: the classes it met, the methods it called and what has no code.
+fn members(script: &'static str) -> (BTreeMap<String, u32>, Vec<String>, Vec<String>) {
     let host = open();
-    run(&host, EVERYTHING);
+    run(&host, script);
     let state = host.state().clone();
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
     let mut problems = Vec::new();
@@ -176,33 +221,6 @@ fn every_member_has_code() {
             }
         }
     }
-    let mut left: Vec<String> = Vec::new();
-    for class in api().classes().filter(|c| c.kind == Kind::Instance) {
-        // What only others inherit from is never handed out itself.
-        let base = [
-            "Base",
-            "Curve3D",
-            "Surface",
-            "Document",
-            "Product",
-            "UnitsManager",
-            "Feature",
-            "SketchEntity",
-            "SketchCurve",
-            "GeometricConstraint",
-            "SketchDimension",
-            "ExtentDefinition",
-            "JointMotion",
-            "Parameter",
-            "ExportOptions",
-        ];
-        let name = class.qualified().trim_start_matches("adsk.").to_owned();
-        if !base.contains(&class.name.as_str()) && !seen.contains_key(&name) {
-            left.push(name);
-        }
-    }
-    assert!(left.is_empty(), "never seen: {left:?}");
-
     // One object of each class, in a design as the script left it.
     let mut found: BTreeMap<&'static str, Obj> = BTreeMap::new();
     for obj in walk.objects.iter().filter(|o| !matches!(o, Obj::Module(_) | Obj::Class(_))) {
@@ -231,10 +249,7 @@ fn every_member_has_code() {
             }
         }
     }
-    assert!(tried.len() > 150);
-    problems.sort();
-    problems.dedup();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    (seen, tried, problems)
 }
 
 /// As in Fusion: a change that takes the ground from under a feature goes through, the feature does

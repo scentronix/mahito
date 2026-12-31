@@ -19,7 +19,7 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 12] = [
+const KINDS: [(&str, &str, &str, &str); 14] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
@@ -42,9 +42,11 @@ const KINDS: [(&str, &str, &str, &str); 12] = [
         "fusion.CircularPatternFeatureInput",
         "C-Pattern",
     ),
+    ("fusion.FlangeFeatures", "fusion.FlangeFeature", "", "Flange"),
+    ("fusion.HemFeatures", "fusion.HemFeature", "", "Hem"),
 ];
 
-const ALL_WORDS: [&str; 12] = [
+const ALL_WORDS: [&str; 14] = [
     "Extrude",
     "Revolve",
     "Sweep",
@@ -57,6 +59,8 @@ const ALL_WORDS: [&str; 12] = [
     "Mirror",
     "R-Pattern",
     "C-Pattern",
+    "Flange",
+    "Hem",
 ];
 
 /// The words of the features a collection holds.
@@ -240,7 +244,7 @@ impl State {
         if args.get(i).is_none() { Ok(plain(default)) } else { self.quantity(args, i, kind) }
     }
 
-    fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
+    pub fn profile_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<ProfileRef>> {
         let wanted = "a Profile, or an ObjectCollection of them";
         let mut out = Vec::new();
         for obj in self.objs(args, i, wanted)? {
@@ -373,7 +377,7 @@ impl State {
 
     /// A curve of a sketch and those that follow on it, in order. They follow on each other where they
     /// share a point, and until a point where more than one goes on.
-    fn chained(&self, sketch: &str, id: &str) -> Got<Vec<String>> {
+    pub fn chained(&self, sketch: &str, id: &str) -> Got<Vec<String>> {
         let drawing = self.sketch(sketch)?;
         let ends = |id: &str| drawing.curve(id)?.shape.ends();
         let mut out = vec![id.to_owned()];
@@ -487,19 +491,30 @@ impl State {
         }
     }
 
-    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
+    fn profiles_of(&mut self, refs: &[ProfileRef]) -> Got<Vec<Obj>> {
         let mut out = Vec::new();
         for (r, (whole, _)) in refs.iter().zip(self.model.meant(refs).map_err(failure)?) {
             let pieces = self.found(&r.sketch)?.into_iter().filter(|f| whole.iter().any(|w| w.covers(f)));
             out.extend(pieces.map(|f| Obj::Profile(r.sketch.clone(), f)));
         }
+        Ok(out)
+    }
+
+    /// Profiles as an array, which is how sheet metal has them.
+    pub fn profile_list(&mut self, refs: &[ProfileRef]) -> Got<Value> {
+        let list = self.profiles_of(refs)?;
+        Ok(self.put_all(list))
+    }
+
+    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
+        let out = self.profiles_of(refs)?;
         match <[Obj; 1]>::try_from(out) {
             Ok([one]) => Ok(self.put(one)),
             Err(out) => Ok(self.fixed("core.ObjectCollection", out)),
         }
     }
 
-    fn parameter(&mut self, q: &Quantity) -> Value {
+    pub fn parameter(&mut self, q: &Quantity) -> Value {
         self.put(Obj::ModelParameter(q.name.clone()))
     }
 
@@ -817,6 +832,7 @@ impl State {
             (What::Circular(p), "quantity") => Some(self.parameter(&p.count)),
             (What::Circular(p), "totalAngle") => Some(self.parameter(&p.angle)),
             (What::Circular(p), "isSymmetric") => Some(p.symmetric.into()),
+            (What::Sheet(s), _) => self.get_sheet_feature(id, s, prop)?,
             _ => None,
         })
     }

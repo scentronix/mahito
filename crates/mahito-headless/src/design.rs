@@ -145,7 +145,8 @@ impl State {
         let doc = &self.model.doc;
         let user = doc.parameters.iter().map(|p| (p.name.clone(), p.expression.clone()));
         let model = doc.quantities().into_iter().map(|(_, _, _, q)| (q.name.clone(), q.expression.clone()));
-        user.chain(model).filter(|(_, e)| units::names(e).iter().any(|n| n == name)).map(|(n, _)| n).collect()
+        let named = user.chain(model).filter(|(_, e)| units::names(e).iter().any(|n| n == name)).map(|(n, _)| n);
+        named.chain(doc.rules_with(name).into_iter().map(|rule| format!("the rule '{}'", rule.name))).collect()
     }
 
     /// The object a feature of the timeline is in the API.
@@ -181,7 +182,9 @@ impl State {
                 _ => return Ok(None),
             },
             (Obj::Design, _) => match prop {
-                "rootComponent" | "activeComponent" => Obj::Component(ROOT.into()),
+                "rootComponent" => Obj::Component(ROOT.into()),
+                "activeComponent" => Obj::Component(self.active()),
+                "designSheetMetalRules" | "librarySheetMetalRules" => return self.get_rules(None, prop).map(Some),
                 "allComponents" => Obj::List(List::Components),
                 "userParameters" => Obj::List(List::UserParameters),
                 "allParameters" => Obj::List(List::AllParameters),
@@ -402,6 +405,10 @@ impl State {
     pub(crate) fn call_design(&mut self, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
         Ok(Some(match (obj, name) {
             (Obj::Design, "computeAll") => true.into(),
+            (Obj::Design, "activateRootComponent") => {
+                ROOT.clone_into(&mut self.active);
+                true.into()
+            }
             (Obj::List(List::Products), "itemByProductType") => {
                 if args.text(0)? == "DesignProductType" {
                     self.put(Obj::Design)
@@ -700,6 +707,7 @@ impl State {
                         || s.path.iter().any(|r| matches!(r, PathRef::Curve([sketch, _]) if sketch == id))
                 }
                 What::Hole(h) => h.sketch == id,
+                What::Sheet(s) => s.is_from(id),
                 _ => false,
             })
         };

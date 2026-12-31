@@ -15,11 +15,13 @@ use mahito_kernel::{
 use crate::datum::VertexRef;
 use crate::doc::*;
 use crate::place::Axes;
+use crate::sheet::{Length, Rule};
 use crate::sketch::{Entity, Found, Shape, Sketch};
 use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
 mod datum;
+mod sheet;
 
 pub use datum::{find_vertex, origin_seat, vertex_ref};
 
@@ -32,11 +34,35 @@ pub struct ModelError {
     pub feature: Option<String>,
     /// Whether Fusion makes the feature all the same, and only warns.
     pub warning: bool,
+    /// What can be done about it, if that is not the same for every error with this code.
+    pub way: Option<Way>,
+}
+
+/// What helps where Mahito's own modeller stops. How a script does it is not told here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// Have the rule trim two bends that meet.
+    TrimBends,
+    /// Draw every line of a contour from the end of the one before it.
+    HeadToTail,
+    /// Put a flange on each sheet with a feature of its own.
+    InTurns,
+    /// Measure a wall that is folded right back from the tangent of its bend.
+    TangentHeight,
+    /// Begin a hem at the edge or tangent to its side.
+    HemPosition,
+    /// Nothing that is known, and `push` does not send sheet metal.
+    OtherSheet,
 }
 
 impl ModelError {
     pub fn new(code: &'static str, message: impl Into<String>) -> ModelError {
-        ModelError { code, message: message.into(), feature: None, warning: false }
+        ModelError { code, message: message.into(), feature: None, warning: false, way: None }
+    }
+
+    /// The same error with what can be done about it.
+    fn way(self, way: Way) -> ModelError {
+        ModelError { way: self.way.or(Some(way)), ..self }
     }
 
     /// This kernel cannot do it; Fusion may.
@@ -317,7 +343,7 @@ pub struct Model {
     pub doc: Document,
     pub(crate) steps: Vec<Step>,
     registry: Registry,
-    values: BTreeMap<String, (f64, Kind)>,
+    pub(crate) values: BTreeMap<String, (f64, Kind)>,
     /// How many features are looked at; none for all of them.
     marker: Option<usize>,
     pub(crate) origin: Option<Arc<Origin>>,
@@ -452,7 +478,9 @@ impl Model {
         let as_before = |i: &usize| {
             let (was, is) = (&before.timeline[*i], &doc.timeline[*i]);
             // The reason for an issue can name something that comes later.
-            self.steps[*i].issue.is_none() && written(was) == written(is) && {
+            let rules =
+                [(before, &origin.values), (doc, &other.values)].map(|(doc, values)| going_by(doc, values, was));
+            self.steps[*i].issue.is_none() && written(was) == written(is) && rules[0] == rules[1] && {
                 let mut same = true;
                 was.what.each(&mut |_, _, q| {
                     let value = |values: &BTreeMap<String, (f64, Kind)>| values.get(&q.name).map(|(v, _)| v.to_bits());
@@ -608,6 +636,7 @@ impl Model {
                     let name = format!("{word}{}", doc.count(&counter));
                     doc.free_name(&name, &id, component, &what)
                 }
+                What::Sheet(_) => format!("{}{}", what.called(), doc.count(&counter)),
                 _ => format!("{word}{}", doc.count(&counter)),
             };
             doc.timeline.push(Feature {
@@ -717,7 +746,8 @@ impl Model {
             }
         }
         let first = quantities.iter().find(|(_, _, _, q)| affected.contains(&q.name)).map(|(f, _, _, _)| f.id.clone());
-        first.and_then(|id| self.doc.position(&id)).unwrap_or(self.doc.timeline.len())
+        let first = first.and_then(|id| self.doc.position(&id)).unwrap_or(self.doc.timeline.len());
+        first.min(self.doc.first_by_rules_of(&affected))
     }
 
     pub fn bodies(&self) -> &[Arc<Body>] {
@@ -954,6 +984,15 @@ fn written(feature: &Feature) -> String {
     serde_json::to_string(&Feature { name: String::new(), ..feature.clone() }).unwrap_or_default()
 }
 
+/// The sheet metal rule that a feature goes by, and its lengths to the last bit. Nothing for one that goes by
+/// none.
+fn going_by(doc: &Document, values: &BTreeMap<String, (f64, Kind)>, feature: &Feature) -> Option<(Rule, Vec<u64>)> {
+    let What::Sheet(_) = feature.what else { return None };
+    let rule = doc.rule(&feature.component)?;
+    let lengths = Length::ALL.iter().map(|of| values.get(&rule.key(*of)).map_or(0, |(v, _)| v.to_bits())).collect();
+    Some((Rule { name: String::new(), ..rule.clone() }, lengths))
+}
+
 /// Which bodies of these features have names, and what is noted of pieces they left and of their copies.
 fn given_to(doc: &Document, features: &[Feature]) -> String {
     let own =
@@ -1000,6 +1039,7 @@ pub(crate) fn values(doc: &Document) -> Result<BTreeMap<String, (f64, Kind)>> {
         find(name, doc, &source, &mut done, &mut Vec::new())
             .map_err(|e| ModelError::new("BAD_EXPRESSION", format!("Parameter '{name}': {e}")))?;
     }
+    doc.rule_values(&mut done)?;
     Ok(done)
 }
 
@@ -1603,6 +1643,7 @@ impl Work<'_> {
                     .collect();
                 self.repeat(&p.what, moves)
             }
+            What::Sheet(s) => self.sheet(s),
             What::Occurrence(o) => {
                 if self.model.doc.component(&o.places).is_none() {
                     return Err(ModelError::model(format!("There is no component '{}'.", o.places)));
@@ -1621,8 +1662,12 @@ impl Work<'_> {
         let frame = match (&mut s.plane, &mut s.frame) {
             (PlaneRef::Face(face), Some(axes)) => {
                 let (body, f) = self.flat_face(face)?;
+                let brep = body.brep();
+                if self.model.doc.is_of_sheet(brep.label(f)) && !axes.is_along(brep, f) {
+                    return Err(ModelError::needs_fusion("A sketch on a face of a flange that has turned"));
+                }
                 *axes = axes
-                    .followed(body.brep(), f)
+                    .followed(brep, f)
                     .ok_or_else(|| ModelError::needs_fusion("A sketch on a face that has turned nearly right over"))?;
                 axes.frame()
             }

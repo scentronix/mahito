@@ -75,7 +75,8 @@ impl Model {
         // Every field is named, here and below, so that a new one does not compile until it is kept.
         for Step { bodies: _, places: _, split_off: _, output, issue, lines, bare: _, made: _ } in &self.steps {
             let issue = match issue {
-                Some(ModelError { code, message, feature, warning }) => {
+                // Only its message is read of an issue that was kept.
+                Some(ModelError { code, message, feature, warning, way: _ }) => {
                     let code = CODES.iter().position(|c| c == code)?;
                     Some(Issue { code, message: message.clone(), feature: feature.clone(), warning: *warning })
                 }
@@ -139,7 +140,7 @@ impl Model {
             let Came { output, lines, issue } = Came::take(from)?;
             let issue = match issue {
                 Some(Issue { code, message, feature, warning }) => {
-                    Some(ModelError { code: CODES.get(code)?, message, feature, warning })
+                    Some(ModelError { code: CODES.get(code)?, message, feature, warning, way: None })
                 }
                 None => None,
             };

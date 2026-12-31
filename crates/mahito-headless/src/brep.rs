@@ -176,6 +176,7 @@ impl State {
         let made = match prop {
             "name" => return Ok(Some(self.model.doc.bodies.get(&**id).cloned().unwrap_or_default().into())),
             "isSolid" | "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "isSheetMetal" => return self.is_sheet(id).map(|is| Some(is.into())),
             "material" => self.body_material(id),
             "parentComponent" => Obj::Component(self.home(id)),
             "assemblyContext" if path.is_empty() => return Ok(Some(Value::Null)),
@@ -352,6 +353,7 @@ impl State {
                 let brep = self.site(path, id)?.brep;
                 Some(containment(&brep, p).into())
             }
+            (Obj::Component(component), "createOpenProfile") => Some(self.new_open_profile(component, args)?),
             (Obj::Component(component), "findBRepUsingPoint") => {
                 let (p, kind) = (self.point(args, 0)?, args.index(1)?);
                 let reach = args.get(2).map_or(Ok(1e-6), |_| args.num(2))?.max(1e-6);

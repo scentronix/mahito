@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::datum::{By, Datum, PointRef};
 use crate::material::Material;
+use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
@@ -13,12 +14,13 @@ use crate::units::{Kind, Units};
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
 /// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
-/// with an ellipse or a spline, for those before it to say that it needs a newer one, and the fifth with
+/// with an ellipse or a spline, for those before it to say that it needs a newer one, the fifth with
 /// materials or with where a sketch on a face or on a plane parallel to one lies, which they leave out, or with what
 /// is there for construction but planes parallel to an origin plane or a face, and what is built on it, or a joint on
 /// a corner or on the origin of a part, which they do not know, or with a revolve whose edges run as in Fusion,
-/// which they would turn round. All others are of the first.
-pub const FORMAT: u32 = 5;
+/// which they would turn round, and the sixth with sheet metal, which they cannot read. All others are of the
+/// first.
+pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -31,6 +33,9 @@ pub struct Document {
     pub parameters: Vec<Parameter>,
     /// The first is the root component.
     pub components: Vec<Component>,
+    /// How sheet metal is made here. A component says which one it goes by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
     pub timeline: Vec<Feature>,
     /// What bodies are called, by the feature that made them: `f2:0`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -110,6 +115,9 @@ pub struct Component {
     /// What new bodies in it will be made of, where that is not steel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// The sheet metal rule it goes by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,6 +165,7 @@ pub enum What {
     Mirror(Mirror),
     Rectangular(Rectangular),
     Circular(Circular),
+    Sheet(Sheet),
     /// A component placed in another.
     Occurrence(Occurrence),
     Joint(Joint),
@@ -227,7 +236,15 @@ impl What {
         }
     }
 
-    /// The word the feature's default name begins with.
+    /// What the feature's default name begins with.
+    pub fn called(&self) -> &'static str {
+        match self {
+            What::Sheet(s) => s.called(),
+            _ => self.word(),
+        }
+    }
+
+    /// The kind of feature it is to a person and to a collection.
     pub fn word(&self) -> &'static str {
         match self {
             What::Sketch(_) => "Sketch",
@@ -245,6 +262,7 @@ impl What {
             What::Mirror(_) => "Mirror",
             What::Rectangular(_) => "R-Pattern",
             What::Circular(_) => "C-Pattern",
+            What::Sheet(s) => s.word(),
             What::Occurrence(_) => "Component",
             What::Joint(j) => match j.motion {
                 Motion::Rigid => "Rigid",
@@ -255,11 +273,12 @@ impl What {
     }
 
     /// What the number in that name counts. Fusion counts every kind in each component on its own. Here only
-    /// axes and points are, since a document of before they were there has to give its next feature the name
-    /// it always did. Joints of every kind are numbered together.
+    /// axes, points and sheet metal are, since a document of before they were there has to give its next feature the
+    /// name it always did. Joints of every kind are numbered together, and so are flanges and hems.
     pub fn counter(&self, component: &str) -> String {
         match (self, self.word()) {
             (What::Joint(_), _) => "Joint".into(),
+            (What::Sheet(_), _) => format!("Flange:{component}"),
             (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
             (_, word) => word.into(),
         }
@@ -781,7 +800,8 @@ impl Document {
             name: name.to_owned(),
             units,
             parameters: Vec::new(),
-            components: vec![Component { id: ROOT.into(), name: name.to_owned(), material: None }],
+            components: vec![Component { id: ROOT.into(), name: name.to_owned(), material: None, rule: None }],
+            rules: Vec::new(),
             timeline: Vec::new(),
             bodies: Default::default(),
             splits: Default::default(),
@@ -831,9 +851,6 @@ impl Document {
 
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
-        if !self.materials.is_empty() {
-            return 5; // Whatever is not of steel is of one of them.
-        }
         let newest = |what: &What| match what {
             What::Sketch(s) => s.frame.is_some(),
             What::Datum(_) => true,
@@ -844,6 +861,7 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
+            What::Sheet(_) => 6,
             what if newest(what) => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
@@ -852,7 +870,10 @@ impl Document {
             _ => 1,
         };
         let touching = if self.touching.is_empty() { 1 } else { 3 };
-        self.timeline.iter().map(of).max().unwrap_or(1).max(touching)
+        // Whatever is not of steel is of one of the materials.
+        let made_of = if self.materials.is_empty() { 1 } else { 5 };
+        let ruled = if self.rules.is_empty() { 1 } else { 6 };
+        self.timeline.iter().map(of).max().unwrap_or(1).max(touching).max(made_of).max(ruled)
     }
 
     pub fn to_json(&self) -> String {
@@ -1004,6 +1025,11 @@ impl Document {
         })
     }
 
+    /// The body that a piece was cut off from.
+    pub fn cut_from(&self, piece: &str) -> Option<&str> {
+        self.apart().find(|split| split.pieces.iter().any(|p| p.body == piece && piece != split.body)).map(|s| s.body)
+    }
+
     /// What every piece was cut from.
     pub(crate) fn origins(&self) -> Origins<'_> {
         Origins(self.apart().flat_map(|split| split.off()).collect())
@@ -1139,6 +1165,7 @@ impl Document {
             }
             swap(&mut p.expression);
         }
+        self.rename_in_rules(from, to);
         for f in &mut self.timeline {
             f.what.visit(&mut |_, _, q| {
                 if q.name == from {
@@ -1250,6 +1277,7 @@ macro_rules! walk_quantities {
                 visit("Offset", Kind::Length, & $($m)? j.offset);
                 visit("Angle", Kind::Angle, & $($m)? j.angle);
             }
+            What::Sheet(s) => s.$iter(visit),
             What::Combine(_) | What::Mirror(_) | What::Occurrence(_) => {}
         }
     }};

@@ -9,6 +9,7 @@ use crate::doc::{
     Threaded, What,
 };
 use crate::eval::Model;
+use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
 use crate::sketch::{Dimension, Entity, Found, Point, Shape, Sketch};
 
 /// A feature without its dimensions, and without what only follows from others: where the things it
@@ -235,6 +236,25 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             }
         }
         What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _ }) => self::axis(axis, visit),
+        What::Sheet(sheet) => match sheet {
+            Sheet::Base(Base { profiles, side: _ }) => visit(Reference::Profiles(profiles), None),
+            Sheet::Contour(Contour { sketch: _, curves: _, side: _, reach: _, radius: _ }) => {}
+            Sheet::Hem(Hem { edge, shape: _, position: _, flipped: _ }) => visit(Reference::Edge(edge), None),
+            Sheet::Edge(EdgeFlange {
+                edges,
+                distance: _,
+                angle: _,
+                position: _,
+                datum: _,
+                flipped: _,
+                mitred: _,
+                radius: _,
+            }) => {
+                for FlangeEdge { edge, width: _ } in edges {
+                    visit(Reference::Edge(edge), None);
+                }
+            }
+        },
         What::Occurrence(Occurrence { places: _, number: _, transform: _, placed: _, grounded: _, pins }) => {
             // Which joints a pin counts for takes both documents to say.
             pins.clear();

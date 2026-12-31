@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
 use mahito_headless::Headless;
+use mahito_model::doc::What;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, edit, execute};
@@ -281,6 +282,19 @@ fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Resu
     Ok(())
 }
 
+/// Whether `push` can rebuild a model in Fusion. This is the one place that turns sheet metal down.
+fn sendable(model: &Model) -> Result<(), Failure> {
+    let doc = &model.doc;
+    let what = match (doc.timeline.iter().find(|f| matches!(f.what, What::Sheet(_))), doc.rules_in_use().next()) {
+        (Some(flange), _) => format!("{} is sheet metal", doc.feature_name(flange)),
+        (None, Some(rule)) => format!("A component goes by a sheet metal rule, {}", rule.name),
+        (None, None) => return Ok(()),
+    };
+    let message = format!("{what}, which `ma push` cannot send to Fusion yet.");
+    Err(Failure::new("NEEDS_FUSION", message)
+        .hint("`ma export part.step` writes the shape, without its features, for Fusion to open."))
+}
+
 fn push(context: &Context) -> Result<Json, Failure> {
     let path = context.document()?;
     let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
@@ -289,6 +303,7 @@ fn push(context: &Context) -> Result<Json, Failure> {
         return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
     }
+    sendable(&model)?;
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
     let there = Context { session: Some(session.clone()), ..context.clone() };
