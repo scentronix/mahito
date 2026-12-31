@@ -463,7 +463,7 @@ fn one_thing_is_shown_alone() {
 }
 
 #[test]
-fn sheet_metal_is_told_and_not_pushed() {
+fn sheet_metal_is_told_and_only_pushed_when_asked() {
     let here = Folder::new();
     here.ma(&["new", "part"]);
     let script = format!("{}\nSM.base([0, 0, 6, 4])", include_str!("../../../parity/lib.js"));
@@ -474,14 +474,18 @@ fn sheet_metal_is_told_and_not_pushed() {
     assert_eq!(rule, &json!({ "name": "Steel", "thickness": 0.25, "bend_radius": 0.25, "k_factor": 0.44 }));
     let error = here.fails(&["push"]);
     assert_eq!(error["code"], "NEEDS_FUSION");
-    assert_eq!(error["message"], "BaseFlange1 is sheet metal, which `ma push` cannot send to Fusion yet.");
+    assert_eq!(
+        error["message"],
+        "BaseFlange1 is sheet metal, which Fusion's API only makes with calls that Autodesk may still change."
+    );
     let set = |key: &str| format!("part.activeSheetMetalRule.{key}");
     let said = here.ma(&["run", "-e", "root.activeSheetMetalRule.thickness.expression = '2 mm'"]);
     assert_eq!(said["changed"], json!({ "set": { set("thickness"): "2.5mm -> 2 mm" } }));
-    // Nor is a rule that nothing goes by dropped without a word.
+    // A rule alone is no reason to ask, nor is it dropped without a word.
     here.ma(&["run", "-e", "design.timeline.item(1).entity.deleteMe()"]);
-    let error = here.fails(&["push"]);
-    assert!(error["message"].as_str().unwrap().contains("goes by a sheet metal rule, Steel"), "{error}");
+    let _fusion = Fusion::new(&here);
+    let pushed = here.ma(&["push"]);
+    assert!(pushed["notes"][0].as_str().unwrap().contains("goes by a sheet metal rule"), "{pushed}");
 }
 
 #[test]
@@ -1507,12 +1511,18 @@ struct Design {
     id: usize,
     /// How far each face is from where it should be.
     off: f64,
+    /// Whether it makes what is 15 mm here 20 mm.
+    longer: bool,
+    /// Whether an undo does nothing.
+    stuck: bool,
+    /// What it says it does not have for sheet metal.
+    lacks: Vec<&'static str>,
 }
 
 /// A new one, as Fusion opens it.
 fn untitled(id: usize) -> Design {
     let model = Model::new(Document::new("Untitled", Units::Millimetres)).unwrap();
-    Design { model, stamp: Json::Null, id, off: 0.0 }
+    Design { model, stamp: Json::Null, id, off: 0.0, longer: false, stuck: false, lacks: Vec::new() }
 }
 
 impl Fusion {
@@ -1552,25 +1562,39 @@ impl Fusion {
 impl Design {
     fn answer(&mut self, request: &Json) -> Json {
         if request["cmd"] == "session.new" {
-            *self = untitled(self.id + 1);
+            let Design { model, id, .. } = untitled(self.id + 1);
+            *self = Design { model, stamp: Json::Null, id, ..self.clone() };
             return json!({ "document": "Untitled" });
+        }
+        if request["cmd"] == "undo" {
+            if self.stuck {
+                return json!({ "steps": 0 });
+            }
+            self.model = untitled(self.id).model;
+            return json!({ "steps": 1 });
         }
         let name = request["params"]["name"].as_str().unwrap();
         let mut params = request["params"]["params"].clone();
         let stamp = params.as_object_mut().and_then(|params| params.remove("stamp"));
+        if name == "push" && self.longer {
+            params = serde_json::from_str(&params.to_string().replace("\"15 mm\"", "\"20 mm\"")).unwrap();
+        }
         let host = Arc::new(Headless::new(self.model.clone(), false));
         let options = Options { params, ..Options::default() };
         let job = Job::Builtin(builtins::find(name).unwrap());
         let mut out = execute(&(host.clone() as Arc<dyn Host>), job, &options);
         out["document"] = json!("Untitled");
         match name {
-            "push" => (self.model, self.stamp) = (host.model(), stamp.unwrap()),
+            // One that fails is rolled back.
+            "push" if out["ok"] == true => (self.model, self.stamp) = (host.model(), stamp.unwrap()),
+            "push.check" if !self.lacks.is_empty() => out["result"]["lacks"] = json!(self.lacks),
             "pull" => {
                 out["result"]["stamp"] = self.stamp.clone();
                 out["result"]["design"] = json!(format!("design {}", self.id));
             }
             "measure" => {
-                for face in out["result"]["bodies"][0]["each_face"].as_array_mut().into_iter().flatten() {
+                let body = out["result"]["bodies"].get_mut(0);
+                for face in body.and_then(|body| body["each_face"].as_array_mut()).into_iter().flatten() {
                     face["centre"][0] = json!(face["centre"][0].as_f64().unwrap() + self.off);
                 }
             }
@@ -1601,6 +1625,63 @@ fn a_push_says_which_suppressed_feature_has_nothing_to_be_made_on() {
     let error = here.fails(&["push"]);
     assert_eq!(error["code"], "LOST_REFERENCE");
     assert!(error["message"].as_str().unwrap().starts_with("Fillet1 is suppressed, and where it goes"), "{error}");
+}
+
+/// What Fusion makes otherwise is taken back there, and what is not asked for is not sent.
+#[test]
+fn sheet_metal_is_pushed_whole_or_not_at_all() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "part"]);
+    let script = "SM.base([0, 0, 6, 4]); SM.edge(SM.at(6, 2, 0.25), '15 mm')";
+    here.ma(&["run", "-e", &format!("{}\n{script}", include_str!("../../../parity/lib.js"))]);
+    assert!(here.fails(&["push"])["hint"].as_str().unwrap().contains("--sheet-metal"));
+    let pushed = here.ma(&["push", "--sheet-metal"]);
+    assert_eq!(pushed["same"], true, "{pushed}");
+    assert_eq!(fusion.design().model.doc.timeline.len(), 3);
+
+    // It makes another shape. That shows in the comparison, or before it, where something is not found.
+    let refused = || {
+        let error = here.fails(&["push", "--sheet-metal"]);
+        let message = error["message"].as_str().unwrap();
+        let told = message.starts_with("Fusion ")
+            && message.ends_with("makes another shape of this sheet metal than Mahito does.");
+        assert!(error["code"] == "FUSION_ERROR" && told, "{error}");
+        error
+    };
+    let hint = |error: &Json| error["hint"].as_str().unwrap().to_owned();
+    fusion.design().off = 0.01;
+    let error = refused();
+    assert!(!error["details"]["differences"].as_array().unwrap().is_empty());
+    assert!(hint(&error).starts_with("Nothing was kept") && fusion.design().model.doc.timeline.is_empty(), "{error}");
+    fusion.design().stuck = true;
+    let error = refused();
+    assert!(hint(&error).contains("did not take the push back") && !fusion.design().model.doc.timeline.is_empty());
+    fusion.design().off = 0.0;
+    fusion.design().longer = true;
+    assert!(hint(&refused()).starts_with("Body1 was not found: there is no body "));
+    let hem = "SM.hem('Open', body(0).edges.toArray().reduce((a, b) => (b.pointOnEdge.z > a.pointOnEdge.z ? b : a)), '8 mm', '2 mm')";
+    here.ma(&["run", "-e", &format!("{}\n{hem}", include_str!("../../../parity/lib.js"))]);
+    let error = refused();
+    assert!(hint(&error).starts_with("Hem3 could not be rebuilt: there is no "), "{error}");
+
+    // Nor is a design opened for a hem whose wall is suppressed along with it, or for what Fusion does not have.
+    let off = |on: bool| {
+        here.ma(&[
+            "run",
+            "-e",
+            &format!("design.timeline.toArray().slice(2).forEach((it) => {{ it.isSuppressed = {on} }})"),
+        ])
+    };
+    let id = fusion.design().id;
+    off(true);
+    let error = here.fails(&["push", "--sheet-metal"]);
+    assert!(error["message"].as_str().unwrap().starts_with("Hem3 is suppressed"), "{error}");
+    off(false);
+    fusion.design().lacks = vec!["FlangeFeatures.add"];
+    let error = here.fails(&["push", "--sheet-metal"]);
+    assert!(error["code"] == "FUSION_ERROR" && error["message"].as_str().unwrap().contains("FlangeFeatures.add"));
+    assert_eq!(fusion.design().id, id);
 }
 
 /// A hole that skips a body comes back as one, and the body it skips under its name.

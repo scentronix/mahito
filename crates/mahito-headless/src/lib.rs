@@ -363,8 +363,8 @@ pub(crate) fn failure(error: ModelError) -> Failure {
     let hint = match error.code {
         _ if error.way.is_some() => error.way.map(sheet::way),
         "NEEDS_FUSION" => Some(
-            "Fusion may be able to: `ma push` rebuilds the document there, unless it has sheet metal, and \
-             `ma fusion run` runs a script in it.",
+            "Fusion may be able to: `ma push` rebuilds the document there, sheet metal with `--sheet-metal`, \
+             and `ma fusion run` runs a script in it.",
         ),
         "LOST_REFERENCE" => {
             Some("Something it was built on changed or is gone. Pick it again from the design as it is now.")

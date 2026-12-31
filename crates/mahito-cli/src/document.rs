@@ -111,7 +111,7 @@ pub fn perform(context: &Context, name: &str, params: Params) -> Result<Json, Fa
             Ok(json!({ "document": name_of(&path), "steps": Store::open(&path)?.history()? }))
         }
         "diff" => diff(context, &params),
-        "push" => push(context),
+        "push" => push(context, params.get("sheet_metal") == Some(&json!(true))),
         "pull" => pull(context, params.get("overwrite") == Some(&json!(true))),
         "verify" => verify(context),
         "preview" => {
@@ -266,14 +266,17 @@ fn diff(context: &Context, params: &Params) -> Result<Json, Failure> {
 
 // --- to Fusion and back --------------------------------------------------------------------------
 
-/// Measures the document here and the session's design in Fusion, and adds what differs to `out`.
-fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Result<(), Failure> {
+/// Measures the document here and the session's design in Fusion, and adds what differs to `out`. Returns the
+/// bodies that have another shape there.
+fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Result<Vec<String>, Failure> {
     let ours = context.builtin(model, "measure", json!({ "each_face": true }), "")?;
     let theirs = fusion::builtin(context, "measure", json!({ "each_face": true }))?;
     let (here, there) =
         (context.builtin(model, "threads", json!({}), "")?, fusion::builtin(context, "threads", json!({}))?);
     let (here, there) = (&here["threads"], &there["threads"]);
-    let mut differences = compare::bodies(&ours["bodies"], &theirs["bodies"], &compare::widths(here, there));
+    let found = compare::bodies(&ours["bodies"], &theirs["bodies"], &compare::widths(here, there));
+    let others = found.iter().filter(|difference| difference.shape).map(|difference| difference.body.clone()).collect();
+    let mut differences: Vec<String> = found.into_iter().map(|difference| difference.told).collect();
     differences.extend(compare::threads(here, there));
     let (here, there) =
         (context.builtin(model, "construction", json!({}), "")?, fusion::builtin(context, "construction", json!({}))?);
@@ -283,23 +286,55 @@ fn compare_with_fusion(context: &Context, model: &Model, out: &mut Json) -> Resu
     if !differences.is_empty() {
         out["differences"] = json!(differences);
     }
-    Ok(())
+    Ok(others)
 }
 
-/// Whether `push` can rebuild a model in Fusion. This is the one place that turns sheet metal down.
-fn sendable(model: &Model) -> Result<(), Failure> {
-    let doc = &model.doc;
-    let what = match (doc.timeline.iter().find(|f| matches!(f.what, What::Sheet(_))), doc.rules_in_use().next()) {
-        (Some(flange), _) => format!("{} is sheet metal", doc.feature_name(flange)),
-        (None, Some(rule)) => format!("A component goes by a sheet metal rule, {}", rule.name),
-        (None, None) => return Ok(()),
+/// Refuses sheet metal that this Fusion has no calls for, before a design is opened for it.
+fn check_sheet_metal(context: &Context) -> Result<(), Failure> {
+    // Whichever design is open, or none.
+    let anywhere = Context { session: None, ..context.clone() };
+    let found = fusion::builtin(&anywhere, "push.check", json!({}))?;
+    let lacks: Vec<&str> = found["lacks"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    let version = found["version"].as_str().unwrap_or("here");
+    let message = format!("Fusion {version} does not have what sheet metal is made with: {}.", lacks.join(", "));
+    Err(Failure::new("FUSION_ERROR", message).hint(
+        "Nothing was made. Autodesk may change these calls, which it calls a preview. `ma export part.step` writes \
+         the shape, without its features.",
+    ))
+}
+
+/// Takes a push back, and says what is in its design then.
+fn take_back(context: &Context, design: &Json) -> String {
+    let why = match fusion::ask(context, "undo", json!({})) {
+        Ok(undone) if undone["steps"].as_u64() > Some(0) => {
+            return format!("Nothing was kept: the design opened for it in Fusion ({design}) is empty.");
+        }
+        Ok(_) => String::new(),
+        Err(e) => format!(" ({})", e.message.trim_end_matches('.')),
     };
-    let message = format!("{what}, which `ma push` cannot send to Fusion yet.");
-    Err(Failure::new("NEEDS_FUSION", message)
-        .hint("`ma export part.step` writes the shape, without its features, for Fusion to open."))
+    let session = context.session.as_deref().unwrap_or_default();
+    format!(
+        "Fusion did not take the push back{why}, so look at what is left in the design opened for it ({design}). \
+         `ma fusion undo -s \"{session}\"` tries again."
+    )
 }
 
-fn push(context: &Context) -> Result<Json, Failure> {
+/// Whether one of these bodies is sheet metal.
+fn is_any_sheet_metal(context: &Context, model: &Model, bodies: &[String]) -> Result<bool, Failure> {
+    let said = context.builtin(model, "inspect", json!({ "what": ["bodies"], "limit": 1_000_000 }), "")?;
+    let sheets = said["bodies"]["items"].as_array().into_iter().flatten().filter(|b| !b["sheet_metal"].is_null());
+    let names: Vec<&str> = sheets.filter_map(|b| b["name"].as_str()).collect();
+    // One of an occurrence is told with the way to it.
+    let is_sheet = |path: &String| {
+        names.iter().any(|name| path.strip_suffix(name).is_some_and(|to| to.is_empty() || to.ends_with('/')))
+    };
+    Ok(bodies.iter().any(is_sheet))
+}
+
+fn push(context: &Context, sheet_metal: bool) -> Result<Json, Failure> {
     let path = context.document()?;
     let text = std::fs::read_to_string(&path).map_err(store::cannot("read", &path))?;
     let model = context.model(&path, &text)?;
@@ -307,13 +342,26 @@ fn push(context: &Context) -> Result<Json, Failure> {
         return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
     }
-    sendable(&model)?;
+    let sheet = model.doc.timeline.iter().find(|f| matches!(f.what, What::Sheet(_)));
+    if let Some(flange) = sheet.filter(|_| !sheet_metal) {
+        let message = format!(
+            "{} is sheet metal, which Fusion's API only makes with calls that Autodesk may still change.",
+            model.doc.feature_name(flange)
+        );
+        return Err(Failure::new("NEEDS_FUSION", message).hint(
+            "`ma push --sheet-metal` makes it with those, and keeps nothing if it comes out otherwise. `ma export \
+             part.step` writes the shape, without its features, for Fusion to open.",
+        ));
+    }
     let outline = model.outline();
     if let Some(name) = model.adrift(&outline).first() {
         let message = format!("{name} is suppressed, and where it goes cannot be told now.");
         return Err(Failure::new("LOST_REFERENCE", message).hint(
             "Turn it on with what it is made on, or delete it. `ma export part.step` writes the shape as it is.",
         ));
+    }
+    if sheet.is_some() {
+        check_sheet_metal(context)?;
     }
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
@@ -324,8 +372,6 @@ fn push(context: &Context) -> Result<Json, Failure> {
         let hint = format!("Nothing was kept: the design opened for it in Fusion ({}) is empty.", made["document"]);
         Failure { hint: Some(e.hint.as_ref().map_or(hint.clone(), |h| format!("{h} {hint}"))), ..e }
     })?;
-    // The stamp says the same. If this cannot be written, a pull still knows what was pushed.
-    let _ = Store::open(&path).and_then(|mut store| store.sync(&store::digest(&text), None));
     let mut out = json!({
         "document": name_of(&path), "session": session, "in_fusion": made["document"],
         "features": pushed["features"], "notes": pushed["notes"],
@@ -333,7 +379,25 @@ fn push(context: &Context) -> Result<Json, Failure> {
     for (name, material) in model.asleep() {
         note(&mut out, format!("{name}: it is suppressed, and that it is made of {material} was left out"));
     }
-    compare_with_fusion(&there, &model, &mut out)?;
+    let compared = compare_with_fusion(&there, &model, &mut out);
+    if sheet.is_some() && (compared.is_err() || out["same"] != true) {
+        let left = take_back(&there, &made["document"]);
+        let others = compared.map_err(|e| {
+            let hint = e.hint.as_ref().map_or(left.clone(), |h| format!("{h} {left}"));
+            Failure { hint: Some(hint), ..e }
+        })?;
+        let version = pushed["version"].as_str().unwrap_or("here");
+        let message = if is_any_sheet_metal(context, &model, &others).unwrap_or_default() {
+            format!("Fusion {version} makes another shape of this sheet metal than Mahito does.")
+        } else {
+            format!("Fusion {version} does not make all of this document as Mahito does.")
+        };
+        let details = json!({ "differences": out["differences"], "notes": out["notes"] });
+        return Err(Failure::new("FUSION_ERROR", message).hint(left).details(details));
+    }
+    // The stamp says the same. If this cannot be written, a pull still knows what was pushed.
+    let _ = Store::open(&path).and_then(|mut store| store.sync(&store::digest(&text), None));
+    compared?;
     Ok(out)
 }
 

@@ -236,10 +236,6 @@ fn documents_can_be_rebuilt_feature_by_feature() {
         let model = host.model();
         assert_eq!(model.adrift(&model.outline()), Vec::<&str>::new(), "{name}");
         let (report, there) = pushed(&model);
-        if has_sheet_metal(&host.model()) {
-            let refused = report["ok"] != true && report["error"].to_string().contains("could not be rebuilt");
-            return if refused { String::new() } else { format!("{name}: {report}\n") };
-        }
         // What a push has to say of that one is in `a_push_tells_which_splines_run_otherwise`.
         let notes = if name == "splines_drawn" { &json!([]) } else { &report["result"]["notes"] };
         if report["ok"] != true || *notes != json!([]) {
@@ -249,6 +245,33 @@ fn documents_can_be_rebuilt_feature_by_feature() {
         compare(name, &facts(there), &facts(Headless::new(host.model(), false)), 1e-9, &mut wrong);
         wrong
     });
+}
+
+/// Two components that go by one rule, which goes by a parameter, and a slot that was made while a sheet was flat.
+#[test]
+fn sheet_metal_is_pushed_with_its_rules_and_folds() {
+    let model = build(
+        r#"
+        design.userParameters.add("wall", value("2 mm"), "mm", "")
+        const at = C.Matrix3D.create(), made = () => { const o = root.occurrences.addNewSheetMetalComponent(at); o.activate(); return o.component }
+        const one = made(); SM.rule().thickness.expression = "wall"; SM.rule().name = "thin"; SM.rule().kFactor = 0.4
+        SM.base([0, 0, 6, 4]); SM.edge([SM.at(6, 2, 0.2), SM.at(0, 2, 0.2)], "wall * 6")
+        const sheet = one.bRepBodies.item(0), input = one.features.unfoldFeatures.createInput(sheet.faces.toArray().find((f) => isPlane(f) && Math.abs(f.pointOnFace.z) < 1e-6))
+        input.bendFaces = sheet.getBendFaces()[1].slice(0, 1)
+        const rolled = one.features.unfoldFeatures.add(input), s = one.sketches.add(one.xYConstructionPlane)
+        const right = Math.max(...sheet.vertices.toArray().map((v) => v.geometry.x)); rect(s, ...(right > 7 ? [5.5, 1, 6.8, 1.5] : [-0.8, 1, 0.5, 1.5]))
+        const cut = one.features.extrudeFeatures.createInput(prof(s), CUT); cut.setSymmetricExtent(value("40 mm"), true)
+        one.features.extrudeFeatures.add(cut); one.features.refoldFeatures.add(one.features.refoldFeatures.createInput(rolled))
+        const two = made(); two.activeSheetMetalRule = one.activeSheetMetalRule
+        SM.contour(SM.path([[10, 0], [14, 0], [14, 3]]), "wall * 10", (i) => i.setTwoSidesDirection(value("10 mm"), value("15 mm")))
+        SM.hem("Open", SM.at(10, 0, 0), "8 mm", "2 mm")
+        design.activateRootComponent()"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let mut wrong = String::new();
+    compare("folds", &facts(there), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
 }
 
 /// Two splines of that case have points that moved after their tangents were made. A tangent that is made anew

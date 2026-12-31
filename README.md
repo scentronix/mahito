@@ -171,7 +171,7 @@ Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves
 - fillets, chamfers and shells on free-form faces, and some where many faces meet, reported as `NEEDS_FUSION`;
 - toolpaths, drawings, simulation, and writing a `.f3d`.
 
-Where two faces only just touch, as with a hole exactly as wide as a plate is thick, the two modellers may divide the same shape into faces and edges differently. `push` then says so, with `same: false` and what differs.
+Where two faces only just touch, as with a hole exactly as wide as a plate is thick, the two modellers may divide the same shape into faces and edges differently. `push` then says so, with `same: false` and what differs. If there is sheet metal in the document, it fails with what differs and keeps nothing.
 
 Where a sketch leaves something open, such as the length of a line, a changed parameter can move it to another place in Mahito than in Fusion. Give what matters a dimension.
 
@@ -195,7 +195,7 @@ The add-in has not been tried in a Fusion on Windows.
 
 | With Fusion | What it does |
 | --- | --- |
-| `ma push` | Rebuild the document in a new design in Fusion |
+| `ma push` | Rebuild the document in a new design in Fusion, and its sheet metal with `--sheet-metal` |
 | `ma verify` | Compare the shapes, threads and densities of the two |
 | `ma pull` | Bring the design back into the document, as one step |
 | `ma fusion inspect` | Describe what is open in Fusion |

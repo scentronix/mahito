@@ -68,10 +68,7 @@ pub(crate) fn way(way: Way) -> &'static str {
         Way::PlainSheet => {
             "Suppress what makes it for this file, or draw the outline in a sketch and export that `sketch`."
         }
-        Way::OtherSheet => {
-            "Change its measures, or make the part in Fusion with `ma fusion run`: `ma push` does not send sheet \
-             metal yet."
-        }
+        Way::OtherSheet => "Change its measures, or make the part in Fusion with `ma fusion run`.",
     }
 }
 
