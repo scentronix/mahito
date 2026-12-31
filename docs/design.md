@@ -141,8 +141,9 @@ of its features. Some of what all that settled:
 - `setAllExtent` with the symmetric direction cuts one way only, without a word, and so does
   `setOneSideExtent` through all in the negative direction. Mahito refuses both and says what to use.
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
-- Fusion measures bodies with a free-form edge to about 1 in 5000. `push`, `pull` and `verify` therefore
-  call a difference below 1 in 2000 the same.
+- Fusion's best measure of a body with a free-form edge is off by up to 1 in 50 000 in the parity cases, and
+  by 1 in 5000 for some random parts. `push`, `pull` and `verify` therefore call a difference below 1 in
+  2000 the same.
 - The curve in which Fusion cuts a torus with a plane is only near the real one: a flat face of 1.8755 cm²
   came out 3.2e-4 cm² too large, and the volume off by 1.7e-4 cm³. So `parity cycle <from>..<to>` can
   fail on a random part that Mahito makes right.

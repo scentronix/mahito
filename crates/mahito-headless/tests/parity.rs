@@ -11,9 +11,9 @@ use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
 use serde_json::{Value, json};
 
-/// Fusion measures a body with a free-form edge only this well: the area of `cross_hole` is
-/// 35.2082059 by integration, which is what Mahito finds, and 35.2007383 by Fusion.
-const FREE_FORM: f64 = 3e-4;
+/// Fusion measures a body with a free-form edge only this well, also at its best: the area of `cross_hole`
+/// is 35.2082059 by integration, which is what Mahito finds, and 35.2083277 by Fusion.
+const FREE_FORM: f64 = 3e-5;
 
 fn compare(path: &str, got: &Value, want: &Value, near: f64, out: &mut String) {
     match (got, want) {
