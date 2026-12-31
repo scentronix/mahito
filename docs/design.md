@@ -222,6 +222,8 @@ of its features. Some of what all that settled:
   is square to X, and otherwise X laid into the plane and turned round.
 - A joint takes its steps in one order, from the frame of its second part: motion, offset, angle, flip. So the
   offset turns along with the motion.
+- The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that
+  moment. Grounding a part that was moved puts it back to where it was placed.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

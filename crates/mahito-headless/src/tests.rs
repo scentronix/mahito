@@ -440,6 +440,48 @@ fn the_offset_of_a_joint_goes_along_with_its_motion() {
     }
 }
 
+/// The first Mahitos would forget it, and grounded the part would stay where it is.
+#[test]
+fn a_document_keeps_where_a_part_was_before() {
+    let host = open();
+    jointed(&host, "part(put(0)); part(put(1)).transform2 = put(4)");
+    let text = host.model().doc.to_json();
+    assert!(text.contains("\"mahito\": 2"), "{text}");
+    let host = Arc::new(Headless::new(Model::new(Document::from_json(&text).unwrap()).unwrap(), false));
+    let back = "const o = root.occurrences.item(1), was = at(o); o.isGroundToParent = true; return [was, at(o)]";
+    assert_eq!(jointed(&host, back), json!([[4, 0, 0], [1, 0, 0]]));
+    assert!(host.model().doc.to_json().contains("\"mahito\": 1"));
+}
+
+/// As Fusion 2707.1.38 has it.
+#[test]
+fn parts_are_grounded_without_being_asked() {
+    let seen = jointed(
+        &open(),
+        "const grounded = (o) => o.isGroundToParent, first = part(put(0)), later = part(put(1)), nest = root.occurrences.addNewComponent(put(2)).component
+         const out = [[first, later, part(put(0), nest), part(put(5), nest)].map(grounded)]
+         const copy = (o) => grounded(root.occurrences.addExistingComponent(o.component, put(9)))
+         out.push([copy(first), copy(later)]); first.isGroundToParent = false; out.push(copy(first))
+         later.transform2 = put(4, 5, 6); out.push([at(later), later.initialTransform.translation.x])
+         later.isGroundToParent = true; out.push(at(later)); later.transform2 = put(7); later.isGroundToParent = false; out.push(at(later))
+         return out",
+    );
+    let wanted = json!([[true, false, true, false], [true, false], false, [[4, 5, 6], 1], [1, 0, 0], [7, 0, 0]]);
+    assert_eq!(seen, wanted);
+}
+
+/// As Fusion 2707.1.38 has it: only a new part is grounded for being the first in its component.
+#[test]
+fn a_copy_is_grounded_as_its_source() {
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); return [false, true].map((on) => { const a = part(put(0, 40)); a.isGroundToParent = on
+           const nest = root.occurrences.addNewComponent(put(0, 45)).component
+           return nest.occurrences.addExistingComponent(a.component, put(0)).isGroundToParent })",
+    );
+    assert_eq!(seen, json!([false, true]));
+}
+
 #[test]
 fn a_joint_holds_until_it_is_suppressed() {
     let host = open();
@@ -1160,7 +1202,7 @@ fn a_thread_turns_the_way_its_input_says() {
 /// The first Mahitos read a tapped hole as a plain one, so they have to refuse the document. They refuse a
 /// thread feature by themselves.
 #[test]
-fn only_a_tapped_hole_needs_the_second_format() {
+fn a_tapped_hole_needs_the_second_format() {
     let host = open();
     let format = || {
         let text = host.model().doc.to_json();
