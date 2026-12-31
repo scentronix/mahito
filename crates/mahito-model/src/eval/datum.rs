@@ -73,7 +73,8 @@ fn crossing(one: &Frame, two: &Frame) -> Result<(V3, V3)> {
 /// Which way the axis of a cylinder or a cone points in Fusion, if that is known.
 pub fn axis_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let doc = &model.doc;
-    swept_way(model, brep, f).or_else(|| {
+    let chamfer = || chamfer_way(model, brep, f).filter(|_| !model.was_unfolded(&brep.solid));
+    swept_way(model, brep, f).or_else(chamfer).or_else(|| {
         let label = &brep.solid.faces[brep.faces[f].source as usize].label;
         let What::Loft(loft) = &doc.feature(label.split(':').next()?)?.what else { return None };
         // Not of a copy.
@@ -84,6 +85,46 @@ pub fn axis_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
             _ => None,
         }
     })
+}
+
+/// That of a chamfer all the way round an end of a hole or of a rod. It looks out of the end of a hole, and has the
+/// way of the rod, but where that goes down from its sketch it looks out of the end on the sketch.
+fn chamfer_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
+    let made = |f: usize| {
+        let face = &brep.solid.faces[brep.faces[f].source as usize];
+        let id = face.label.split(':').next()?;
+        Some((face, id, &model.doc.feature(id).filter(|_| !face.label.contains('#'))?.what))
+    };
+    let (Surface::Cone { .. }, (_, _, What::Chamfer(_))) = (brep.surface(f), made(f)?) else { return None };
+    let next: Vec<usize> = brep.faces[f]
+        .loops
+        .iter()
+        .flatten()
+        .filter(|(e, _)| brep.edges[*e as usize].closed())
+        .flat_map(|(e, _)| brep.edges[*e as usize].faces.map(|n| n as usize))
+        .filter(|n| *n != f)
+        .collect();
+    let [one, two] = next[..] else { return None };
+    let (flat, wall) = if brep.surface(one).is_plane() { (one, two) } else { (two, one) };
+    let (Surface::Plane { .. }, Surface::Cylinder { .. }) = (brep.surface(flat), brep.surface(wall)) else {
+        return None;
+    };
+    let ((end, ended, _), (wall, id, what)) = (made(flat)?, made(wall)?);
+    let out = brep.normal(flat, brep.faces[flat].inside);
+    let run = Some(wall.run).filter(|run| *run != V3::ZERO);
+    match what {
+        What::Hole(_) | What::Extrude(Extrude { operation: Operation::Cut, .. }) if wall.flip && ended != id => {
+            Some(out)
+        }
+        What::Extrude(Extrude { operation: Operation::New, extent: Extent::Distance { distance, .. }, .. })
+            if !wall.flip && ended == id =>
+        {
+            let below = model.quantity_value(distance) < 0.0 && end.label.ends_with(":start");
+            if below { Some(out) } else { run }
+        }
+        What::Revolve(Revolve { operation: Operation::New, .. }) if !wall.flip && ended == id => run,
+        _ => None,
+    }
 }
 
 /// Whether a loft just goes from one section to another, in a body of its own.

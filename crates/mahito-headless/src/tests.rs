@@ -4140,6 +4140,34 @@ fn a_pattern_turns_about_the_side_of_a_loft() {
     assert_eq!(built(&open(), &format!("{TURNS}{ways}")), json!([1, -1, 1, 1, -1]));
 }
 
+/// As measured in Fusion, at the high and at the low end of each. Two distances make no difference there, whichever way
+/// round they are.
+#[test]
+fn a_chamfer_round_an_end_points_as_in_fusion() {
+    let out = built(
+        &open(),
+        r#"
+        const faces = (b) => b.faces.toArray(), hole = (n, above) => { const b = box(20 * n - 2, -2, 20 * n + 2, 2, "20 mm").bodies.item(0), s = sketch(flat(b, "z", above)), at = s.modelToSketchSpace(point(20 * n, 0, 0)); circle(s, at.x, at.y, 1); extrude(smallest(s), "-20 mm", CUT); return b }
+        const drilled = (n) => { const b = box(20 * n - 2, -2, 20 * n + 2, 2, "20 mm").bodies.item(0), s = sketch(flat(b, "z", true)), l = root.features.holeFeatures, i = l.createSimpleInput(value("20 mm")); i.setPositionBySketchPoint(s.sketchPoints.add(s.modelToSketchSpace(point(20 * n, 0, 2)))); i.setAllExtent(F.ExtentDirections.PositiveExtentDirection); l.add(i); return b }
+        const spun = (n) => { const s = sketch(XZ), at = [[0, 0], [0, 2], [1, 2], [1, 0]].map(([a, z]) => { const p = s.modelToSketchSpace(point(20 * n + a, 0, z)); return point(p.x, p.y, 0) }), lines = at.map((p, i) => line(s, p, at[(i + 1) % 4])), l = root.features.revolveFeatures, i = l.createInput(prof(s), lines[0], NEW); i.setAngleExtent(false, value("360 deg")); return l.add(i).bodies.item(0) }
+        const bodies = [(n) => rod(20 * n, 0, 1, "20 mm").bodies.item(0), (n) => rod(20 * n, 0, 1, "-20 mm").bodies.item(0), spun, (n) => hole(n, true), (n) => hole(n, false), drilled]
+        const sizes = [["3 mm"], ["3 mm", "5 mm"], ["5 mm", "3 mm"]]
+        return sizes.map((by, l) => bodies.map((make, k) => [true, false].map((high, m) => {
+          const n = 12 * l + 2 * k + m, b = make(n), rims = b.edges.toArray().filter((e) => !isLine(e)).sort((e, f) => f.pointOnEdge.z - e.pointOnEdge.z)
+          const c = root.features.chamferFeatures.createInput2(), on = collection([rims.at(high ? 0 : -1)])
+          if (by.length === 1) c.chamferEdgeSets.addEqualDistanceChamferEdgeSet(on, value(by[0]), false); else c.chamferEdgeSets.addTwoDistancesChamferEdgeSet(on, value(by[0]), value(by[1]), false, false)
+          root.features.chamferFeatures.add(c)
+          const cone = faces(b).find((f) => f.geometry.surfaceType === C.SurfaceTypes.ConeSurfaceType), small = box(20 * n + 6, 0, 20 * n + 7, 1, "3 mm").bodies.item(0)
+          const rings = root.features.circularPatternFeatures, i = rings.createInput(collection([small]), cone); i.quantity = value("2"); i.totalAngle = value("90 deg"); rings.add(i)
+          const turned = root.bRepBodies.toArray().filter((c) => Math.abs(c.boundingBox.minPoint.x - 20 * n) < 9 && Math.abs(c.boundingBox.minPoint.y) > 5.5)
+          return [cone.geometry.axis.z, ...turned.map((c) => Math.sign(c.boundingBox.minPoint.y))]
+        })))"#,
+    );
+    let (up, down) = ([1, 1], [-1, -1]);
+    let ways = json!([[up, up], [up, down], [up, up], [up, down], [up, down], [up, down]]);
+    assert_eq!(out, json!([ways, ways, ways]));
+}
+
 /// Which way the other sides of lofts point nobody has looked.
 #[test]
 fn what_is_not_known_of_the_side_of_a_loft_is_refused() {
