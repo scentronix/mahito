@@ -19,10 +19,16 @@ case "$(uname -s)" in
   *) cp target/debug/ma.exe target/debug/mahito_fusion.dll "$logs/built" ;;
 esac
 start() { local name=$1; shift; "$@" >"$logs/$name" 2>&1 & names+=("$name"); jobs+=($!); }
-for crate in crates/*/; do
-  crate=$(basename "$crate")
-  MAHITO_BUILT=$logs/built start "$crate" cargo test -q --no-fail-fast -p "$crate"
-done
+run() { cd "$1" && MAHITO_BUILT=$logs/built "$2" -q </dev/null; }
+# `cargo test -p` picks other features for what a crate needs than a build of the whole workspace
+# does, so it builds nearly everything a second time. This runs what cargo built for all of it.
+cargo test -q --workspace --no-run --message-format=json | sed -nE -e 's#\\\\#/#g' \
+  -e 's#.*"manifest_path":"([^"]*)/Cargo\.toml".*"profile":\{[^}]*"test":true\}.*"executable":"([^"]*)".*#\1|\2#p' >"$logs/programs"
+[ -s "$logs/programs" ] || { echo "cargo named no tests to run" >&2; exit 1; }
+while IFS='|' read -r crate program; do
+  start "${crate##*/} ${program##*/}" run "$crate" "$program"
+done <"$logs/programs"
+start doc cargo test -q --workspace --doc
 failed=0
 for i in "${!names[@]}"; do
   if wait "${jobs[$i]}"; then
