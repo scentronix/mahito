@@ -54,6 +54,8 @@ core.Matrix3D < Base
 core.BoundingBox3D < Base
   minPoint= maxPoint=
   copy() contains(point) intersects(boundingBox) combine(boundingBox) expand(point) !create(minPoint,maxPoint)
+core.BoundingBox2D < Base
+  minPoint maxPoint
 core.ValueInput < Base
   valueType realValue stringValue
   !createByReal(realValue) !createByString(stringValue)
@@ -92,6 +94,9 @@ core.Sphere < Surface
   origin radius
 core.Torus < Surface
   origin axis majorRadius minorRadius
+core.NurbsSurface < Surface
+  degreeU degreeV controlPointCountU controlPointCountV controlPoints knotCountU knotCountV knotsU knotsV propertiesU propertiesV
+  getData()
 
 fusion.Design < Product
   rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager materials
@@ -145,7 +150,8 @@ fusion.BRepFace < Base
   isPointOnFace(point,tolerance) createForAssemblyContext(occurrence)
 core.SurfaceEvaluator < Base
   area
-  getNormalAtPoint(point)
+  getNormalAtPoint(point) parametricRange() isParameterOnFace(parameter) getPointAtParameter(parameter)
+  getPointsAtParameters(parameters) getParameterAtPoint(point)
 fusion.BRepLoops < Base
   count item(index)
 fusion.BRepLoop < Base

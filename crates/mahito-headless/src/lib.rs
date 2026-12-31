@@ -128,6 +128,8 @@ pub(crate) enum Obj {
     Point2(V2),
     Matrix([f64; 16]),
     Bounds(Bounds),
+    /// A box in the parameters of a surface.
+    Range(V2, V2),
     Value(ValueIn),
     Group(Vec<Object>),
     Curve(Curve3),
@@ -523,6 +525,7 @@ impl State {
             Obj::Point2(_) => "core.Point2D",
             Obj::Matrix(_) => "core.Matrix3D",
             Obj::Bounds(_) => "core.BoundingBox3D",
+            Obj::Range(..) => "core.BoundingBox2D",
             Obj::Value(_) => "core.ValueInput",
             Obj::Group(_) => "core.ObjectCollection",
             Obj::Curve(curve) => curve.class(),
@@ -752,6 +755,7 @@ impl State {
             | Obj::Point2(_)
             | Obj::Matrix(_)
             | Obj::Bounds(_)
+            | Obj::Range(..)
             | Obj::Value(_)
             | Obj::Group(_)
             | Obj::Curve(_)
@@ -760,8 +764,6 @@ impl State {
             | Obj::Region { .. } => {
                 let got = self.get_geometry(&obj, prop);
                 match obj {
-                    // The curve of an edge between two free surfaces: drawn, but not kept as numbers.
-                    Obj::Curve(Curve3::Free) if got.is_none() => Err(needs_fusion("The data of a free-form edge")),
                     Obj::Region { perimeter: None, .. } if prop == "perimeter" => Err(sketch::free_profile()),
                     _ => Ok(got),
                 }
