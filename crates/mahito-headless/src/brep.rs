@@ -123,7 +123,7 @@ impl State {
             let mut ends = now.brep.edges[i].vertices.to_vec();
             ends.dedup();
             for end in ends {
-                match met.iter_mut().find(|(s, w, _)| *w == end && Arc::ptr_eq(&s.brep, &now.brep)) {
+                match met.iter_mut().find(|(s, w, _)| *w == end && s.body == now.body) {
                     Some((_, _, n)) => *n += 1,
                     None => met.push((now.clone(), end, 1)),
                 }
