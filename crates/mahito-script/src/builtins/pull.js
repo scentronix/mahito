@@ -129,9 +129,14 @@
       const [a, b] = [flat(c.startSketchPoint), flat(c.endSketchPoint)];
       return Math.abs(far([x, y], a) + far([x, y], b) - far(a, b)) < near;
     }
-    const middle = flat(c.centerSketchPoint), angle = ([px, py]) => Math.atan2(py - middle[1], px - middle[0]), whole = 2 * Math.PI;
-    if (Math.abs(far([x, y], middle) - c.radius) > near) return false;
-    if (kind(c) === "SketchCircle") return true;
+    // One that turns right is looked at from behind.
+    const way = kind(c) === "SketchEllipticalArc" && c.geometry.normal.z < 0 ? -1 : 1, whole = 2 * Math.PI;
+    const middle = flat(c.centerSketchPoint), angle = ([px, py]) => way * Math.atan2(py - middle[1], px - middle[0]);
+    if (kind(c).startsWith("SketchEllip")) {
+      const { x: u, y: v } = c.majorAxis, [dx, dy] = [x - middle[0], y - middle[1]], long = Math.hypot(u, v) * c.majorAxisRadius;
+      if (Math.abs(Math.hypot((dx * u + dy * v) / long, (dy * u - dx * v) / long * c.majorAxisRadius / c.minorAxisRadius) - 1) > near) return false;
+    } else if (Math.abs(far([x, y], middle) - c.radius) > near) return false;
+    if (kind(c) === "SketchCircle" || kind(c) === "SketchEllipse") return true;
     const start = angle(flat(c.startSketchPoint)), past = (a) => (((a - start) % whole) + whole) % whole;
     return past(angle([x, y])) <= past(angle(flat(c.endSketchPoint))) + near;
   };
@@ -159,6 +164,16 @@
       const flat = (p) => [p.geometry.x, p.geometry.y], less = (a, b) => [a[0] - b[0], a[1] - b[1]], cross = (a, b) => a[0] * b[1] - a[1] * b[0];
       if (it.shape === "ellipse") {
         const axes = [c.majorAxisLine, c.minorAxisLine], middle = flat(c.centerSketchPoint), { x, y } = c.majorAxis;
+        if (c.isReference && axes.every((l) => l === null)) {
+          const k = c.majorAxisRadius / Math.hypot(x, y), m = c.minorAxisRadius / Math.hypot(x, y);
+          it.major = [x * k, y * k]; it.minor = c.minorAxisRadius;
+          it.ends = [[-x * k, -y * k], it.major, [-y * m, x * m], [y * m, -x * m]].map(([u, v]) => {
+            const id = `p${next++}`;
+            points.push({ id, at: [middle[0] + u, middle[1] + v], ...(it.projected ? {} : { fixed: true }) });
+            return id;
+          });
+          return;
+        }
         if (axes.some((l) => kind(l) !== "SketchLine")) cannot("an ellipse without its axes in a sketch");
         const [[a, b], [l, r]] = axes.map((l) => [l.startSketchPoint, l.endSketchPoint]);
         const [back, ahead] = far(flat(b), middle.map((v, i) => v + [x, y][i])) < far(flat(a), middle.map((v, i) => v + [x, y][i])) ? [a, b] : [b, a];
@@ -185,7 +200,7 @@
           curves.find((l) => l.id === line(handle)).construction = true; // for no profile to have it in it
         });
       }
-      if (c.isReference) [it.centre, it.start, it.end, ...(it.ends ?? it.points ?? [])].forEach(pin);
+      if (c.isReference && !it.projected) [it.centre, it.start, it.end, ...(it.ends ?? it.points ?? [])].forEach(pin);
     };
     const take = (c) => {
       const key = shapeKey(c);
@@ -199,7 +214,7 @@
         const from = read(c, "referencedEntity");
         // Edges of a face projected as a whole only tell the face.
         const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => covers(c, s.modelToSketchSpace(e.pointOnEdge))) : from;
-        if (plain && kind(source) === "BRepEdge") it.projected = edge(source);
+        if ((plain || it.shape.startsWith("ellipse")) && kind(source) === "BRepEdge") it.projected = edge(source);
         else {
           [it.centre, it.start, it.end].forEach(pin);
           notes.push(`${s.name}: a projected curve is kept as a plain one that is held in place`);

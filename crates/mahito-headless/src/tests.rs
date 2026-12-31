@@ -154,6 +154,50 @@ fn what_no_longer_works_out_is_told_and_kept() {
     assert_eq!(suppress(false), before);
 }
 
+/// A hole that leans leaves an ellipse in the face it comes out of. The numbers are Fusion's for a sketch
+/// on that face: the ellipse has a centre, and no lines for its axes.
+#[test]
+fn a_sketch_on_a_face_has_its_ellipses() {
+    let host = open();
+    built(
+        &host,
+        "design.userParameters.add('hole', value('5 mm'), 'mm', ''); box(0, 0, 10, 4, 2)
+        const i = root.constructionPlanes.createInput(); i.setByOffset(XZ, value(2)); const s = sketch(root.constructionPlanes.add(i))
+        const lean = 20 * Math.PI / 180, at = (along, off) => { const p = s.modelToSketchSpace(point(5 + along * Math.sin(lean) + off * Math.cos(lean), 2, 1 + along * Math.cos(lean) - off * Math.sin(lean))); return point(p.x, p.y, 0) }
+        const axis = line(s, at(-3, 0), at(3, 0)), b = line(s, axis.endSketchPoint, at(3, 0.4)), c = line(s, b.endSketchPoint, at(-3, 0.4)), d = line(s, c.endSketchPoint, axis.startSketchPoint)
+        for (const l of [b, d]) s.geometricConstraints.addPerpendicular(axis, l)
+        s.geometricConstraints.addParallel(axis, c); axis.startSketchPoint.isFixed = axis.endSketchPoint.isFixed = true
+        s.sketchDimensions.addDistanceDimension(b.startSketchPoint, b.endSketchPoint, F.DimensionOrientations.AlignedDimensionOrientation, at(4, 0)).parameter.expression = 'hole'
+        const j = root.features.revolveFeatures.createInput(prof(s), axis, CUT); j.setAngleExtent(false, value('360 deg')); root.features.revolveFeatures.add(j)
+        root.sketches.add(flat(body(), 'z', false)).name = 'on'",
+    );
+    let on = |what: &str| {
+        run(
+            &host,
+            &format!(
+                "const k = root.sketches.itemByName('on'), e = k.sketchCurves.sketchEllipses.item(0)
+                const round = () => {{ const {{ x, y }} = e.centerSketchPoint.geometry; return [e.majorAxisRadius, e.minorAxisRadius, Math.abs(x), y, Math.abs(e.majorAxis.y)] }}
+                {what}"
+            ),
+        )
+    };
+    let round = on("return round()");
+    assert!(near(&round, &[0.5320888862, 0.5, 4.6360297657, 2.0, 0.0]), "{round}");
+    let whole = on(
+        "return [e.isReference, e.majorAxisLine, k.sketchCurves.count, k.sketchPoints.count, k.profiles.count, k.isFullyConstrained]",
+    );
+    assert_eq!(whole, json!([true, null, 5, 6, 2, true]));
+    let wider = on("design.userParameters.itemByName('hole').expression = '10 mm'; return round()");
+    assert!(near(&wider, &[1.0641777725, 1.0, 4.6360297657, 2.0, 0.0]), "{wider}");
+    // With half of the plate gone, half of it is left.
+    let half = on("design.userParameters.itemByName('hole').expression = '5 mm'
+        const s = root.sketches.add(root.xYConstructionPlane), cut = adsk.fusion.FeatureOperations.CutFeatureOperation
+        s.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(10, 2, 0)); root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(2), cut)
+        const f = root.bRepBodies.item(0).faces.toArray().find((f) => Math.abs(f.pointOnFace.z) < 1e-9), n = root.sketches.add(f), a = n.sketchCurves.sketchEllipticalArcs.item(0)
+        return [a.majorAxisRadius, a.minorAxisRadius, n.sketchCurves.count, n.sketchPoints.count, n.profiles.count, n.profiles.item(0).areaProperties().area - f.area]");
+    assert!(near(&half, &[0.5320888862, 0.5, 6.0, 8.0, 1.0, 0.0]), "{half}");
+}
+
 #[test]
 fn what_cannot_be_right_is_refused() {
     for (script, code, says) in [

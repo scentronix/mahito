@@ -92,7 +92,10 @@ impl State {
                 s.curves.iter().filter(fits).map(|c| Obj::SketchCurve(id.clone(), c.id.clone())).collect()
             }
             List::Points(id) => {
-                self.sketch(id)?.points.iter().map(|p| Obj::SketchPoint(id.clone(), p.id.clone())).collect()
+                let sketch = self.sketch(id)?;
+                let unseen = sketch.unseen();
+                let shown = sketch.points.iter().filter(|p| !unseen.contains(p.id.as_str()));
+                shown.map(|p| Obj::SketchPoint(id.clone(), p.id.clone())).collect()
             }
             List::Constraints(id) => {
                 self.sketch(id)?.constraints.iter().map(|c| Obj::Constraint(id.clone(), c.id.clone())).collect()
@@ -1135,6 +1138,7 @@ impl State {
                 return Err(needs_fusion("Projecting an edge of another component"));
             }
             let curve = project(&frame, &site.brep.edges[e])
+                .and_then(|curve| curve.plain())
                 .ok_or_else(|| needs_fusion("Projecting an edge that does not land as a line or a circle"))?;
             drawn.push((curve, self.edge_of(&site, e)));
         }

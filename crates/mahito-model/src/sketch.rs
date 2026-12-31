@@ -1,6 +1,6 @@
 //! Sketches: points and curves in a plane, held by constraints and dimensions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use mahito_kernel::arrange;
@@ -70,7 +70,7 @@ pub enum Shape {
     },
     /// Its axes have lines of their own, the first from `ends[0]` to `ends[1]` and the other from
     /// `ends[2]` to `ends[3]`. `major` goes from the centre to `ends[1]`, and need not be the longest;
-    /// `ends[2]` is on its left.
+    /// `ends[2]` is on its left. One that follows an edge has no such lines, and does not show the ends.
     Ellipse {
         centre: String,
         ends: [String; 4],
@@ -272,6 +272,13 @@ impl Sketch {
 
     pub fn curve(&self, id: &str) -> Option<&Entity> {
         self.curves.iter().find(|c| c.id == id)
+    }
+
+    /// The points that only say how a curve runs, and that a sketch does not show: the ends of the axes of
+    /// an ellipse that follows an edge.
+    pub fn unseen(&self) -> BTreeSet<&str> {
+        let bare = |c: &&Entity| c.projected.is_some() && matches!(c.shape, Shape::Ellipse { .. });
+        self.curves.iter().filter(bare).flat_map(|c| c.shape.points().into_iter().skip(1)).map(String::as_str).collect()
     }
 
     /// The exact curve an entity draws.
@@ -1233,7 +1240,7 @@ impl Sketch {
                 Shape::Ellipse { major, minor, .. } | Shape::EllipseArc { major, minor, .. } => {
                     radii.push((c.id.as_str(), x.len()));
                     x.extend([major[0], major[1], minor]);
-                    free.extend([true; 3]);
+                    free.extend([c.projected.is_none(); 3]);
                 }
                 _ => {}
             }
@@ -1284,6 +1291,10 @@ impl Sketch {
         };
         let mut rows = Vec::new();
         for c in &self.curves {
+            // One that follows an edge fits its points as it is.
+            if c.projected.is_some() && c.shape.is_free() {
+                continue;
+            }
             match &c.shape {
                 Shape::Arc { centre, start, end } => rows.push(Row::SameSize(
                     Size::Reach(need(centre)?, need(start)?),
