@@ -275,6 +275,8 @@ impl Host for Fusion {
             "show" => Ok(false.into()),
             // Fusion has this for sketches, as a preview that programs are not to use.
             "dxf" => Ok(false.into()),
+            // It tells how long a thread is, but not where it is.
+            "threads" => Ok(Value::Null),
             // Lets Fusion's own work go on, which waits for its event loop to turn.
             "pump" => Python::attach(|py| {
                 let turned = py.import("adsk").and_then(|adsk| adsk.call_method0("doEvents"));

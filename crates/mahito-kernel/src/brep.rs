@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use crate::boolean::ring;
+use crate::clearance::Extent;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
@@ -115,16 +116,17 @@ impl Edge {
         }
     }
 
-    /// Where a free-form edge between these surfaces turns back along x, y or z and can leave the box.
-    fn turns(&self, on: &[&Surface; 2], within: &Bounds) -> Vec<V3> {
+    /// Where a free-form edge between these surfaces turns back along one of these axes and can leave the box, which is
+    /// told along them.
+    fn turns(&self, on: &[&Surface; 2], axes: &[V3; 3], within: &Bounds) -> Vec<V3> {
         let mut out = Vec::new();
         let way = |p: V3| on[0].normal(p).cross(on[1].normal(p));
         for w in self.points.windows(2) {
             let (p, q) = (w[0], w[1]);
-            for axis in [V3::X, V3::Y, V3::Z] {
+            for (axis, i) in axes.iter().zip([V3::X, V3::Y, V3::Z]) {
                 // Between two points it goes no further out than they are apart.
-                let room = |p: V3| (p - within.min).dot(axis).min((within.max - p).dot(axis));
-                let (here, there) = (way(p).dot(axis), way(q).dot(axis));
+                let room = |p: V3| (p.dot(*axis) - within.min.dot(i)).min(within.max.dot(i) - p.dot(*axis));
+                let (here, there) = (way(p).dot(*axis), way(q).dot(*axis));
                 if here * there >= 0.0 || room(p).min(room(q)) > p.dist(q) {
                     continue;
                 }
@@ -133,7 +135,7 @@ impl Edge {
                 for _ in 0..40 {
                     let half = (low + high) * 0.5;
                     match between(p, q, half, on) {
-                        Some(r) if way(r).dot(axis) * here > 0.0 => low = half,
+                        Some(r) if way(r).dot(*axis) * here > 0.0 => low = half,
                         _ => high = half,
                     }
                 }
@@ -264,7 +266,7 @@ impl Brep {
     pub fn of(solid: &Solid) -> Brep {
         let (mut brep, face_of) = Brep::traced(solid);
         brep.measure(&face_of);
-        brep.bounds = brep.exact_bounds();
+        brep.bounds = brep.reach(Extent::Whole, [V3::X, V3::Y, V3::Z]);
         brep
     }
 
@@ -552,10 +554,20 @@ impl Brep {
         out
     }
 
-    fn exact_bounds(&self) -> Bounds {
-        let mut bounds = self.solid.bounds();
+    /// How far it, or a face or edge of it, goes along each of these axes.
+    pub fn reach(&self, part: Extent, axes: [V3; 3]) -> Bounds {
+        let along = |p: V3| v3(p.dot(axes[0]), p.dot(axes[1]), p.dot(axes[2]));
+        let rim = |i: usize| self.solid.facets[i].loops[0].iter().map(|v| along(self.solid.points[*v as usize]));
+        let mut bounds = match part {
+            Extent::Whole => Bounds::of((0..self.solid.facets.len()).flat_map(rim)),
+            Extent::Face(f) => Bounds::of(self.faces[f].facets.iter().flat_map(|i| rim(*i as usize))),
+            Extent::Edge(e) => Bounds::of(self.edges[e].points.iter().map(|p| along(*p))),
+        };
         // A curved face can bulge past every facet point: step onto the surface's own extremes.
         for (f, face) in self.faces.iter().enumerate() {
+            if !matches!(part, Extent::Whole) && !matches!(part, Extent::Face(only) if only == f) {
+                continue;
+            }
             let record = &self.solid.faces[face.source as usize];
             if record.surface.is_plane() {
                 continue;
@@ -563,7 +575,7 @@ impl Brep {
             // The facet with the outermost point can lean over: a free-form one both ways at once, and those of
             // the ball in a rounded corner are as long as that is wide.
             let least = if record.surface.free().is_some() { 0.97 } else { 0.9 };
-            for axis in [V3::X, V3::Y, V3::Z] {
+            for axis in axes {
                 for sign in [1.0, -1.0] {
                     let to = axis * sign;
                     for &i in &face.facets {
@@ -575,7 +587,8 @@ impl Brep {
                             continue;
                         }
                         // Many facets near a flat top find the same one, and whether it is on the face takes long.
-                        let further = |p: V3| bounds.min.min(p) != bounds.min || bounds.max.max(p) != bounds.max;
+                        let further =
+                            |p: V3| bounds.min.min(along(p)) != bounds.min || bounds.max.max(along(p)) != bounds.max;
                         if let Some(p) = extreme(&record.surface, to, self.solid.points[facet.loops[0][0] as usize])
                             && further(p)
                             && match record.surface.free() {
@@ -586,20 +599,28 @@ impl Brep {
                                 None => self.spans(facet, &record.surface, p),
                             }
                         {
-                            bounds.min = bounds.min.min(p);
-                            bounds.max = bounds.max.max(p);
+                            bounds.min = bounds.min.min(along(p));
+                            bounds.max = bounds.max.max(along(p));
                         }
                     }
                 }
             }
         }
         let within = bounds;
-        let mut take = |p: V3| (bounds.min, bounds.max) = (bounds.min.min(p), bounds.max.max(p));
-        for edge in &self.edges {
+        let mut take = |p: V3| bounds = bounds.join(&Bounds::of([along(p)].into_iter()));
+        for (e, edge) in self.edges.iter().enumerate() {
+            let its = match part {
+                Extent::Whole => true,
+                Extent::Face(f) => edge.faces.contains(&(f as u32)),
+                Extent::Edge(only) => only == e,
+            };
+            if !its {
+                continue;
+            }
             let on = edge.faces.map(|f| self.surface(f as usize));
             let free_form = edge.curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some());
             if free_form {
-                bulge(edge, &on, &[V3::X, V3::Y, V3::Z], &mut take);
+                bulge(edge, &on, &axes, &mut take);
             }
             let (frame, long, short, start, sweep) = match &edge.curve {
                 EdgeCurve::Line => continue,
@@ -607,11 +628,11 @@ impl Brep {
                 EdgeCurve::Ellipse { frame, major, minor, start, sweep } => (frame, *major, *minor, start, sweep),
                 EdgeCurve::Free if free_form => continue,
                 EdgeCurve::Free => {
-                    edge.turns(&on, &within).into_iter().for_each(&mut take);
+                    edge.turns(&on, &axes, &within).into_iter().for_each(&mut take);
                     continue;
                 }
             };
-            for axis in [V3::X, V3::Y, V3::Z] {
+            for axis in axes {
                 let (x, y) = (long * frame.x.dot(axis), short * frame.y.dot(axis));
                 for a in [y.atan2(x), y.atan2(x) + std::f64::consts::PI] {
                     if (a - start).rem_euclid(TAU) <= *sweep {

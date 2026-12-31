@@ -25,7 +25,7 @@ return { body, volume: body.volume }
 | `mm(v)`, `inches(v)`, `deg(v)` | Into centimetres and radians. |
 | `ma.params` | What the run was given with `--param`. |
 | `ma.inspect({ what: ["bodies"] })`, `ma.measure()` | The reports of the commands with those names. |
-| `ma.interference()` | The bodies that overlap, two by two, as the command answers it. |
+| `ma.interference()` | The bodies that overlap and those that are screwed together, two by two, as the command answers it. |
 | `ma.clearance(one, two)` | The smallest distance between two bodies, occurrences or their names (`"lid:1/Body1"`, `"lid:1"`). |
 | `ma.threads()` | What each thread is, how wide it makes its cylinder and where it is. |
 | `ma.construction()` | The planes, axes and points made for the design, and where each is. |

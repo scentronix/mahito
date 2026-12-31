@@ -9,10 +9,13 @@ use std::sync::Arc;
 use mahito_kernel::{Frame, Keep, Registry, Solid, keep};
 
 use crate::doc::{Document, Operation};
-use crate::eval::{Body, Course, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, Tool, values};
+use crate::eval::{
+    Body, Course, Lump, Model, ModelError, Origin, Output, Own, Recipe, Step, ThreadPlace, Tool, values,
+};
 
-keep!(struct Output { frame, older, bodies, tools, courses });
+keep!(struct Output { frame, older, bodies, tools, courses, threads });
 keep!(struct Course { goes, there, runs, turns });
+keep!(struct ThreadPlace { component, thread, faces, inside, radius, at, way, from, to });
 keep!(struct Tool { shape, operation, bodies, first, own, copy });
 keep!(struct Own { body, faces });
 keep!(enum Recipe {
@@ -50,13 +53,14 @@ struct State {
     step: usize,
     places: Vec<(String, Frame)>,
     split_off: Vec<String>,
+    threads: Vec<ThreadPlace>,
     bodies: Vec<usize>,
 }
 
 keep!(struct Came { output, lines, issue });
 keep!(struct Issue { code, message, feature, warning });
 keep!(struct Whole { id, component, solid });
-keep!(struct State { step, places, split_off, bodies });
+keep!(struct State { step, places, split_off, threads, bodies });
 
 /// What a feature can fail with. A model with an issue that is not in here is not kept.
 const CODES: [&str; 4] = ["MODEL_ERROR", "NEEDS_FUSION", "LOST_REFERENCE", "BAD_EXPRESSION"];
@@ -75,7 +79,9 @@ impl Model {
         origin.registry.put(&mut out);
         origin.once.put(&mut out);
         // Every field is named, here and below, so that a new one does not compile until it is kept.
-        for Step { bodies: _, places: _, split_off: _, output, issue, lines, bare: _, made: _ } in &self.steps {
+        for Step { bodies: _, places: _, split_off: _, threads: _, output, issue, lines, bare: _, made: _ } in
+            &self.steps
+        {
             let issue = match issue {
                 // Only its message is read of an issue that was kept.
                 Some(ModelError { code, message, feature, warning, way: _ }) => {
@@ -89,7 +95,7 @@ impl Model {
         let mut bodies: Vec<Arc<Body>> = Vec::new();
         let mut states = Vec::new();
         for i in self.held() {
-            let Step { bodies: own, places, split_off, .. } = self.whole(i)?;
+            let Step { bodies: own, places, split_off, threads, .. } = self.whole(i)?;
             let place = |body: &Arc<Body>| {
                 bodies.iter().position(|b| Arc::ptr_eq(b, body)).unwrap_or_else(|| {
                     bodies.push(body.clone());
@@ -98,7 +104,8 @@ impl Model {
             };
             let bodies = own.iter().map(place).collect();
             let places = places.iter().map(|(id, at)| (id.clone(), *at)).collect();
-            states.push(State { step: i, places, split_off: split_off.iter().cloned().collect(), bodies });
+            let split_off = split_off.iter().cloned().collect();
+            states.push(State { step: i, places, split_off, threads: threads.clone(), bodies });
         }
         let whole = |body: &Arc<Body>| {
             let Body { id, component, solid, brep: _ } = &**body;
@@ -146,15 +153,16 @@ impl Model {
                 }
                 None => None,
             };
-            let (bodies, places, split_off, made) = Default::default();
-            steps.push(Step { bodies, places, split_off, output, issue, lines, bare: true, made });
+            let (bodies, places, split_off, threads, made) = Default::default();
+            steps.push(Step { bodies, places, split_off, threads, output, issue, lines, bare: true, made });
         }
         let whole = |Whole { id, component, solid }| Arc::new(Body::new(id, &component, Lump::new(solid)));
         let all: Vec<Arc<Body>> = Vec::take(from)?.into_iter().map(whole).collect();
-        for State { step, places, split_off, bodies } in Vec::take(from)? {
+        for State { step, places, split_off, threads, bodies } in Vec::take(from)? {
             let step = steps.get_mut(step)?;
             step.places = places.into_iter().collect();
             step.split_off = split_off.into_iter().collect();
+            step.threads = threads;
             step.bodies = bodies.iter().map(|&i| all.get(i).cloned()).collect::<Option<_>>()?;
             step.bare = false;
         }

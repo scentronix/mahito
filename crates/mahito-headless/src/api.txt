@@ -30,9 +30,11 @@ core.Viewport < Base
 core.Camera < Base
   eye= target= upVector= viewExtents= viewOrientation= isFitView= isSmoothTransition= cameraType=
 core.MeasureManager < Base
-  measureMinimumDistance(geometryOne,geometryTwo)
+  measureMinimumDistance(geometryOne,geometryTwo) getOrientedBoundingBox(geometry,lengthVector,widthVector)
 core.MeasureResults < Base
   value positionOne positionTwo
+core.OrientedBoundingBox3D < Base
+  centerPoint length width height lengthDirection widthDirection heightDirection
 
 core.Point3D < Base
   x= y= z=
@@ -150,7 +152,7 @@ core.FloatProperty < Base
 fusion.BRepFaces < Base
   count item(index)
 fusion.BRepFace < Base
-  area centroid pointOnFace geometry evaluator edges vertices loops body boundingBox tangentiallyConnectedFaces assemblyContext nativeObject
+  area centroid pointOnFace geometry evaluator edges vertices loops body boundingBox tangentiallyConnectedFaces assemblyContext nativeObject tempId
   isPointOnFace(point,tolerance) createForAssemblyContext(occurrence)
 core.SurfaceEvaluator < Base
   area
@@ -464,7 +466,7 @@ fusion.HoleFeatureInput < Base
   participantBodies=
 fusion.HoleFeature < Feature
   holeType holeDiameter tipAngle counterboreDiameter counterboreDepth countersinkDiameter countersinkAngle extentDefinition
-  holePositionDefinition sideFaces holeTapType tappedHoleInfo thread participantBodies
+  holePositionDefinition position sideFaces holeTapType tappedHoleInfo thread participantBodies
 fusion.SketchPointsHolePositionDefinition < Base
   sketchPoints
 fusion.ThreadFeatures < Base

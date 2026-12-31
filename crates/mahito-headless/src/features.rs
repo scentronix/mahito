@@ -778,6 +778,10 @@ impl State {
                     "thread" | "tappedHoleInfo" if h.thread.is_none() => Some(Value::Null),
                     "thread" => Some(self.put(Obj::HoleThread(id.to_owned()))),
                     "tappedHoleInfo" => Some(self.put(Obj::ThreadInfo(Info::Of(id.to_owned())))),
+                    "position" => {
+                        let first = h.points.first().map(|p| Obj::SketchPoint(h.sketch.clone(), p.clone()));
+                        first.map_or(Ok(None), |p| self.get_sketch(&p, "worldGeometry"))?
+                    }
                     "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
                     "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                     _ => None,

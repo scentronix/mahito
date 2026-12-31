@@ -4,11 +4,12 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use mahito_kernel::math::WELD;
-use mahito_kernel::{Brep, Extent, Nearest, Overlap, Shape, Solid, nearest, overlap};
+use mahito_kernel::{Bounds, Brep, Extent, Nearest, Overlap, Shape, Solid, nearest, overlap};
 use mahito_model::material::STEEL_DENSITY;
 use mahito_script::{Failure, Value};
 
-use crate::{Args, Got, Obj, Path, State, needs_fusion};
+use crate::brep::no_path;
+use crate::{Args, Got, Obj, Path, Site, State, needs_fusion};
 
 /// Something to measure from, where it stands.
 struct Part {
@@ -95,6 +96,23 @@ impl State {
                 }
                 Some(self.put(Obj::Measured(found)))
             }
+            (Obj::Measurer, "getOrientedBoundingBox") => {
+                let (long, wide) = (self.vector(args, 1)?, self.vector(args, 2)?);
+                if long.len() < WELD || wide.len() < WELD || long.unit().dot(wide.unit()).abs() > 1e-6 {
+                    return Err(args.wrong(2, "a Vector3D square to the first"));
+                }
+                let (x, y) = (long.unit(), wide.unit());
+                let axes = [x, y, x.cross(y)];
+                let parts = match self.obj(args, 0, "a BRepBody, a BRepFace or a BRepEdge")? {
+                    Obj::Loose(brep) => vec![brep.reach(Extent::Whole, axes)],
+                    Obj::Face(site, f) if site.loose() => vec![site.brep.reach(Extent::Face(f), axes)],
+                    Obj::Edge(site, e) if site.loose() => vec![site.brep.reach(Extent::Edge(e), axes)],
+                    Obj::Occurrence(_) => return Err(args.wrong(0, "a BRepBody, a BRepFace or a BRepEdge")),
+                    _ => self.measurable(args, 0)?.iter().map(|p| p.brep.reach(p.extent, axes)).collect(),
+                };
+                let round = parts.iter().fold(Bounds::EMPTY, |all, one| all.join(one));
+                Some(self.put(Obj::Turned(round, axes)))
+            }
             (Obj::Design, "createInterferenceInput") => {
                 let wanted = "an ObjectCollection of bodies and occurrences";
                 let entities = self.objs(args, 0, wanted)?;
@@ -152,6 +170,16 @@ impl State {
             (Obj::Measured(found), "value") => return Ok(Some(found.distance.into())),
             (Obj::Measured(found), "positionOne") => Obj::Point(found.points[0]),
             (Obj::Measured(found), "positionTwo") => Obj::Point(found.points[1]),
+            (Obj::Turned(round, _), "length") => return Ok(Some((round.max - round.min).x.into())),
+            (Obj::Turned(round, _), "width") => return Ok(Some((round.max - round.min).y.into())),
+            (Obj::Turned(round, _), "height") => return Ok(Some((round.max - round.min).z.into())),
+            (Obj::Turned(round, [x, y, z]), "centerPoint") => {
+                let at = round.centre();
+                Obj::Point(*x * at.x + *y * at.y + *z * at.z)
+            }
+            (Obj::Turned(_, axes), "lengthDirection") => Obj::Vector(axes[0]),
+            (Obj::Turned(_, axes), "widthDirection") => Obj::Vector(axes[1]),
+            (Obj::Turned(_, axes), "heightDirection") => Obj::Vector(axes[2]),
             (Obj::Suspects(_), "areCoincidentFacesIncluded") => return Ok(Some(false.into())),
             (Obj::Overlap(pair, _), "entityOne") => pair[0].clone(),
             (Obj::Overlap(pair, _), "entityTwo") => pair[1].clone(),
@@ -175,7 +203,8 @@ impl State {
                 }
                 "material" | "parentComponent" | "assemblyContext" | "nativeObject" => return Ok(Some(Value::Null)),
                 "faces" | "edges" | "vertices" => {
-                    return Err(needs_fusion("Looking at the faces and edges of a body that is in no component"));
+                    let site = Site { path: no_path(), body: "".into(), brep: brep.clone(), own: Arc::from([]) };
+                    return Ok(Some(self.borders(&site, prop)));
                 }
                 _ => return Ok(None),
             },

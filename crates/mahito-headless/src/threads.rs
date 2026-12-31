@@ -251,7 +251,10 @@ impl State {
             for f in 0..site.brep.faces.len() {
                 // Labels are `feature:rest`, with a `#copy` behind when a later one repeated them.
                 let label = site.brep.label(f);
-                if label.split_once(':').is_some_and(|(of, rest)| of == feature && which(rest)) {
+                let copied = |(_, copy): (&str, &str)| copy.split('.').next() == Some(feature) && which(copy);
+                if label.split_once(':').is_some_and(|(of, rest)| of == feature && which(rest))
+                    || label.rsplit_once('#').is_some_and(copied)
+                {
                     out.push(Obj::Face(site.clone(), f));
                 }
             }
