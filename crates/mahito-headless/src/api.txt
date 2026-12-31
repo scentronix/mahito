@@ -379,7 +379,7 @@ fusion.ProfileCurve < Base
   sketchEntity geometry geometryType
 
 fusion.Features < Base
-  count extrudeFeatures revolveFeatures sweepFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
+  count extrudeFeatures revolveFeatures sweepFeatures loftFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
   rectangularPatternFeatures circularPatternFeatures threadFeatures flangeFeatures hemFeatures
   item(index) itemByName(name) createPath(curve,isChain)
 fusion.Feature < Base
@@ -428,6 +428,30 @@ fusion.SweepFeatureInput < Base
 fusion.SweepFeature < Feature
   profile path operation startFaces endFaces sideFaces distanceOne distanceTwo orientation taperAngle twistAngle
   participantBodies
+fusion.LoftFeatures < Base
+  count item(index) itemByName(name) createInput(operation) add(input)
+fusion.LoftFeatureInput < Base
+  loftSections centerLineOrRails operation= participantBodies= isSolid= isClosed=
+fusion.LoftFeature < Feature
+  loftSections centerLineOrRails operation startFace endFace sideFaces participantBodies isSolid isClosed
+fusion.LoftSections < Base
+  count
+  item(index) add(entity)
+fusion.LoftSection < Base
+  entity= index endCondition
+  deleteMe() reorder(newIndex) setFreeEndCondition() setDirectionEndCondition(angle,weight) setTangentEndCondition(weight)
+  setSmoothEndCondition(weight) setPointSharpEndCondition() setPointTangentEndCondition(weight)
+fusion.LoftEndCondition < Base
+  parentLoftSection
+fusion.LoftFreeEndCondition < LoftEndCondition
+fusion.LoftDirectionEndCondition < LoftEndCondition
+  angle weight
+fusion.LoftPointSharpEndCondition < LoftEndCondition
+fusion.LoftPointTangentEndCondition < LoftEndCondition
+  weight
+fusion.LoftCenterLineOrRails < Base
+  count isCenterLine
+  addCenterLine(entity) addRail(entity)
 fusion.HoleFeatures < Base
   count item(index) itemByName(name) createSimpleInput(holeDiameter)
   createCounterboreInput(holeDiameter,counterboreDiameter,counterboreDepth)

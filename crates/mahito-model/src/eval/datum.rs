@@ -331,6 +331,9 @@ impl Work<'_> {
         let (body, f) = self.face(r)?;
         let brep = body.brep();
         let surface = brep.surface(f).clone();
+        if surface.free().is_some() {
+            return Err(ModelError::needs_fusion("A construction plane or axis on a free-form face"));
+        }
         let (Surface::Cylinder { o, axis, .. } | Surface::Cone { o, axis, .. }) = surface else {
             return Err(ModelError::model("That face is no cylinder, nor a cone."));
         };

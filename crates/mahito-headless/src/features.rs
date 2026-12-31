@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use mahito_kernel::tangent_chain;
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
-    Hole, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated, Revolve,
-    Row, Shell, Side, Sweep, Threaded, Way, What,
+    Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
+    Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -14,15 +14,17 @@ use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
 use crate::brep::no_path;
+use crate::loft::{Given, LoftOf};
 use crate::threads::Info;
 use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 14] = [
+const KINDS: [(&str, &str, &str, &str); 15] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
+    ("fusion.LoftFeatures", "fusion.LoftFeature", "fusion.LoftFeatureInput", "Loft"),
     ("fusion.HoleFeatures", "fusion.HoleFeature", "fusion.HoleFeatureInput", "Hole"),
     ("fusion.ThreadFeatures", "fusion.ThreadFeature", "fusion.ThreadFeatureInput", "Thread"),
     ("fusion.FilletFeatures", "fusion.FilletFeature", "fusion.FilletFeatureInput", "Fillet"),
@@ -46,10 +48,11 @@ const KINDS: [(&str, &str, &str, &str); 14] = [
     ("fusion.HemFeatures", "fusion.HemFeature", "", "Hem"),
 ];
 
-const ALL_WORDS: [&str; 14] = [
+const ALL_WORDS: [&str; 15] = [
     "Extrude",
     "Revolve",
     "Sweep",
+    "Loft",
     "Hole",
     "Thread",
     "Fillet",
@@ -86,6 +89,7 @@ pub(crate) struct Input {
     sets: Vec<EdgeSet>,
     /// What a construction plane, axis or point is to be.
     pub made: Option<What>,
+    pub sections: Vec<Given>,
     pub motion: Motion,
 }
 
@@ -102,6 +106,7 @@ impl Input {
             second: None,
             sets: Vec::new(),
             made: None,
+            sections: Vec::new(),
             motion: Motion::Rigid,
         }
     }
@@ -506,7 +511,7 @@ impl State {
         Ok(self.put_all(list))
     }
 
-    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
+    pub fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
         let out = self.profiles_of(refs)?;
         match <[Obj; 1]>::try_from(out) {
             Ok([one]) => Ok(self.put(one)),
@@ -518,7 +523,7 @@ impl State {
         self.put(Obj::ModelParameter(q.name.clone()))
     }
 
-    fn bodies_of<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) -> Value {
+    pub fn bodies_of<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) -> Value {
         let ids: Vec<&String> = ids.into_iter().filter(|id| self.model.body(id).is_some()).collect();
         let list = ids.into_iter().map(|id| Obj::Body(no_path(), id.as_str().into())).collect();
         self.fixed("fusion.BRepBodies", list)
@@ -545,9 +550,11 @@ impl State {
                 "holeTapType" => Some(if input.given.contains_key("threadInfo") { 2.0 } else { 0.0 }.into()),
                 "edgeSetInputs" | "chamferEdgeSets" => Some(self.put(Obj::EdgeSets(handle))),
                 "jointMotion" => Some(self.put(Obj::Motion(crate::assembly::MotionOf::Input(handle)))),
+                "loftSections" => Some(self.put(Obj::LoftSections(LoftOf::Input(handle)))),
+                "centerLineOrRails" => Some(self.put(Obj::LoftRails)),
                 _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
                     "isSolid" | "isTangentChain" | "isRollingBallCorner" | "isRightHanded" => true.into(),
-                    "isFlipped" | "isKeepToolBodies" | "isSymmetric" | "isModeled" => false.into(),
+                    "isFlipped" | "isKeepToolBodies" | "isSymmetric" | "isModeled" | "isClosed" => false.into(),
                     "isFullLength" => (input.class == "fusion.ThreadFeatureInput").into(),
                     "threadLocation" | "orientation" => 0.0.into(),
                     _ => Value::Null,
@@ -736,6 +743,8 @@ impl State {
                 "twistAngle" => Some(self.parameter(&s.twist)),
                 _ => None,
             },
+            (What::Loft(l), "operation") => operation(l.operation),
+            (What::Loft(l), _) => return self.get_lofted(id, l, prop),
             (What::Hole(h), _) => {
                 let of = |state: &mut State, q: Option<&Quantity>| Some(q.map_or(Value::Null, |q| state.parameter(q)));
                 let (bore, sink) = match &h.head {
@@ -1017,6 +1026,10 @@ impl State {
                 keep("profile", 0);
                 keep("path", 1);
                 keep("operation", 2);
+            }
+            ("Loft", "createInput") => {
+                self.operation(args, 0)?;
+                keep("operation", 0);
             }
             ("Hole", "createSimpleInput" | "createCounterboreInput" | "createCountersinkInput") => {
                 self.quantity(args, 0, Kind::Length)?;
@@ -1326,6 +1339,12 @@ impl State {
                 }
                 What::Sweep(sweep)
             }
+            "fusion.LoftFeatureInput" => What::Loft(Loft {
+                sections: input.sections.iter().map(Given::section).collect(),
+                operation: input.read("operation", |a| self.operation(a, 0))?,
+                closed: flag("isClosed", false),
+                bodies: kept(self)?,
+            }),
             "fusion.HoleFeatureInput" => {
                 let (sketch, points) = input.points.clone().ok_or_else(|| input.missing("position"))?;
                 let depth = match (&input.extent, &input.depth) {

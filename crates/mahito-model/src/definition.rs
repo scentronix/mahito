@@ -5,8 +5,8 @@ use serde_json::Value as Json;
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, Thread,
-    Threaded, Way, What,
+    Loft, Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Section, Shell, Spot,
+    Sweep, Thread, Threaded, Through, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
@@ -211,6 +211,15 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             visit(Reference::Profiles(profiles), None);
             for leg in path {
                 self::leg(leg, visit);
+            }
+        }
+        What::Loft(Loft { sections, operation: _, closed: _, bodies: _ }) => {
+            for Section { through, end: _ } in sections {
+                match through {
+                    Through::Profiles(profiles) => visit(Reference::Profiles(profiles), None),
+                    Through::Face(face) => visit(Reference::Face(face), None),
+                    Through::Point(_) => {}
+                }
             }
         }
         What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread, bodies: _ }) => {

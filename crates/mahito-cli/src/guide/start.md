@@ -40,7 +40,8 @@ ma push                            # the same design in Fusion, timeline and all
   start from. `ma describe <name>` looks up the API: do that instead of guessing.
 - **Mahito's own modeller does part of what Fusion does**: sketches of lines, arcs, circles,
   ellipses and splines, with bodies from profiles of the first three; extrude, revolve, sweep
-  along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror,
+  along lines and arcs, loft without rails between sections with as many corners (or a circle or
+  point) and no holes, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror,
   patterns; sheet metal rules, base, edge and contour flanges, hems; construction planes, axes and
   points; components, joints that are rigid, revolute or slide; materials, for the mass. Asked for
   more, it changes nothing and says so: `NO_MEMBER` for a part of the API it does not have,

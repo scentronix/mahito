@@ -143,7 +143,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 **On its own:**
 
 - **Sketches** of lines, arcs, circles, ellipses and splines, with constraints and dimensions, and parameters with expressions and units.
-- **Features**: extrude, revolve, sweep along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
+- **Features**: extrude, revolve, sweep along lines and arcs, loft between simple sections, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
 - **Sheet metal**: rules for the thickness, the bends and their reliefs; base and contour flanges, edge flanges with mitred corners, and hems.
 - **Construction**: planes that are moved, tilted, tangent, halfway or through points, and axes and points where edges, faces and planes meet. Sketches and features built on them follow.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
@@ -162,12 +162,13 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves the document alone; it never gives an approximation instead. Then `ma fusion run` does the work in Fusion itself. Not in Mahito's own modeller:
 
-- lofts, sweeps along other curves than lines and arcs, ribs, modelled and tapered threads, drafts, forms and surfaces;
+- lofts along rails and centre lines or tangent to a face, of slots and other outlines that go round without a corner, of profiles with a hole, or between sections with different numbers of edges, other than a circle and a regular polygon of four to eight;
+- sweeps along other curves than lines and arcs, ribs, modelled and tapered threads, drafts, forms and surfaces;
 - moving, splitting, scaling and offsetting bodies or faces, and STEP import;
 - bodies from a profile with an ellipse or a spline in it, text and offsets in sketches, and construction axes, points and tilted planes;
 - cylindrical, pin-slot, planar and ball joints, and as-built joints;
 - rows of a pattern along some edges, where a line or an axis does;
-- some fillets and shells where many faces meet, reported as `NEEDS_FUSION`;
+- fillets, chamfers and shells on free-form faces, and some where many faces meet, reported as `NEEDS_FUSION`;
 - toolpaths, drawings, simulation, and writing a `.f3d`.
 
 Where two faces only just touch, as with a hole exactly as wide as a plate is thick, the two modellers may divide the same shape into faces and edges differently. `push` then says so, with `same: false` and what differs.

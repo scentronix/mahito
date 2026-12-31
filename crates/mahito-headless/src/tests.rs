@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mahito_kernel::{Nurbs, v2, v3};
+use mahito_kernel::{v2, v3};
 use mahito_model::doc::ROOT;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
@@ -27,31 +27,26 @@ pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
     run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
-/// A square turned by 30 degrees on its way up, with a rod through it if asked. No feature makes
-/// such a body yet, so it is put in the hands of a script as it is.
+/// A square turned by 30 degrees on its way up, with a rod through it if asked.
 pub(crate) fn twisted(hole: bool) -> Site {
-    use mahito_kernel::surface::Flat;
-    use mahito_kernel::{Cap, Curve, Ends, NurbsCurve, Op, Patch, Profile, Registry, combine, prism, sew};
-    let corner = |z: f64, i: usize| {
-        let turn = std::f64::consts::PI * (0.75 + 0.5 * i as f64 + z / 18.0);
-        v3(8f64.sqrt() * turn.cos(), 8f64.sqrt() * turn.sin(), z)
-    };
-    let side = |i: usize| {
-        let rows = [0.0, 3.0].map(|z| NurbsCurve::line(corner(z, i), corner(z, i + 1)));
-        let surface = Nurbs::over(&rows, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        Patch { surface: Arc::new(surface), label: format!("f1:side:{i}").into() }
-    };
-    let cap =
-        |z: f64, rank: i32| Cap { plane: Flat::through(V3::Z * z, V3::Z), label: "f1:cap".into(), rank, up: V3::ZERO };
-    let mut registry = Registry::default();
-    let mut solid = sew(&mut registry, &[0, 1, 2, 3].map(side), &[cap(0.0, -1), cap(3.0, 1)]).unwrap();
+    let host = open();
+    built(
+        &host,
+        r#"
+        const s = layer(3), corner = (i) => point(8 ** 0.5 * Math.cos((0.75 + i / 2 + 1 / 6) * Math.PI), 8 ** 0.5 * Math.sin((0.75 + i / 2 + 1 / 6) * Math.PI), 0)
+        const first = line(s, corner(0), corner(1)), next = line(s, first.endSketchPoint, corner(2)), third = line(s, next.endSketchPoint, corner(3))
+        line(s, third.endSketchPoint, first.startSketchPoint); loft([rectAt(0, 2), prof(s)])"#,
+    );
     if hole {
-        let round = Profile::new(vec![vec![(Curve::circle(v2(0.0, 1.5), 0.5), "f2:side".into())]]);
-        let ends = Ends { start: "f2:start".into(), end: "f2:end".into(), ranks: [-1, 1], up: V3::ZERO };
-        let rod = prism(&mut registry, &Frame::new(V3::ZERO, V3::X, V3::Y), &round, -5.0, 5.0, 0.0, &ends).unwrap();
-        solid = combine(&solid, &rod, Op::Difference).unwrap();
+        built(
+            &host,
+            r#"const across = sketch(YZ), m = across.modelToSketchSpace(point(0, 0, 1.5)); circle(across, m.x, m.y, 0.5)
+            const input = root.features.extrudeFeatures.createInput(prof(across), CUT); input.setSymmetricExtent(value("100 mm"), true)
+            root.features.extrudeFeatures.add(input)"#,
+        );
     }
-    Site { path: Arc::from([]), body: "f1:0".into(), brep: Arc::new(Brep::of(&solid)), own: Arc::from([]) }
+    let (path, body, brep) = host.state().solids(ROOT, &crate::brep::no_path()).unwrap().remove(0);
+    Site { path, body: body.into(), brep, own: Arc::from([]) }
 }
 
 #[test]
@@ -131,13 +126,21 @@ fn a_free_form_face_is_evaluated() {
 /// Something of everything, and all of it returned.
 const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
+/// Lofts with every end there is, one of which gives a free-form face.
+const LOFTS: &str = r#"
+    const at = (x) => [circleAt(200, 2, x), circleAt(204, 1, x)], held = []
+    const f = loft(at(200), NEW, (input, [a, b]) => { a.setDirectionEndCondition(value("60 deg"), value("1")); held.push(a.endCondition, b.endCondition, input.centerLineOrRails) })
+    loft([circleAt(200, 2, 210), pointAt(204, 210)], NEW, (input, [, b]) => { b.setPointTangentEndCondition(value("1")); held.push(b.endCondition) })
+    held.push(loft([circleAt(200, 2, 220), pointAt(204, 220)]).loftSections.item(1).endCondition)
+    return [f.loftSections, f.sideFaces.item(0).geometry]"#;
+
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
 fn every_member_has_code() {
     // Sheet metal has a design of its own, as each change makes all that comes after it again.
     let [(mut seen, mut tried, mut problems), sheet] = std::thread::scope(|s| {
-        [EVERYTHING, include_str!("sheet/everything.js")]
-            .map(|script| s.spawn(|| members(script)))
+        [(EVERYTHING, LOFTS), (include_str!("sheet/everything.js"), "")]
+            .map(|(script, more)| s.spawn(move || members(script, more)))
             .map(|half| half.join().expect("both halves"))
     });
     assert!(tried.len() > 150);
@@ -163,6 +166,7 @@ fn every_member_has_code() {
             "JointMotion",
             "Parameter",
             "ExportOptions",
+            "LoftEndCondition",
             "FlangeEdgeDefinition",
             "HemFeatureDefinition",
         ];
@@ -177,18 +181,16 @@ fn every_member_has_code() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Tries every member of what a script leaves: the classes it met, the methods it called and what has no code.
-fn members(script: &'static str) -> (BTreeMap<String, u32>, Vec<String>, Vec<String>) {
+/// Tries every member of what two scripts leave, the second with the builders of the parity cases: the classes it met, the methods it called and what has no code.
+fn members(script: &str, more: &str) -> (BTreeMap<String, u32>, Vec<String>, Vec<String>) {
     let host = open();
     run(&host, script);
+    built(&host, more);
     let state = host.state().clone();
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
     let mut problems = Vec::new();
     // Objects reached by reading properties join the queue behind those the script left.
     let mut walk = state.clone();
-    // No feature makes a free-form face yet.
-    let site = twisted(false);
-    walk.register(crate::brep::surface_of(&site.brep, 0));
     walk.register(Obj::Range(v2(0.0, 0.0), v2(1.0, 1.0)));
     let mut next = 0;
     while next < walk.objects.len() {
@@ -1459,7 +1461,7 @@ fn nothing_to_repeat_says_why() {
         "'Boss' is suppressed, so there is nothing of it to repeat.",
         "",
         "'Boss' could not be worked out itself, so there is nothing of it to repeat.",
-        "Repeating 'Round', which is not an extrusion, revolution, sweep or hole, is not something Mahito's own kernel can do.",
+        "Repeating 'Round', which is not an extrusion, revolution, sweep, loft or hole, is not something Mahito's own kernel can do.",
         "A feature it repeats is no longer there.",
     ];
     for (i, wanted) in wanted.into_iter().enumerate() {
@@ -2113,7 +2115,14 @@ fn a_cut_keeps_to_the_bodies_it_was_made_on() {
         const made = extrude(smallest(s), "-10 mm", CUT)
         const before = volumes()
         made.extentOne.distance.expression = "-15 mm""#;
-    for (feature, at_first) in [(hole, 15.450109), (cut, 15.214602)] {
+    let lofted = r#"
+        const depth = root.constructionPlanes.createInput(); depth.setByOffset(XY, value("14 mm"))
+        const end = root.constructionPlanes.add(depth), low_s = sketch(end); circle(low_s, x, y, 0.5)
+        circle(s, ...[s.modelToSketchSpace(point(x, y, 2))].flatMap((p) => [p.x, p.y]), 0.5)
+        const made = loft([smallest(s), prof(low_s)], CUT)
+        const before = volumes()
+        end.definition.offset.expression = "5 mm""#;
+    for (feature, at_first) in [(hole, 15.450109), (cut, 15.214602), (lofted, 15.528761)] {
         let host = open();
         let said = built(&host, &format!("{plates}{feature}\nreturn [before, volumes()]"));
         assert_eq!(said, json!([[16, at_first], [16, 15.214602]]));
@@ -3269,4 +3278,257 @@ fn a_material_that_cannot_be_is_refused() {
     refused(&with("b.material = null"), "TYPE_ERROR", "a Material");
     refused(&with("m.deleteMe(); dense(m).value = 5"), "LOST_REFERENCE", "no material 'Resin'");
     refused(&with("design.materials.item(0).name = 'S355'"), "NEEDS_FUSION", "the steel");
+}
+
+/// Close enough to what Fusion measured.
+#[track_caller]
+fn close(got: &Json, wanted: f64) {
+    assert!((got.as_f64().unwrap() - wanted).abs() < 2e-5 * wanted.abs().max(1.0), "{got}, wanted {wanted}");
+}
+
+/// On a loft y only goes by where the face looks, also on an end in the plane of a sketch: on these in XZ that
+/// has its y along -Z, and Fusion 2707.1.38 lays the new one along X.
+#[test]
+fn a_sketch_on_a_loft_goes_by_no_other() {
+    let out = built(
+        &open(),
+        r#"
+        const corners = (y, a) => { const planes = root.constructionPlanes, input = planes.createInput(); input.setByOffset(XZ, value(y)); const s = sketch(planes.add(input)); rect(s, -a, -a, a, a); return prof(s) }
+        const made = loft([corners(0, 2), corners(3, 1)]), way = (f) => { const { x, y, z } = root.sketches.addWithoutEdges(f).yDirection; return [x, y, z].map((v) => Math.round(v * 1e6) / 1e6 + 0) }
+        return [made.startFace, made.endFace, made.sideFaces.toArray().find((f) => f.geometry.normal.x > 0.9)].map(way)"#,
+    );
+    assert_eq!(out, json!([[1, 0, 0], [1, 0, 0], [-0.316228, 0.948683, 0]]));
+}
+
+/// A quarter turn of a small block about an axis, round and square lofts through the sections that are given, and
+/// their sides.
+const TURNS: &str = r#"
+    const turn = (axis, x) => {
+      const small = box(x + 4, 0, x + 5, 1, "3 mm").bodies.item(0), list = root.features.circularPatternFeatures, i = list.createInput(collection([small]), axis)
+      i.quantity = value("2"); i.totalAngle = value("90 deg"); return list.add(i).bodies.item(0).boundingBox.minPoint.asArray().map((v) => Math.round(v * 1e4) / 1e4 + 0)
+    }
+    const rings = (x, ...of) => loft(of.map(([z, r]) => circleAt(z, r, x))).bodies.item(0), squares = (x, ...of) => loft(of.map(([z, a]) => rectAt(z, a, a, x))).bodies.item(0)
+    const round = (b) => b.faces.toArray().find((f) => !isPlane(f)), slanting = (b) => b.edges.toArray().filter((e) => Math.abs(e.pointOnEdge.z - 2) < 1.9)
+"#;
+
+/// As measured in Fusion.
+#[test]
+fn a_pattern_turns_about_the_side_of_a_loft() {
+    let out = built(
+        &open(),
+        &format!(
+            r#"{TURNS}
+            const cones = [[[0, 2], [4, 1]], [[0, 1], [4, 2]], [[4, 1], [0, 2]], [[0, 2], [4, 2]], [[4, 2], [0, 2]]].map((of, n) => turn(round(rings(20 * n, ...of)), 20 * n))
+            const edges = [[100, [0, 2], [4, 1], -2], [120, [4, 1], [0, 2], 2]].map(([x, from, to, y]) => {{
+              const e = slanting(squares(x, from, to)).find((e) => e.boundingBox.minPoint.x < x - 1.5 && e.boundingBox.minPoint.y * y > 0)
+              return [e.startVertex.geometry.asArray(), e.endVertex.geometry.asArray(), turn(e, x)]
+            }})
+            return [cones, edges]"#
+        ),
+    );
+    let cones = json!([[-1, 4, 0], [20, -5, 0], [39, 4, 0], [59, 4, 0], [80, -5, 0]]);
+    let up = json!([[98, -2, 0], [99, -1, 4], [95.6716, 4.0973, 0.8215]]);
+    let down = json!([[119, 1, 4], [118, 2, 0], [116.5588, -5.0997, 0.3636]]);
+    assert_eq!(out, json!([cones, [up, down]]));
+}
+
+/// Which way the other sides of lofts point nobody has looked.
+#[test]
+fn what_is_not_known_of_the_side_of_a_loft_is_refused() {
+    let out = built(
+        &open(),
+        &format!(
+            r#"{TURNS}
+            const cone = rings(0, [0, 2], [4, 1]), square = squares(20, [0, 2], [4, 1]), three = squares(40, [0, 2], [2, 1.5], [4, 1]), bent = rings(60, [0, 2], [3, 1], [6, 1.5])
+            const {{ constructionAxes: axes, constructionPlanes: planes }} = root, {{ mirrorFeatures: mirrors, rectangularPatternFeatures: rows }} = root.features
+            const image = mirrors.add(mirrors.createInput(collection([cone]), XY)).bodies.item(0)
+            const middle = axes.createInput(), about = planes.createInput(), against = planes.createInput()
+            middle.setByCircularFace(round(cone)); about.setByAngleOnCurvedFace(round(cone), value("30 deg"), XZ); against.setByTangentAtPoint(round(bent), pointAt(0, 62))
+            const row = rows.createInput(collection([square]), slanting(square)[0], value("2"), value("90 mm"), F.PatternDistanceType.SpacingPatternDistanceType)
+            return [
+              () => turn(slanting(three)[0], 40), () => turn(round(image), 0), () => turn(square.edges.toArray().find((e) => e.pointOnEdge.z < 0.1), 20),
+              () => rows.add(row), () => axes.add(middle), () => planes.add(about), () => planes.add(against),
+            ].map((make) => {{ try {{ return make() }} catch (e) {{ return e.code }} }})"#
+        ),
+    );
+    assert_eq!(out, json!(vec!["NEEDS_FUSION"; 7]));
+}
+
+/// While it is put together and once it is made, a loft answers with what it was given.
+#[test]
+fn a_loft_tells_what_went_in() {
+    let told = built(
+        &open(),
+        r#"
+        const block = box(-2, -2, 2, 2, "10 mm"), top = block.endFaces.item(0), profile = rectAt(4, 1), tip = pointAt(9)
+        const list = root.features.loftFeatures, input = list.createInput(JOIN), sections = input.loftSections
+        const extra = sections.add(tip), last = sections.add(profile), first = sections.add(top)
+        first.reorder(0); extra.deleteMe()
+        first.setDirectionEndCondition(value("0 deg"), value("0.5"))
+        const kind = (e) => e && e.objectType.split("::").at(-1), out = [sections.count, first.index, last.index, kind(last.endCondition), first.endCondition.weight.stringValue]
+        const f = list.add(input); f.timelineObject.rollTo(true)
+        const made = f.loftSections, start = made.item(0), { angle, weight } = start.endCondition
+        out.push(made.count, kind(start.entity), kind(made.item(1).entity), made.item(1).entity.areaProperties().area, [angle.expression, angle.role, weight.value], f.isClosed, f.isSolid, f.operation === JOIN, f.centerLineOrRails.count)
+        design.timeline.moveToEnd()
+        out.push(f.startFace === null, f.endFace.centroid.z, f.sideFaces.count, f.name, root.bRepBodies.count)
+        // A point has ends of its own. To ask one between others is an error in Fusion.
+        const three = loft([circleAt(0, 2, 20), circleAt(2, 1.5, 20), pointAt(4, 20)]).loftSections
+        const ask = (list, i) => { try { return kind(list.item(i).endCondition) } catch (e) { return e.message } }
+        const hoop = root.features.loftFeatures.createInput(NEW)
+        for (const plane of [XZ, YZ, XZ]) hoop.loftSections.add((() => { const s = sketch(plane); circle(s, 9, 9, 1); return prof(s) })())
+        hoop.isClosed = true
+        return [...out, [0, 1, 2].map((i) => ask(three, i)), [0, 1, 2].map((i) => ask(hoop.loftSections, i))]"#,
+    );
+    let wanted = json!([
+        2,
+        0,
+        1,
+        "LoftFreeEndCondition",
+        "0.5",
+        2,
+        "BRepFace",
+        "Profile",
+        4.0,
+        ["0 deg", "Start TakeOff Angle", 0.5],
+        false,
+        true,
+        true,
+        0,
+        true,
+        4.0,
+        4,
+        "Loft1",
+        1,
+        ["LoftFreeEndCondition", "Only first/last section has end condition.", "LoftPointSharpEndCondition"],
+        ["LoftFreeEndCondition", "Only the first and the last section has EndCondition.", "LoftFreeEndCondition"]
+    ]);
+    assert_eq!(told.as_array().map(Vec::len), wanted.as_array().map(Vec::len));
+    for (i, (got, want)) in told.as_array().unwrap().iter().zip(wanted.as_array().unwrap()).enumerate() {
+        let same = got == want || got.as_f64().zip(want.as_f64()).is_some_and(|(a, b)| (a - b).abs() < 1e-9);
+        assert!(same, "{i}: {got}, wanted {want}");
+    }
+}
+
+/// Volumes as Fusion measured them, before and after its sections, its ends and the loft itself change.
+#[test]
+fn a_loft_follows_what_it_is_made_of() {
+    let told = built(
+        &open(),
+        r#"
+        const s = sketch(); circle(s, 0, 0, 1.5)
+        const radius = s.sketchDimensions.addRadialDimension(s.sketchCurves.sketchCircles.item(0), point(2, 2, 0)).parameter; radius.expression = "20 mm"
+        const f = loft([prof(s), circleAt(4, 1)], NEW, (i, made) => made[0].setDirectionEndCondition(value("0 deg"), value("1")))
+        const volumes = () => root.bRepBodies.toArray().map((b) => b.volume), out = [volumes()]
+        const mirrors = root.features.mirrorFeatures, rows = root.features.rectangularPatternFeatures
+        mirrors.add(mirrors.createInput(collection([f]), XY))
+        rows.add(rows.createInput(collection([f]), root.xConstructionAxis, value("2"), value("60 mm"), F.PatternDistanceType.SpacingPatternDistanceType))
+        out.push(volumes())
+        f.timelineObject.rollTo(true); const { angle, weight } = f.loftSections.item(0).endCondition; design.timeline.moveToEnd()
+        angle.expression = "30 deg"; out.push(volumes())
+        weight.expression = "2"; out.push(volumes())
+        f.isSuppressed = true; out.push(volumes()); f.isSuppressed = false
+        angle.expression = "60 deg"; weight.expression = "1"; out.push(volumes())
+        radius.expression = "10 mm"; return [...out, volumes()]"#,
+    );
+    // Fusion's a30, a30w2 and a60; from one circle to another as wide it is only between those.
+    for (i, wanted) in [(0, 35.791763), (1, 35.791763), (2, 46.710873), (3, 65.880451), (5, 46.433267)] {
+        let volumes = told[i].as_array().unwrap();
+        assert_eq!(volumes.len(), if i == 0 { 1 } else { 3 }, "{told}");
+        volumes.iter().for_each(|v| close(v, wanted));
+    }
+    assert_eq!(told[4], json!([]));
+    assert!(told[6][0].as_f64().unwrap() < 30.0, "{told}");
+}
+
+/// Its bodies are all there are in its way, or those that were picked.
+#[test]
+fn a_loft_works_on_the_bodies_it_is_told_to() {
+    let go = |operation: &str, picked: &str| {
+        built(
+            &open(),
+            &format!(
+                r#"box(-3, -3, 3, 3, "20 mm"); const s = layer(3); rect(s, -3, -3, 3, 3); extrude(prof(s), "20 mm")
+                const f = loft([rectAt(-1, 2), rectAt(6, 1)], {operation}, (i) => {{ {picked} }})
+                return [f.participantBodies.length ?? f.participantBodies.count, root.bRepBodies.toArray().map((b) => b.volume).sort((a, b) => a - b)]"#
+            ),
+        )
+    };
+    // The square pyramid it is a piece of, between two heights.
+    let side = |z: f64| 4.0 - 2.0 * (z + 1.0) / 7.0;
+    let within = |a: f64, b: f64| (side(a).powi(3) - side(b).powi(3)) * 7.0 / 6.0;
+    let first = "i.participantBodies = [body(0)]";
+    for (operation, picked, wanted) in [
+        ("CUT", "", vec![72.0 - within(3.0, 5.0), 72.0 - within(0.0, 2.0)]),
+        ("CUT", first, vec![72.0 - within(0.0, 2.0), 72.0]),
+        ("INTERSECT", first, vec![within(0.0, 2.0), 72.0]),
+        ("JOIN", "", vec![144.0 + within(-1.0, 0.0) + within(2.0, 3.0) + within(5.0, 6.0)]),
+        ("NEW", "", vec![within(-1.0, 6.0), 72.0, 72.0]),
+    ] {
+        let told = go(operation, picked);
+        let volumes: Vec<f64> = told[1].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(volumes.len(), wanted.len(), "{operation} {told}");
+        let mut wanted = wanted;
+        wanted.sort_by(f64::total_cmp);
+        assert!(volumes.iter().zip(&wanted).all(|(a, b)| (a - b).abs() < 1e-9 * b), "{operation} {told} {wanted:?}");
+    }
+}
+
+/// What Fusion does not make either, and what only Fusion can.
+#[test]
+fn a_loft_says_what_it_cannot_do() {
+    let pair = "[circleAt(0, 2), circleAt(4, 1)]";
+    let set = |text: &str| format!("return loft({pair}, NEW, (i, [a, b]) => {{ {text} }})");
+    let of = |sections: &str| format!("return loft([{sections}])");
+    let bent = "const s = sketch(XZ), way = line(s, point(2, 0, 0), point(1, -4, 0));";
+    for (script, code, says) in [
+        (of("circleAt(0, 2)"), "MODEL_ERROR", "two sections"),
+        (of("rectAt(0, 2), root"), "TYPE_ERROR", "a flat BRepFace or a SketchPoint"),
+        (
+            "box(0, 0, 1, 1, \"10 mm\"); return loft([body().vertices.item(0), rectAt(4, 1)])".into(),
+            "TYPE_ERROR",
+            "SketchPoint",
+        ),
+        (of("rectAt(0, 2), root.originConstructionPoint"), "NEEDS_FUSION", "construction point"),
+        (
+            of("rectAt(0, 2), root.features.createPath(line(sketch(XZ), point(0, 3, 0), point(1, 3, 0)), false)"),
+            "NEEDS_FUSION",
+            "a path",
+        ),
+        (format!("{bent} {}", set("i.centerLineOrRails.addRail(way)")), "NEEDS_FUSION", "rail"),
+        (format!("{bent} {}", set("i.centerLineOrRails.addCenterLine(way)")), "NEEDS_FUSION", "centre line"),
+        (set("i.isSolid = false"), "NEEDS_FUSION", "surface"),
+        (set("a.setTangentEndCondition(value(\"1\"))"), "NEEDS_FUSION", "tangent to the faces"),
+        (set("a.setSmoothEndCondition(value(\"1\"))"), "NEEDS_FUSION", "smooth with the faces"),
+        (set("a.setPointTangentEndCondition(value(\"1\"))"), "MODEL_ERROR", "Only a section that is a point"),
+        (
+            "return loft([circleAt(0, 2), pointAt(4)], NEW, (i, [, b]) => b.setPointTangentEndCondition())".into(),
+            "TYPE_ERROR",
+            "weight must be",
+        ),
+        (
+            "return loft([circleAt(0, 1), circleAt(3, 2)], NEW, (i, [, b]) => b.setDirectionEndCondition(value(\"150 deg\"), value(\"2\")))".into(),
+            "NEEDS_FUSION",
+            "sides turn back",
+        ),
+        (
+            of("circleAt(0, 2), circleAt(2, 1), circleAt(4, 2), circleAt(6, 1)")
+                .replace("])", "], NEW, (i, [a]) => a.setDirectionEndCondition(value(\"0 deg\"), value(\"1\")))"),
+            "NEEDS_FUSION",
+            "end",
+        ),
+        (
+            of(
+                "rectAt(0, 2), (() => { const s = layer(3), a = line(s, point(-1, -1, 0), point(1, -1, 0)), b = line(s, a.endSketchPoint, point(0, 1, 0)); line(s, b.endSketchPoint, a.startSketchPoint); return prof(s) })()",
+            ),
+            "NEEDS_FUSION",
+            "edges",
+        ),
+        (
+            format!("{} .loftSections.item(0).setFreeEndCondition()", of("rectAt(0, 2), rectAt(3, 1)")),
+            "NEEDS_FUSION",
+            "sections of a loft that is made",
+        ),
+    ] {
+        refused(&script, code, says);
+    }
 }

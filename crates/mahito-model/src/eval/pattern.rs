@@ -30,6 +30,11 @@ impl Model {
 
 impl Work<'_> {
     pub(super) fn rectangular(&mut self, p: &mut Rectangular) -> Result<()> {
+        for row in p.rows_mut().filter(|row| matches!(row.axis, AxisRef::Face(_))) {
+            if self.lofted(&mut row.axis)?.is_some() {
+                return Err(sideways());
+            }
+        }
         let courses = self.courses(p)?;
         self.step.output.courses.clone_from(&courses);
         let (mut rows, whole_length) = (Vec::new(), p.whole);

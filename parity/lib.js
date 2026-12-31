@@ -44,6 +44,17 @@ const sweep = (profile, along, op = NEW, set = () => {}) => {
   set(input)
   return list.add(input)
 }
+// Through sections in order. `set` gets the input and its sections.
+const loft = (sections, op = NEW, set = () => {}) => {
+  const list = root.features.loftFeatures, input = list.createInput(op), made = sections.map((s) => input.loftSections.add(s))
+  set(input, made)
+  return list.add(input)
+}
+// A sketch on a plane this many centimetres up.
+const layer = (z) => { const planes = root.constructionPlanes, input = planes.createInput(); input.setByOffset(XY, value(`${z * 10} mm`)); return sketch(z === 0 ? XY : planes.add(input)) }
+const circleAt = (z, r, x = 0, y = 0) => { const s = layer(z); circle(s, x, y, r); return prof(s) }
+const rectAt = (z, a, b = a, x = 0, y = 0) => { const s = layer(z); rect(s, x - a, y - b, x + a, y + b); return prof(s) }
+const pointAt = (z, x = 0, y = 0) => layer(z).sketchPoints.add(point(x, y, 0))
 // 3 cm along x, a quarter turn of radius 2 and 3 cm along y, from (x, y). Returns the first line.
 const elbow = (x = 0, y = 0) => {
   const s = sketch(), first = line(s, point(x, y, 0), point(x + 3, y, 0)), turn = turning(s, point(x + 3, y + 2, 0), first.endSketchPoint, Math.PI / 2)

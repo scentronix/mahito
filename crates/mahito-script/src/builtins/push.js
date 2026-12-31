@@ -476,6 +476,27 @@
       christen(taper, f.taper, f.taper.value !== 0);
       return made;
     },
+    loft(component, f) {
+      const { operation, bodies } = doing(f), held = f.sections.map(({ end }, i) => [end, i]).filter(([end]) => end);
+      const made = feature(component, "loft", [operation], (input) => {
+        const sections = f.sections.map(({ through: { face, point: p, ...some } }) => input.loftSections.add(
+          face ? inFirst(f.component, faceAt(face)) : p ? inFirst(f.component, sketches.get(p[0]).points.get(p[1])) : profiles({ ...some, component: f.component })));
+        for (const [end, i] of held) {
+          if (end.kind === "direction") sections[i].setDirectionEndCondition(amount(end.angle), amount(end.weight));
+          else sections[i].setPointTangentEndCondition(amount(end.weight));
+        }
+        if (f.closed) input.isClosed = true;
+        if (bodies.length > 0) input.participantBodies = bodies;
+      });
+      if (held.length > 0) {
+        // Its sections can only be asked for from before it.
+        made.timelineObject.rollTo(true);
+        const set = held.map(([end, i]) => { const it = made.loftSections.item(i).endCondition; return [end, end.angle && it.angle, it.weight]; });
+        design.timeline.moveToEnd();
+        for (const [end, angle, weight] of set) { if (end.angle) christen(angle, end.angle); christen(weight, end.weight); }
+      }
+      return made;
+    },
     hole(component, f) {
       const list = component.features.holeFeatures, { counterbore: bore, countersink: sink } = f.head ?? {};
       const input = bore ? list.createCounterboreInput(amount(f.diameter), amount(bore.diameter), amount(bore.depth))
