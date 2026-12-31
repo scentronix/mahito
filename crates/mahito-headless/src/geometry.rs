@@ -223,8 +223,8 @@ impl State {
                 });
             }
             (Obj::Group(list), "count") => return Some((list.len() as f64).into()),
-            (Obj::Mass { volume, .. }, "mass") => return Some((volume * crate::brep::DENSITY).into()),
-            (Obj::Mass { .. }, "density") => return Some(crate::brep::DENSITY.into()),
+            (Obj::Mass { density, volume, .. }, "mass") => return Some((volume * density).into()),
+            (Obj::Mass { density, .. }, "density") => return Some((*density).into()),
             (Obj::Mass { volume, .. }, "volume") => return Some((*volume).into()),
             (Obj::Mass { area, .. } | Obj::Region { area, .. }, "area") => return Some((*area).into()),
             (Obj::Mass { centre, .. }, "centerOfMass") | (Obj::Region { centre, .. }, "centroid") => {

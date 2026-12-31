@@ -409,6 +409,12 @@ impl Model {
                 let name = std::mem::take(&mut it.name);
                 *it = Feature { name, ..was.clone() };
             }
+            // A text in which all is of steel does not say them.
+            for (id, copy) in &origin.after.copies {
+                if origin.after.timeline[..same].iter().any(|f| made_by(&f.id, id)) {
+                    model.doc.copies.entry(id.clone()).or_insert_with(|| copy.clone());
+                }
+            }
         }
         model.settled(same)
     }
@@ -626,6 +632,8 @@ impl Model {
             doc.pin_without(&gone.id, at);
             let prefix = format!("{}:", gone.id);
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
+            doc.made_of.retain(|body, _| !body.starts_with(&prefix));
+            doc.copies.retain(|body, _| !body.starts_with(&prefix));
             doc.touching.remove(&gone.id);
             // What a list still names, and what that was cut from: it goes on standing for it.
             let listed: BTreeSet<&String> =
@@ -844,6 +852,9 @@ impl Model {
             splits: Vec::new(),
             known: Vec::new(),
             images: BTreeMap::new(),
+            fresh: BTreeSet::new(),
+            places: Vec::new(),
+            copied: BTreeMap::new(),
         }
     }
 
@@ -898,6 +909,11 @@ impl Model {
 /// Whether a path goes on at both sides of a profile that is this far along it.
 fn both_ways(path: &Path, at: f64) -> bool {
     path.closed || at > 1e-6
+}
+
+/// Whether a body got its id from this feature.
+fn made_by(feature: &str, body: &str) -> bool {
+    body.strip_prefix(feature).is_some_and(|rest| rest.starts_with(':'))
 }
 
 /// A feature as the document has it, but for its name, on which nothing depends.
@@ -1322,6 +1338,13 @@ pub(crate) struct Work<'a> {
     known: Vec<Arc<Made>>,
     /// For each copy it makes of other features, which body there stands for which of the original's.
     images: BTreeMap<usize, BTreeMap<String, String>>,
+    /// The bodies that are new to the document.
+    fresh: BTreeSet<String>,
+    /// Where each copy it makes is in the pattern, counted from the original.
+    places: Vec<[i64; 2]>,
+    /// For each body that is a copy, what it is one of and the how manieth copy that is in. What came to more
+    /// than there is in the original goes by the feature or the body it is from: `f2/0`, `f1:0/0`.
+    copied: BTreeMap<String, (String, usize)>,
 }
 
 impl Work<'_> {
@@ -1479,7 +1502,7 @@ impl Work<'_> {
             What::Combine(c) => self.combine(c),
             What::Mirror(m) => {
                 let plane = self.plane(&mut m.plane)?;
-                self.repeat(&m.what, &[Frame::mirror(plane.o, plane.z)])
+                self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
             }
             What::Rectangular(p) => {
                 let mut rows = Vec::new();
@@ -1491,12 +1514,15 @@ impl Work<'_> {
                 }
                 let (d2, n2, s2) = rows.get(1).copied().unwrap_or((V3::ZERO, 1, 0.0));
                 let (d1, n1, s1) = rows[0];
-                let moves: Vec<Frame> = (0..n2)
+                let moves = (0..n2)
                     .flat_map(|j| (0..n1).map(move |i| (i, j)))
                     .skip(1)
-                    .map(|(i, j)| Frame::translation(d1 * (s1 * f64::from(i)) + d2 * (s2 * f64::from(j))))
+                    .map(|(i, j)| {
+                        let by = d1 * (s1 * f64::from(i)) + d2 * (s2 * f64::from(j));
+                        ([i.into(), j.into()], Frame::translation(by))
+                    })
                     .collect();
-                self.repeat(&p.what, &moves)
+                self.repeat(&p.what, moves)
             }
             What::Circular(p) => {
                 let (o, d) = self.axis(&mut p.axis)?;
@@ -1506,11 +1532,14 @@ impl Work<'_> {
                 let step = if round { total / f64::from(n) } else { total / f64::from((n - 1).max(1)) };
                 // On both sides of the original, with one more before it than after if it has to be.
                 let before = if p.symmetric { n / 2 } else { 0 };
-                let moves: Vec<Frame> = (0..n)
+                let moves = (0..n)
                     .filter(|i| *i != before)
-                    .map(|i| Frame::rotation(o, d, step * (f64::from(i) - f64::from(before))))
+                    .map(|i| {
+                        let by = Frame::rotation(o, d, step * (f64::from(i) - f64::from(before)));
+                        ([i64::from(i) - i64::from(before), 0], by)
+                    })
                     .collect();
-                self.repeat(&p.what, &moves)
+                self.repeat(&p.what, moves)
             }
             What::Occurrence(o) => {
                 if self.model.doc.component(&o.places).is_none() {
@@ -2020,7 +2049,7 @@ impl Work<'_> {
             let met = self.operate(&solid, operation, present.as_ref().map(|list| list.iter().collect()))?;
             let own = if met { Vec::new() } else { self.own_since(bodies) };
             if let Some((of, nth)) = tools[at].copy.clone() {
-                self.pair(nth, &tools[at].own, &own);
+                self.pair(nth, &of, &tools[at].own, &own);
                 self.pair_pieces(&of, nth, splits);
             }
             for tool in &mut tools[at..end] {
@@ -2094,7 +2123,8 @@ impl Work<'_> {
     }
 
     /// Notes which bodies of a copy stand for which of the original's: those whose faces came from the same.
-    fn pair(&mut self, nth: usize, originals: &[Own], copies: &[Own]) {
+    /// `of` is what they all come from.
+    fn pair(&mut self, nth: usize, of: &str, originals: &[Own], copies: &[Own]) {
         let suffix = format!("#{}.{}", self.feature, nth + 1);
         let mut fits: Vec<(usize, usize, usize)> = Vec::new();
         for (j, copy) in copies.iter().enumerate() {
@@ -2112,8 +2142,55 @@ impl Work<'_> {
                 found.insert(was);
                 taken.insert(now);
                 images.insert(was.clone(), now.clone());
+                self.copied.insert(now.clone(), (was.clone(), nth));
             }
         }
+        for (k, more) in copies.iter().filter(|copy| !taken.contains(&copy.body)).enumerate() {
+            self.copied.insert(more.body.clone(), (format!("{of}/{k}"), nth));
+        }
+    }
+
+    /// Makes every copy of the material it had, however many there are now. One that was not there gets that of
+    /// what it is a copy of, and what came to a body of its own only in the copy that of the component.
+    fn make_copies(&mut self) {
+        let doc = &mut self.model.doc;
+        let mine: Vec<(String, String)> = doc
+            .copies
+            .iter()
+            .filter(|(id, _)| made_by(&self.feature, id))
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .collect();
+        let had: BTreeMap<&str, String> =
+            mine.iter().map(|(id, copy)| (copy.as_str(), doc.material_of(id).to_owned())).collect();
+        let mut made = Vec::new();
+        for (id, (source, nth)) in std::mem::take(&mut self.copied) {
+            let body = source.split('/').next().unwrap_or_default();
+            // What it is a copy of can be one itself.
+            let known = doc.copies.get(body).filter(|copy| !copy.is_empty()).map_or(body, |copy| copy);
+            let [i, j] = self.places[nth];
+            let copy = format!("{known}{} {}@{i},{j}", &source[body.len()..], self.feature);
+            let material = match had.get(copy.as_str()) {
+                Some(material) => material,
+                None if !self.fresh.contains(&id) && !doc.copies.contains_key(&id) => doc.material_of(&id),
+                None if body.contains(':') => doc.material_of(body),
+                None => doc.material_in(&self.component),
+            };
+            made.push((id, copy, material.to_owned()));
+        }
+        for (id, _) in &mine {
+            doc.made_of.remove(id);
+            doc.copies.insert(id.clone(), String::new());
+        }
+        for (id, copy, material) in made {
+            doc.make_of(&id, &material);
+            doc.copies.insert(id, copy);
+        }
+        // A text in which all is of steel does not say which were there once.
+        let pieces: BTreeSet<&str> = doc.apart().flat_map(|split| split.off().map(|(piece, _)| piece)).collect();
+        let there = |id: &str| pieces.contains(id) || self.step.bodies.iter().any(|b| b.id == id);
+        let once = doc.bodies.keys().filter(|id| made_by(&self.feature, id) && !doc.copies.contains_key(*id));
+        let once: Vec<String> = once.filter(|id| !there(id)).cloned().collect();
+        doc.copies.extend(once.into_iter().map(|id| (id, String::new())));
     }
 
     /// The same for the pieces of a body that was copied along, which the copy has just cut apart.
@@ -2132,7 +2209,8 @@ impl Work<'_> {
                 doc.apart().filter(|s| s.by == of && s.body == was).flat_map(|s| made(&s)).collect();
             let there = |m: &Own| self.step.bodies.iter().any(|b| b.id == m.body);
             let copies: Vec<Own> = made(&split).into_iter().filter(there).collect();
-            self.pair(nth, &originals, &copies);
+            let was = was.clone();
+            self.pair(nth, &was, &originals, &copies);
         }
     }
 
@@ -2143,7 +2221,7 @@ impl Work<'_> {
         match operation {
             Operation::New => {
                 for lump in lumps(tool) {
-                    self.new_body(lump);
+                    self.new_body(lump, None);
                 }
             }
             Operation::Join => {
@@ -2200,18 +2278,30 @@ impl Work<'_> {
         Ok(hit)
     }
 
-    fn new_body(&mut self, solid: Lump) -> String {
+    /// `like` is the body it is a piece or a copy of, of whose material it is.
+    fn new_body(&mut self, solid: Lump, like: Option<&str>) -> String {
         // The pieces this feature cut off before are bodies too, also while they are gone. What it cut them off
         // can be one it makes itself, and gets the same id again.
         let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
         let kept = |id: &str| splits().any(|split| split.off().any(|(piece, _)| piece == id));
         let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
         let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
-        self.add_body(id.clone(), solid);
+        self.add_body(id.clone(), solid, like);
         id
     }
 
-    fn add_body(&mut self, id: String, solid: Lump) {
+    fn add_body(&mut self, id: String, solid: Lump, like: Option<&str>) {
+        // The id of a copy that is gone is free for another body.
+        let gone = self.model.doc.copies.get(&id).is_some_and(String::is_empty);
+        if gone || !self.model.doc.bodies.contains_key(&id) {
+            // From here on it is its own: what its source or its component is made of later is not asked.
+            let doc = &mut self.model.doc;
+            let material = like.map_or_else(|| doc.material_in(&self.component), |like| doc.material_of(like));
+            let material = material.to_owned();
+            doc.make_of(&id, &material);
+            doc.copies.remove(&id);
+            self.fresh.insert(id.clone());
+        }
         if !self.model.doc.bodies.contains_key(&id) {
             let n = self.model.doc.count(&format!("body:{}", self.component));
             let own = self.own().map(|b| &b.id);
@@ -2256,10 +2346,10 @@ impl Work<'_> {
                     body
                 }
                 Some(body) => {
-                    self.add_body(body.clone(), lump);
+                    self.add_body(body.clone(), lump, Some(id));
                     body
                 }
-                None => self.new_body(lump),
+                None => self.new_body(lump, Some(id)),
             };
             if body != id {
                 self.step.split_off.insert(body.clone());
@@ -2429,10 +2519,19 @@ impl Work<'_> {
         Ok(())
     }
 
-    fn repeat(&mut self, what: &Repeated, moves: &[Frame]) -> Result<()> {
+    /// Each of the moves is told with its place in the pattern.
+    fn repeat(&mut self, what: &Repeated, moves: Vec<([i64; 2], Frame)>) -> Result<()> {
+        let (places, moves): (_, Vec<Frame>) = moves.into_iter().unzip();
+        self.places = places;
+        self.copy(what, &moves)?;
+        self.make_copies();
+        Ok(())
+    }
+
+    fn copy(&mut self, what: &Repeated, moves: &[Frame]) -> Result<()> {
         match what {
             Repeated::Bodies(ids) => {
-                for by in moves {
+                for (nth, by) in moves.iter().enumerate() {
                     for id in ids {
                         let copy = self.body(id)?.solid.moved(by);
                         let k = self.step.bodies.len();
@@ -2440,7 +2539,8 @@ impl Work<'_> {
                         for face in &mut copy.faces {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
-                        self.new_body(Lump::new(Arc::new(copy)));
+                        let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
+                        self.copied.insert(copy, (id.clone(), nth));
                     }
                 }
                 Ok(())

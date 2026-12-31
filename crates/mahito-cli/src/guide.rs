@@ -37,7 +37,10 @@ const ERRORS: &[(&str, &str)] = &[
         "BAD_EXPRESSION",
         "A dimension or parameter does not work out: an unknown name, or units that do not go together.",
     ),
-    ("MODEL_ERROR", "The feature cannot be made with these values: a profile that is not closed, a radius too large."),
+    (
+        "MODEL_ERROR",
+        "It cannot be made with these values: a profile that is not closed, a radius too large, a name that is taken.",
+    ),
     ("LOST_REFERENCE", "A feature was made on a face, edge or profile that is no longer there."),
     ("NEEDS_FUSION", "Mahito's own modeller cannot do this and says so rather than come close. Fusion may: `ma push`."),
     ("LIMIT", "The script ran out of time, memory or steps."),

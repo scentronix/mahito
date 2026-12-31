@@ -11,6 +11,7 @@ pub mod doc;
 pub mod eval;
 pub mod exchange;
 mod keep;
+pub mod material;
 pub mod sketch;
 pub mod thread;
 pub mod units;

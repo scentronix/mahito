@@ -6,7 +6,7 @@ core.Base
   objectType isValid
 
 core.Application < Base
-  activeDocument activeProduct activeViewport measureManager documents version pointTolerance vectorAngleTolerance
+  activeDocument activeProduct activeViewport measureManager materialLibraries documents version pointTolerance vectorAngleTolerance
   !get() !log(message)
 core.Documents < Base
   count item(index)
@@ -94,7 +94,7 @@ core.Torus < Surface
   origin axis majorRadius minorRadius
 
 fusion.Design < Product
-  rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager
+  rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager materials
   computeAll() createInterferenceInput(entities) analyzeInterference(input)
 fusion.InterferenceInput < Base
   areCoincidentFacesIncluded=
@@ -105,10 +105,10 @@ fusion.InterferenceResult < Base
 fusion.Components < Base
   count item(index) itemById(id) itemByName(name)
 fusion.Component < Base
-  name= id parentDesign bRepBodies sketches features constructionPlanes occurrences allOccurrences joints allJoints modelParameters
+  name= material= id parentDesign bRepBodies sketches features constructionPlanes occurrences allOccurrences joints allJoints modelParameters
   xYConstructionPlane xZConstructionPlane yZConstructionPlane xConstructionAxis yConstructionAxis zConstructionAxis
   originConstructionPoint boundingBox preciseBoundingBox physicalProperties
-  findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly)
+  findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly) getPhysicalProperties(accuracy)
 fusion.Occurrences < Base
   count asList
   item(index) itemByName(name) addNewComponent(transform) addExistingComponent(component,transform)
@@ -117,16 +117,27 @@ fusion.OccurrenceList < Base
 fusion.Occurrence < Base
   name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox preciseBoundingBox physicalProperties
   transform= transform2= initialTransform= isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
-  deleteMe() createForAssemblyContext(occurrence)
+  deleteMe() getPhysicalProperties(accuracy) createForAssemblyContext(occurrence)
 
 fusion.BRepBodies < Base
   count item(index) itemByName(name)
 fusion.BRepBody < Base
   name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
-  material parentComponent assemblyContext nativeObject
+  material= parentComponent assemblyContext nativeObject
   pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy)
 core.Material < Base
-  name id
+  name= id materialProperties isUsed
+  deleteMe()
+core.Materials < Base
+  count item(index) itemByName(name) addByCopy(materialToCopy,name)
+core.MaterialLibraries < Base
+  count item(index) itemByName(name)
+core.MaterialLibrary < Base
+  name materials
+core.Properties < Base
+  count item(index) itemById(id) itemByName(name)
+core.FloatProperty < Base
+  name id isReadOnly units value=
 fusion.BRepFaces < Base
   count item(index)
 fusion.BRepFace < Base

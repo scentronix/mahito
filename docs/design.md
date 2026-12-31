@@ -212,6 +212,16 @@ of its features. Some of what all that settled:
 - A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
   Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
   `d2`) than a plain one, also when the thread goes all the way.
+- A new body is made of what its component was given last, and not of what the others in it are; a piece, and
+  a copy that a pattern or mirror makes of a body or a feature, of what their source is made of when it comes.
+  Fusion knows a copy by its source and its place in the pattern, counted from the original, so it keeps its
+  material when a count changes. One that went is new when it comes back. A join that only meets nothing as a
+  copy makes a body of what the component was given.
+  What is joined or combined stays what the older body or the target was. `component.material` goes to every
+  body in it, all the way down, also to those with one of their own, but reading it only tells of the first
+  body. It does not reach bodies that are suppressed or come after the marker.
+- Two materials of one design can have the same name, one from a library and one made there, and a density
+  can be zero or less. Mahito has every name once, and refuses such a density.
 - `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped
   hole goes by the info.
 - Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
