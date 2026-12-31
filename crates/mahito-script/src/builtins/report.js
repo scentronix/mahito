@@ -189,6 +189,21 @@
     return out;
   }));
 
+  // Where Fusion has the origin of a plane or an axis is only where it draws it, so what is told is the
+  // place on it nearest to the component's origin.
+  const construction = () => components().flatMap((c) =>
+    [["plane", "constructionPlanes", "normal"], ["axis", "constructionAxes", "direction"], ["point", "constructionPoints"]].flatMap(([kind, all, heading]) =>
+      list(read(c, all)).map((item) => {
+        const how = text(read(item, "definition", "objectType")).replace(/^.*::Construction(Plane|Axis|Point)|Definition$/g, "");
+        const out = { name: read(item, "name"), component: read(c, "name"), kind, by: how.replace(/\B([A-Z])/g, " $1").toLowerCase() };
+        if (read(item, "timelineObject", "isSuppressed")) return { ...out, suppressed: true };
+        const g = read(item, "geometry"), xyz = (p) => [p.x, p.y, p.z], tidy = (a) => a.map((v) => round(v) + 0);
+        if (g === undefined) return out;
+        if (kind === "point") return { ...out, at: tidy(xyz(g)) };
+        const o = xyz(g.origin), d = xyz(g[heading]), along = o.reduce((sum, v, i) => sum + v * d[i], 0);
+        return { ...out, [heading]: tidy(d), at: tidy(kind === "plane" ? d.map((v) => v * along) : o.map((v, i) => v - d[i] * along)) };
+      })));
+
   const tool = (t) => {
     const parameters = read(t, "parameters");
     const value = (name) => {
@@ -278,6 +293,7 @@
       curves: count(read(s, "sketchCurves")), profiles: count(read(s, "profiles")),
       dimensions: count(read(s, "sketchDimensions")), fully_constrained: read(s, "isFullyConstrained"),
     })),
+    construction: (limit) => listing(construction(), limit, (it) => it),
     parameters(limit) {
       const user = list(read(design, "userParameters")), own = new Set(user.map((p) => p.name));
       const model = list(read(design, "allParameters")).filter((p) => !own.has(p.name)).map((p) => F.ModelParameter.cast(p) ?? p);
@@ -558,5 +574,5 @@
     return { ...out, volume: overlaps.reduce((sum, r) => sum + r.volume, 0) };
   }
 
-  return { inspect, measure, threads, interference, clearance, digest, changes, issues };
+  return { inspect, measure, threads, construction, interference, clearance, digest, changes, issues };
 })()

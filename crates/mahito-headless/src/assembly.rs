@@ -205,6 +205,8 @@ impl State {
             "sketches" => Obj::List(List::Sketches(own)),
             "features" => Obj::List(List::Features(own, None)),
             "constructionPlanes" => Obj::List(List::Planes(own)),
+            "constructionAxes" => Obj::List(List::Axes(own)),
+            "constructionPoints" => Obj::List(List::Places(own)),
             "occurrences" => Obj::List(List::Occurrences(own)),
             "allOccurrences" => Obj::List(List::AllOccurrences(own)),
             "joints" => Obj::List(List::Joints(own)),
@@ -226,7 +228,7 @@ impl State {
             "xConstructionAxis" => Obj::OriginAxis(own, "X"),
             "yConstructionAxis" => Obj::OriginAxis(own, "Y"),
             "zConstructionAxis" => Obj::OriginAxis(own, "Z"),
-            "originConstructionPoint" => Obj::OriginPoint(own),
+            "originConstructionPoint" => Obj::OriginPoint(no_path(), own),
             "boundingBox" | "preciseBoundingBox" | "physicalProperties" => return self.whole(id, &no_path(), prop),
             _ => return Ok(None),
         };

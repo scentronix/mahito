@@ -499,6 +499,14 @@ pub fn swept(
         q + plane.z * (-flat.dist(q) / flat.n.dot(plane.z))
     };
     let mut faces: Vec<Face> = profile.curves().map(|(curve, label)| side(plane, curve, label)).collect();
+    if ends.up.dot(plane.y) < 0.0 {
+        // Swept against the way it was drawn, nobody has looked at which end of an arc angles begin.
+        let arcs = faces
+            .iter_mut()
+            .zip(profile.curves())
+            .filter(|(_, (c, _))| matches!(c, Curve::Arc { .. }) && !c.is_circle());
+        arcs.for_each(|(face, _)| face.up = V3::ZERO);
+    }
     let caps = faces.len() as u32;
     for (flat, label, out) in [(base, &ends.start, -1.0), (top, &ends.end, 1.0)] {
         let n = flat.n * (out * flat.n.dot(plane.z).signum());
@@ -531,14 +539,19 @@ pub fn swept(
 /// The face a curve sweeps along the plane's normal. Loops keep the material on their left, so an
 /// arc turning left is an outside surface and one turning right a hole.
 pub(crate) fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
-    let (surface, flip) = match *curve {
+    let (surface, flip, up) = match *curve {
         Curve::Line { a, b } => {
             let d = (b - a).unit();
-            (Surface::Plane { o: plane.at(a), n: plane.dir(v3(d.y, -d.x, 0.0)) }, false)
+            (Surface::Plane { o: plane.at(a), n: plane.dir(v3(d.y, -d.x, 0.0)) }, false, plane.z)
         }
-        Curve::Arc { c, r, sweep, .. } => (Surface::Cylinder { o: plane.at(c), axis: plane.z, r }, sweep < 0.0),
+        Curve::Arc { c, r, start, sweep } => {
+            // Angles count from the plane's x, or from the end that an arc turns left from.
+            let zero = if curve.is_circle() { 0.0 } else { start.min(start + sweep) };
+            let zero = plane.dir(v3(zero.cos(), zero.sin(), 0.0));
+            (Surface::Cylinder { o: plane.at(c), axis: plane.z, r }, sweep < 0.0, zero)
+        }
     };
-    Face { up: plane.z, ..Face::new(surface, flip, label.clone()) }
+    Face { up, ..Face::new(surface, flip, label.clone()) }
 }
 
 fn tapered(
@@ -823,7 +836,9 @@ pub(crate) fn turned(axis: &Frame, curve: &Curve, label: &Label) -> Face {
             (surface, sweep < 0.0)
         }
     };
-    Face::new(surface, flip, label.clone())
+    // Those of what is turned count from where the profile is.
+    let up = if let Surface::Cylinder { .. } = surface { axis.x } else { V3::ZERO };
+    Face { up, ..Face::new(surface, flip, label.clone()) }
 }
 
 /// A patch of a sphere between arcs that meet end to end, facing out of the sphere. `border` runs

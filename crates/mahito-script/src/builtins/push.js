@@ -73,6 +73,11 @@
     return own.sort((a, b) => far(xyz(a.pointOnEdge), at) - far(xyz(b.pointOnEdge), at))[0];
   };
   const faceAt = spot("Face"), edgeAt = spot("Edge");
+  const cornerAt = ({ body, at }) => {
+    const found = bodyAt(body).vertices.toArray().find((v) => far(xyz(v.geometry), at) < 1e-4);
+    if (found === undefined) throw new Error(`there is no corner at (${at.map((v) => (v * 10).toFixed(3))}) mm`);
+    return found;
+  };
   // The first occurrence of a component that is met from the root down, seen from there. The root itself has none.
   const firstOf = (id, within = "root", above = null) => {
     for (const f of outline.timeline) {
@@ -107,8 +112,15 @@
   const axisOf = (component, ref) => {
     if (ref.origin) return component[{ X: "xConstructionAxis", Y: "yConstructionAxis", Z: "zConstructionAxis" }[ref.origin]];
     if (ref.line) return sketches.get(ref.line[0]).lines.get(ref.line[1]);
+    if (ref.feature) return done.get(ref.feature);
     return ref.edge ? edgeAt(ref.edge) : faceAt(ref.face);
   };
+  const pointOf = (component, ref) => {
+    if (ref.origin) return component.originConstructionPoint;
+    if (ref.sketch) return sketches.get(ref.sketch[0]).points.get(ref.sketch[1]);
+    return ref.feature ? done.get(ref.feature) : cornerAt(ref.vertex);
+  };
+  const curveOf = ({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge));
   const profiles = (f) => (f.profiles.length === 1 ? profileAt(f.profiles[0]) : collection(f.profiles.map(profileAt)));
   const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];
   const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : what.features.map((id) => done.get(id)));
@@ -332,6 +344,43 @@
       christen(made.definition.offset, f.offset);
       return made;
     },
+    datum(component, f) {
+      const [[how, of]] = Object.entries(f.by), word = f.makes;
+      const plane = (r) => planeOf(component, r), line = (r) => axisOf(component, r), spot = (r) => pointOf(component, r);
+      const [method, ...from] = {
+        through: () => ["OffsetThroughPoint", plane(of.plane), spot(of.point)],
+        angle: () => ["Angle", line(of.line), amount(of.angle), plane(of.plane)],
+        // Any plane will do that is not square to the axis.
+        about: () => { const wall = faceAt(of.face), { x, y, z } = wall.geometry.axis; return ["AngleOnCurvedFace", wall, amount(of.angle), plane({ origin: Math.abs(y) < 0.9 * Math.hypot(x, y, z) ? "XZ" : "XY" })]; },
+        middle: () => ["TwoPlanes", plane(of.one), plane(of.two)],
+        tangent: () => ["Tangent", faceAt(of.face), amount(of.angle), plane(of.plane)],
+        touching: () => ["TangentAtPoint", faceAt(of.face), spot(of.point)],
+        points: () => ["ThreePoints", spot(of.one), spot(of.two), spot(of.three)],
+        lines: () => ["TwoEdges", line(of.one), line(of.two)],
+        across: () => ["DistanceOnPath", curveOf(of.curve), amount(of.at)],
+        round: () => ["CircularFace", faceAt(of.face)],
+        along: () => ["Edge", line(of.line)],
+        between: () => ["TwoPoints", spot(of.one), spot(of.two)],
+        crossing: () => ["TwoPlanes", plane(of.one), plane(of.two)],
+        normal: () => [of.bare ? "PerpendicularAtPoint" : "NormalToFaceAtPoint", faceAt(of.face), spot(of.point)],
+        at: () => ["Point", spot(of.point)],
+        centre: () => ["Center", curveOf(of.curve)],
+        meeting: () => ["TwoEdges", line(of.one), line(of.two)],
+        piercing: () => ["EdgePlane", line(of.line), plane(of.plane)],
+        corner: () => ["ThreePlanes", plane(of.one), plane(of.two), plane(of.three)],
+        part: () => ["DistanceOnPath", curveOf(of.curve), amount(of.at)],
+      }[how]();
+      const list = component[{ Plane: "constructionPlanes", Axis: "constructionAxes", Point: "constructionPoints" }[word]], input = list.createInput();
+      input[`setBy${method}`](...from);
+      const made = list.add(input);
+      if (of.angle) christen(made.definition.angle, of.angle);
+      if (of.at) {
+        const parameter = component.modelParameters.toArray().find((p) => p.createdBy !== null && p.createdBy.equals(made));
+        if (parameter === undefined) notes.push(`${f.name}: how far along the curve it is has no parameter there`);
+        else christen(parameter, of.at);
+      }
+      return made;
+    },
     extrude(component, f) {
       const { distance: one, symmetric, sides, all } = f.extent, { operation, bodies } = doing(f);
       const made = feature(component, "extrude", [profiles(f), operation], (input) => {
@@ -362,7 +411,7 @@
       return made;
     },
     sweep(component, f) {
-      const curves = f.path.map(({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge)));
+      const curves = f.path.map(curveOf);
       const path = component.features.createPath(curves.length === 1 ? curves[0] : collection(curves), false), { operation, bodies } = doing(f);
       const made = feature(component, "sweep", [profiles(f), path, operation], (input) => {
         if (f.one.value !== 1) input.distanceOne = amount(f.one);
@@ -565,9 +614,9 @@
     if (made.name !== name) made.name = name;
     if (made.name !== name) notes.push(`${name}: it is called ${made.name} there, because something else has that name already`);
   };
-  // A feature gets no name that a sketch, plane or joint has, but they get one that a feature has. So
+  // A feature gets no name that a sketch, a construction or a joint has, but they get one that a feature has. So
   // those step aside until every feature has its name.
-  const yields = (f) => ["sketch", "plane", "joint"].includes(f.type), waiting = [];
+  const yields = (f) => ["sketch", "plane", "datum", "joint"].includes(f.type), waiting = [];
   const taken = new Set(outline.timeline.filter((f) => !yields(f)).map((f) => `${f.component} ${f.name}`));
 
   for (const f of outline.timeline) {

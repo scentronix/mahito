@@ -8,14 +8,20 @@ use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
-    Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile, Registry,
-    Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
+    Blend, Blending, Bounds, Brep, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leg, Loop, Op, Path, Profile,
+    Registry, Solid, Surface, United, V2, V3, combine, prism, resize, revolve, shell, sweep, tangent_chain, v2, v3,
 };
 
+use crate::datum::VertexRef;
 use crate::doc::*;
+use crate::place::Axes;
 use crate::sketch::{Entity, Found, Shape, Sketch};
 use crate::thread::measures;
 use crate::units::{Kind, evaluate};
+
+mod datum;
+
+pub use datum::{find_vertex, origin_seat, vertex_ref};
 
 /// Why a document, or a change to one, does not work out.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,8 +160,12 @@ impl Body {
 /// What a feature came to.
 #[derive(Clone, Debug, Default)]
 pub struct Output {
-    /// A sketch's plane, a construction plane, or where an occurrence was put.
+    /// A sketch's plane, or where an occurrence was put. Of what is there for construction, x of a plane is
+    /// the direction Fusion gives it, z of an axis the way it goes, and a point only has a place.
     pub frame: Option<Frame>,
+    /// A plane parallel to a face as it was before the fifth format, for the sketches of that time. They have to
+    /// stay the same to the last bit, and the axes of a face come to other bits.
+    pub(crate) older: Option<Frame>,
     /// The bodies it made or changed.
     pub bodies: Vec<String>,
     /// The solids it added or took away, for patterns to repeat.
@@ -218,7 +228,8 @@ pub(crate) enum Recipe {
         start: f64,
         sweep: f64,
         ends: Ends,
-        /// The way y points in a sketch on its flat sides, see `Face::up`.
+        /// The way y points in a sketch on its flat sides. It also says where the round ones begin to count
+        /// angles, see `Face::up`. Zero: they are as they come.
         up: V3,
     },
     /// `at` is how far along the path the profile is.
@@ -240,7 +251,9 @@ impl Recipe {
             Recipe::Turned { axis, profile, start, sweep, ends, up } => {
                 let mut solid = revolve(registry, axis, profile, *start, *sweep, ends)?;
                 if *up != V3::ZERO {
-                    solid.faces.iter_mut().for_each(|face| face.up = *up);
+                    for face in &mut solid.faces {
+                        face.up = if face.surface.is_plane() { *up } else { up.cross(axis.z) };
+                    }
                 }
                 solid
             }
@@ -586,17 +599,16 @@ impl Model {
             for _ in 0..what.unseen() {
                 doc.count("d");
             }
-            let word = what.word();
-            // Joints of every kind are numbered together.
+            let (word, counter) = (what.word(), what.counter(component));
             let name = match what {
-                What::Joint(_) => format!("{word} {}", doc.count("Joint")),
+                What::Joint(_) => format!("{word} {}", doc.count(&counter)),
                 What::Occurrence(_) => String::new(),
                 // Of the features it names itself, Fusion only looks whether a sketch's name is taken.
                 What::Sketch(_) => {
-                    let name = format!("{word}{}", doc.count(word));
+                    let name = format!("{word}{}", doc.count(&counter));
                     doc.free_name(&name, &id, component, &what)
                 }
-                _ => format!("{word}{}", doc.count(word)),
+                _ => format!("{word}{}", doc.count(&counter)),
             };
             doc.timeline.push(Feature {
                 id: id.clone(),
@@ -766,6 +778,17 @@ impl Model {
         find_edge(bodies, r).map(|(body, e)| (several, format!("{} {e}", body.id)))
     }
 
+    pub(crate) fn which_vertex(
+        &self,
+        i: usize,
+        component: &str,
+        occurrence: Option<&str>,
+        r: &VertexRef,
+    ) -> Option<(usize, String)> {
+        let (body, v, several) = find_vertex(self.referable(i, component, occurrence), r)?;
+        Some((several, format!("{} {v}", body.id)))
+    }
+
     /// About how many bytes its solids take, after every feature.
     pub fn size(&self) -> usize {
         let mut seen = HashSet::new();
@@ -882,12 +905,12 @@ impl Model {
 
     /// The same of the path of a sweep, by the bodies there were before it. It or a later feature can
     /// have taken the edges of the path away.
-    pub fn sweep_closes(&mut self, feature: &str, sweep: &Sweep) -> Result<bool> {
+    pub fn path_closes(&mut self, feature: &str, path: &[PathRef]) -> Result<bool> {
         let i = self.doc.position(feature).unwrap_or(0);
         let component = self.doc.timeline[i].component.clone();
         let step = self.step_after(i).cloned().unwrap_or_default();
         let work = Work { step, ..self.work(&component) };
-        Ok(work.path(&mut sweep.path.clone())?.closed)
+        Ok(work.path(&mut path.to_vec())?.closed)
     }
 
     fn step(&mut self, i: usize) -> Step {
@@ -1286,6 +1309,10 @@ fn sketch_frame(on: V3, n: V3) -> Frame {
     Frame::new(o, n, x)
 }
 
+fn no_plane(name: &str) -> ModelError {
+    ModelError::model(format!("There is no origin plane '{name}'."))
+}
+
 pub fn origin_plane(name: &str) -> Option<Frame> {
     Some(match name {
         "XY" => Frame::WORLD,
@@ -1446,13 +1473,18 @@ impl Work<'_> {
         if body.brep().surface(f).is_plane() { Ok((body, f)) } else { Err(ModelError::model("That face is not flat.")) }
     }
 
-    /// A plane, with axes as Mahito always laid them out. See [`Axes`](crate::place::Axes) for Fusion's.
+    /// A plane, with the axes of a sketch in it that holds none of its own. On a face, and on a plane parallel
+    /// to one, only a document from before the fifth format has such a sketch, and it keeps the axes that
+    /// Mahito had there then. All others are Fusion's.
     pub(crate) fn plane(&self, r: &mut PlaneRef) -> Result<Frame> {
         match r {
-            PlaneRef::Origin(name) => {
-                origin_plane(name).ok_or_else(|| ModelError::model(format!("There is no origin plane '{name}'.")))
+            PlaneRef::Origin(name) => origin_plane(name).ok_or_else(|| no_plane(name)),
+            PlaneRef::Feature(id) => {
+                let id = id.clone();
+                let seat = self.seat(r)?;
+                let older = self.model.output(&id).and_then(|o| o.older);
+                Ok(older.unwrap_or_else(|| Axes::on_plane(&seat, self.model.doc.base(r)).frame()))
             }
-            PlaneRef::Feature(id) => self.feature_frame(id),
             PlaneRef::Face(face) => {
                 let (body, f) = self.flat_face(face)?;
                 let brep = body.brep();
@@ -1494,6 +1526,7 @@ impl Work<'_> {
                 let (body, f) = self.face(face)?;
                 body.brep().surface(f).axis().ok_or_else(|| ModelError::model("That face has no axis."))
             }
+            AxisRef::Feature(id) => self.constructed_axis(id),
         }
     }
 
@@ -1508,10 +1541,18 @@ impl Work<'_> {
         match what {
             What::Sketch(s) => self.sketch(s),
             What::Plane(p) => {
-                let base = self.plane(&mut p.from)?;
-                self.step.output.frame = Some(Frame { o: base.o + base.z * self.value(&p.offset), ..base });
+                let moved = |base: Frame| Frame { o: base.o + base.z * self.value(&p.offset), ..base };
+                let older = match &mut p.from {
+                    face @ PlaneRef::Face(_) => Some(self.plane(face)?),
+                    PlaneRef::Feature(id) => self.model.output(id).and_then(|o| o.older),
+                    PlaneRef::Origin(_) => None,
+                };
+                let from = self.seat(&mut p.from)?;
+                let frame = moved(Frame { z: older.map_or(from.z, |o| o.z), ..from });
+                (self.step.output.frame, self.step.output.older) = (Some(frame), older.map(moved));
                 Ok(())
             }
+            What::Datum(d) => self.datum(d),
             What::Extrude(e) => self.extrude(e),
             What::Revolve(r) => self.revolve(r),
             What::Sweep(s) => self.sweep(s),
@@ -1582,6 +1623,11 @@ impl Work<'_> {
                 *axes = axes
                     .followed(body.brep(), f)
                     .ok_or_else(|| ModelError::needs_fusion("A sketch on a face that has turned nearly right over"))?;
+                axes.frame()
+            }
+            (plane @ PlaneRef::Feature(_), Some(axes)) => {
+                let seat = self.seat(plane)?;
+                *axes = axes.along_plane(&seat);
                 axes.frame()
             }
             (plane, _) => self.plane(plane)?,
@@ -1798,44 +1844,48 @@ impl Work<'_> {
     fn path(&self, refs: &mut [PathRef]) -> Result<Path> {
         let mut curves = Vec::new();
         for (i, r) in refs.iter_mut().enumerate() {
-            curves.push(match r {
-                PathRef::Curve([sketch, curve]) => {
-                    let frame = self.feature_frame(sketch)?;
-                    let drawn = self.model.doc.sketch(sketch).and_then(|s| Some(s.geometry(s.curve(curve)?)));
-                    let lost = || format!("The path's curve '{curve}' is not in its sketch.");
-                    let drawn = drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))?.plain();
-                    let piece =
-                        match drawn.ok_or_else(|| ModelError::needs_fusion("A sweep along an ellipse or a spline"))? {
-                            Curve::Line { a, b } => Leg::Line { a: frame.at(a), b: frame.at(b) },
-                            arc @ Curve::Arc { c, sweep, .. } => Leg::Arc {
-                                c: frame.at(c),
-                                z: frame.z * sweep.signum(),
-                                a: frame.at(arc.at(0.0)),
-                                sweep: sweep.abs(),
-                            },
-                        };
-                    (piece, format!("{sketch}.{curve}").into())
-                }
-                PathRef::Edge(edge) => {
-                    let (body, e) = self.edge(edge)?;
-                    let edge = &body.brep().edges[e];
-                    let piece = match &edge.curve {
-                        EdgeCurve::Line => Leg::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
-                        EdgeCurve::Circle { frame, r, start, sweep } => Leg::Arc {
-                            c: frame.o,
-                            z: frame.z,
-                            a: frame.at(v2(r * start.cos(), r * start.sin())),
-                            sweep: *sweep,
-                        },
-                        _ => {
-                            return Err(ModelError::needs_fusion("A sweep along a curve that is not a line or an arc"));
-                        }
-                    };
-                    (piece, format!("edge{i}").into())
-                }
-            });
+            let name = match &r {
+                PathRef::Curve([sketch, curve]) => format!("{sketch}.{curve}"),
+                PathRef::Edge(_) => format!("edge{i}"),
+            };
+            curves.push((self.leg(r)?, name.into()));
         }
         Ok(Path::new(curves)?)
+    }
+
+    /// A curve of a sketch as it was drawn, or an edge.
+    fn leg(&self, r: &mut PathRef) -> Result<Leg> {
+        Ok(match r {
+            PathRef::Curve([sketch, curve]) => {
+                let frame = self.feature_frame(sketch)?;
+                let drawn = self.model.doc.sketch(sketch).and_then(|s| Some(s.geometry(s.curve(curve)?)));
+                let lost = || format!("The path's curve '{curve}' is not in its sketch.");
+                let drawn = drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))?.plain();
+                match drawn.ok_or_else(|| ModelError::needs_fusion("Following an ellipse or a spline"))? {
+                    Curve::Line { a, b } => Leg::Line { a: frame.at(a), b: frame.at(b) },
+                    arc @ Curve::Arc { c, sweep, .. } => Leg::Arc {
+                        c: frame.at(c),
+                        z: frame.z * sweep.signum(),
+                        a: frame.at(arc.at(0.0)),
+                        sweep: sweep.abs(),
+                    },
+                }
+            }
+            PathRef::Edge(edge) => {
+                let (body, e) = self.edge(edge)?;
+                let edge = &body.brep().edges[e];
+                match &edge.curve {
+                    EdgeCurve::Line => Leg::Line { a: edge.points[0], b: edge.points[edge.points.len() - 1] },
+                    EdgeCurve::Circle { frame, r, start, sweep } => Leg::Arc {
+                        c: frame.o,
+                        z: frame.z,
+                        a: frame.at(v2(r * start.cos(), r * start.sin())),
+                        sweep: *sweep,
+                    },
+                    _ => return Err(ModelError::needs_fusion("Following a curve that is not a line or an arc")),
+                }
+            }
+        })
     }
 
     /// Where the profiles of a sweep are, and the path from there with how far along it they are.

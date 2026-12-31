@@ -110,7 +110,8 @@ fusion.InterferenceResult < Base
 fusion.Components < Base
   count item(index) itemById(id) itemByName(name)
 fusion.Component < Base
-  name= material= id parentDesign bRepBodies sketches features constructionPlanes occurrences allOccurrences joints allJoints modelParameters
+  name= material= id parentDesign bRepBodies sketches features constructionPlanes constructionAxes constructionPoints
+  occurrences allOccurrences joints allJoints modelParameters
   xYConstructionPlane xZConstructionPlane yZConstructionPlane xConstructionAxis yConstructionAxis zConstructionAxis
   originConstructionPoint boundingBox preciseBoundingBox physicalProperties
   findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly) getPhysicalProperties(accuracy)
@@ -173,16 +174,78 @@ fusion.AreaProperties < Base
 fusion.ConstructionPlanes < Base
   count item(index) itemByName(name) createInput(occurrenceForCreation) add(input)
 fusion.ConstructionPlaneInput < Base
-  setByOffset(planarEntity,offset)
+  setByOffset(planarEntity,offset) setByOffsetThroughPoint(planarEntity,pointEntity) setByAngle(linearEntity,angle,planarEntity)
+  setByAngleOnCurvedFace(curvedFace,angle,planarEntity) setByTwoPlanes(planarEntityOne,planarEntityTwo)
+  setByTangent(tangentFace,angle,planarEntity) setByTangentAtPoint(tangentFace,pointEntity)
+  setByThreePoints(pointEntityOne,pointEntityTwo,pointEntityThree) setByTwoEdges(linearEntityOne,linearEntityTwo)
+  setByDistanceOnPath(pathEntity,distance) setByPath(path,distanceType,distance)
+  setByPerpendicularToPlane(planarEntity,offset,orientationEntity,isFlipped) setByPlane(plane)
 fusion.ConstructionPlane < Base
   name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage
   deleteMe()
 fusion.ConstructionPlaneOffsetDefinition < Base
   offset planarEntity
+fusion.ConstructionPlaneOffsetThroughPointDefinition < Base
+  planarEntity point
+fusion.ConstructionPlaneAtAngleDefinition < Base
+  angle linearEntity planarEntity
+fusion.ConstructionPlaneAtAngleOnCurvedFaceDefinition < Base
+  curvedFace angle planarEntity
+fusion.ConstructionPlaneMidplaneDefinition < Base
+  planarEntityOne planarEntityTwo
+fusion.ConstructionPlaneTangentDefinition < Base
+  angle tangentFace planarEntity
+fusion.ConstructionPlaneTangentAtPointDefinition < Base
+  tangentFace pointEntity
+fusion.ConstructionPlaneThreePointsDefinition < Base
+  pointEntityOne pointEntityTwo pointEntityThree
+fusion.ConstructionPlaneTwoEdgesDefinition < Base
+  linearEntityOne linearEntityTwo
+fusion.ConstructionPlanePathDefinition < Base
+  path distance
+
+fusion.ConstructionAxes < Base
+  count item(index) itemByName(name) createInput(occurrenceForCreation) add(input)
+fusion.ConstructionAxisInput < Base
+  setByCircularFace(circularFace) setByEdge(edge) setByTwoPoints(pointEntityOne,pointEntityTwo)
+  setByTwoPlanes(planarEntityOne,planarEntityTwo) setByPerpendicularAtPoint(face,pointEntity)
+  setByNormalToFaceAtPoint(face,pointEntity) setByLine(line)
 fusion.ConstructionAxis < Base
-  name geometry component
+  name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage
+  deleteMe()
+fusion.ConstructionAxisCircularFaceDefinition < Base
+  circularFace
+fusion.ConstructionAxisEdgeDefinition < Base
+  edgeEntity
+fusion.ConstructionAxisTwoPointDefinition < Base
+  pointEntityOne pointEntityTwo
+fusion.ConstructionAxisTwoPlaneDefinition < Base
+  planarEntityOne planarEntityTwo
+fusion.ConstructionAxisPerpendicularAtPointDefinition < Base
+  face point
+fusion.ConstructionAxisNormalToFaceAtPointDefinition < Base
+  face pointEntity
+
+fusion.ConstructionPoints < Base
+  count item(index) itemByName(name) createInput(occurrenceForCreation) add(input)
+fusion.ConstructionPointInput < Base
+  setByPoint(point) setByCenter(circularEntity) setByTwoEdges(edgeOne,edgeTwo) setByEdgePlane(edge,plane)
+  setByThreePlanes(planeOne,planeTwo,planeThree) setByDistanceOnPath(pathEntity,distance)
 fusion.ConstructionPoint < Base
-  name geometry component
+  name= geometry component definition isLightBulbOn timelineObject healthState errorOrWarningMessage
+  deleteMe()
+fusion.ConstructionPointPointDefinition < Base
+  pointEntity
+fusion.ConstructionPointCenterDefinition < Base
+  circularEntity
+fusion.ConstructionPointTwoEdgesDefinition < Base
+  edgeOne edgeTwo
+fusion.ConstructionPointEdgePlaneDefinition < Base
+  edge plane
+fusion.ConstructionPointThreePlanesDefinition < Base
+  planeOne planeTwo planeThree
+fusion.ConstructionPointPathDefinition < Base
+  path distance
 
 fusion.Sketches < Base
   count item(index) itemByName(name) add(planarEntity) addWithoutEdges(planarEntity)

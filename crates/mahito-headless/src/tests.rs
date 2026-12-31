@@ -1891,33 +1891,62 @@ fn a_sketch_whose_face_turns_nearly_right_over_is_refused() {
     }
 }
 
-/// Before the fifth format Mahito laid out the axes on a face in its own way, and a document of that time
-/// has to keep its shape.
+/// Before the fifth format Mahito laid out the axes on a face, and on a plane parallel to one, in its own
+/// way, and a document of that time has to keep its shape.
 #[test]
 fn an_older_document_keeps_the_axes_it_had() {
+    for (on, x) in [("side", 3.1), ("beside(side)", 3.6), ("beside(beside(side))", 4.1)] {
+        let host = open();
+        built(
+            &host,
+            &r#"const side = box(0, 0, 3, 2, "-10 mm").bodies.item(0).faces.toArray().find((f) => f.centroid.x > 2.9)
+            const beside = (face) => { const i = root.constructionPlanes.createInput(); i.setByOffset(face, value("5 mm")); return root.constructionPlanes.add(i) }
+            const s = root.sketches.addWithoutEdges(ON); circle(s, 0.3, 0.7, 0.1); extrude(prof(s), "2 mm")"#
+                .replace("ON", on),
+        );
+        let pin = |host: &Arc<Headless>| {
+            run(
+                host,
+                "const c = root.bRepBodies.item(1).physicalProperties.centerOfMass; return [c.x, c.y, c.z].map((v) => Math.round(v * 1e6) / 1e6)",
+            )
+        };
+        assert_ne!(pin(&host), json!([x, 0.3, 0.7]), "{on}");
+        let mut old: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+        old["mahito"] = json!(1);
+        for feature in old["timeline"].as_array_mut().unwrap() {
+            feature.as_object_mut().unwrap().remove("frame");
+        }
+        let old = Document::from_json(&old.to_string()).unwrap();
+        let back = Arc::new(Headless::new(Model::new(old.clone()).unwrap(), false));
+        assert_eq!(pin(&back), json!([x, 0.3, 0.7]), "{on}");
+        assert_eq!(back.model().doc.to_json(), old.to_json());
+        assert!(old.to_json().contains("\"mahito\": 1"));
+    }
+}
+
+/// To the last bit: what lies on a plane parallel to a face was made with the axes of the face, only moved.
+#[test]
+fn an_older_document_is_the_same_bit_for_bit() {
     let host = open();
     built(
         &host,
-        r#"const side = box(0, 0, 3, 2, "-10 mm").bodies.item(0).faces.toArray().find((f) => f.centroid.x > 2.9)
-        const s = root.sketches.addWithoutEdges(side); circle(s, 0.3, 0.7, 0.1); extrude(prof(s), "2 mm")"#,
+        r#"const side = box(1, 1, 4, 3, "20 mm").bodies.item(0).faces.toArray().find((f) => f.centroid.y > 2.9)
+        const beside = (from, by) => { const i = root.constructionPlanes.createInput(); i.setByOffset(from, value(by)); return root.constructionPlanes.add(i) }
+        for (const on of [side, beside(side, "3 mm"), beside(side, "1.1 mm"), beside(side, "-7.3 mm")]) { const s = root.sketches.addWithoutEdges(on); circle(s, 0.3, 0.7, 0.1); extrude(prof(s), "2 mm") }"#,
     );
-    let pin = |host: &Arc<Headless>| {
-        run(
-            host,
-            "const c = root.bRepBodies.item(1).physicalProperties.centerOfMass; return [c.x, c.y, c.z].map((v) => Math.round(v * 1e6) / 1e6)",
-        )
-    };
-    assert_eq!(pin(&host), json!([3.1, -0.3, -0.7]));
     let mut old: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
     old["mahito"] = json!(1);
     for feature in old["timeline"].as_array_mut().unwrap() {
         feature.as_object_mut().unwrap().remove("frame");
     }
     let old = Document::from_json(&old.to_string()).unwrap();
-    let back = Arc::new(Headless::new(Model::new(old.clone()).unwrap(), false));
-    assert_eq!(pin(&back), json!([3.1, 0.3, 0.7]));
-    assert_eq!(back.model().doc.to_json(), old.to_json());
-    assert!(old.to_json().contains("\"mahito\": 1"));
+    let back = Arc::new(Headless::new(Model::new(old).unwrap(), false));
+    let areas = run(
+        &back,
+        "return root.bRepBodies.toArray().slice(1).map((b) => b.getPhysicalProperties(adsk.fusion.CalculationAccuracy.VeryHighCalculationAccuracy).area)",
+    );
+    let [first, others @ ..] = &areas.as_array().unwrap()[..] else { panic!("{areas}") };
+    assert!(others.len() == 3 && others.iter().all(|area| area == first), "{areas}");
 }
 
 /// The first Mahitos cut all a hole meets, so one with a list of bodies needs a format they refuse.

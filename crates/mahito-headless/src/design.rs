@@ -152,7 +152,7 @@ impl State {
     fn entity(&self, id: &str) -> Obj {
         match self.model.doc.feature(id).map(|f| &f.what) {
             Some(What::Sketch(_)) => Obj::Sketch(id.to_owned()),
-            Some(What::Plane(_)) => Obj::Plane(id.to_owned()),
+            Some(What::Plane(_) | What::Datum(_)) => self.constructed(id),
             Some(What::Occurrence(_)) => Obj::Occurrence([id.to_owned()].into()),
             _ => Obj::Feature(id.to_owned()),
         }

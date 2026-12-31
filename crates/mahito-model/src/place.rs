@@ -1,11 +1,13 @@
-//! Where a sketch on a face lies. Fusion settles that when the sketch is made. When the face changes later,
-//! the sketch goes with it as little as it can, so it depends on where it was before, and a document
-//! has to hold it.
+//! Where a sketch on a face or a construction plane lies. Fusion settles that when the sketch is made. When
+//! the face or the plane changes later, the sketch goes with it as little as it can, so it depends on where
+//! it was before, and a document has to hold it.
 
 use std::f64::consts::PI;
 
 use mahito_kernel::{Bounds, Brep, EdgeCurve, Frame, V3, v3};
 use serde::{Deserialize, Serialize};
+
+use crate::doc::Base;
 
 /// The origin and the axes of a sketch.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +60,43 @@ impl Axes {
         let x = if was.y.cross(n).dot(x) < -TURNED { -x } else { x };
         Some(Axes::of(&Frame { o: middle(brep, f), x, y: n.cross(x), z: n }))
     }
+
+    /// Of a new sketch on a construction plane, which is given with its own first axis as x. That only
+    /// counts on a slant, or across a curve: on others that look along an axis of the component, y is the
+    /// component's.
+    pub fn on_plane(plane: &Frame, base: Base) -> Axes {
+        let n = plane.z;
+        let along = |axis: V3| n.cross(axis).len() < TURNED;
+        let x = if base == Base::Across {
+            plane.x
+        } else if along(V3::Z) || along(V3::X) {
+            V3::Y.cross(n).unit()
+        } else if along(V3::Y) {
+            n.cross(V3::Z).unit()
+        } else {
+            plane.x
+        };
+        let o = if base == Base::Across { plane.o } else { n * n.dot(plane.o) };
+        Axes::of(&Frame { o, x, y: n.cross(x), z: n })
+    }
+
+    /// Where a sketch that lay here lies now that its construction plane is this one. The origin is the
+    /// component's again, and y stays as near as it can to what it was.
+    pub fn along_plane(&self, plane: &Frame) -> Axes {
+        let (was, n) = (self.frame(), plane.z);
+        let o = n * n.dot(plane.o);
+        if was.z.dist(n) < 1e-9 {
+            return Axes { o: Axes::of(&Frame { o, ..was }).o, ..*self };
+        }
+        let x = was.y.cross(n);
+        let x = if x.len() < TURNED { -was.x } else { x.unit() };
+        Axes::of(&Frame { o, x, y: n.cross(x), z: n })
+    }
+}
+
+/// A flat face as the plane it lies in, with the x axis of a new sketch on it.
+pub fn plane_of(brep: &Brep, f: usize) -> Frame {
+    Axes::new(brep, f).frame()
 }
 
 /// The normal of a flat face, and the x axis of a new sketch on it.

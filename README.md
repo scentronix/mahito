@@ -144,6 +144,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 - **Sketches** of lines, arcs, circles, ellipses and splines, with constraints and dimensions, and parameters with expressions and units.
 - **Features**: extrude, revolve, sweep along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
+- **Construction**: planes that are moved, tilted, tangent, halfway or through points, and axes and points where edges, faces and planes meet. Sketches and features built on them follow.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
 - **Materials**, from a list or your own by name and density, for the mass and its centre.

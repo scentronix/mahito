@@ -20,10 +20,10 @@ silicon).
 ## The document is the source
 
 A document holds what a person would say about a design: parameters, sketches with their constraints, a
-timeline of features with expressions in it, components, joints. No geometry but where a sketch on a
-face lies, which depends on what the face was before: all the rest is worked out from it. So it is
-small, it can be read and compared as text, and it can be built again somewhere else, which is what
-`push` does.
+timeline of features with expressions in it, components, joints. No geometry but where a sketch lies on
+a face, or on a plane that can tilt and is not across a curve, which depends on where that was before:
+all the rest is worked out from it. So it is small, it can be read and compared as text, and it can be
+built again somewhere else, which is what `push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -128,8 +128,9 @@ Then both sides are measured and compared, body by body: volume, area, centre an
 face by its surface (the axis and radius of a cylinder), area and centre, each paired with one of the
 other side. Totals alone miss a small hole in the wrong place. Edges are not compared, because Fusion
 divides some where they cross the seam of a cylinder or a torus. Threads are, one by one, as a shape does
-not show them. So is the density of every body, its mass by its volume. The answer says `same`, or what
-differs. A pull that finds something the document cannot hold changes nothing and lists it.
+not show them, and so are construction planes, axes and points, and the density of every body, its mass by
+its volume. The answer says `same`, or what differs. A pull that finds something the document cannot hold
+changes nothing and lists it.
 
 Of a material only the name and the density count, and they have to be the same everywhere. So Mahito has
 a list of its own, from standards and handbooks, and nothing out of Autodesk's libraries, which also
@@ -261,9 +262,11 @@ of its features. Some of what all that settled:
 - A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
   Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
   `d2`) than a plain one, also when the thread goes all the way.
-- An offset plane uses up two numbers of dimensions: `AlongDistance`, and an `ExtraOffset` that is zero. A mirror
-  uses up two as well. A rectangular pattern uses up four, also with one row: `countU`, `CountV`,
-  `uSpaceDistance`, `vSpaceDistance`.
+- A construction plane with an offset, an angle or a place on a path uses up two numbers of dimensions, the second
+  for an `ExtraOffset` that is zero. A point on a path uses up one. A mirror uses up two as well. A rectangular
+  pattern uses up four, also with one row: `countU`, `CountV`, `uSpaceDistance`, `vSpaceDistance`.
+- Fusion numbers every kind in each component on its own. Mahito does so with axes and points, and counts all
+  others through the document, as one from before those has to give its next feature the name it always did.
 - A new body is made of what its component was given last, and not of what the others in it are; a piece, and
   a copy that a pattern or mirror makes of a body or a feature, of what their source is made of when it comes.
   Fusion knows a copy by its source and its place in the pattern, counted from the original, so it keeps its
@@ -340,11 +343,34 @@ of its features. Some of what all that settled:
 - They are settled when the sketch is made. If the face only slides later, or looks the other way, x stays. If
   it turns, the sketch gets the axes of a new one, or the opposite, whichever is nearer in y, and its origin
   jumps to the middle of the face. It does not go back when the face does. So a document holds the axes of
-  each sketch on a face. One from before that has none, and keeps the axes Mahito gave it then.
+  each sketch on a face. One from before that has none, on a face and on a plane parallel to one, and keeps
+  the axes Mahito gave it then.
 - A face that turns nearly right over can leave its sketch the other way round. That was seen at 167 and 170
   degrees, not up to 120, with nothing measured between those, and it depends on the turns on the way. So over
   160 degrees such a sketch is refused, unless its y stays as it was, as on an upright side that turns about Z.
   It keeps the axes it had, and when the face comes back it lies as if that had never turned.
+- A sketch on a construction plane has y along Y where the plane is square to X or Z, and along -Z where it is
+  square to Y. On any other plane x is the `uDirection` of the plane. If the plane tilts later, the sketch
+  keeps its y as well as it can, so going back does not always bring back its first axes: these are held too.
+- Its origin is that of the component, dropped onto the plane, but on a plane across a curve it is the place
+  on the curve, and goes along it with the plane. There x is the `uDirection` whichever way the plane looks.
+- What hangs on a sketch point that `move` moves stays behind in Fusion until all is computed. In Mahito it goes
+  along at once.
+- An edge of an extrusion goes the way it was drawn on the side of the sketch, and round the outside at the
+  other end, whatever is cut from the body or joined to it later. The edges of a cut have no such rule.
+- A plane at an angle contains its line, also when that slants to the plane it is measured from.
+- An angle given as a number is rounded to 0.1 degree, and one given as text is not. `push` sends text.
+- Two planes that cross have two planes halfway. Fusion takes the one between the normal of the first and the
+  opposite of the second, so the order of the two counts.
+- A tangent plane at angle 0 touches on the side to which the zero direction of the cylinder points: for a
+  circle the x of its sketch, for an arc its first end, and on a copy turned or mirrored with it. If that is
+  square to the plane, it is the side that looks at the plane.
+- A plane at an angle about a round face counts from X, Y or Z, whichever the axis goes along least, and from
+  the last of two that are square to it. The plane that Fusion wants for it does not count, nor can it be read.
+- What is square to a round face at a point looks the way the face does: out of a pin, and into a bore. A mirror
+  turns the axis of an extruded wall over.
+- When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
+  another point is there, and returns with its own.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

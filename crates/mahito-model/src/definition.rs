@@ -2,6 +2,7 @@
 
 use serde_json::Value as Json;
 
+use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
     Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Shell, Spot, Sweep, Thread,
@@ -84,6 +85,7 @@ fn meant(own: &[Option<Hit>], other: &[Option<Hit>]) -> Option<String> {
 enum Reference<'a> {
     Face(&'a mut FaceRef),
     Edge(&'a mut EdgeRef),
+    Vertex(&'a mut VertexRef),
     Profiles(&'a mut [ProfileRef]),
 }
 
@@ -98,6 +100,9 @@ impl Reference<'_> {
             Reference::Edge(r) => {
                 vec![seen.iter().map(|(model, i)| model.which_edge(*i, component, occurrence, r).map(hit)).collect()]
             }
+            Reference::Vertex(r) => {
+                vec![seen.iter().map(|(model, i)| model.which_vertex(*i, component, occurrence, r).map(hit)).collect()]
+            }
             Reference::Profiles(refs) => {
                 let found: Vec<_> = seen.iter().map(|(model, _)| model.meant(refs).unwrap_or_default()).collect();
                 let hit = |i: usize, all: &Vec<(Vec<Found>, bool)>| {
@@ -110,7 +115,7 @@ impl Reference<'_> {
         }
     }
 
-    /// Leaves only what each means, if that is known. For a face or an edge that goes before what it is
+    /// Leaves only what each means, if that is known. For a part of a body that goes before what it is
     /// called, which something earlier can change as well.
     fn settle(self, meant: &mut impl Iterator<Item = Option<String>>) {
         match self {
@@ -123,6 +128,11 @@ impl Reference<'_> {
                 if let Some(which) = meant.next().flatten() {
                     *between = [which, String::new()];
                     (*at, *beside, *among, *heading) = ([0.0; 3], Vec::new(), None, None);
+                }
+            }
+            Reference::Vertex(VertexRef { corner, at, among }) => {
+                if let Some(which) = meant.next().flatten() {
+                    (*corner, *at, *among) = (vec![which], [0.0; 3], None);
                 }
             }
             // Regions that all of the same curves bound are told apart by where they are.
@@ -177,6 +187,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             (*edges, *lacks, *next) = (None, Vec::new(), 0);
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
+        What::Datum(Datum { by }) => datum(by, visit),
         What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {
             visit(Reference::Profiles(profiles), None)
         }
@@ -198,10 +209,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }) => {
             visit(Reference::Profiles(profiles), None);
             for leg in path {
-                match leg {
-                    PathRef::Curve(_) => {}
-                    PathRef::Edge(edge) => visit(Reference::Edge(edge), None),
-                }
+                self::leg(leg, visit);
             }
         }
         What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread, bodies: _ }) => {
@@ -256,8 +264,72 @@ fn plane(r: &mut PlaneRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
 
 fn axis(r: &mut AxisRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match r {
-        AxisRef::Origin(_) | AxisRef::Line(_) => {}
+        AxisRef::Origin(_) | AxisRef::Line(_) | AxisRef::Feature(_) => {}
         AxisRef::Edge(edge) => visit(Reference::Edge(edge), None),
         AxisRef::Face(face) => visit(Reference::Face(face), None),
+    }
+}
+
+fn point(r: &mut PointRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match r {
+        PointRef::Origin(_) | PointRef::Sketch(_) | PointRef::Feature(_) => {}
+        PointRef::Vertex(vertex) => visit(Reference::Vertex(vertex), None),
+    }
+}
+
+fn leg(r: &mut PathRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match r {
+        PathRef::Curve(_) => {}
+        PathRef::Edge(edge) => visit(Reference::Edge(edge), None),
+    }
+}
+
+fn datum(by: &mut By, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match by {
+        By::Through { plane, point } => {
+            self::plane(plane, visit);
+            self::point(point, visit);
+        }
+        By::Angle { line, angle: _, plane } | By::Piercing { line, plane } => {
+            axis(line, visit);
+            self::plane(plane, visit);
+        }
+        By::Middle { one, two } | By::Crossing { one, two } => {
+            for r in [one, two] {
+                self::plane(r, visit);
+            }
+        }
+        By::Tangent { face, angle: _, plane } => {
+            visit(Reference::Face(face), None);
+            self::plane(plane, visit);
+        }
+        By::Touching { face, point } | By::Normal { face, point, bare: _ } => {
+            visit(Reference::Face(face), None);
+            self::point(point, visit);
+        }
+        By::Points { one, two, three } => {
+            for r in [one, two, three] {
+                self::point(r, visit);
+            }
+        }
+        By::Lines { one, two } | By::Meeting { one, two } => {
+            for r in [one, two] {
+                self::axis(r, visit);
+            }
+        }
+        By::Across { curve, at: _ } | By::Part { curve, at: _ } | By::Centre { curve } => leg(curve, visit),
+        By::Round { face } | By::About { face, angle: _ } => visit(Reference::Face(face), None),
+        By::Along { line } => axis(line, visit),
+        By::Between { one, two } => {
+            for r in [one, two] {
+                self::point(r, visit);
+            }
+        }
+        By::At { point } => self::point(point, visit),
+        By::Corner { one, two, three } => {
+            for r in [one, two, three] {
+                self::plane(r, visit);
+            }
+        }
     }
 }
