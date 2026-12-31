@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mahito_headless::Headless;
-use mahito_model::doc::{Feature, Motion, Operation, Way, What};
+use mahito_model::doc::{Extrude, Feature, Motion, Operation, Sweep, Way, What};
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -440,6 +440,86 @@ fn an_older_pattern_about_a_cone_keeps_its_way_when_pushed() {
         };
         let (here, there) = (places(&model), places(&there.model()));
         assert!(here[0].y < -1.0 && here.iter().zip(&there).all(|(a, b)| a.dist(*b) < 1e-9), "{here:?} {there:?}");
+    }
+}
+
+/// Many edges of an older document run the other way in Fusion. What goes by one still comes to the same place there.
+#[test]
+fn what_is_on_an_older_edge_comes_to_the_same_place_when_pushed() {
+    let mut turned = Document::from_json(include_str!("../src/older/partial_revolve.mahito")).unwrap();
+    // Mahito can only play Fusion where it knows the way itself.
+    turned.timeline.retain(|f| !matches!(f.what, What::Rectangular(_)));
+    // A pattern and joints on a clockwise outline, on holes of a taper and a sweep, and on a circle that crosses a side.
+    let edges = r#"
+        const at = (x, y) => { const m = C.Matrix3D.create(); m.translation = C.Vector3D.create(x, y, 0); return m }
+        const s = sketch(), p = [[0, 0], [0, 4], [4, 4], [4, 0]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))); p.forEach((a, i) => line(s, a, p[(i + 1) % 4]))
+        const b = extrude(prof(s), 1).bodies.item(0), rings = root.features.circularPatternFeatures
+        const turn = rings.createInput(collection([box(5, 1, 6, 2, "5 mm").bodies.item(0)]), b.edges.toArray().find((e) => ends(e).every((p) => p.x === 4 && p.z === 0)))
+        turn.quantity = value("2"); turn.totalAngle = value("50 deg"); rings.add(turn)
+        const pin = (x, y, r, make) => {
+          const on = root.occurrences.addNewComponent(at(x, y)), from = root.occurrences.addNewComponent(at(x + 10, y)), own = on.component, peg = from.component, s = own.sketches.add(own.xYConstructionPlane); make(own, s)
+          const c = peg.sketches.add(peg.xYConstructionPlane); circle(c, 0.3, 0, 0.2); peg.features.extrudeFeatures.addSimple(c.profiles.item(0), value("4 mm"), NEW)
+          const rim = (o, r) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().find((e) => !isLine(e) && Math.abs(e.geometry.radius - r) < 1e-6 && e.pointOnEdge.z < 1e-6), F.JointKeyPointTypes.CenterKeyPoint)
+          root.joints.add(root.joints.createInput(rim(from, 0.2), rim(on, r)))
+        }
+        const most = (s) => s.profiles.toArray().sort((p, q) => area(q) - area(p))[0]
+        pin(0, 10, 1, (c, s) => { rect(s, -2, -2, 2, 2); circle(s, 0, 0, 1); const l = c.features.extrudeFeatures, i = l.createInput(most(s), NEW); i.setDistanceExtent(false, value(1)); i.taperAngle = value("5 deg"); l.add(i) })
+        pin(0, 20, 0.6, (c, s) => { circle(s, 0, 0, 1); circle(s, 0, 0, 0.6); const up = c.sketches.add(c.xZConstructionPlane), to = up.modelToSketchSpace(point(0, 0, 3)), l = c.features.sweepFeatures
+          l.add(l.createInput(s.profiles.toArray().find((p) => p.profileLoops.count === 2), c.features.createPath(line(up, point(0, 0, 0), to), true), NEW)) })
+        pin(20, 10, 0.7, (c, s) => { rect(s, -2, -2, 2, 2); circle(s, 2, 0, 0.7); c.features.extrudeFeatures.addSimple(most(s), value(1), NEW) })"#;
+    let older = |script: &str| {
+        let mut doc = build(script).doc;
+        for feature in &mut doc.timeline {
+            feature.otherwise = false;
+            if let What::Extrude(Extrude { forward, .. }) | What::Sweep(Sweep { forward, .. }) = &mut feature.what {
+                *forward = false;
+            }
+        }
+        doc
+    };
+    let mut docs = vec![(turned, vec![]), (older(edges), vec!["C-Pattern1", "Rigid 1", "Rigid 2", "Rigid 3"])];
+    // The near rim of one cone on the far or the near rim of another, and one part on such a rim of the first.
+    for (motion, value) in [
+        ("setAsRigidJointMotion()", ""),
+        ("setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection)", "rotationValue"),
+        ("setAsRevoluteJointMotion(F.JointDirections.XAxisJointDirection)", "rotationValue"),
+        ("setAsSliderJointMotion(F.JointDirections.YAxisJointDirection)", "slideValue"),
+        ("setAsSliderJointMotion(F.JointDirections.XAxisJointDirection)", "slideValue"),
+    ] {
+        let script = format!(
+            r#"
+            const place = (n) => {{ const m = C.Matrix3D.create(); m.setToRotation(0.3 * n, C.Vector3D.create(1, 2, 3), point(0, 0, 0)); m.translation = C.Vector3D.create(10 * n, n, 0); return m }}
+            const cone = (n, plane) => {{ const o = root.occurrences.addNewComponent(place(n)), own = o.component, s = own.sketches.add(own[plane]); circle(s, 0.5, 0, 1)
+              const list = own.features.extrudeFeatures, i = list.createInput(s.profiles.item(0), NEW); i.setOneSideExtent(F.DistanceExtentDefinition.create(value("-20 mm")), F.ExtentDirections.PositiveExtentDirection, value("-10 deg")); list.add(i)
+              rect(s, 3, 0, 4, 2); own.features.extrudeFeatures.addSimple(s.profiles.toArray().find((p) => Math.abs(area(p) - 2) < 1e-6), value("3 mm"), NEW); return o }}
+            const rim = (o, near) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().find((e) => Math.abs(e.geometry.radius - 1) < 1e-6 === near), F.JointKeyPointTypes.CenterKeyPoint)
+            const join = (a, b, angle, offset) => {{ const i = root.joints.createInput(a, b); i.angle = value(angle); i.offset = value(offset); i.{motion}; const made = root.joints.add(i); if ("{value}") made.jointMotion["{value}"] = 0.4 }}
+            const [a, b, c, d] = [cone(0, "xYConstructionPlane"), cone(1, "xYConstructionPlane"), cone(2, "yZConstructionPlane"), cone(3, "xZConstructionPlane")]
+            join(rim(b, true), rim(a, false), "20 deg", "4 mm"); join(rim(c, false), rim(b, true), "35 deg", "0 mm"); join(rim(d, true), rim(c, true), "0 deg", "2 mm")"#
+        );
+        let mut told = Vec::new();
+        if !value.is_empty() && !motion.contains("XAxis") {
+            told = vec!["its motion is turned round there", "a motion, an offset or an angle of 0"];
+        }
+        docs.push((older(&script), told));
+    }
+    for (n, (doc, wanted)) in docs.into_iter().enumerate() {
+        assert_eq!(doc.to_json().lines().nth(1), Some("  \"mahito\": 1,"));
+        let here = Model::new(doc).unwrap();
+        let (report, there) = pushed(&here);
+        let told = notes(&report);
+        assert!(told.iter().any(|note| note.contains("runs the other way in Fusion")), "{told:?}");
+        for one in wanted {
+            assert!(told.iter().any(|note| note.contains(one)), "{one}: {told:?}");
+        }
+        let there = there.model();
+        let centres = |model: &Model| model.bodies().iter().map(|b| b.brep().centre).collect::<Vec<_>>();
+        let (ours, theirs) = (centres(&here), centres(&there));
+        assert!(ours.len() == theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a.dist(*b) < 1e-9), "{n}");
+        let given = here.doc.timeline.iter().zip(&there.doc.timeline);
+        for (f, g) in given.filter(|(f, _)| matches!(f.what, What::Occurrence(_))) {
+            assert!(here.place(&f.id).near(&there.place(&g.id), 1e-9), "{n}: {}", f.id);
+        }
     }
 }
 

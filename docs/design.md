@@ -500,6 +500,9 @@ of its features. Some of what all that settled:
   feature anew, so there it can run the other way. Of a feature from several profiles that touch, Mahito does not
   know what a curve on the rim was drawn as once it is a hole.
 - A document of up to 0.1.4 keeps its edges the way they ran there, for its joints, patterns and planes to stay.
+- `push` looks which way each edge that something is on runs in Fusion. If that is the other, as of many in a document
+  of up to 0.1.4 and of a few in any other, it turns the angle or distance of a pattern on it round, and flips a joint
+  or turns its offset, angle and motion round, for all to come to the same place.
 - What has no rule we know runs by its faces in Mahito, and can differ. Of a feature to both sides or a symmetric
   one Fusion turns an edge of each outline round. A side of lines that were drawn against each other goes either
   way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but for
