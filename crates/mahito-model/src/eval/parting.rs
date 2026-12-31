@@ -3,6 +3,7 @@
 use mahito_kernel::build::Curve;
 use mahito_kernel::{Frame, Loop, Profile, Slab, V2};
 
+use super::until::over;
 use super::walls::bounded;
 use super::{ModelError, Recipe, Result};
 
@@ -59,8 +60,11 @@ pub(super) fn lean(
     edge: &dyn Fn(f64, bool) -> Result<Vec<Loop<Curve>>>,
 ) -> Result<Option<Recipe>> {
     let refuse = || Err(ModelError::needs_fusion("A thin extrusion whose walls run into each other as they lean"));
-    let Recipe::Prism { plane: own, from, to, taper, ends, .. } = swept else { return Ok(None) };
-    let (low, high, flip) = (*from, *to, own.z.dot(plane.z) < 0.0);
+    let (taper, flip) = match swept {
+        Recipe::Prism { taper, plane: own, .. } => (*taper, own.z.dot(plane.z) < 0.0),
+        Recipe::Between { taper, .. } => (*taper, false),
+        _ => return Ok(None),
+    };
     let slope = taper.tan();
     if slope.abs() < 1e-12 {
         return Ok(None);
@@ -70,6 +74,28 @@ pub(super) fn lean(
         loops.iter().flatten().map(|(curve, _)| line_of(curve, by + z * slope)).collect()
     };
     let sides = |z: f64| -> Result<Lines> { Ok(bounded(&edge(z)?)?.iter().flat_map(|area| lines(area, z)).collect()) };
+    let (low, high) = match swept {
+        Recipe::Prism { from, to, .. } => (*from, *to),
+        // The further it leans out the higher it can come.
+        Recipe::Between { base, top, .. } => {
+            let (mut low, mut high) = (0.0, 0.0);
+            for _ in 0..50 {
+                let before: (f64, f64) = (low, high);
+                for z in [low, high] {
+                    for p in edge(z)?.iter().flatten().flat_map(|(c, _)| (0..=8).map(|i| c.at(f64::from(i) / 8.0))) {
+                        for height in [over(plane, base, p), over(plane, top, p)] {
+                            (low, high) = (height.min(low), height.max(high));
+                        }
+                    }
+                }
+                if low > before.0 - 1e-6 && high < before.1 + 1e-6 {
+                    break;
+                }
+            }
+            (low, high)
+        }
+        _ => return Ok(None),
+    };
     let first = sides(0.0)?;
     let same = |a: &Lines, b: &Lines| a.len() == b.len() && among(a, b);
     let mut changed = false;
@@ -79,6 +105,7 @@ pub(super) fn lean(
     if !changed {
         return Ok(None);
     }
+    let Recipe::Prism { plane, ends, .. } = swept else { return refuse() };
     let outline = lines(&edge(0.0)?, 0.0);
     if low.abs() > 1e-9 || outline.iter().any(|line| line[3] != 0.0) {
         return refuse();
@@ -118,5 +145,5 @@ pub(super) fn lean(
         Ok(Slab { from, to, areas })
     };
     let slabs = parts.iter().enumerate().map(slab).collect::<Result<_>>()?;
-    Ok(Some(Recipe::Opening { plane: *own, slabs, slope, ends: ends.clone() }))
+    Ok(Some(Recipe::Opening { plane: *plane, slabs, slope, ends: ends.clone() }))
 }

@@ -167,6 +167,9 @@ const wall = root.features.extrudeFeatures.createInput(prof(s), NEW), { Side1, C
 wall.setTwoSidesDistanceExtent(value("5 mm"), value("5 mm")); wall.setThinExtrude(Side1, value("1 mm"), Side1, value("2 mm")); root.features.extrudeFeatures.add(wall)
 const stray = root.features.extrudeFeatures.createInput(root.createOpenProfile(s.sketchCurves.item(0), false), NEW)
 stray.setDistanceExtent(false, value("5 mm")); stray.setThinExtrude(Center, value("1 mm")); root.features.extrudeFeatures.add(stray)
+const between = root.features.extrudeFeatures.createInput(prof(s), NEW), planes = [10, 20].map((z) => { const i = root.constructionPlanes.createInput(); i.setByOffset(XY, value(`${z} mm`)); return root.constructionPlanes.add(i) })
+between.startExtent = F.FromEntityStartDefinition.create(planes[0], value("1 mm")); between.setOneSideExtent(F.ToEntityExtentDefinition.create(planes[1], false, null), F.ExtentDirections.PositiveExtentDirection)
+root.features.extrudeFeatures.add(between)
 "#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.

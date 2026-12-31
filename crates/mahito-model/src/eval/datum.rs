@@ -586,7 +586,7 @@ pub fn vertex_ref<'a>(
 
 /// Where a corner is now, with the reference to it brought up to date. If the one that was meant is gone, but
 /// others where the same faces meet are not, it is the nearest of those, as in Fusion.
-fn corner<'a>(bodies: impl Iterator<Item = &'a Arc<Body>> + Clone, r: &mut VertexRef) -> Result<V3> {
+pub(super) fn corner<'a>(bodies: impl Iterator<Item = &'a Arc<Body>> + Clone, r: &mut VertexRef) -> Result<V3> {
     let lost =
         || ModelError::new("LOST_REFERENCE", format!("The corner of '{}' is no longer there.", r.corner.join("', '")));
     let (body, v, _) = find_vertex(bodies.clone(), r).ok_or_else(lost)?;

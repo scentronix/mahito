@@ -8,9 +8,9 @@ use mahito_kernel::blend::Pick;
 use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
-    self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Surface, UNKNOWN, United, V2, V3, Ways, combine, opening,
-    prism, resize, revolve, sew, shell, sweep, tangent_chain, v2, v3,
+    self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Flat, Frame, Keep, KernelError, Leave,
+    Leg, Loop, Op, Patch, Path, Profile, Registry, Slab, Solid, Surface, UNKNOWN, United, V2, V3, Ways, between,
+    combine, opening, prism, resize, revolve, sew, shell, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -32,6 +32,7 @@ mod parts;
 mod pattern;
 mod sheet;
 mod spans;
+mod until;
 mod walls;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
@@ -396,6 +397,17 @@ pub(crate) enum Recipe {
     Again {
         what: Again,
     },
+    /// Between two planes that may slant, along `run`. See [`between`]. `up` is the way it was extruded.
+    Between {
+        plane: Frame,
+        run: V3,
+        up: V3,
+        profile: Profile,
+        taper: f64,
+        base: Flat,
+        top: Flat,
+        ends: Ends,
+    },
     /// Walls that lean and come apart on the way. See [`opening`].
     Opening {
         plane: Frame,
@@ -454,6 +466,14 @@ impl Recipe {
                 solid
             }
             Recipe::Again { .. } => Solid::default(),
+            Recipe::Between { plane, run, up, profile, taper, base, top, ends } => {
+                let mut solid = between(registry, (plane, *run), profile, *taper, [base, top], ends)?;
+                let sides = solid.faces.len() - 2;
+                for face in &mut solid.faces[..sides] {
+                    face.up = if face.surface.is_plane() { *up } else { V3::ZERO };
+                }
+                solid
+            }
             Recipe::Opening { plane, slabs, slope, ends } => opening(plane, slabs, *slope, ends)?,
             Recipe::Without { whole, less } => {
                 let mut solid = whole.build(registry)?;
@@ -468,6 +488,7 @@ impl Recipe {
             Recipe::Prism { ends, .. }
             | Recipe::Turned { ends, .. }
             | Recipe::Swept { ends, .. }
+            | Recipe::Between { ends, .. }
             | Recipe::Opening { ends, .. } => ends,
         };
         if ends.unknown != [false; 3] {
@@ -545,6 +566,20 @@ impl Recipe {
                 Recipe::Lofted { patches: patches.iter().map(patch).collect(), caps: caps.iter().map(cap).collect() }
             }
             Recipe::Again { what } => Recipe::Again { what: what.moved(by) },
+            Recipe::Between { plane, run, up: way, profile, taper, base, top, ends: e } => {
+                let (plane, profile) = drawn(plane, profile);
+                let flat = |f: &Flat| Flat::through(by.point(f.n * f.d), by.dir(f.n));
+                Recipe::Between {
+                    plane,
+                    run: by.dir(*run),
+                    up: up(*way),
+                    profile: relabel(profile),
+                    taper: *taper,
+                    base: flat(base),
+                    top: flat(top),
+                    ends: ends(e),
+                }
+            }
             Recipe::Opening { plane, slabs, slope, ends: e } => {
                 let area = |area: &Profile| relabel(drawn(plane, area).1);
                 let slab = |slab: &Slab| Slab { areas: slab.areas.iter().map(area).collect(), ..*slab };
@@ -2656,23 +2691,23 @@ impl Work<'_> {
             Some(line) => vec![self.wall_along(line, e)?],
             None => self.areas(&mut e.profiles, &mut e.faces)?,
         };
+        self.within_reach(e)?;
         for (home, profiles) in from {
-            let plane = match &e.start {
-                Some(Start::Offset(offset)) => Frame { o: home.o + home.z * self.value(offset), ..home },
-                None => home,
-            };
+            let (plane, reach) = self.reach(e, home)?;
             // A wall goes along the outline of them all, also if they are of several sketches.
             let profiles = if e.thin.is_some() && profiles.len() > 1 { areas::together(&profiles)? } else { profiles };
-            swept.extend(profiles.into_iter().map(|profile| (home, plane, profile)));
+            swept.extend(profiles.into_iter().map(|profile| (home, plane, reach, profile)));
         }
-        self.within_reach(e)?;
+        let from = swept.iter().map(|(_, plane, reach, profile)| (*plane, reach.from, profile));
+        self.beside(&e.extent, &from.collect::<Vec<_>>())?;
         let mut shapes = Vec::new();
-        for (home, plane, profile) in swept {
+        for (home, plane, reach, profile) in swept {
+            self.unbroken(&e.extent, &plane, &profile)?;
             let mut parts = match &e.thin {
-                Some(thin) => self.walled(e, thin, plane, &profile)?,
-                None => self.drawn(e, plane, &self.owned(profile, e.joined))?,
+                Some(thin) => self.walled(e, thin, plane, &reach, &profile)?,
+                None => self.drawn(e, plane, &reach, &self.owned(profile, e.joined))?,
             };
-            parts.iter_mut().for_each(|part| spans::unsure(part, &home, e));
+            parts.iter_mut().for_each(|part| spans::unsure(part, e, [&home, &plane], reach.from));
             shapes.append(&mut parts);
         }
         let tool = |shape| Tool {
@@ -3743,6 +3778,11 @@ impl Work<'_> {
                 }
                 let mut tools = Vec::new();
                 for id in ids {
+                    if let Some(What::Extrude(e)) = self.model.doc.feature(id).map(|f| &f.what)
+                        && e.is_bound()
+                    {
+                        return Err(ModelError::needs_fusion("Repeating an extrusion that goes up to something"));
+                    }
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
                     for (k, by) in moves.iter().enumerate() {

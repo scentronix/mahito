@@ -6,9 +6,10 @@ use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     Area, AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Far, Fillet,
     Head, Hole, Line, Loft, Mirror, Motion, Operation, PathPattern, PathRef, Place, PlaneRef, ProfileRef, Quantity,
-    Reach, Rectangular, Repeated, Revolve, Row, Shell, Side, Start, Sweep, Thin, Threaded, Wall, Way, What,
+    Reach, Rectangular, Repeated, Revolve, Row, Shell, Side, Start, Sweep, Target, Thin, Threaded, Until, Wall, Way,
+    What,
 };
-use mahito_model::eval::{find_edge, find_face};
+use mahito_model::eval::{find_edge, find_face, find_vertex};
 use mahito_model::sketch::Shape;
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
@@ -165,6 +166,15 @@ pub(crate) enum ExtentIn {
     /// These say where something starts, and not how far it goes.
     AtProfile,
     From(Value),
+    /// At something, or up to it.
+    At {
+        entity: Value,
+        offset: Value,
+    },
+    To {
+        entity: Value,
+        offset: Value,
+    },
 }
 
 impl ExtentIn {
@@ -177,6 +187,8 @@ impl ExtentIn {
             ExtentIn::Angles { .. } => "fusion.TwoSidesAngleExtentDefinition",
             ExtentIn::AtProfile => "fusion.ProfilePlaneStartDefinition",
             ExtentIn::From(_) => "fusion.OffsetStartDefinition",
+            ExtentIn::At { .. } => "fusion.FromEntityStartDefinition",
+            ExtentIn::To { .. } => "fusion.ToEntityExtentDefinition",
         }
     }
 }
@@ -552,7 +564,20 @@ impl State {
             self.quantity(args, 0, Kind::Length)?;
             Ok::<_, Failure>(args.get(0).cloned().unwrap_or(Value::Null))
         };
+        let given = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
         let made = match class.name.as_str() {
+            "ToEntityExtentDefinition" => {
+                self.target(args, 0, None)?;
+                if args.flag(1, false) {
+                    return Err(needs_fusion("An extrusion up to a chain of faces")
+                        .hint("With `isChained` false it goes up to the whole plane of the face."));
+                }
+                ExtentIn::To { entity: given(0), offset: given(2) }
+            }
+            "FromEntityStartDefinition" => {
+                self.target(args, 0, None)?;
+                ExtentIn::At { entity: given(0), offset: given(1) }
+            }
             "DistanceExtentDefinition" => ExtentIn::Distance(length()?),
             "OffsetStartDefinition" => ExtentIn::From(length()?),
             "ProfilePlaneStartDefinition" => ExtentIn::AtProfile,
@@ -561,15 +586,68 @@ impl State {
         Ok(Some(self.put(Obj::Extent(made))))
     }
 
+    /// What something goes up to or starts from. It has to be of the component, if one is given.
+    fn target(&mut self, args: &Args, i: usize, component: Option<&str>) -> Got<Target> {
+        let wanted = "a ConstructionPlane, a flat BRepFace or a BRepVertex";
+        let obj = self.obj(args, i, wanted)?;
+        let home = match &obj {
+            Obj::Vertex(site, _) | Obj::Face(site, _) => self.home(&site.body),
+            Obj::OriginPlane(c, _) => c.clone(),
+            Obj::Plane(id) => self.component_of(id),
+            Obj::Body(..) => return Err(needs_fusion("An extrusion up to a body")),
+            _ => return Err(args.wrong(i, wanted)),
+        };
+        if let Obj::Vertex(site, v) = &obj {
+            if component.is_some_and(|c| c != home) {
+                return Err(needs_fusion("Building on something that belongs to another component"));
+            }
+            let (site, v) = self.current_vertex(site, *v)?;
+            return Ok(Target::Vertex(self.vertex_of(&site, v)?));
+        }
+        let plane = self.plane_ref(&obj, component.unwrap_or(&home)).unwrap_or_else(|| Err(args.wrong(i, wanted)))?;
+        Ok(if let PlaneRef::Face(face) = plane { Target::Face(face) } else { Target::Plane(plane) })
+    }
+
+    fn until(&mut self, entity: &Value, offset: &Value, component: &str) -> Got<Box<Until>> {
+        let names = ["entity".to_owned(), "offset".to_owned()];
+        let list = vec![entity.clone(), offset.clone()];
+        let args = Args { what: "ToEntityExtentDefinition.create".into(), names: &names, list };
+        let offset = if args.get(1).is_some() { self.quantity(&args, 1, Kind::Length)? } else { plain("0.00 mm") };
+        Ok(Box::new(Until { what: self.target(&args, 0, Some(component))?, offset }))
+    }
+
+    fn target_obj(&mut self, what: &Target, component: &str) -> Value {
+        let found = match what {
+            Target::Plane(plane) => self.plane_obj(plane, component),
+            Target::Face(face) => self.face_obj(face, component),
+            Target::Vertex(vertex) => {
+                let bodies = self.model.bodies().iter().filter(|b| b.component == component);
+                let found = find_vertex(bodies, vertex).map(|(body, v, _)| (body.id.clone(), v));
+                found.and_then(|(id, v)| Some(Obj::Vertex(self.site(&no_path(), &id).ok()?, v)))
+            }
+        };
+        found.map_or(Value::Null, |obj| self.put(obj))
+    }
+
     /// Where an extrusion begins, or none for at its profile.
-    fn start(&self, args: &Args, i: usize) -> Got<Option<Start>> {
-        let wanted = "an OffsetStartDefinition or a ProfilePlaneStartDefinition";
+    fn start(&mut self, args: &Args, i: usize, component: &str) -> Got<Option<Start>> {
+        let wanted = "an OffsetStartDefinition, a FromEntityStartDefinition or a ProfilePlaneStartDefinition";
         match self.obj(args, i, wanted)? {
             Obj::Extent(ExtentIn::AtProfile) => Ok(None),
             Obj::Extent(ExtentIn::From(value)) => {
                 let names = ["offset".to_owned()];
                 let args = Args { what: "OffsetStartDefinition.create".into(), names: &names, list: vec![value] };
                 Ok(Some(Start::Offset(self.quantity(&args, 0, Kind::Length)?)))
+            }
+            Obj::Extent(ExtentIn::At { entity, offset }) => {
+                let until = self.until(&entity, &offset, component)?;
+                if matches!(until.what, Target::Vertex(_)) {
+                    return Err(Failure::new(
+                        "MODEL_ERROR",
+                        "An extrusion starts from a plane or a face, not a vertex.",
+                    ));
+                }
+                Ok(Some(Start::On(until)))
             }
             _ => Err(args.wrong(i, wanted)),
         }
@@ -585,15 +663,19 @@ impl State {
         Ok(Wall { place, thickness: self.quantity(args, i + 1, Kind::Length)? })
     }
 
-    fn far(&self, args: &Args, i: usize) -> Got<Far> {
+    fn far(&mut self, args: &Args, i: usize, component: &str) -> Got<Far> {
         match self.obj(args, i, "an ExtentDefinition")? {
             Obj::Extent(ExtentIn::All { .. }) => Ok(Far::All {}),
+            Obj::Extent(ExtentIn::To { entity, offset }) => Ok(Far::To(self.until(&entity, &offset, component)?)),
             Obj::Extent(ExtentIn::Distance(value)) => {
                 let names = ["distance".to_owned()];
                 let args = Args { what: "DistanceExtentDefinition.create".into(), names: &names, list: vec![value] };
                 Ok(Far::Distance(self.quantity(&args, 0, Kind::Length)?))
             }
-            Obj::Extent(_) => Err(args.wrong(i, "a DistanceExtentDefinition or a ThroughAllExtentDefinition")),
+            Obj::Extent(_) => {
+                Err(args
+                    .wrong(i, "a DistanceExtentDefinition, a ToEntityExtentDefinition or a ThroughAllExtentDefinition"))
+            }
             _ => Err(args.wrong(i, "an ExtentDefinition")),
         }
     }
@@ -736,7 +818,9 @@ impl State {
                 | (ExtentIn::Angle { angle: v, .. }, "angle")
                 | (ExtentIn::Angles { one: v, .. }, "angleOne")
                 | (ExtentIn::Angles { two: v, .. }, "angleTwo")
-                | (ExtentIn::From(v), "offset") => Some(v.clone()),
+                | (ExtentIn::From(v) | ExtentIn::At { offset: v, .. } | ExtentIn::To { offset: v, .. }, "offset")
+                | (ExtentIn::At { entity: v, .. } | ExtentIn::To { entity: v, .. }, "entity") => Some(v.clone()),
+                (ExtentIn::To { .. }, "isChained") => Some(false.into()),
                 (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
                 (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
                 (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
@@ -851,6 +935,10 @@ impl State {
                 "startExtent" => {
                     let start = match &e.start {
                         Some(Start::Offset(offset)) => ExtentIn::From(self.parameter(offset)),
+                        Some(Start::On(until)) => ExtentIn::At {
+                            entity: self.target_obj(&until.what, &component),
+                            offset: self.parameter(&until.offset),
+                        },
                         None => ExtentIn::AtProfile,
                     };
                     Some(self.put(Obj::Extent(start)))
@@ -871,6 +959,7 @@ impl State {
                         Extent::Distance { distance, taper } => {
                             (Some(Far::Distance(distance.clone())), None, [Some(taper), None])
                         }
+                        Extent::To { until, taper } => (Some(Far::To(until.clone())), None, [Some(taper), None]),
                         Extent::Symmetric { taper, .. } => (None, None, [Some(taper), None]),
                         Extent::Sides { one, two } => {
                             (Some(one.end.clone()), Some(two.end.clone()), [Some(&one.taper), Some(&two.taper)])
@@ -883,6 +972,10 @@ impl State {
                     let extent = |state: &mut State, end: Option<Far>| {
                         let Some(end) = end else { return Some(Value::Null) };
                         let extent = match end {
+                            Far::To(until) => ExtentIn::To {
+                                entity: state.target_obj(&until.what, &component),
+                                offset: state.parameter(&until.offset),
+                            },
                             Far::Distance(q) => ExtentIn::Distance(state.parameter(&q)),
                             Far::All {} => ExtentIn::All { back },
                         };
@@ -1084,7 +1177,7 @@ impl State {
                     "profile" => drop(self.areas(args, 0, &c)?),
                     "operation" => drop(self.operation(args, 0)?),
                     "path" => drop(self.path_refs(args, 0, &c)?),
-                    "startExtent" => drop(self.start(args, 0)?),
+                    "startExtent" => drop(self.start(args, 0, &c)?),
                     "distanceOne" | "distanceTwo" if input.class == "fusion.SweepFeatureInput" => {
                         drop(self.quantity(args, 0, Kind::Scalar)?);
                     }
@@ -1461,8 +1554,10 @@ impl State {
                     "setOneSideExtent" => {
                         taper = args.get(2).cloned();
                         let turn = self.taper(args, 2)?;
-                        match (self.far(args, 0)?, direction(1)?) {
+                        match (self.far(args, 0, &c)?, direction(1)?) {
                             (_, Direction::Both) => return Err(both_ways(args, 1)),
+                            // Which way that is does not depend on the direction.
+                            (Far::To(until), _) => Extent::To { until, taper: turn },
                             (Far::All {}, Direction::Positive) => Extent::All { direction: Direction::Positive },
                             // Fusion takes this and then goes along the normal all the same.
                             (Far::All {}, Direction::Negative) => {
@@ -1481,8 +1576,11 @@ impl State {
                         }
                     }
                     "setTwoSidesExtent" => {
-                        let one = Side { end: self.far(args, 0)?, taper: self.taper(args, 2)? };
-                        let two = Side { end: self.far(args, 1)?, taper: self.taper(args, 3)? };
+                        let mut side = |i: usize| {
+                            let taper = self.taper(args, i + 2)?;
+                            Ok::<_, Failure>(Side { end: self.far(args, i, &c)?, taper })
+                        };
+                        let (one, two) = (side(0)?, side(1)?);
                         let upright = |side: &Side| side.end == Far::All {} && side.taper.stays_zero();
                         if upright(&one) && upright(&two) {
                             Extent::All { direction: Direction::Both }
@@ -1626,7 +1724,9 @@ impl State {
                 if has("taperAngle") {
                     let turn = input.read("taperAngle", |a| self.turn(a, 0))?;
                     match &mut extent {
-                        Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => *taper = turn,
+                        Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } | Extent::To { taper, .. } => {
+                            *taper = turn;
+                        }
                         _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
                     }
                 }
@@ -1657,7 +1757,7 @@ impl State {
                     open,
                     thin,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
-                    start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0))? } else { None },
+                    start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0, &c))? } else { None },
                     extent,
                     bodies: kept(self)?,
                     joined: true,

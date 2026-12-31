@@ -1105,6 +1105,8 @@ impl State {
                 "DistanceExtentDefinition"
                 | "ThroughAllExtentDefinition"
                 | "OffsetStartDefinition"
+                | "ToEntityExtentDefinition"
+                | "FromEntityStartDefinition"
                 | "ProfilePlaneStartDefinition" => self.new_extent(class, args),
                 _ => self.new_geometry(class, name, args),
             },

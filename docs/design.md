@@ -313,6 +313,11 @@ of its features. Some of what all that settled:
   lean inwards until they meet end there, in a point or a ridge.
 - An extrusion that starts at an offset does as if its profile were there: distances and tapers count from it.
   The offset is along the sketch's normal, also when the extrusion goes the other way.
+- An extrusion up to a flat face, or from one, goes to all of the plane the face is in, however small the face
+  and on whichever side it is. The offset goes out of the face, along the normal of a plane, or along that of
+  the profile for a vertex. Only a slanted plane that cuts through the profile stops where the two meet, and
+  Mahito refuses that and one with profiles on both sides of it, as it does a face with straight sides open over
+  the profile, where Fusion fails.
 - A flat face that is extruded or revolved counts from its normal, out of its body. Faces and profiles that
   touch become one outline, in which sides that are in line are one. Faces at several heights each start at
   their own. If they look different ways, which one counts goes by the order they were picked in without a rule

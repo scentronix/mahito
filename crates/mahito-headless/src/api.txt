@@ -404,6 +404,9 @@ fusion.DistanceExtentDefinition < ExtentDefinition
 fusion.ThroughAllExtentDefinition < ExtentDefinition
   isPositiveDirection
   !create()
+fusion.ToEntityExtentDefinition < ExtentDefinition
+  entity isChained offset
+  !create(entity,isChained,offset)
 fusion.SymmetricExtentDefinition < ExtentDefinition
   distance isFullLength taperAngle
 fusion.AngleExtentDefinition < ExtentDefinition
@@ -415,6 +418,9 @@ fusion.ProfilePlaneStartDefinition < ExtentDefinition
 fusion.OffsetStartDefinition < ExtentDefinition
   offset
   !create(offset)
+fusion.FromEntityStartDefinition < ExtentDefinition
+  entity offset
+  !create(entity,offset)
 
 fusion.ExtrudeFeatures < Base
   count item(index) itemByName(name) createInput(profile,operation) add(input) addSimple(profile,distance,operation)

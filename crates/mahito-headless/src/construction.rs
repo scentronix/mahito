@@ -3,7 +3,7 @@
 use mahito_kernel::{Brep, Frame, Surface, V3};
 use mahito_model::datum::{By, Datum, PointRef};
 use mahito_model::doc::{FaceRef, PathRef, Plane, PlaneRef, What};
-use mahito_model::eval::{find_vertex, origin_seat, vertex_ref};
+use mahito_model::eval::{find_vertex, origin_seat};
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
@@ -133,9 +133,7 @@ impl State {
         Ok(match obj {
             Obj::Vertex(site, v) => {
                 let (site, v) = self.current_vertex(site, *v)?;
-                let home = self.frame_at(&site.path).inverse();
-                let corner = vertex_ref(site.own.iter(), &site.brep, v, &home);
-                PointRef::Vertex(corner.ok_or_else(|| needs_fusion("Building on the place where a round edge closes"))?)
+                PointRef::Vertex(self.vertex_of(&site, v)?)
             }
             Obj::SketchPoint(s, id) => PointRef::Sketch([s.clone(), id.clone()]),
             Obj::Place(_, id) => PointRef::Feature(id.clone()),

@@ -426,7 +426,7 @@ impl Registry {
     }
 
     /// The same for any curve of a profile.
-    fn stops_of(&mut self, plane: &Frame, curve: &Stretch) -> Vec<f64> {
+    pub(crate) fn stops_of(&mut self, plane: &Frame, curve: &Stretch) -> Vec<f64> {
         match &curve.curve {
             Drawn::Plain(c) => self.stops(plane, c),
             Drawn::Oval(o) => self.oval_stops(plane, o),

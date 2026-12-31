@@ -474,7 +474,9 @@
     const all = kept.length > 0 ? standing(f.component) : [];
     return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
   };
-  const reach = (side) => (side.distance ? F.DistanceExtentDefinition.create(amount(side.distance)) : F.ThroughAllExtentDefinition.create());
+  const target = (f, component, { plane, face, vertex }) => inFirst(f.component, plane ? planeOf(component, plane) : face ? faceAt(face) : cornerAt(vertex));
+  const upTo = (f, component, { what, offset }) => F.ToEntityExtentDefinition.create(target(f, component, what), false, amount(offset));
+  const reach = (f, component, { distance, to }) => (to ? upTo(f, component, to) : distance ? F.DistanceExtentDefinition.create(amount(distance)) : F.ThroughAllExtentDefinition.create());
   const threadOf = (t, inside) => F.ThreadInfo.create(false, inside, t.of, t.designation, t.class, !t.left);
   const reaching = (made, { reach }) => {
     if (reach) { christen(made.threadOffset, reach.offset); christen(made.threadLength, reach.length); }
@@ -530,14 +532,15 @@
       return made;
     },
     extrude(component, f) {
-      const { distance: one, symmetric, sides, all } = f.extent, { start: from, thin } = f, { operation, bodies } = doing(f);
+      const { distance: one, symmetric, to, sides, all } = f.extent, { start: from, thin } = f, { operation, bodies } = doing(f);
       const make = () => feature(component, "extrude", [profiles(f, component), operation], (input) => {
-        if (from) input.startExtent = F.OffsetStartDefinition.create(amount(from.offset));
+        if (from) input.startExtent = from.on ? F.FromEntityStartDefinition.create(target(f, component, from.on.what), amount(from.on.offset)) : F.OffsetStartDefinition.create(amount(from.offset));
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
         } else if (symmetric) input.setSymmetricExtent(amount(symmetric.distance), symmetric.full, amount(symmetric.taper));
-        else if (sides) input.setTwoSidesExtent(reach(sides.one), reach(sides.two), amount(sides.one.taper), amount(sides.two.taper));
+        else if (to) input.setOneSideExtent(upTo(f, component, to.until), F.ExtentDirections.PositiveExtentDirection, amount(to.taper));
+        else if (sides) input.setTwoSidesExtent(reach(f, component, sides.one), reach(f, component, sides.two), amount(sides.one.taper), amount(sides.two.taper));
         else if (all.direction === "both") input.setTwoSidesExtent(F.ThroughAllExtentDefinition.create(), F.ThroughAllExtentDefinition.create());
         else input.setAllExtent(F.ExtentDirections[all.direction === "positive" ? "PositiveExtentDirection" : "NegativeExtentDirection"]);
         if (thin) input.setThinExtrude(...[thin.one, ...(thin.two ? [thin.two] : [])].flatMap((w) => [F.ThinExtrudeWallLocation[PLACES[w.place]], amount(w.thickness)]));
@@ -546,10 +549,13 @@
       // Without a list Fusion takes what is in the way, which at the origin may be something else.
       const made = (all || sides?.one.all || sides?.two.all) && bodies.length > 0 ? atOrigin(f.component, make) : make();
       if (thin) { christen(made.thinExtrudeWallThicknessOne, thin.one.thickness); if (thin.two) christen(made.thinExtrudeWallThicknessTwo, thin.two.thickness); }
-      if (from) christen(made.startExtent.offset, from.offset);
+      if (from) christen(made.startExtent.offset, from.on ? from.on.offset : from.offset);
       if (one) { christen(made.extentOne.distance, one.distance); christen(made.taperAngleOne, one.taper, one.taper.value !== 0); }
       if (symmetric) { christen(made.symmetricExtent.distance, symmetric.distance); christen(made.symmetricExtent.taperAngle, symmetric.taper); }
+      if (to) { christen(made.extentOne.offset, to.until.offset); christen(made.taperAngleOne, to.taper); }
       if (sides) {
+        if (sides.one.to) christen(made.extentOne.offset, sides.one.to.offset);
+        if (sides.two.to) christen(made.extentTwo.offset, sides.two.to.offset);
         if (sides.one.distance) christen(made.extentOne.distance, sides.one.distance);
         if (sides.two.distance) christen(made.extentTwo.distance, sides.two.distance);
         christen(made.taperAngleOne, sides.one.taper); christen(made.taperAngleTwo, sides.two.taper);

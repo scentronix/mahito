@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
+use mahito_model::datum::VertexRef;
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT};
-use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face};
+use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face, vertex_ref};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
-use crate::{Args, Got, List, Obj, Path, Site, State};
+use crate::{Args, Got, List, Obj, Path, Site, State, needs_fusion};
 
 pub(crate) fn no_path() -> Path {
     Arc::from([])
@@ -61,6 +62,11 @@ impl State {
 
     pub fn edge_of(&self, site: &Site, i: usize) -> EdgeRef {
         edge_ref(site.own.iter(), &site.brep, i, &self.frame_at(&site.path).inverse())
+    }
+
+    pub fn vertex_of(&self, site: &Site, v: usize) -> Got<VertexRef> {
+        vertex_ref(site.own.iter(), &site.brep, v, &self.frame_at(&site.path).inverse())
+            .ok_or_else(|| needs_fusion("Building on the place where a round edge closes"))
     }
 
     fn placed_brep(&self, path: &Path, body: &Arc<mahito_model::Body>) -> Arc<Brep> {

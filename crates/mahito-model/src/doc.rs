@@ -13,6 +13,7 @@ use crate::material::Material;
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units, evaluate};
+pub use crate::until::{Target, Until};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it: the second
 /// with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it was moved or
@@ -583,6 +584,8 @@ pub enum Place {
 pub enum Start {
     /// So far along the normal of the profiles, which count as if they were there.
     Offset(Quantity),
+    /// At a plane or a flat face, which can be anywhere over or under them.
+    On(Box<Until>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -599,6 +602,11 @@ pub enum Extent {
         taper: Quantity,
         full: bool,
     },
+    /// Up to something, whichever way that is.
+    To {
+        until: Box<Until>,
+        taper: Quantity,
+    },
     Sides {
         one: Side,
         two: Side,
@@ -610,6 +618,15 @@ pub enum Extent {
 }
 
 impl Extent {
+    /// What its ends go up to.
+    pub(crate) fn untils(&self) -> Vec<&Until> {
+        match self {
+            Extent::To { until, .. } => vec![until],
+            Extent::Sides { one, two } => [one, two].into_iter().filter_map(Side::until).collect(),
+            Extent::Distance { .. } | Extent::Symmetric { .. } | Extent::All { .. } => Vec::new(),
+        }
+    }
+
     /// Whether it goes through everything, on one side at least.
     pub(crate) fn is_endless(&self) -> bool {
         let all = |side: &Side| side.end == Far::All {};
@@ -625,10 +642,18 @@ impl Extrude {
             || !self.faces.is_empty()
             || self.thin.is_some()
             || match &self.extent {
+                Extent::To { .. } => true,
                 Extent::Symmetric { taper, .. } => !taper.stays_zero(),
                 Extent::Sides { one, two } => late(one) || late(two),
                 Extent::Distance { .. } | Extent::All { .. } => false,
             }
+    }
+
+    /// Whether where it begins or ends depends on something else than its profiles.
+    pub(crate) fn is_bound(&self) -> bool {
+        matches!(self.start, Some(Start::On(_)))
+            || matches!(self.extent, Extent::To { .. })
+            || matches!(&self.extent, Extent::Sides { one, two } if one.until().or(two.until()).is_some())
     }
 }
 
@@ -645,8 +670,15 @@ pub struct Side {
 #[serde(rename_all = "lowercase")]
 pub enum Far {
     Distance(Quantity),
+    To(Box<Until>),
     /// Through everything.
     All {},
+}
+
+impl Side {
+    pub fn until(&self) -> Option<&Until> {
+        if let Far::To(until) = &self.end { Some(until) } else { None }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1665,6 +1697,7 @@ macro_rules! walk_quantities {
             What::Extrude(e) => {
                 match & $($m)? e.start {
                     Some(Start::Offset(offset)) => visit("ProfileOffset", Kind::Length, offset),
+                    Some(Start::On(until)) => visit("ProfileOffset", Kind::Length, & $($m)? until.offset),
                     None => {}
                 }
                 if let Some(Thin { one, two }) = & $($m)? e.thin {
@@ -1678,14 +1711,20 @@ macro_rules! walk_quantities {
                     visit("AlongDistance", Kind::Length, distance);
                     visit("TaperAngle", Kind::Angle, taper);
                 }
+                Extent::To { until, taper } => {
+                    visit("Side1Offset", Kind::Length, & $($m)? until.offset);
+                    visit("TaperAngle", Kind::Angle, taper);
+                }
                 Extent::Sides { one, two } => {
                     match & $($m)? one.end {
                         Far::Distance(distance) => visit("AlongDistance", Kind::Length, distance),
+                        Far::To(until) => visit("Side1Offset", Kind::Length, & $($m)? until.offset),
                         Far::All {} => {}
                     }
                     visit("TaperAngle", Kind::Angle, & $($m)? one.taper);
                     match & $($m)? two.end {
                         Far::Distance(distance) => visit("AgainstDistance", Kind::Length, distance),
+                        Far::To(until) => visit("Side2Offset", Kind::Length, & $($m)? until.offset),
                         Far::All {} => {}
                     }
                     visit("Side2TaperAngle", Kind::Angle, & $($m)? two.taper);

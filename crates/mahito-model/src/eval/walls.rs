@@ -7,6 +7,7 @@ use mahito_kernel::{Frame, Label, Loop, Profile, V2};
 
 use super::areas::picked;
 use super::parting::lean;
+use super::spans::{Reach, Sides};
 use super::{Model, ModelError, Recipe, Result, Work, backwards};
 use crate::doc::{Extent, Extrude, Line, Place, Thin, Wall};
 use crate::sketch::Found;
@@ -37,13 +38,16 @@ impl Work<'_> {
     }
 
     /// The walls along a profile, swept as far as the extrusion goes.
-    pub(super) fn walled(&self, e: &Extrude, thin: &Thin, plane: Frame, profile: &Profile) -> Result<Vec<Recipe>> {
+    pub(super) fn walled(
+        &self,
+        e: &Extrude,
+        thin: &Thin,
+        plane: Frame,
+        reach: &Reach,
+        profile: &Profile,
+    ) -> Result<Vec<Recipe>> {
         let one = self.thickness(&thin.one)?;
-        let tapers = match &e.extent {
-            Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => [self.value(taper); 2],
-            Extent::Sides { one, two } => [self.value(&one.taper), self.value(&two.taper)],
-            Extent::All { .. } => [0.0; 2],
-        };
+        let tapers = reach.tapers();
         let two = match (&e.extent, &thin.two) {
             (Extent::Sides { .. }, Some(two)) if two.place != thin.one.place => {
                 return Err(ModelError::needs_fusion("A thin extrusion with its two walls in different places"));
@@ -65,11 +69,14 @@ impl Work<'_> {
                 return Err(ModelError::needs_fusion("A wall along open curves with two thicknesses"));
             }
             // All its round edges run the way its sides were swept.
-            return self.upright(e, plane, vec![self.owned(profile.clone(), e.joined)], 0);
+            return self.upright(plane, reach, vec![self.owned(profile.clone(), e.joined)], 0);
         }
         let profile = self.owned(profile.clone(), e.joined);
         if upright && same {
-            return self.upright(e, plane, section(&profile, one)?, 1);
+            return self.upright(plane, reach, section(&profile, one)?, 1);
+        }
+        if !upright && reach.from.is_some() {
+            return Err(ModelError::needs_fusion("A thin extrusion that leans from a start that slants"));
         }
         // A wall that leans is as thick as it is square to itself, so its sections are thicker.
         let hollows = [(one, tapers[0]), (two, tapers[1])].map(|(wall, t)| hollow(&profile, wall.map(|r| r / t.cos())));
@@ -99,15 +106,19 @@ impl Work<'_> {
             }
             Ok(())
         };
-        let Extent::Sides { one, two } = &e.extent else {
-            add(&above, &|profile| self.spans(e, plane, profile))?;
+        let (Extent::Sides { .. }, Sides::Both { ends, .. }) = (&e.extent, reach.sides) else {
+            add(&above, &|profile| self.spans(plane, reach, profile))?;
             return Ok(out);
         };
-        let [a, b] = self.reaches_to(&plane, [one, two])?;
+        let passed = || ModelError::needs_fusion("A thin extrusion with two different walls that pass its profile");
+        let Some([a, b]) = reach.heights().map(|[a, b]| [a, -b]) else {
+            for (hollow, end, up, t) in [(&above, ends[0], true, tapers[0]), (&below, ends[1], false, tapers[1])] {
+                add(hollow, &|profile| Ok(vec![self.side(plane, reach, profile, end, up, t)?.ok_or_else(passed)?]))?;
+            }
+            return Ok(out);
+        };
         if a < 0.0 || b < 0.0 {
-            return Err(ModelError::needs_fusion(
-                "A thin extrusion with a distance below zero and two different walls",
-            ));
+            return Err(passed());
         }
         for (hollow, far, t) in [(&above, [a, 0.0], tapers[0]), (&below, [0.0, b], tapers[1])] {
             if far[0] + far[1] > 0.0 {
@@ -130,11 +141,11 @@ impl Work<'_> {
     }
 
     /// Walls that do not lean are profiles like others, but for how their edges run.
-    fn upright(&self, e: &Extrude, plane: Frame, walls: Vec<Profile>, rank: i32) -> Result<Vec<Recipe>> {
+    fn upright(&self, plane: Frame, reach: &Reach, walls: Vec<Profile>, rank: i32) -> Result<Vec<Recipe>> {
         let mut out = Vec::new();
         for wall in walls {
-            for mut part in self.spans(e, plane, &wall)? {
-                if let Recipe::Prism { ends, .. } = &mut part {
+            for mut part in self.spans(plane, reach, &wall)? {
+                if let Recipe::Prism { ends, .. } | Recipe::Between { ends, .. } = &mut part {
                     ends.ranks = [rank; 2];
                 }
                 out.push(part);

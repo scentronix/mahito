@@ -25,6 +25,7 @@ keep!(enum Recipe {
     2 Swept { plane, profile, path, at, ends },
     3 Lofted { patches, caps },
     4 Again { what },
+    5 Between { plane, run, up, profile, taper, base, top, ends },
     7 Opening { plane, slabs, slope, ends },
     8 Without { whole, less },
 });

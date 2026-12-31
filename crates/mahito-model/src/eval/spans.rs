@@ -1,105 +1,169 @@
 //! What an extrusion sweeps, from one height over its profile to another.
 
-use mahito_kernel::{Bounds, Ends, Frame, Profile, Ways};
+use mahito_kernel::{Bounds, Ends, Flat, Frame, Profile, Ways};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::{ModelError, Recipe, Result, Work, backwards};
-use crate::doc::{Direction, Extent, Extrude, Far, Side};
+use crate::doc::{Direction, Extent, Extrude, Far, Side, Start, Until};
 
-/// Marks the ends that lie in the plane of the profile, or in that of its sketch, where those are two, where it is
-/// a face instead, or where only a wall goes along it. In which of them Fusion gives an end the axes of the sketch
-/// is not known, and neither are the axes on the sides of such a wall.
-pub(super) fn unsure(shape: &mut Recipe, sketch: &Frame, e: &Extrude) {
-    let (plane, [from, to], ends) = match shape {
-        Recipe::Prism { plane, from, to, ends, .. } => (plane, [*from, *to], ends),
-        Recipe::Opening { plane, slabs, ends, .. } => (plane, [slabs[0].from, slabs[slabs.len() - 1].to], ends),
-        Recipe::Without { whole, less } => {
-            unsure(whole, sketch, e);
-            return less.iter_mut().for_each(|part| unsure(part, sketch, e));
+/// Where a side of an extrusion ends: at a height over where it starts, or at a plane that slants.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Limit {
+    Level(f64),
+    Flat(Flat),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Sides {
+    /// `to` is whether it ends at something.
+    One {
+        end: Limit,
+        to: bool,
+        taper: f64,
+    },
+    Both {
+        ends: [Limit; 2],
+        tapers: [f64; 2],
+    },
+}
+
+/// What of the way over a profile an extrusion takes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Reach {
+    /// The plane it starts from, if that slants. Heights are over it.
+    pub from: Option<Flat>,
+    pub sides: Sides,
+}
+
+impl Reach {
+    /// The heights it goes to, if nothing slants.
+    pub fn heights(&self) -> Option<[f64; 2]> {
+        let level = |limit: &Limit| if let Limit::Level(height) = limit { Some(*height) } else { None };
+        match &self.sides {
+            _ if self.from.is_some() => None,
+            Sides::One { end, .. } => Some([level(end)?, 0.0]),
+            Sides::Both { ends: [one, two], .. } => Some([level(one)?, level(two)?]),
         }
-        _ => return,
+    }
+
+    pub fn tapers(&self) -> [f64; 2] {
+        match self.sides {
+            Sides::One { taper, .. } => [taper; 2],
+            Sides::Both { tapers, .. } => tapers,
+        }
+    }
+}
+
+/// Marks the ends in the plane of a sketch or where the extrusion starts, where those are two, where it is of a
+/// face, or where only a wall goes along the profile. In which of them Fusion gives an end the axes of the sketch
+/// is not known, and neither are the axes on the sides of such a wall.
+pub(super) fn unsure(shape: &mut Recipe, e: &Extrude, [sketch, plane]: [&Frame; 2], from: Option<Flat>) {
+    let flat = |frame: &Frame, height: f64| Flat::through(frame.o + frame.z * height, frame.z);
+    let (caps, ends) = match shape {
+        Recipe::Prism { plane, from, to, ends, .. } => ([flat(plane, *from), flat(plane, *to)], ends),
+        Recipe::Between { base, top, ends, .. } => ([*base, *top], ends),
+        Recipe::Opening { plane, slabs, ends, .. } => {
+            ([flat(plane, slabs[0].from), flat(plane, slabs[slabs.len() - 1].to)], ends)
+        }
+        Recipe::Without { whole, less } => {
+            unsure(whole, e, [sketch, plane], from);
+            return less.iter_mut().for_each(|part| unsure(part, e, [sketch, plane], from));
+        }
+        Recipe::Turned { .. } | Recipe::Swept { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => return,
     };
     ends.unknown[0] |= e.thin.is_some();
-    let over = |height: f64| (plane.o + plane.z * height - sketch.o).dot(sketch.z).abs();
-    if e.faces.is_empty() && e.thin.is_none() && over(0.0) < 1e-9 {
+    let starts = [flat(sketch, 0.0), from.unwrap_or(flat(plane, 0.0))];
+    if e.faces.is_empty() && e.thin.is_none() && starts[0].same(&starts[1]) {
         return;
     }
-    for (unknown, height) in ends.unknown[1..].iter_mut().zip([from, to]) {
-        *unknown = height.abs() < 1e-7 || over(height) < 1e-7;
+    for (unknown, cap) in ends.unknown[1..].iter_mut().zip(caps) {
+        *unknown = starts.iter().any(|start| start.same(&cap));
     }
 }
 
 impl Work<'_> {
-    /// What a profile sweeps, where the edges in the plane of its sketch run as in Fusion. Those of a face or in any
-    /// other plane run by the ranks, as do all where it goes to both sides: how Fusion has them is not known.
-    pub(super) fn drawn(&mut self, e: &Extrude, plane: Frame, profile: &Profile) -> Result<Vec<Recipe>> {
-        let mut parts = self.spans(e, plane, profile)?;
-        let up = match &e.extent {
-            Extent::Distance { distance, .. } => self.value(distance) >= 0.0,
-            Extent::All { direction } if *direction != Direction::Both => *direction == Direction::Positive,
-            _ => return Ok(parts),
+    /// Where an extrusion starts and how far it goes from there. The profile counts as if it were in the plane
+    /// that is answered.
+    pub(super) fn reach(&self, e: &mut Extrude, home: Frame) -> Result<(Frame, Reach)> {
+        let (plane, from) = match &mut e.start {
+            None => (home, None),
+            Some(Start::Offset(offset)) => (Frame { o: home.o + home.z * self.value(offset), ..home }, None),
+            Some(Start::On(until)) => self.start_on(until, home)?,
         };
-        if e.forward && e.faces.is_empty() && e.start.is_none() {
-            let settled = self.settled(&e.profiles, &plane, profile, up);
-            for part in &mut parts {
-                if let Recipe::Prism { ends, taper, .. } = part {
-                    ends.ways = Ways::Settled(settled.clone());
-                    self.otherwise |= *taper != 0.0 && profile.loops.len() > 1;
+        let level = |height: f64| Limit::Level(height);
+        let to = |until: &mut Until| self.limit(until, &home, &plane, from.is_some());
+        let sides = match &mut e.extent {
+            Extent::Distance { distance, taper } => {
+                Sides::One { end: level(self.value(distance)), to: false, taper: self.value(taper) }
+            }
+            Extent::Symmetric { distance, taper, full } => {
+                let d = (self.value(distance) * if *full { 0.5 } else { 1.0 }).abs();
+                Sides::Both { ends: [level(d), level(-d)], tapers: [self.value(taper); 2] }
+            }
+            Extent::To { until, taper } => Sides::One { end: to(until)?, to: true, taper: self.value(taper) },
+            Extent::Sides { one, two } => {
+                let end = |side: &mut Side, way: f64| match &mut side.end {
+                    Far::To(until) => to(until),
+                    Far::Distance(distance) => Ok(level(way * self.value(distance))),
+                    Far::All {} => Ok(level(way * self.through(&plane)?)),
+                };
+                let ends = [end(one, 1.0)?, end(two, -1.0)?];
+                Sides::Both { ends, tapers: [self.value(&one.taper), self.value(&two.taper)] }
+            }
+            Extent::All { direction } => {
+                let reach = self.through(&plane)?;
+                match direction {
+                    Direction::Positive => Sides::One { end: level(reach), to: false, taper: 0.0 },
+                    Direction::Negative => Sides::One { end: level(-reach), to: false, taper: 0.0 },
+                    Direction::Both => Sides::Both { ends: [level(reach), level(-reach)], tapers: [0.0; 2] },
                 }
             }
+        };
+        Ok((plane, Reach { from, sides }))
+    }
+
+    /// What a profile sweeps, where the edges in the plane of its sketch run as in Fusion. Those of a face or in any
+    /// other plane run by the ranks, as do all where it goes to both sides or up to something: how Fusion has them is
+    /// not known.
+    pub(super) fn drawn(&mut self, e: &Extrude, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
+        let mut parts = self.spans(plane, reach, profile)?;
+        let Sides::One { end: Limit::Level(height), to: false, taper } = reach.sides else { return Ok(parts) };
+        if e.forward && e.faces.is_empty() && e.start.is_none() {
+            let settled = self.settled(&e.profiles, &plane, profile, height >= 0.0);
+            for part in &mut parts {
+                if let Recipe::Prism { ends, .. } = part {
+                    ends.ways = Ways::Settled(settled.clone());
+                }
+            }
+            self.otherwise |= taper != 0.0 && profile.loops.len() > 1;
         }
         Ok(parts)
     }
 
     /// What a profile sweeps, in one piece or in one for each side.
-    pub(super) fn spans(&self, e: &Extrude, plane: Frame, profile: &Profile) -> Result<Vec<Recipe>> {
-        let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
-        let ends = |ranks| self.ends(if tapered { [-1, -1] } else { ranks }, Ways::Old, plane.y);
-        let straight = |from: f64, to: f64, taper: f64, ends: Ends| {
-            vec![Recipe::Prism { plane, profile: profile.clone(), from, to, taper, ends }]
+    pub(super) fn spans(&self, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
+        let Some([along, against]) = reach.heights() else { return self.slanting(plane, reach, profile) };
+        let upright = |from: f64, to: f64| {
+            let (profile, ends) = (profile.clone(), self.ends([1, 1], Ways::Old, plane.y));
+            vec![Recipe::Prism { plane, profile, from, to, taper: 0.0, ends }]
         };
-        let back = |to: f64, taper: f64, ends: Ends| {
-            let (plane, profile) = backwards(&plane, profile);
-            vec![Recipe::Prism { plane, profile, from: 0.0, to, taper, ends }]
-        };
-        Ok(match &e.extent {
-            Extent::Distance { distance, taper } => {
-                let (d, t) = (self.value(distance), self.value(taper));
-                if d >= 0.0 { straight(0.0, d, t, ends([-1, 1])) } else { back(-d, t, ends([1, 1])) }
+        Ok(match reach.sides {
+            Sides::One { to, taper, .. } => {
+                let up = along >= 0.0;
+                let ranks = if taper != 0.0 && !to { [-1, -1] } else { [if up { -1 } else { 1 }, 1] };
+                let ends = self.ends(ranks, Ways::Old, plane.y);
+                let (plane, profile) = if up { (plane, profile.clone()) } else { backwards(&plane, profile) };
+                vec![Recipe::Prism { plane, profile, from: 0.0, to: along.abs(), taper, ends }]
             }
-            Extent::Symmetric { distance, taper, full } => {
-                let d = self.value(distance) * if *full { 0.5 } else { 1.0 };
-                let t = self.value(taper);
-                if t.abs() < 1e-12 {
-                    straight(-d, d, 0.0, ends([1, 1]))
-                } else {
-                    self.leaning(plane, profile, [d.abs(), d.abs()], [t, t])?
-                }
-            }
-            Extent::Sides { one, two } => {
-                let [a, b] = self.reaches_to(&plane, [one, two])?;
-                let tapers = [self.value(&one.taper), self.value(&two.taper)];
-                if tapers.iter().any(|t| t.abs() > 1e-12) {
-                    self.leaning(plane, profile, [a, b], tapers)?
-                } else {
-                    straight(-b, a, 0.0, ends([1, 1]))
-                }
-            }
-            Extent::All { direction } => {
-                let reach = self.through(&plane)?;
-                match direction {
-                    Direction::Positive => straight(0.0, reach, 0.0, ends([-1, 1])),
-                    Direction::Negative => back(reach, 0.0, ends([1, 1])),
-                    Direction::Both => straight(-reach, reach, 0.0, ends([1, 1])),
-                }
-            }
+            Sides::Both { tapers, .. } if tapers.iter().all(|t| t.abs() < 1e-12) => upright(against, along),
+            Sides::Both { tapers, .. } => self.leaning(plane, profile, [along, -against], tapers)?,
         })
     }
 
     /// Whether an extrusion can go as far, and lean as much, as it is to.
     pub(super) fn within_reach(&self, e: &Extrude) -> Result<()> {
         let tapers = match &e.extent {
-            Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } => vec![taper],
+            Extent::Distance { taper, .. } | Extent::Symmetric { taper, .. } | Extent::To { taper, .. } => vec![taper],
             Extent::Sides { one, two } => vec![&one.taper, &two.taper],
             Extent::All { .. } => Vec::new(),
         };
@@ -107,15 +171,6 @@ impl Work<'_> {
             return Err(ModelError::model("A taper is less than 90 degrees, inwards or outwards."));
         }
         Ok(())
-    }
-
-    /// How far the two sides go.
-    pub(super) fn reaches_to(&self, plane: &Frame, [one, two]: [&Side; 2]) -> Result<[f64; 2]> {
-        let to = |side: &Side| match &side.end {
-            Far::Distance(distance) => Ok(self.value(distance)),
-            Far::All {} => self.through(plane),
-        };
-        Ok([to(one)?, to(two)?])
     }
 
     /// Where a revolution begins, and by how much it turns from there, that goes so far towards the normal of

@@ -30,6 +30,7 @@
   };
   const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
   const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
+  const vertex = (v) => { const own = native(v); return { corner: [], at: xyz(own.geometry), body: body(own.body) }; };
   const profile = (p) => {
     if (kind(p) !== "Profile") cannot(`a profile that is a ${words(kind(p))}`);
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
@@ -72,7 +73,7 @@
   };
   const pointOf = (entity) => {
     const what = kind(entity), own = native(entity);
-    if (what === "BRepVertex") return { vertex: { corner: [], at: xyz(own.geometry), body: body(own.body) } };
+    if (what === "BRepVertex") return { vertex: vertex(entity) };
     if (what === "SketchPoint") return { sketch: [idOf(own.parentSketch), drawn.get(idOf(own.parentSketch)).point(own)] };
     if (what !== "ConstructionPoint") cannot(`a point that is a ${words(what)}`);
     return own.component.originConstructionPoint.equals(own) ? { origin: "O" } : { feature: idOf(own) };
@@ -353,9 +354,21 @@
 
   const NONE = { name: "", expression: "0 deg", value: 0 };
   const taper = (p) => (p === undefined || p === null ? NONE : quantity(p));
-  const extent = (f) => {
+  // What something goes up to or starts from.
+  const until = (component, { entity, offset }) => {
+    const what = kind(entity);
+    if (what === "BRepFace" && kind(entity.geometry) !== "Plane") cannot("an extrusion up to a round face, or from one");
+    if (!["BRepFace", "BRepVertex", "ConstructionPlane"].includes(what)) cannot(`an extrusion up to a ${words(what)}`);
+    return { what: what === "BRepFace" ? { face: face(entity) } : what === "BRepVertex" ? { vertex: vertex(entity) } : { plane: planeOf(component, entity) }, offset: quantity(offset) };
+  };
+  const extent = (component, f) => {
     const [one, two] = [read(f, "extentOne"), read(f, "extentTwo")].map((e) => [kind(e), e]);
-    const known = (what) => ["DistanceExtentDefinition", "ThroughAllExtentDefinition"].includes(what);
+    const known = (what) => ["DistanceExtentDefinition", "ThroughAllExtentDefinition", "ToEntityExtentDefinition"].includes(what);
+    const to = ([what, e]) => {
+      if (what !== "ToEntityExtentDefinition") return undefined;
+      if (e.isChained && kind(e.entity) === "BRepFace") cannot("an extrusion up to a chain of faces");
+      return until(component, e);
+    };
     if (f.extentType === F.FeatureExtentTypes.SymmetricFeatureExtentType) {
       const { distance, taperAngle, isFullLength } = f.symmetricExtent;
       return { symmetric: { distance: quantity(distance), taper: taper(taperAngle), full: isFullLength } };
@@ -364,12 +377,13 @@
     const all = ([what]) => what === "ThroughAllExtentDefinition";
     if (!f.hasTwoExtents) {
       if (all(one)) return { all: { direction: read(one[1], "isPositiveDirection") === false ? "negative" : "positive" } };
+      if (to(one)) return { to: { until: to(one), taper: taper(f.taperAngleOne) } };
       return { distance: { distance: quantity(one[1].distance), taper: taper(f.taperAngleOne) } };
     }
     // One that is zero now can follow a parameter.
     const leans = [f.taperAngleOne, f.taperAngleTwo].some((angle) => angle && !/^-?[\d.]+ *(deg|rad)?$/.test(angle.expression) || (angle?.value ?? 0) !== 0);
     if (all(one) && all(two) && !leans && !read(f, "isThinExtrude")) return { all: { direction: "both" } };
-    const side = (e, angle) => ({ ...(all(e) ? { all: {} } : { distance: quantity(e[1].distance) }), taper: taper(angle) });
+    const side = (e, angle) => ({ ...(all(e) ? { all: {} } : to(e) ? { to: to(e) } : { distance: quantity(e[1].distance) }), taper: taper(angle) });
     return { sides: { one: side(one, f.taperAngleOne), two: side(two, f.taperAngleTwo) } };
   };
 
@@ -439,13 +453,14 @@
     ExtrudeFeature(component, f) {
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
-      const does = operation(f.operation), it = { type: "extrude", ...areas(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      const does = operation(f.operation), it = { type: "extrude", ...areas(f), joined: true, forward: true, operation: does, extent: extent(component, f), ...limited(f, does) };
       if (read(f, "isThinExtrude")) {
         const L = F.ThinExtrudeWallLocation, places = { inside: L.Side1, centre: L.Center, outside: L.Side2 };
         const wall = (n) => ({ place: Object.keys(places).find((p) => places[p] === f[`thinExtrudeWallLocation${n}`]), thickness: quantity(f[`thinExtrudeWallThickness${n}`]) });
         it.thin = { one: wall("One"), ...(f.extentType === F.FeatureExtentTypes.TwoSidesFeatureExtentType ? { two: wall("Two") } : {}) };
       }
-      if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
+      if (kind(start) === "FromEntityStartDefinition") it.start = { on: until(component, start) };
+      else if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
       else if (!["nothing", "ProfilePlaneStartDefinition"].includes(kind(start))) cannot(`an extrusion that starts at a ${words(kind(start))}`);
       return it;
     },

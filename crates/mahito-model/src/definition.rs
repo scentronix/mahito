@@ -4,9 +4,9 @@ use serde_json::Value as Json;
 
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
-    Area, AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint,
-    JointEnd, Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row,
-    Section, Shell, Spot, Sweep, Thread, Threaded, Through, Way, What,
+    Area, AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extent, Extrude, FaceRef, Far, Feature, Fillet, Hole,
+    Joint, JointEnd, Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve,
+    Row, Section, Shell, Side, Spot, Start, Sweep, Target, Thread, Threaded, Through, Until, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
@@ -229,12 +229,28 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             open: _,
             thin: _,
             operation: _,
-            start: _,
-            extent: _,
+            start,
+            extent,
             bodies: _,
             joined: _,
             forward: _,
         }) => {
+            match start {
+                Some(Start::On(until)) => self::until(until, visit),
+                Some(Start::Offset(_)) | None => {}
+            }
+            match extent {
+                Extent::To { until, taper: _ } => self::until(until, visit),
+                Extent::Sides { one, two } => {
+                    for Side { end, taper: _ } in [one, two] {
+                        match end {
+                            Far::To(until) => self::until(until, visit),
+                            Far::Distance(_) | Far::All {} => {}
+                        }
+                    }
+                }
+                Extent::Distance { .. } | Extent::Symmetric { .. } | Extent::All { .. } => {}
+            }
             areas(faces, visit);
             visit(Reference::Profiles(profiles), None)
         }
@@ -376,6 +392,14 @@ fn areas(faces: &mut [Area], visit: &mut dyn FnMut(Reference, Option<&str>)) {
     for Area { face, round } in faces {
         round.clear();
         visit(Reference::Face(face), None);
+    }
+}
+
+fn until(Until { what, offset: _ }: &mut Until, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match what {
+        Target::Plane(r) => plane(r, visit),
+        Target::Face(face) => visit(Reference::Face(face), None),
+        Target::Vertex(vertex) => visit(Reference::Vertex(vertex), None),
     }
 }
 

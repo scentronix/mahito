@@ -791,6 +791,263 @@ fn the_inside_of_an_open_profile_is_what_it_bounds() {
     }
 }
 
+/// The bodies of a cut, join or intersection are chosen when it is made. None of what changes later about how
+/// far it goes, where it starts or how thick it is takes another one.
+#[test]
+fn a_changed_extent_keeps_its_bodies() {
+    // Two plates of 16 cm³ on top of each other, and a square above them that is cut into the upper one.
+    let plates = "
+        box(0, 0, 4, 4, '10 mm')
+        const on = sketch(plane(10)); rect(on, 0, 0, 4, 4); extrude(prof(on), '10 mm')
+        const top = square(1, 2, plane(20))";
+    let deeper = [
+        (
+            "through everything above",
+            "const it = make(top, (i) => i.setTwoSidesExtent(all(), dist(5), deg(0), deg(0)), CUT)
+             it.extentTwo.distance.expression = '15 mm'",
+            15.0,
+        ),
+        (
+            "leaning",
+            "const it = make(top, (i) => i.setTwoSidesExtent(dist(5), dist(5), deg(5), deg(0)), CUT)
+             it.extentTwo.distance.expression = '15 mm'",
+            15.0,
+        ),
+        (
+            "from an offset",
+            "const it = from(off(5), (i) => i.setDistanceExtent(false, mm(-10)), top, CUT)
+             it.startExtent.offset.expression = '-5 mm'",
+            15.5,
+        ),
+        (
+            "thin",
+            "const it = make(top, (i) => { i.setDistanceExtent(false, mm(-5)); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1)) }, CUT)
+             it.extentOne.distance.expression = '-15 mm'",
+            15.64,
+        ),
+        (
+            "from a face",
+            "const s = sketch(plane(20)); rect(s, 1, 1, 2, 2); const post = extrude(prof(s), '5 mm').bodies.item(0)
+             const it = make(flat(post, 'z', false), (i) => i.setDistanceExtent(false, mm(5)), CUT)
+             it.extentOne.distance.expression = '15 mm'",
+            15.5,
+        ),
+    ];
+    let volumes = |script: &str| {
+        let (model, _) = build(&format!("{script}\nreturn it")).unwrap_or_else(|e| panic!("{script}: {e}"));
+        let wrong = carried(script, &model);
+        assert!(wrong.is_empty(), "{wrong}");
+        model.bodies().iter().map(|b| b.brep().volume).collect::<Vec<_>>()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for (name, script, left) in deeper {
+        let is = volumes(&format!("{plates}\n{script}"));
+        // The thin one leaves a plug of the upper plate as well, and the post with the face has 0.5 cm³.
+        assert!(near(is[0], 16.0) && near(is[1..].iter().sum(), left), "{name}: {is:?}");
+    }
+    // One of two blocks on either side of the profile, which a revolution then turns to as well.
+    let blocks = "
+        const block = (z) => { const s = sketch(plane(z)); rect(s, 0, 0, 3, 2); extrude(prof(s), '5 mm') }
+        block(5); block(-10)";
+    let turned = |change: &str| {
+        volumes(&format!(
+            "{blocks}\nconst s = sketch(); rect(s, 1, 0, 2, 1)
+             const input = revolves.createInput(prof(s), root.yConstructionAxis, CUT)
+             input.setTwoSideAngleExtent(deg(90), deg(5)); const it = revolves.add(input); {change}"
+        ))
+    };
+    let (was, is) = (turned(""), turned("it.extentDefinition.angleTwo.expression = '90 deg'"));
+    assert!(was[0] < 2.9 && near(was[1], 3.0) && is.iter().zip(&was).all(|(a, b)| near(*a, *b)), "{was:?} {is:?}");
+}
+
+/// The same for ends and starts at something else: a slab with a slanted underside and one with a slanted top.
+const ENDS: &str = r#"
+const wedge = (points) => make(outline(points.map(([x, z]) => [x, 0, z]), XZ), (i) => i.setTwoSidesExtent(dist(30), dist(20))).bodies.item(0)
+const slab = () => wedge([[-2, 3], [3, 4], [3, 6], [-2, 6]]), floor = () => wedge([[-2, -1], [3, 0.5], [3, -3], [-2, -3]])
+const slanted = (body) => body.faces.toArray().find((f) => { const n = f.evaluator.getNormalAtPoint(f.pointOnFace)[1]; return Math.abs(n.z) > 0.1 && Math.abs(n.x) > 0.1 })
+const roof = () => slanted(slab()), ramp = () => slanted(floor())
+const to = (e, d) => F.ToEntityExtentDefinition.create(e, false, d === undefined ? null : mm(d)), at = (e, d = 0) => F.FromEntityStartDefinition.create(e, mm(d))
+const until = (e, d, angle = 0, p = square(), way = UP) => make(p, (i) => i.setOneSideExtent(to(e, d), way, deg(angle)))
+const hinted = (e, z) => make(square(), (i) => { const t = to(e); t.directionHint = vector(0, 0, z); i.setOneSideExtent(t, UP) })
+const corner = () => slab().vertices.toArray().find((v) => Math.abs(v.geometry.z - 4) < 1e-6)
+const one = (d, angle = 0, way = UP) => (i) => i.setOneSideExtent(dist(d), way, deg(angle)), dot = () => disc(0.5, 0.5, 0.4)
+"#;
+
+fn ends(cases: &[Case]) {
+    let scripts: Vec<String> = cases.iter().map(|(_, script, ..)| format!("{BOX}{ENDS} {script}")).collect();
+    let cases = cases.iter().zip(&scripts).map(|((name, _, sizes, faces), script)| (*name, &**script, *sizes, *faces));
+    every(&cases.collect::<Vec<_>>());
+}
+
+fn no_end(cases: &[(&str, &str)]) {
+    let cases: Vec<(&str, String)> = cases.iter().map(|(words, s)| (*words, format!("{BOX}{ENDS} {s}"))).collect();
+    refused(&cases.iter().map(|(words, s)| (*words, s.as_str())).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_extrusion_goes_up_to_a_plane_a_face_or_a_vertex() {
+    ends(&[
+        ("a plane", "return until(plane(25))", [2.5, 12.0], 6),
+        ("a slanted face", "return until(roof())", [3.5, 16.0198039], 6),
+        ("a vertex", "return until(corner())", [4.0, 18.0], 6),
+        // A face is its whole plane, and the way given does not matter.
+        ("a small face", "return until(under(box(0.2, 0.2, 0.6, 0.6, 10, 20)))", [2.0, 10.0], 6),
+        ("a face beside it", "return until(under(box(3, 3, 4, 4, 10, 20)))", [2.0, 10.0], 6),
+        ("the other way", "return until(roof(), 0, 0, square(), DOWN)", [3.5, 16.0198039], 6),
+        ("a plane below", "return until(plane(-20))", [2.0, 10.0], 6),
+        ("a plane below, as hinted", "return hinted(plane(-20), -1)", [2.0, 10.0], 6),
+        ("a plane above, hinted down", "return hinted(plane(25), -1)", [2.5, 12.0], 6),
+        // An offset goes out of the face, along the normal of a plane, or along the profile's for a vertex.
+        ("5 mm off the face", "return until(roof(), 5)", [2.99009805, 13.9801961], 6),
+        ("5 mm into the face", "return until(roof(), -5)", [4.00990195, 18.05941171], 6),
+        ("5 mm off a plane below", "return until(plane(-20), 5, 0, square(), DOWN)", [1.5, 8.0], 6),
+        ("5 mm above a vertex", "return until(corner(), 5)", [4.5, 20.0], 6),
+        ("leaning to a plane", "return until(plane(20), 0, 10)", [3.74225536, 14.89624174], 6),
+        ("leaning to a face", "return until(roof(), 0, -5)", [1.79402868, 10.9023884], 6),
+        ("a round one, leaning", "return until(roof(), 0, 5, dot())", [3.45167789, 14.31937334], 3),
+        (
+            "two faces",
+            "const a = roof(), b = plane(-15); return make(square(), (i) => i.setTwoSidesExtent(to(a), to(b)))",
+            [5.0, 22.0198039],
+            6,
+        ),
+        (
+            "two faces on one side",
+            "const a = roof(), b = plane(15); return make(square(), (i) => i.setTwoSidesExtent(to(a), to(b)))",
+            [2.0, 10.0198039],
+            6,
+        ),
+        (
+            "a face and a distance",
+            "const a = roof(); return make(square(), (i) => i.setTwoSidesExtent(to(a), dist(10)))",
+            [4.5, 20.0198039],
+            6,
+        ),
+        (
+            "two leaning ways",
+            "const a = roof(), b = plane(-15); return make(square(), (i) => i.setTwoSidesExtent(to(a), to(b), deg(5), deg(-3)))",
+            [7.36245816, 27.2742746],
+            10,
+        ),
+        (
+            "joined",
+            "const a = roof(); return make(square(), (i) => i.setOneSideExtent(to(a), UP), JOIN)",
+            [66.0, 114.47529367],
+            11,
+        ),
+        (
+            "a boss beside the profile",
+            "const b = box(-1, -1, 2, 2, 30, 20); extrudes.addSimple((() => { const s = root.sketches.addWithoutEdges(plane(20)); rect(s, 1.25, 1.25, 1.75, 1.75); return prof(s) })(), mm(-10), JOIN); return until(b.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - 2) < 1e-6))",
+            [2.0, 10.0],
+            6,
+        ),
+    ]);
+}
+
+#[test]
+fn an_extrusion_starts_from_a_plane_or_a_face() {
+    ends(&[
+        ("a plane", "return from(at(plane(10)), one(20))", [2.0, 10.0], 6),
+        ("5 mm from a plane", "return from(at(plane(10), 5), one(20))", [2.0, 10.0], 6),
+        ("a slanted face", "return from(at(ramp()), one(20))", [2.0, 10.0880613], 6),
+        ("down from it", "return from(at(ramp()), one(20, 0, DOWN))", [2.0, 10.0880613], 6),
+        ("leaning", "return from(at(ramp()), one(20, 5))", [2.76335263, 12.33207432], 6),
+        ("leaning inwards", "return from(at(ramp()), one(20, -5))", [1.39305179, 8.15034557], 6),
+        (
+            "leaning both ways",
+            "return from(at(ramp()), (i) => i.setSymmetricExtent(mm(20), true, deg(5)))",
+            [2.36212576, 11.58306702],
+            10,
+        ),
+        ("symmetric", "return from(at(ramp()), (i) => i.setSymmetricExtent(mm(10), true))", [1.0, 6.0880613], 6),
+        ("round", "return from(at(ramp()), one(20), dot())", [1.00530965, 6.07612233], 3),
+        (
+            "from face to face",
+            "const a = ramp(), b = roof(); return from(at(a), (i) => i.setOneSideExtent(to(b), UP))",
+            [3.75, 17.06383455],
+            6,
+        ),
+        (
+            "from face to face, leaning",
+            "const a = ramp(), b = roof(); return from(at(a), (i) => i.setOneSideExtent(to(b), UP, deg(5)))",
+            [6.67546018, 23.68610748],
+            6,
+        ),
+        (
+            "from an offset to a face",
+            "const a = roof(); return from(off(10), (i) => i.setOneSideExtent(to(a), UP))",
+            [2.5, 12.0198039],
+            6,
+        ),
+        (
+            "from above it down to a face",
+            "const a = roof(); return from(off(50), (i) => i.setOneSideExtent(to(a), UP))",
+            [1.5, 8.0198039],
+            6,
+        ),
+    ]);
+}
+
+#[test]
+fn what_has_no_end_is_refused() {
+    no_end(&[
+        ("is square to the plane of its profile", "return until(flat(box(3, 0, 4, 1), 1, 0, 0))"),
+        ("is in the plane of its profile", "return until(XY)"),
+        ("a vertex", "const v = corner(); return from(at(v), one(20))"),
+        ("NEEDS_FUSION", "return from(at(ramp(), 1), one(20))"),
+        ("NEEDS_FUSION", "return from(at(ramp()), one(20, 5), dot())"),
+        // The underside of the block has a hole over the whole profile: Fusion makes nothing there.
+        (
+            "NEEDS_FUSION",
+            "const b = box(-1, -1, 2, 2, 30, 20); extrudes.addSimple((() => { const s = root.sketches.addWithoutEdges(plane(20)); rect(s, 0.2, 0.2, 0.8, 0.8); return prof(s) })(), mm(10), CUT); const s = sketch(); rect(s, 0.4, 0.4, 0.6, 0.6); return until(under(b), 0, 0, prof(s))",
+        ),
+        (
+            "Repeating an extrusion that goes up to something",
+            "const a = roof(), f = until(a), rows = root.features.rectangularPatternFeatures; return rows.add(rows.createInput(collection([f]), root.xConstructionAxis, value('2'), mm(20), F.PatternDistanceType.SpacingPatternDistanceType))",
+        ),
+    ]);
+}
+
+/// What an extrusion goes up to or starts from may move, and the offset may be changed: it keeps to the
+/// bodies it was given, and to the face.
+#[test]
+fn an_end_follows_its_face() {
+    let build = |script: &str| {
+        let (model, _) = build(&format!("{BOX}{ENDS}{script}\nreturn it")).unwrap_or_else(|e| panic!("{script}: {e}"));
+        let wrong = carried(script, &model);
+        assert!(wrong.is_empty(), "{wrong}");
+        model.bodies().iter().map(|b| b.brep().volume).collect::<Vec<_>>()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let post = "const post = box(3, 0, 4, 1, 20), it = until(top(post))";
+    let is = build(&format!("{post}; extrudes.item(0).extentOne.distance.expression = '35 mm'"));
+    assert!(near(is[1], 3.5), "it goes up with the face: {is:?}");
+    let is = build(&format!("{post}; it.extentOne.offset.expression = '2 mm'"));
+    assert!(near(is[1], 2.2), "and further by its offset: {is:?}");
+    // Two plates, and a cut down into the upper one that then goes to the bottom of the lower one.
+    let is = build(
+        "box(0, 0, 4, 4, 20); box(0, 0, 4, 4, 20, 20)
+         const s = root.sketches.addWithoutEdges(plane(40)); rect(s, 1, 1, 2, 2); const down = plane(30)
+         const it = make(prof(s), (i) => i.setOneSideExtent(to(down), UP), CUT)
+         down.definition.offset.expression = '10 mm'",
+    );
+    assert!(near(is[0], 32.0) && near(is[1], 30.0), "only the upper plate is cut: {is:?}");
+}
+
+/// Fusion makes one of the two, with a warning. The sides are those of where it starts.
+#[test]
+fn profiles_on_both_sides_of_an_end_are_refused() {
+    let start = "const s = root.sketches.addWithoutEdges(XY); rect(s, -2, 0, -1, 1); rect(s, 2, 0, 2.9, 1); const low = ramp()
+        const both = (z, more) => make(collection([prof(s, 0), prof(s, 1)]), (i) => { i.startExtent = at(low); i.setOneSideExtent(to(plane(z)), UP); more?.(i) })";
+    let both = |ways: &str| format!("{BOX}{ENDS}{start}\nreturn both({ways})");
+    let sides = "An extrusion of profiles on both sides";
+    refused(&[
+        (sides, &both("-3")),
+        (sides, &both("-3, (i) => i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1))")),
+    ]);
+    ends(&[("both under it", &format!("{start}\nreturn both(5)"), [1.35 + 0.1485, 9.91065824], 12)]);
+}
+
 /// A picture has the sketches in it that nothing was made from.
 #[test]
 fn a_sketch_with_a_wall_along_it_is_used() {
@@ -841,6 +1098,39 @@ fn a_taper_that_is_zero_for_now_is_kept() {
     let (b, h) = (1.0 + 4.0 * 5f64.to_radians().tan(), 2.0);
     assert!((sums(&bodies).0[0] - (144.0 - 2.0 * h / 3.0 * (1.0 + b + b * b))).abs() < 1e-8, "{bodies}");
     assert_eq!(carried("tilt", &model), "");
+}
+
+/// A side of several curves has the names of all of them. Curves come together and apart when a sketch changes, so
+/// what goes up to that side, or starts there, finds it by each.
+#[test]
+fn a_side_of_several_curves_is_found_by_any_of_its_names() {
+    let long = "const long = make(outline([[0, 0], [1, 0], [2, 0], [2, 1], [0, 1]]), one(10)).bodies.item(0), side = flat(long, 0, -1, 0)
+        const high = square(0.2, 0.8, plane(-20, XZ))";
+    let round = "const s = sketch(), arcs = s.sketchCurves.sketchArcs, a = arcs.addByCenterStartSweep(point(0, 0, 0), point(1, 0, 0), 1), b = arcs.addByCenterStartSweep(a.centerSketchPoint, a.endSketchPoint, Math.PI - 1)
+        line(s, b.endSketchPoint, a.startSketchPoint)
+        const long = make(prof(s), (i) => i.setSymmetricExtent(mm(40), true)).bodies.item(0), side = long.faces.toArray().find((f) => f.geometry.objectType.endsWith('Cylinder'))
+        const high = square(-0.4, 0.4, plane(20, XZ))";
+    for (name, script) in [
+        ("up to a flat one", format!("{long}\nmake(high, (i) => i.setOneSideExtent(to(side), UP))")),
+        ("from a flat one", format!("{long}\nfrom(at(side), one(10), high)")),
+        ("up to a round one", format!("{round}\nmake(high, (i) => i.setOneSideExtent(to(side), UP))")),
+        ("from a round one", format!("{round}\nfrom(at(side), one(10), high)")),
+    ] {
+        let (model, _) =
+            ask(&format!("return (() => {{ {BOX}{ENDS}{script}\n}})()")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let doc = model.doc.to_json();
+        let from = doc.rfind(":side:").expect("the side it is told by") + ":side:".len();
+        let names = &doc[from..from + doc[from..].find('"').expect("its end")];
+        let all: Vec<&str> = names.split('+').collect();
+        assert_eq!(all.len(), 2, "{name}: {names}");
+        let made = |model: &Model| model.bodies().last().map(|b| b.solid.points.clone());
+        for one in all {
+            let doc = format!("{}{one}{}", &doc[..from], &doc[from + names.len()..]);
+            let again = Model::new(Document::from_json(&doc).expect("a document")).expect("it is evaluated");
+            assert_eq!(again.first_issue(), None, "{name} by {one}");
+            assert!(made(&again) == made(&model), "{name} by {one}");
+        }
+    }
 }
 
 /// Copies of what these make are the same, wherever they go, and with what was done to them.
@@ -938,5 +1228,28 @@ fn what_is_done_to_the_new_ways_is_repeated_with_them() {
         let (model, told) = ask(&script).unwrap_or_else(|e| panic!("{made}: {e}"));
         assert!((told.as_f64().unwrap() - volume).abs() < 1e-7, "{made}: {told}, wanted {volume}");
         assert_eq!(carried(made, &model), "");
+    }
+}
+
+/// An image becomes one with a body that one of these made, along a wall and along what it goes up to.
+#[test]
+fn an_image_joins_what_the_new_ways_made() {
+    let up = "make(square(1, 2), (i) => i.setOneSideExtent(F.ToEntityExtentDefinition.create(plane(20), false), UP))";
+    for (script, wanted) in [
+        ("thin((i) => i.setOneSideExtent(dist(10), UP))", "plane(20, YZ)", [0.72, 13.84, 14.0]),
+        ("thin((i) => i.setOneSideExtent(dist(10), UP))", "XY", [0.72, 15.12, 10.0]),
+        (up, "plane(20, YZ)", [4.0, 16.0, 6.0]),
+        (up, "plane(20)", [4.0, 18.0, 6.0]),
+    ]
+    .map(|(f, plane, wanted)| {
+        (format!("{COPIES} const f = {f}; mirrored([f.bodies.item(0)], {plane}, true); return f"), wanted)
+    }) {
+        let (model, bodies) = build(&script).unwrap_or_else(|e| panic!("{script}: {e}"));
+        let (is, faces) = sums(&bodies);
+        assert!(
+            (is[0] - wanted[0]).abs() < 1e-7 && (is[1] - wanted[1]).abs() < 1e-7 && faces as f64 == wanted[2],
+            "{script}: {is:?}, {faces}"
+        );
+        assert_eq!(carried(&script, &model), "");
     }
 }

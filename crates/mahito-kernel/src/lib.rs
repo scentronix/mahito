@@ -7,6 +7,7 @@
 
 pub mod along;
 pub mod arrange;
+pub mod between;
 pub mod blend;
 pub mod boolean;
 pub mod brep;
@@ -30,6 +31,7 @@ mod taper;
 mod tree;
 pub mod wall;
 
+pub use between::between;
 pub use blend::{Blend, Blending, blend, tangent_chain};
 pub use boolean::{Op, United, combine};
 pub use brep::{Brep, BrepFace, Edge, EdgeCurve};
@@ -45,7 +47,7 @@ pub use overlap::{Overlap, overlap};
 pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid, UNKNOWN};
-pub use surface::Surface;
+pub use surface::{Flat, Surface};
 pub use sweep::{Leg, Path, sweep};
 
 #[cfg(test)]

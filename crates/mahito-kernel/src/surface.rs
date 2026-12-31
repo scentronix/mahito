@@ -677,6 +677,11 @@ impl Flat {
         Flat { n: -self.n, d: -self.d }
     }
 
+    /// Whether the two are one plane, whichever way each looks.
+    pub fn same(&self, other: &Flat) -> bool {
+        self.n.cross(other.n).len() < 1e-9 && self.dist(other.n * other.d).abs() < 1e-7
+    }
+
     /// Two axes of the plane: `x × y` is its normal.
     pub fn axes(&self) -> (V3, V3) {
         let x = self.n.any_perpendicular();
