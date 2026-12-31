@@ -545,7 +545,7 @@
       // How far it goes can only be asked for from before it.
       made.timelineObject.rollTo(true);
       const { distanceOne: one, distanceTwo: two, twistAngle: twist, taperAngle: taper } = made;
-      design.timeline.moveToEnd();
+      forward();
       christen(one ?? two, f.one, f.one.value !== 1);
       if (f.two && one && two) christen(two, f.two, f.two.value !== 1);
       christen(twist, f.twist, f.twist.value !== 0);
