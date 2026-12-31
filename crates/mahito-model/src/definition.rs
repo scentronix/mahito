@@ -99,9 +99,9 @@ impl Reference<'_> {
                 vec![seen.iter().map(|(model, i)| model.which_edge(*i, component, occurrence, r).map(hit)).collect()]
             }
             Reference::Profiles(refs) => {
-                let found: Vec<_> = seen.iter().map(|(model, _)| model.meant(refs)).collect();
+                let found: Vec<_> = seen.iter().map(|(model, _)| model.meant(refs).unwrap_or_default()).collect();
                 let hit = |i: usize, all: &Vec<(Vec<Found>, bool)>| {
-                    let region = all[i].0.first()?;
+                    let region = all.get(i)?.0.first()?;
                     let named = usize::from(region.curves.iter().any(|curve| refs[i].curves.contains(curve)));
                     Some(Hit { named, which: format!("{} {}", region.inside.x, region.inside.y) })
                 };
@@ -152,6 +152,12 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             for Entity { id: _, shape, construction: _, projected } in curves {
                 match shape {
                     Shape::Circle { centre: _, radius } => *radius = 0.0,
+                    Shape::Ellipse { centre: _, ends: _, major, minor }
+                    | Shape::EllipseArc { centre: _, start: _, end: _, major, minor } => {
+                        // Below zero it goes round the other way.
+                        (*major, *minor) = ([0.0; 2], minor.signum());
+                    }
+                    Shape::Spline { points: _, closed: _ } | Shape::ControlSpline { points: _, degree: _ } => {}
                     Shape::Line { start: _, end: _ } | Shape::Arc { centre: _, start: _, end: _ } => {}
                 }
                 projected.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));

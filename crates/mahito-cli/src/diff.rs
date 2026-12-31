@@ -561,14 +561,17 @@ fn redrawn(before: &Sketch, after: &Sketch) -> impl Iterator<Item = &'static str
     const NEAR: f64 = 1e-6;
     let projected = after.curves.iter().any(|curve| curve.projected.is_some());
     let far = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) > NEAR;
-    let radius = |sketch: &Sketch, id: &str| match sketch.curve(id)?.shape {
-        Shape::Circle { radius, .. } => Some(radius),
+    let radii = |sketch: &Sketch, id: &str| match sketch.curve(id)?.shape {
+        Shape::Circle { radius, .. } => Some([radius, 0.0]),
+        Shape::Ellipse { major, minor, .. } | Shape::EllipseArc { major, minor, .. } => {
+            Some([major[0].hypot(major[1]), minor])
+        }
         _ => None,
     };
     let points = after.points.iter().any(|p| before.point(&p.id).is_some_and(|q| far(p.at, q.at)));
     let radii = after.curves.iter().any(|curve| {
-        let (a, b) = (radius(before, &curve.id), radius(after, &curve.id));
-        a.zip(b).is_some_and(|(a, b)| (a - b).abs() > NEAR)
+        let (a, b) = (radii(before, &curve.id), radii(after, &curve.id));
+        a.zip(b).is_some_and(|(a, b)| far(a, b))
     });
     [("points", points), ("radii", radii)].into_iter().filter(move |(_, is)| *is && !projected).map(|(what, _)| what)
 }

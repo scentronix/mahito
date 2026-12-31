@@ -10,9 +10,10 @@ use crate::units::{Kind, Units};
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
 /// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
 /// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
-/// to, which they leave out or read otherwise, or with copies that touch, which they make one body. All others are
-/// of the first.
-pub const FORMAT: u32 = 3;
+/// to, which they leave out or read otherwise, or with copies that touch, which they make one body, and the
+/// fourth with an ellipse or a spline, for those before it to say that it needs a newer one. All others are of
+/// the first.
+pub const FORMAT: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -761,6 +762,7 @@ impl Document {
     /// The oldest format that says all there is in it.
     fn format(&self) -> u32 {
         let of = |f: &Feature| match &f.what {
+            What::Sketch(s) if s.curves.iter().any(|c| c.shape.is_free()) => 4,
             what if what.participants().is_some() => 3,
             What::Hole(h) if h.thread.is_some() => 2,
             What::Occurrence(o) if o.placed.is_some() || !o.pins.is_empty() => 2,

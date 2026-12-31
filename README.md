@@ -142,7 +142,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 
 **On its own:**
 
-- **Sketches** of lines, arcs and circles, with constraints and dimensions, and parameters with expressions and units.
+- **Sketches** of lines, arcs, circles, ellipses and splines, with constraints and dimensions, and parameters with expressions and units.
 - **Features**: extrude, revolve, sweep along lines and arcs, hole, tapped hole, thread, fillet, chamfer, shell, combine, mirror, rectangular and circular patterns.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
 - **Safe to try**: a script is one step of `undo`, one that fails changes nothing, and `--probe` shows what one would do and keeps nothing.
@@ -161,7 +161,7 @@ Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves
 
 - lofts, sweeps along other curves than lines and arcs, ribs, modelled and tapered threads, drafts, sheet metal, forms and surfaces;
 - moving, splitting, scaling and offsetting bodies or faces, and STEP import;
-- splines, ellipses, text and offsets in sketches, and construction axes, points and tilted planes;
+- bodies from a profile with an ellipse or a spline in it, text and offsets in sketches, and construction axes, points and tilted planes;
 - cylindrical, pin-slot, planar and ball joints, and as-built joints;
 - some fillets and shells where many faces meet, reported as `NEEDS_FUSION`;
 - toolpaths, drawings, simulation, and writing a `.f3d`.

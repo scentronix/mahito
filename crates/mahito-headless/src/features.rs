@@ -374,10 +374,7 @@ impl State {
     /// share a point, and until a point where more than one goes on.
     fn chained(&self, sketch: &str, id: &str) -> Got<Vec<String>> {
         let drawing = self.sketch(sketch)?;
-        let ends = |id: &str| match &drawing.curve(id)?.shape {
-            Shape::Line { start, end } | Shape::Arc { start, end, .. } => Some([start, end]),
-            Shape::Circle { .. } => None,
-        };
+        let ends = |id: &str| drawing.curve(id)?.shape.ends();
         let mut out = vec![id.to_owned()];
         let Some(own) = ends(id) else { return Ok(out) };
         for end in [1, 0] {
@@ -488,15 +485,15 @@ impl State {
         }
     }
 
-    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Value {
+    fn profile_obj(&mut self, refs: &[ProfileRef]) -> Got<Value> {
         let mut out = Vec::new();
-        for (r, (whole, _)) in refs.iter().zip(self.model.meant(refs)) {
-            let pieces = self.found(&r.sketch).into_iter().filter(|f| whole.iter().any(|w| w.covers(f)));
+        for (r, (whole, _)) in refs.iter().zip(self.model.meant(refs).map_err(failure)?) {
+            let pieces = self.found(&r.sketch)?.into_iter().filter(|f| whole.iter().any(|w| w.covers(f)));
             out.extend(pieces.map(|f| Obj::Profile(r.sketch.clone(), f)));
         }
         match <[Obj; 1]>::try_from(out) {
-            Ok([one]) => self.put(one),
-            Err(out) => self.fixed("core.ObjectCollection", out),
+            Ok([one]) => Ok(self.put(one)),
+            Err(out) => Ok(self.fixed("core.ObjectCollection", out)),
         }
     }
 
@@ -692,7 +689,7 @@ impl State {
         let or_null = |state: &mut State, obj: Option<Obj>| Some(obj.map_or(Value::Null, |o| state.put(o)));
         Ok(match (&what, prop) {
             (What::Extrude(e), _) => match prop {
-                "profile" => Some(self.profile_obj(&e.profiles)),
+                "profile" => Some(self.profile_obj(&e.profiles)?),
                 "operation" => operation(e.operation),
                 "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "extentType" => Some(
@@ -742,7 +739,7 @@ impl State {
                     }
                 }
             },
-            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)),
+            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)?),
             (What::Revolve(r), "operation") => operation(r.operation),
             (What::Revolve(_), "participantBodies") => Some(self.bodies_of(&self.model.listed(id))),
             (What::Revolve(r), "axis") => {
@@ -754,7 +751,7 @@ impl State {
                 Some(self.put(Obj::Extent(ExtentIn::Angle { angle, symmetric: r.symmetric })))
             }
             (What::Sweep(s), _) => match prop {
-                "profile" => Some(self.profile_obj(&s.profiles)),
+                "profile" => Some(self.profile_obj(&s.profiles)?),
                 "path" => {
                     let closed = self.model.sweep_closes(id, s).map_err(failure)?;
                     Some(self.put(Obj::SweepPath(component, s.path.clone().into(), closed)))

@@ -48,7 +48,11 @@ impl Api {
             if first == "enum" {
                 let key = words.next().unwrap_or_default();
                 let mut class = blank(Kind::Class, key);
-                class.consts = words.enumerate().map(|(i, name)| (name.to_owned(), i as f64)).collect();
+                // Counted from 0, but for those that say their number.
+                let told =
+                    |name: &str| name.split_once('=').and_then(|(name, n)| Some((name.to_owned(), n.parse().ok()?)));
+                class.consts =
+                    words.enumerate().map(|(i, name)| told(name).unwrap_or((name.to_owned(), i as f64))).collect();
                 api.add(key.to_owned(), class);
                 continue;
             }

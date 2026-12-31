@@ -1,0 +1,437 @@
+//! Ellipses and splines in sketches. Where a number has many digits, Fusion 2707.1.38 measured it.
+
+use serde_json::{Value as Json, json};
+
+use crate::tests::{built, open};
+
+const SHORT: &str = r#"
+const P = (g) => [g.x, g.y], pts = (list) => list.map(([x, y]) => point(x, y, 0)), at = (q) => P(q.geometry)
+const fitted = (s, list) => s.sketchCurves.sketchFittedSplines.add(collection(pts(list)))
+const steered = (s, list, degree = 3) => s.sketchCurves.sketchControlPointSplines.add(pts(list), degree)
+const ellipse = (s, c = [2, 3], m = [5, 3], p = [2, 4.5]) => s.sketchCurves.sketchEllipses.add(...pts([c, m, p]))
+const oval = (s, c, u, v, from, sweep) => s.sketchCurves.sketchEllipticalArcs.addByAngle(point(...c, 0), vector(...u, 0), vector(...v, 0), from, sweep)
+const says = (f) => { try { f(); return "nothing" } catch (e) { return `${e.code}: ${e.message}` } }
+const cps = (c) => c.geometry.controlPoints.map(P)
+const four = [[0, 0], [1, 2], [4, 1], [6, 3]]
+"#;
+
+fn script(text: &str) -> Json {
+    built(&open(), &format!("{SHORT}\n{text}"))
+}
+
+fn near(got: &Json, want: &Json, within: f64) -> bool {
+    match (got, want) {
+        (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b, within)),
+        (Json::Number(a), Json::Number(b)) => (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < within,
+        _ => got == want,
+    }
+}
+
+#[track_caller]
+fn is(got: &Json, want: Json) {
+    assert!(near(got, &want, 1e-9), "{got}\nis not\n{want}");
+}
+
+#[test]
+fn an_ellipse_is_drawn_as_fusion_draws_it() {
+    let got = script(
+        r#"
+        const s = sketch(), e = ellipse(s, [1, 2], [4, 3], [2, 3.5]), g = e.geometry, l = (l) => [at(l.startSketchPoint), at(l.endSketchPoint), l.isConstruction]
+        return [e.objectType.split("::").pop(), g.objectType.split("::").pop(), P(g.center), g.normal.z, P(g.majorAxis), g.majorRadius, g.minorRadius, P(e.majorAxis), e.majorAxisRadius, e.minorAxisRadius,
+          e.length, s.sketchCurves.sketchLines.count, s.sketchPoints.toArray().map(at), l(e.majorAxisLine), l(e.minorAxisLine), s.sketchCurves.sketchEllipses.count]"#,
+    );
+    let r = 3.162_277_660_168_38;
+    let (low, high) = ([0.608_075_242_330_902, 3.175_774_273_007_294], [1.391_924_757_669_098, 0.824_225_726_992_706]);
+    is(
+        &got,
+        json!([
+            "SketchEllipse",
+            "Ellipse3D",
+            [1, 2],
+            -1,
+            [0.948_683_298_050_514, 0.316_227_766_016_838],
+            r,
+            1.239_374_905_643_894,
+            [3, 1],
+            r,
+            1.239_374_905_643_894,
+            14.496_239_576_466_422,
+            2,
+            [[0, 0], [1, 2], [-2, 1], [4, 3], low, high],
+            [[-2, 1], [4, 3], true],
+            [low, high, true],
+            1
+        ]),
+    );
+}
+
+#[test]
+fn an_arc_of_an_ellipse_is_drawn_as_fusion_draws_it() {
+    let got = script(
+        r#"
+        const s = sketch(), about = (a) => { const g = a.geometry; return [P(g.center), g.normal.z, g.majorRadius, g.minorRadius, g.startAngle, g.endAngle, a.length, at(a.startSketchPoint), at(a.endSketchPoint)] }
+        const last = s.sketchCurves.sketchEllipticalArcs.addByEndPoints(point(0, 0, 0), vector(3, 0, 0), vector(0, 1, 0), point(0, 1, 0), point(3, 0, 0))
+        return [oval(s, [0, 0], [3, 0], [0, 1], 0.5, 1.2), oval(s, [0, 0], [3, 0], [0, 1], 0.5, -1.2), oval(s, [0, 0], [3, 0], [0, -1], 0.5, 1.2), last].map(about)"#,
+    );
+    let (a, b) = ([2.632_747_685_671_118, 0.479_425_538_604_203], [-0.386_533_482_886_574, 0.991_664_810_452_469]);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    is(
+        &got,
+        json!([
+            [[0, 0], 1, 3, 1, 0.5, 1.7, 3.097_582_610_585_203, a, b],
+            [
+                [0, 0],
+                1,
+                3,
+                1,
+                5.583_185_307_179_586,
+                6.783_185_307_179_586,
+                1.637_270_990_854_963,
+                [2.294_526_561_853_465, -0.644_217_687_237_691],
+                a
+            ],
+            [[0, 0], -1, 3, 1, 0.5, 1.7, 3.097_582_610_585_203, [a[0], -a[1]], [b[0], -b[1]]],
+            [[0, 0], 1, 3, 1, quarter, 4.0 * quarter, 10.023_669_915_801_639, [0, 1], [3, 0]],
+        ]),
+    );
+}
+
+#[test]
+fn a_fitted_spline_follows_its_points() {
+    let got = script(
+        r#"
+        const s = sketch(), c = fitted(s, [[0, 0], [2, 1], [5, 0]]), g = c.geometry, first = cps(c), out = [c.fitPoints.count, g.degree, g.controlPointCount, g.knotCount, g.isClosed]
+        c.isClosed = true
+        out.push([c.geometry.controlPointCount, c.geometry.knotCount, c.geometry.isClosed, c.geometry.isPeriodic, s.profiles.count, c.geometry.getData().length])
+        c.isClosed = false; c.fitPoints.item(1).move(vector(1, 1, 0)); c.fitPoints.item(1).move(vector(-1, -1, 0))
+        return [out, first.slice(0, 4), cps(c).slice(0, 4)]"#,
+    );
+    let points = json!([
+        [0, 0],
+        [0.077_075_503_3, 0.078_371_021_4],
+        [0.233_308_125_1, 0.227_996_733_2],
+        [0.473_902_107_8, 0.431_085_608_7]
+    ]);
+    assert!(near(&got[1], &points, 1e-10) && near(&got[2], &points, 1e-10), "{got}");
+    assert_eq!(got[0], json!([3, 5, 15, 21, false, [20, 20, true, true, 1, 7]]));
+}
+
+/// The strength of a tangent is kept, and with one at each end both get the mean.
+#[test]
+fn a_spline_runs_along_the_lines_at_its_ends() {
+    let got = script(
+        r#"
+        const s = sketch(), c = fitted(s, four), out = []
+        const end = line(s, c.endSketchPoint, point(8, 3.5, 0)), g = s.geometricConstraints, show = () => { const all = cps(c); out.push([all[1], all.at(-2)]) }
+        const first = g.addTangent(end, c); show()
+        c.fitPoints.item(1).move(vector(0.4, -0.7, 0)); show()
+        c.fitPoints.item(1).move(vector(-0.4, 0.7, 0)); show()
+        g.addTangent(line(s, c.startSketchPoint, point(-2, 0, 0)), c); show()
+        const none = sketch(), d = fitted(none, four), a = none.sketchCurves.sketchArcs.addByCenterStartSweep(point(6, 5, 0), d.endSketchPoint, 1)
+        none.geometricConstraints.addTangent(d, a); out.push([cps(d)[1], cps(d).at(-2)])
+        return [out, first.objectType.split("::").pop(), first.curveTwo.fitPoints.count]"#,
+    );
+    let one = json!([[-0.030_499_693_270_162, 0.210_602_318_717_911], [5.823_853_035_650_268, 2.955_963_258_912_567]]);
+    is(
+        &got,
+        json!([
+            [
+                one,
+                [[0.012_909_329_015_678, 0.134_604_692_892_741], [5.833_311_787_399_902, 2.958_327_946_849_976]],
+                one,
+                [[-0.297_775_825_336_003, 0], [5.797_391_363_204_18, 2.949_347_840_801_045]],
+                [[-0.034_507_132_311_209, 0.220_317_009_571_325], [5.805_687_294_904_473, 3]],
+            ],
+            "TangentConstraint",
+            4
+        ]),
+    );
+}
+
+#[test]
+fn a_tangent_handle_turns_the_end_of_a_spline() {
+    let got = script(
+        r#"
+        const s = sketch(), c = fitted(s, [[0, 0], [1, 0], [1, 2]]), before = cps(c)[1], none = c.getTangentHandle(c.startSketchPoint)
+        const h = c.activateTangentHandle(c.startSketchPoint), out = [none, at(h.startSketchPoint), at(h.endSketchPoint), cps(c)[1]], k = s.geometricConstraints.item(0)
+        out.push(k.objectType.split("::").pop(), at(k.point), s.sketchCurves.sketchLines.count, c.activateTangentHandle(c.startSketchPoint).equals(h), h.isConstruction)
+        s.geometricConstraints.addHorizontal(h); out.push(h.length)
+        const d = s.sketchDimensions.addDistanceDimension(h.startSketchPoint, h.endSketchPoint, F.DimensionOrientations.AlignedDimensionOrientation, point(0, 1, 0))
+        d.parameter.value = 2; out.push(cps(c)[1])
+        c.startSketchPoint.move(vector(-1, -1, 0)); out.push(at(h.startSketchPoint), at(h.endSketchPoint))
+        c.startSketchPoint.move(vector(1, 1, 0)); d.deleteMe(); h.deleteMe()
+        out.push(c.getTangentHandle(c.startSketchPoint), cps(c)[1])
+        return out"#,
+    );
+    let (free, half) =
+        ([0.067_240_913_987_093, -0.028_528_077_607_313], [0.419_311_455_447_164, -0.177_899_868_299_354]);
+    let long = 2.0 * f64::hypot(half[0], half[1]);
+    is(
+        &got,
+        json!([
+            null,
+            [-half[0], -half[1]],
+            half,
+            free,
+            "MidPointConstraint",
+            [0, 0],
+            0,
+            true,
+            false,
+            long,
+            [0.154_235_148_816_428, 0],
+            [-2, -1],
+            [0, -1],
+            null,
+            free
+        ]),
+    );
+}
+
+#[test]
+fn a_control_point_spline_is_drawn_towards_its_points() {
+    let got = script(
+        r#"
+        const s = sketch(), list = [[0, 0], [1, 2], [3, 2.5], [4, -1], [6, 0.5]], c = steered(s, list), g = c.geometry
+        const out = [g.degree, g.knots, cps(c), c.controlPoints.length, c.controlFrameLines.map((l) => l.isConstruction), c.degree, s.sketchCurves.sketchLines.count, s.sketchPoints.count]
+        c.controlPoints[1].move(vector(0.5, -1, 0)); out.push(cps(c)[1], c.geometry.knots)
+        const few = steered(s, list.slice(0, 3), 5), a = s.sketchPoints.add(point(20, 0, 0))
+        const round = s.sketchCurves.sketchControlPointSplines.add([a, ...pts([[22, 3], [25, 2], [24, -2]]), a], F.SplineDegrees.SplineDegreeThree)
+        out.push(few.geometry.degree, few.degree, round.geometry.isClosed, round.geometry.isPeriodic)
+        return out"#,
+    );
+    let knots = json!([0, 0, 0, 0, 0.5, 1, 1, 1, 1]);
+    is(
+        &got,
+        json!([
+            3,
+            knots,
+            [[0, 0], [1, 2], [3, 2.5], [4, -1], [6, 0.5]],
+            5,
+            [true, true, true, true],
+            3,
+            4,
+            6,
+            [1.5, 1],
+            knots,
+            2,
+            5,
+            true,
+            false
+        ]),
+    );
+}
+
+#[test]
+fn constraints_and_dimensions_hold_them_as_in_fusion() {
+    let got = script(
+        r#"
+        const shape = (e) => [at(e.centerSketchPoint), e.majorAxisRadius, e.minorAxisRadius, P(e.geometry.majorAxis)], kinds = (s) => s.sketchDimensions.toArray().map((d) => d.objectType.split("::").pop())
+        const out = []
+        { const s = sketch(), e = ellipse(s), q = s.sketchPoints.add(point(4, 5, 0)); s.geometricConstraints.addCoincident(q, e); out.push(shape(e), at(q)) }
+        { const s = sketch(), c = fitted(s, [[0, 0], [1, 2], [4, 1]]), q = s.sketchPoints.add(point(2.5, 3, 0)); s.geometricConstraints.addCoincident(q, c); out.push(at(q), c.fitPoints.toArray().map(at)) }
+        { const s = sketch(), e = ellipse(s), D = s.sketchDimensions, a = D.addEllipseMajorRadiusDimension(e, point(1, 1, 0)), b = D.addEllipseMinorRadiusDimension(e, point(1, 1, 0))
+          out.push([a.parameter.expression, b.parameter.expression, a.ellipse.equals(e)], kinds(s)); a.parameter.value = 4; b.parameter.value = 1; out.push(shape(e))
+          const g = s.geometricConstraints; g.addHorizontal(e.majorAxisLine); const before = s.isFullyConstrained; e.centerSketchPoint.isFixed = true; out.push([before, s.isFullyConstrained]) }
+        { const s = sketch(), e = ellipse(s); e.centerSketchPoint.move(vector(1, 1, 0)); out.push(shape(e), at(e.majorAxisLine.startSketchPoint)) }
+        { const s = sketch(), c = fitted(s, four), r = []; for (const p of c.fitPoints.toArray()) { p.isFixed = true; r.push(s.isFullyConstrained) } out.push(r) }
+        { const s = sketch(), a = oval(s, [2, 3], [3, 0], [0, 1.5], 0.4, 1.8); for (const p of s.sketchPoints.toArray()) p.isFixed = true; out.push(s.isFullyConstrained) }
+        { const s = sketch(), e = ellipse(s), c = circle(s, 4, 2, 1), g = s.geometricConstraints; c.centerSketchPoint.isFixed = true; g.addConcentric(c, e); out.push(shape(e)) }
+        return out"#,
+    );
+    is(
+        &got,
+        json!([
+            [[2, 3], 3, 1.5, [1, 0]],
+            [3.727_536_422_003_484, 4.226_337_831_783_253],
+            [2.166_777_705_325_739, 1.950_792_889_328_308],
+            [[0, 0], [1, 2], [4, 1]],
+            ["30 mm", "15 mm", true],
+            ["SketchEllipseMajorRadiusDimension", "SketchEllipseMinorRadiusDimension"],
+            [[2, 3], 4, 1, [1, 0]],
+            [false, true],
+            [[3, 4], 3, 1.5, [1, 0]],
+            [0, 4],
+            [false, false, false, true],
+            false,
+            [[4, 2], 3, 1.5, [1, 0]],
+        ]),
+    );
+}
+
+/// What is not known to come out as in Fusion is refused, and so is what Fusion refuses.
+#[test]
+fn what_is_not_known_is_refused() {
+    let got = script(
+        r#"
+        const s = sketch(), c = s.sketchCurves, g = s.geometricConstraints, f = fitted(s, four), p = steered(s, [[0, 9], [1, 8], [3, 9], [4, 8]]), e = ellipse(s, [9, 9], [12, 9], [9, 10])
+        const three = fitted(s, [[20, 0], [21, 1], [23, 0]]), l = line(s, three.endSketchPoint, point(25, 0, 0)), far = line(s, point(0, 20, 0), point(5, 21, 0)), a = oval(s, [30, 0], [3, 0], [0, 1], 0.5, 1.2)
+        const profile = (() => { const s = sketch(); ellipse(s); rect(s, 9, 9, 10, 10); return s })(), [free, plain] = [0, 1].map((i) => prof(profile, i))
+        const fusion = {
+          twice: () => fitted(s, [[0, 0], [1, 0], [0, 0]]), inner: () => f.activateTangentHandle(f.fitPoints.item(1)), many: () => f.activateTangentHandle(f.startSketchPoint),
+          steered: () => g.addTangent(line(s, p.endSketchPoint, point(9, 5, 0)), p), axis: () => e.majorAxisLine.endSketchPoint.move(vector(0, 1, 0)), arc: () => a.startSketchPoint.move(vector(0, 1, 0)),
+          line: () => e.minorAxisLine.deleteMe(), frame: () => p.controlFrameLines[0].deleteMe(), fit: () => f.fitPoints.item(1).deleteMe(), perimeter: () => free.areaProperties().perimeter, loops: () => free.profileLoops,
+          extrude: () => extrude(free, "5 mm"), path: () => root.features.sweepFeatures.createInput(plain, root.features.createPath(f, false), NEW), two: () => g.addTangent(e, a),
+          across: () => g.addPerpendicular(l, e), across2: () => g.addPerpendicular2(l, e), centre: () => a.centerSketchPoint.move(vector(1, 0, 0)),
+          tangent: () => { far.startSketchPoint.isFixed = far.endSketchPoint.isFixed = true; g.addTangent(far, e) },
+          turned: () => { const b = ellipse(s, [70, 0], [72, 1], [69.5, 1]), t = line(s, point(60, 3, 0), point(80, 3.4, 0)); for (const q of [b.centerSketchPoint, t.startSketchPoint, t.endSketchPoint]) q.isFixed = true; g.addTangent(t, b) },
+          stuck: () => { const q = s.sketchPoints.add(point(3, 40, 0)); q.isFixed = true; g.addCoincident(q, e) },
+          handled: () => { g.addTangent(l, three); three.activateTangentHandle(three.startSketchPoint) },
+        }
+        const wrong = {
+          one: () => fitted(s, [[0, 0]]), closed: () => { fitted(s, [[0, 30], [1, 30]]).isClosed = true }, degree: () => steered(s, [[0, 0], [1, 2], [3, 0], [4, 4], [5, 5]], 4), lone: () => steered(s, [[0, 0]]),
+          beyond: () => ellipse(s, [0, 0], [3, 0], [4, 1]), flat: () => ellipse(s, [0, 0], [3, 0], [2, 0]), level: () => ellipse(s, [2, 3], [2.5, 3.5], [1, 5]), skew: () => oval(s, [0, 0], [3, 0], [0.5, 1], 0.5, 1.2), full: () => oval(s, [0, 0], [3, 0], [0, 1], 0, 2 * Math.PI),
+          off: () => c.sketchEllipticalArcs.addByEndPoints(point(0, 0, 0), vector(3, 0, 0), vector(0, 1, 0), point(5, 1, 0), point(1, 2, 0)), away: () => g.addTangent(far, f), circle: () => g.addTangent(circle(s, 40, 0, 1), f),
+          equal: () => g.addEqual(circle(s, 50, 0, 1), e), middle: () => g.addMidPoint(s.sketchPoints.add(point(3, 4, 0)), f), concentric: () => g.addConcentric(circle(s, 60, 0, 1), f), again: () => g.addTangent(l, three),
+          radius: () => s.sketchDimensions.addRadialDimension(e, point(0, 0, 0)), arcs: () => s.sketchDimensions.addEllipseMajorRadiusDimension(a, point(0, 0, 0)), smooth: () => g.addSmooth(l, f),
+        }
+        const each = (all) => Object.fromEntries(Object.entries(all).map(([name, f]) => [name, says(f)]))
+        return [each(fusion), each(wrong), extrude(plain, "5 mm").bodies.item(0).volume]"#,
+    );
+    for (name, says) in got[0].as_object().unwrap() {
+        assert!(says.as_str().unwrap().starts_with("NEEDS_FUSION: "), "{name}: {says}");
+    }
+    for (name, says) in got[1].as_object().unwrap() {
+        let says = says.as_str().unwrap();
+        assert!(!says.starts_with("nothing") && !says.starts_with("INTERNAL"), "{name}: {says}");
+    }
+    is(&got[2], json!(0.5));
+}
+
+/// The axes of an ellipse stay on its centre, whatever is done to that.
+#[test]
+fn an_ellipse_stays_in_one_piece() {
+    let got = script(
+        r#"
+        const all = (e) => [e.centerSketchPoint, e.majorAxisLine.startSketchPoint, e.majorAxisLine.endSketchPoint].map(at), out = []
+        { const s = sketch(), e = ellipse(s); e.centerSketchPoint.isFixed = true; out.push(e.centerSketchPoint.move(vector(0.7, 0.3, 0)), all(e)) }
+        { const s = sketch(), e = ellipse(s), q = s.sketchPoints.add(point(4, 4, 0)); e.centerSketchPoint.isFixed = true; q.merge(e.centerSketchPoint); out.push(all(e)) }
+        return out"#,
+    );
+    is(&got, json!([true, [[2, 3], [-1, 3], [5, 3]], [[4, 4], [1, 4], [7, 4]]]));
+}
+
+/// Each says what helps, and that does help.
+#[test]
+fn what_is_refused_says_what_to_do() {
+    let got = script(
+        r#"
+        const s = sketch(), g = s.geometricConstraints, hint = (f) => { try { f(); return "nothing" } catch (e) { return `${e.code}: ${e.hint}` } }
+        const fixed = (q) => { q.isFixed = true; return q }, out = []
+        { const q = fixed(s.sketchPoints.add(point(3, 40, 0))), e = ellipse(s); out.push(hint(() => g.addCoincident(q, e))); q.isFixed = false; g.addCoincident(q, e) }
+        { const l = line(s, point(0, 20, 0), point(5, 21, 0)), e = ellipse(s); fixed(l.startSketchPoint); fixed(l.endSketchPoint)
+          out.push(hint(() => g.addTangent(l, e))); fixed(e.centerSketchPoint); out.push(hint(() => g.addTangent(l, e)))
+          fixed(e.majorAxisLine.endSketchPoint); l.endSketchPoint.isFixed = false; g.addTangent(l, e) }
+        { const e = ellipse(s, [50, 0], [52, 1], [49.5, 1]); out.push(hint(() => g.addHorizontal(e.majorAxisLine))); fixed(e.centerSketchPoint); g.addHorizontal(e.majorAxisLine) }
+        { const q = s.sketchPoints.add(point(30, 5, 0)), a = oval(s, [30, 0], [3, 0], [0, 1], 0.5, 1.2), up = () => g.addVerticalPoints(q, a.startSketchPoint)
+          fixed(q); fixed(a.centerSketchPoint); out.push(hint(up)); fixed(a.startSketchPoint); fixed(a.endSketchPoint); q.isFixed = false; up() }
+        { const e = ellipse(s, [70, 0], [73, 0], [70, 1]), c = e.centerSketchPoint, end = fixed(e.minorAxisLine.endSketchPoint), move = () => c.move(vector(1, 0, 0)); out.push(hint(move)); end.isFixed = false; move() }
+        return out"#,
+    );
+    let starts = [
+        "Let go of the point",
+        "Fix its centre and an end",
+        "Fix its centre and an end",
+        "Fix its centre first",
+        "Fix its centre and both",
+        "Let go of that end",
+    ];
+    for (i, start) in starts.iter().enumerate() {
+        assert!(got[i].as_str().unwrap().starts_with(&format!("NEEDS_FUSION: {start}")), "{}", got[i]);
+    }
+}
+
+/// The area and the centroid are those of the curves, and not of the straight pieces they are taken as.
+#[test]
+fn a_profile_with_an_ellipse_round_it_is_measured() {
+    let got = script(
+        r#"
+        const s = sketch(), e = ellipse(s); circle(s, 3, 3, 0.5); const half = oval(s, [20, 1], [3, 0], [0, 2], 0, Math.PI); line(s, half.startSketchPoint, half.endSketchPoint)
+        return s.profiles.toArray().map((p) => p.areaProperties()).map((a) => [a.area, a.centroid.x, a.centroid.y]).sort((p, q) => p[0] - q[0])"#,
+    );
+    let pi = std::f64::consts::PI;
+    let ring = pi * (4.5 - 0.25);
+    is(
+        &got,
+        json!([
+            [pi * 0.25, 3, 3],
+            [pi * 3.0, 20, 1.0 + 8.0 / (3.0 * pi)],
+            [ring, (pi * 4.5 * 2.0 - pi * 0.25 * 3.0) / ring, 3],
+        ]),
+    );
+}
+
+/// With a circle cut where it begins, and a part of an ellipse that was typed in to six decimals.
+#[test]
+fn a_profile_beside_an_ellipse_is_what_is_drawn() {
+    let got = script(
+        r#"
+        const s = sketch(); circle(s, 0, 0.3, 1); line(s, point(1, 0.1 + 0.2, 0), point(-1, 0.1 + 0.2, 0)); ellipse(s, [5, 5], [6, 5], [5, 5.5])
+        const half = s.profiles.toArray().find((p) => p.areaProperties().area < 4)
+        const t = sketch(), k = Math.PI / 6; ellipse(t, [0, 0], [2 * Math.cos(k), 2 * Math.sin(k)], [-Math.sin(k), Math.cos(k)])
+        oval(t, [0, 0], [1.732051, 1], [-0.5, 0.866025], 0, Math.PI); circle(t, 1.488825, 0.98328, 0.2)
+        return [extrude(half, "10 mm").bodies.item(0).volume, t.profiles.toArray().reduce((sum, p) => sum + p.areaProperties().area, 0)]"#,
+    );
+    let pi = std::f64::consts::PI;
+    assert!(near(&got, &json!([pi / 2.0, pi * 2.0]), 1e-5), "{got}");
+}
+
+/// Three ellipses that touch, of which the small one came out both inside and outside another. A feature of
+/// another sketch is none the worse for it.
+#[test]
+fn regions_that_cannot_be_told_apart_are_refused() {
+    let got = script(
+        r#"
+        const s = sketch(), draw = (x, y, u, v, r) => { const l = Math.hypot(u, v); ellipse(s, [x, y], [x + u, y + v], [x - v / l * r, y + u / l * r]) }
+        draw(0.7521731909322571, 0.12374391827353204, -3.8701838822890093, 0.13814879223738274, 1.1185497260406134)
+        draw(0.7520183051080254, 0.12485924178408858, -3.874026253356439, 0.1382859482326631, 1.1196602373846578)
+        draw(0.7381055295524945, -0.27035606227427933, -2.505728853539018, 0.08944366090069078, 0.7241987481484812)
+        return [says(() => s.profiles.count), box(0, 0, 1, 1, "10 mm").bodies.item(0).volume]"#,
+    );
+    assert!(got[0].as_str().unwrap().starts_with("NEEDS_FUSION: "), "{got}");
+    is(&got[1], json!(1));
+}
+
+/// A dimension is no way round what cannot be moved by hand, and does not turn an ellipse inside out.
+#[test]
+fn a_dimension_does_not_shape_what_it_does_not_measure() {
+    for text in [
+        "const s = sketch(), a = oval(s, [30, 0], [3, 0], [0, 1], 0.5, 1.2); a.centerSketchPoint.isFixed = true
+        s.sketchDimensions.addDistanceDimension(a.centerSketchPoint, a.startSketchPoint, F.DimensionOrientations.AlignedDimensionOrientation, point(1, 1, 0)).parameter.value += 0.3",
+        "const s = sketch(), e = ellipse(s, [0, 0], [2, 1], [-0.5, 1])
+        s.sketchDimensions.addDistanceDimension(e.minorAxisLine.startSketchPoint, e.majorAxisLine.endSketchPoint, F.DimensionOrientations.VerticalDimensionOrientation, point(1, 1, 0)).parameter.value = 4",
+    ] {
+        let host = open();
+        built(&host, &format!("{SHORT}\n{text}"));
+        assert_eq!(host.model().first_issue().map(|issue| issue.code), Some("NEEDS_FUSION"), "{text}");
+    }
+}
+
+/// Not of the straight pieces it is taken as.
+#[test]
+fn a_profile_ends_where_its_curves_do() {
+    let got = script(
+        r#"
+        const s = sketch(), a = oval(s, [1, 2], [30, 0], [0, 10], 0.5, 1.2); line(s, a.endSketchPoint, a.startSketchPoint)
+        const { minPoint: p, maxPoint: q } = s.profiles.item(0).boundingBox, [[l], [r]] = [a.endSketchPoint, a.startSketchPoint].map(at)
+        return [p.x - l, p.y - at(a.startSketchPoint)[1], q.x - r, q.y]"#,
+    );
+    is(&got, json!([0, 0, 0, 12]));
+}
+
+/// The Mahitos before this one refuse such a document with words.
+#[test]
+fn only_sketches_with_them_need_the_fourth_format() {
+    let format = |text: &str| {
+        let host = open();
+        built(&host, &format!("{SHORT}\n{text}"));
+        let text = host.model().doc.to_json();
+        assert_eq!(mahito_model::Document::from_json(&text).map(|d| d.to_json()).as_ref(), Ok(&text));
+        serde_json::from_str::<Json>(&text).unwrap()["mahito"].clone()
+    };
+    assert_eq!(format("circle(sketch(), 0, 0, 1)"), 1);
+    for draw in ["ellipse(s)", "oval(s, [0, 0], [3, 0], [0, 1], 0, 1)", "fitted(s, four)", "steered(s, four)"] {
+        assert_eq!(format(&format!("const s = sketch(); {draw}")), 4, "{draw}");
+        assert_eq!(format(&format!("const s = sketch(); {draw}.deleteMe(); if (s.sketchCurves.count) throw 1")), 1);
+    }
+}

@@ -37,7 +37,7 @@ impl ModelError {
         ModelError::new("NEEDS_FUSION", format!("{what} is not something Mahito's own kernel can do."))
     }
 
-    fn model(message: impl Into<String>) -> ModelError {
+    pub(crate) fn model(message: impl Into<String>) -> ModelError {
         ModelError::new("MODEL_ERROR", message)
     }
 }
@@ -772,22 +772,22 @@ impl Model {
         self.now().and_then(|s| s.places.get(occurrence)).copied().unwrap_or(Frame::WORLD)
     }
 
-    pub fn profiles(&self, sketch: &str) -> Vec<Found> {
-        self.doc.sketch(sketch).map_or_else(Vec::new, |s| s.profiles(|curve| format!("{sketch}.{curve}")))
+    pub fn profiles(&self, sketch: &str) -> Result<Vec<Found>> {
+        self.doc.sketch(sketch).map_or(Ok(Vec::new()), |s| s.profiles(|curve| format!("{sketch}.{curve}")))
     }
 
     /// The regions that each of a feature's references to profiles means, and whether it is as it was.
-    pub fn meant(&self, refs: &[ProfileRef]) -> Vec<(Vec<Found>, bool)> {
+    pub fn meant(&self, refs: &[ProfileRef]) -> Result<Vec<(Vec<Found>, bool)>> {
         let mut out = vec![(Vec::new(), false); refs.len()];
         for id in sketches(refs) {
             let Some(sketch) = self.doc.sketch(id) else { continue };
             let (places, own): (Vec<usize>, Vec<&ProfileRef>) =
                 refs.iter().enumerate().filter(|(_, r)| r.sketch == *id).unzip();
-            for (i, found) in places.into_iter().zip(sketch.meant(&own, |curve| format!("{id}.{curve}"))) {
+            for (i, found) in places.into_iter().zip(sketch.meant(&own, |curve| format!("{id}.{curve}"))?) {
                 out[i] = found;
             }
         }
-        out
+        Ok(out)
     }
 
     /// Works out an expression with the document's parameters.
@@ -1435,7 +1435,7 @@ impl Work<'_> {
                 let frame = self.feature_frame(sketch)?;
                 let s =
                     self.model.doc.sketch(sketch).ok_or_else(|| ModelError::model("That axis is not in a sketch."))?;
-                match s.curve(line).map(|c| s.geometry(c)) {
+                match s.curve(line).and_then(|c| s.geometry(c).plain()) {
                     Some(Curve::Line { a, b }) => Ok((frame.at(a), (frame.at(b) - frame.at(a)).unit())),
                     _ => Err(ModelError::new("LOST_REFERENCE", format!("The line '{line}' is not in its sketch."))),
                 }
@@ -1559,7 +1559,10 @@ impl Work<'_> {
             }
         }
         let values: Vec<f64> = s.dimensions.iter().map(|d| self.value(&d.value)).collect();
-        s.solve(&values).map_err(ModelError::model)?;
+        s.solve(&values).map_err(|unmet| unmet.error)?;
+        if let Some(why) = s.undrawn() {
+            return Err(why.into());
+        }
         self.step.output.frame = Some(frame);
         Ok(())
     }
@@ -1573,7 +1576,7 @@ impl Work<'_> {
                 return Err(ModelError::needs_fusion("One feature from profiles in different planes"));
             }
         }
-        let mut found = self.model.meant(refs);
+        let mut found = self.model.meant(refs)?;
         if refs.iter().any(|r| r.loops.is_empty()) {
             let mut exact = Vec::new();
             for id in sketches(refs) {
@@ -1582,13 +1585,16 @@ impl Work<'_> {
                 if let Some((lost, _)) = own.clone().find(|(_, (found, _))| found.is_empty()) {
                     return Err(no_longer_closed(lost));
                 }
-                exact.extend(sketch.refer(id, own.flat_map(|(_, (found, _))| found.clone()).collect()));
+                exact.extend(sketch.refer(id, own.flat_map(|(_, (found, _))| found.clone()).collect())?);
             }
             *refs = exact;
-            found = self.model.meant(refs);
+            found = self.model.meant(refs)?;
         }
         if let (Some(lost), true) = (refs.first(), found.iter().all(|(found, _)| found.is_empty())) {
             return Err(no_longer_closed(lost));
+        }
+        if found.iter().any(|(found, _)| found.iter().any(Found::is_free)) {
+            return Err(ModelError::needs_fusion("A feature from a profile with an ellipse or a spline round it"));
         }
         for (r, (found, whole)) in refs.iter_mut().zip(&found) {
             if let Some(f) = found.first() {
@@ -1601,7 +1607,7 @@ impl Work<'_> {
             let Some(sketch) = self.model.doc.sketch(id) else { continue };
             let own: Vec<Found> =
                 refs.iter().zip(&found).filter(|(r, _)| r.sketch == *id).flat_map(|(_, (f, _))| f).cloned().collect();
-            out.extend(sketch.together(&own, |curve| format!("{id}.{curve}")).into_iter().map(|f| f.profile));
+            out.extend(sketch.together(&own, |curve| format!("{id}.{curve}"))?.into_iter().map(|f| f.profile));
         }
         Ok((frame, out))
     }
@@ -1741,15 +1747,17 @@ impl Work<'_> {
                     let frame = self.feature_frame(sketch)?;
                     let drawn = self.model.doc.sketch(sketch).and_then(|s| Some(s.geometry(s.curve(curve)?)));
                     let lost = || format!("The path's curve '{curve}' is not in its sketch.");
-                    let piece = match drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))? {
-                        Curve::Line { a, b } => Leg::Line { a: frame.at(a), b: frame.at(b) },
-                        arc @ Curve::Arc { c, sweep, .. } => Leg::Arc {
-                            c: frame.at(c),
-                            z: frame.z * sweep.signum(),
-                            a: frame.at(arc.at(0.0)),
-                            sweep: sweep.abs(),
-                        },
-                    };
+                    let drawn = drawn.ok_or_else(|| ModelError::new("LOST_REFERENCE", lost()))?.plain();
+                    let piece =
+                        match drawn.ok_or_else(|| ModelError::needs_fusion("A sweep along an ellipse or a spline"))? {
+                            Curve::Line { a, b } => Leg::Line { a: frame.at(a), b: frame.at(b) },
+                            arc @ Curve::Arc { c, sweep, .. } => Leg::Arc {
+                                c: frame.at(c),
+                                z: frame.z * sweep.signum(),
+                                a: frame.at(arc.at(0.0)),
+                                sweep: sweep.abs(),
+                            },
+                        };
                     (piece, format!("{sketch}.{curve}").into())
                 }
                 PathRef::Edge(edge) => {

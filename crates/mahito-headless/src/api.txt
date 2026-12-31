@@ -77,6 +77,8 @@ core.Ellipse3D < Curve3D
 core.EllipticalArc3D < Curve3D
   center normal majorAxis majorRadius minorRadius startAngle endAngle
 core.NurbsCurve3D < Curve3D
+  controlPointCount controlPoints degree knotCount knots isRational isClosed isPeriodic
+  getData()
 core.Surface < Base
   surfaceType
 core.Plane < Surface
@@ -173,7 +175,7 @@ fusion.Sketch < Base
   healthState errorOrWarningMessage
   modelToSketchSpace(modelCoordinate) sketchToModelSpace(sketchCoordinate) project(entity) deleteMe()
 fusion.SketchCurves < Base
-  count sketchLines sketchCircles sketchArcs
+  count sketchLines sketchCircles sketchArcs sketchEllipses sketchEllipticalArcs sketchFittedSplines sketchControlPointSplines
   item(index)
 fusion.SketchLines < Base
   count item(index) addByTwoPoints(startPoint,endPoint) addTwoPointRectangle(pointOne,pointTwo)
@@ -186,6 +188,15 @@ fusion.SketchArcs < Base
   count item(index) addByCenterStartSweep(centerPoint,startPoint,sweepAngle) addByThreePoints(startPoint,point,endPoint)
   addByCenterStartEnd(centerPoint,startPoint,endPoint,normal)
   addFillet(firstEntity,firstEntityPoint,secondEntity,secondEntityPoint,radius)
+fusion.SketchEllipses < Base
+  count item(index) add(centerPoint,majorAxisPoint,point)
+fusion.SketchEllipticalArcs < Base
+  count item(index) addByAngle(centerPoint,majorAxis,minorAxis,startAngle,sweepAngle)
+  addByEndPoints(centerPoint,majorAxis,minorAxis,startPoint,endPoint)
+fusion.SketchFittedSplines < Base
+  count item(index) add(fitPoints)
+fusion.SketchControlPointSplines < Base
+  count item(index) add(controlPoints,degree)
 fusion.SketchPoints < Base
   count item(index) add(point)
 fusion.SketchEntity < Base
@@ -202,11 +213,20 @@ fusion.SketchCircle < SketchCurve
   centerSketchPoint radius= area
 fusion.SketchArc < SketchCurve
   centerSketchPoint startSketchPoint endSketchPoint radius
+fusion.SketchEllipse < SketchCurve
+  centerSketchPoint majorAxis majorAxisRadius minorAxisRadius majorAxisLine minorAxisLine
+fusion.SketchEllipticalArc < SketchCurve
+  centerSketchPoint startSketchPoint endSketchPoint majorAxis majorAxisRadius minorAxisRadius
+fusion.SketchFittedSpline < SketchCurve
+  startSketchPoint endSketchPoint fitPoints isClosed=
+  activateTangentHandle(fitPoint) getTangentHandle(fitPoint)
+fusion.SketchControlPointSpline < SketchCurve
+  startSketchPoint endSketchPoint controlPoints controlFrameLines degree isControlFrameDisplayed
 fusion.GeometricConstraints < Base
   count item(index) addCoincident(point,entity) addHorizontal(line) addVertical(line) addHorizontalPoints(pointOne,pointTwo)
-  addVerticalPoints(pointOne,pointTwo) addParallel(lineOne,lineTwo) addPerpendicular(lineOne,lineTwo) addCollinear(lineOne,lineTwo)
-  addTangent(curveOne,curveTwo) addEqual(curveOne,curveTwo) addConcentric(entityOne,entityTwo) addMidPoint(point,midPointCurve)
-  addSymmetry(entityOne,entityTwo,symmetryLine) addPolygon(lines)
+  addVerticalPoints(pointOne,pointTwo) addParallel(lineOne,lineTwo) addPerpendicular(lineOne,lineTwo) addPerpendicular2(line,curve)
+  addCollinear(lineOne,lineTwo) addTangent(curveOne,curveTwo) addEqual(curveOne,curveTwo) addConcentric(entityOne,entityTwo)
+  addMidPoint(point,midPointCurve) addSymmetry(entityOne,entityTwo,symmetryLine) addPolygon(lines)
 fusion.GeometricConstraint < Base
   parentSketch
   deleteMe()
@@ -242,6 +262,7 @@ fusion.SketchDimensions < Base
   count item(index) addDistanceDimension(pointOne,pointTwo,orientation,textPoint,isDriving)
   addOffsetDimension(line,entityTwo,textPoint,isDriving) addRadialDimension(entity,textPoint,isDriving)
   addDiameterDimension(entity,textPoint,isDriving) addAngularDimension(lineOne,lineTwo,textPoint,isDriving)
+  addEllipseMajorRadiusDimension(ellipse,textPoint,isDriving) addEllipseMinorRadiusDimension(ellipse,textPoint,isDriving)
 fusion.SketchDimension < Base
   parameter value= textPosition= parentSketch isDriving
   deleteMe()
@@ -255,6 +276,10 @@ fusion.SketchDiameterDimension < SketchDimension
   entity
 fusion.SketchAngularDimension < SketchDimension
   lineOne lineTwo
+fusion.SketchEllipseMajorRadiusDimension < SketchDimension
+  ellipse
+fusion.SketchEllipseMinorRadiusDimension < SketchDimension
+  ellipse
 fusion.Profiles < Base
   count item(index)
 fusion.Profile < Base
@@ -470,6 +495,7 @@ enum fusion.FeatureOperations JoinFeatureOperation CutFeatureOperation Intersect
 enum fusion.ExtentDirections PositiveExtentDirection NegativeExtentDirection SymmetricExtentDirection
 enum fusion.FeatureExtentTypes OneSideFeatureExtentType TwoSidesFeatureExtentType SymmetricFeatureExtentType
 enum fusion.DimensionOrientations AlignedDimensionOrientation HorizontalDimensionOrientation VerticalDimensionOrientation
+enum fusion.SplineDegrees SplineDegreeThree=3 SplineDegreeFive=5
 enum fusion.PatternDistanceType ExtentPatternDistanceType SpacingPatternDistanceType
 enum fusion.PatternComputeOptions OptimizedPatternCompute IdenticalPatternCompute AdjustPatternCompute
 enum fusion.HoleTypes SimpleHoleType CounterboreHoleType CountersinkHoleType

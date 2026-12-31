@@ -17,7 +17,8 @@ use crate::doc::{
 use crate::eval::{Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face};
 use crate::sketch::{Constraint, Found, Measure, Rule, Shape, Sketch};
 use crate::units::{Kind, Units, names};
-use mahito_kernel::{Frame, Op, Solid, V3, combine, v2};
+use mahito_kernel::curves::Drawn;
+use mahito_kernel::{Frame, Op, Solid, V2, V3, combine, v2};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -51,18 +52,33 @@ fn axis_of<'a>(bodies: impl Iterator<Item = &'a Arc<Body>> + Clone, face: &FaceR
     body.brep().surface(f).axis().map(|(_, way)| way)
 }
 
-/// What an outline has that Mahito does not, by the feature it is in: threads it has no sizes of.
+/// What an outline has that Mahito does not, by the feature it is in: threads it has no sizes of, and
+/// splines that are drawn otherwise there.
 pub fn beyond(outline: &Json) -> Vec<String> {
     let features = outline["timeline"].as_array().into_iter().flatten();
-    let threads = features.filter_map(|f| {
+    let named = |f: &Json, why: &dyn std::fmt::Display| format!("{}: {why}", f["name"].as_str().unwrap_or_default());
+    let threads = features.clone().filter_map(|f| {
         let is = |key: &str| f["thread"][key].as_str().unwrap_or_default();
         f.get("thread").filter(|t| !t.is_null())?;
         let inside = f["type"] == "hole" || f["inside"] == true;
         let why = crate::thread::measures(is("of"), is("designation"), is("class"), inside).err()?;
-        Some(format!("{}: {why}", f["name"].as_str().unwrap_or_default()))
+        Some(named(f, &why))
     });
-    threads.collect()
+    let splines = features.filter(|f| f["type"] == "sketch").filter_map(|f| {
+        // Edges that were projected are told by where they are, and shape no spline.
+        let plain = |c: &&Json| c.get("projected").is_none();
+        let curves: Vec<&Json> = f["curves"].as_array()?.iter().filter(plain).collect();
+        let mut sketch = Sketch::new(PlaneRef::Origin("XY".into()));
+        sketch.points = serde_json::from_value(f["points"].clone()).ok()?;
+        sketch.curves = serde_json::from_value(json!(curves)).ok()?;
+        sketch.constraints = serde_json::from_value(f["constraints"].clone()).ok()?;
+        (!as_drawn(&mut sketch, &f["curves"]).ok()?).then(|| named(f, &format_args!("a {BENT}")))
+    });
+    threads.chain(splines).collect()
 }
+
+/// What Fusion can do more to a spline than Mahito knows of.
+const BENT: &str = "spline that is drawn by more than its points and the tangents at its ends";
 
 fn vector(json: &Json) -> Result<V3> {
     serde_json::from_value::<[f64; 3]>(json.clone()).map(V3::from).map_err(|_| bad("a point is three numbers"))
@@ -193,6 +209,13 @@ impl Model {
             if let (What::Sketch(_), Some(frame)) = (&feature.what, self.output(&feature.id).and_then(|o| o.frame)) {
                 it["frame"] = json!({ "o": frame.o.array(), "x": frame.x.array(), "y": frame.y.array() });
             }
+            if let What::Sketch(sketch) = &feature.what {
+                for (i, entity) in sketch.curves.iter().enumerate() {
+                    if let Drawn::Spline(curve) = sketch.geometry(entity) {
+                        it["curves"][i]["control"] = curve.points.iter().map(|p| json!([p.x, p.y])).collect();
+                    }
+                }
+            }
             out["timeline"][i] = it;
         }
         out["bodies"] = self
@@ -221,11 +244,16 @@ impl Model {
     /// Profiles by where they are and how large. One that other curves divide by now is several.
     fn told(&self, profiles: &[ProfileRef]) -> Json {
         let mut out: Vec<Json> = Vec::new();
-        for (r, (whole, _)) in profiles.iter().zip(self.meant(profiles)) {
+        for (r, (whole, _)) in profiles.iter().zip(self.meant(profiles).unwrap_or_default()) {
             let Some(frame) = self.output(&r.sketch).and_then(|o| o.frame) else { continue };
-            for piece in self.profiles(&r.sketch).iter().filter(|f| whole.iter().any(|w| w.covers(f))) {
+            // Where the others can't be told apart it is itself, and Fusion says so if it is several there.
+            let pieces = self.profiles(&r.sketch).map_or(whole.clone(), |mut all| {
+                all.retain(|f| whole.iter().any(|w| w.covers(f)));
+                all
+            });
+            for piece in &pieces {
                 let centre = frame.at(piece.centroid()).array();
-                let one = json!({ "sketch": r.sketch, "centre": centre, "area": piece.profile.area() });
+                let one = json!({ "sketch": r.sketch, "centre": centre, "area": piece.area() });
                 if !out.contains(&one) {
                     out.push(one);
                 }
@@ -351,6 +379,7 @@ impl Model {
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
         let (frame, axes, unlisted) = (take("frame"), take("axes"), take("unlisted"));
         take("along");
+        let curves = given["curves"].clone();
         let mut feature: Feature = serde_json::from_value(given).map_err(bad)?;
         if let What::Occurrence(_) = feature.what {
             feature.name.clear(); // It goes by its component's.
@@ -361,6 +390,9 @@ impl Model {
                 vector(&frame["x"])?.cross(vector(&frame["y"])?),
                 vector(&frame["x"])?,
             );
+            if !as_drawn(sketch, &curves)? {
+                return Err(ModelError::needs_fusion(&format!("A {BENT}")));
+            }
             let ours = self.plane_of(&component, &mut sketch.plane)?;
             turn(sketch, &theirs, &ours, &feature.name, notes)?;
         }
@@ -421,14 +453,33 @@ impl Model {
         let (centre, area) = (vector(&map["centre"])?, map["area"].as_f64().unwrap_or(0.0));
         let lost = |what: &str| ModelError::new("LOST_REFERENCE", format!("{what} is not in the sketch '{sketch}'."));
         let frame = self.output(sketch).and_then(|o| o.frame).ok_or_else(|| lost("The profile's plane"))?;
-        let near = |f: &Found| frame.at(f.centroid()).dist(centre) + (f.profile.area() - area).abs().sqrt() * 1e-3;
-        self.profiles(sketch)
+        let near = |f: &Found| frame.at(f.centroid()).dist(centre) + (f.area() - area).abs().sqrt() * 1e-3;
+        self.profiles(sketch)?
             .iter()
-            .filter(|f| (f.profile.area() - area).abs() < 1e-3 * area && near(f) < 1e-2 * area.sqrt())
+            .filter(|f| (f.area() - area).abs() < 1e-3 * area && near(f) < 1e-2 * area.sqrt())
             .min_by(|p, q| near(p).total_cmp(&near(q)))
             .map(|f| json!(f.refer(sketch)))
             .ok_or_else(|| lost(&format!("A profile of {:.3} mm²", area * 100.0)))
     }
+}
+
+/// Reads how hard the splines of a sketch are pulled at from the control points they are told with.
+/// Answers whether they are drawn the same here.
+fn as_drawn(sketch: &mut Sketch, told: &Json) -> Result<bool> {
+    for given in told.as_array().into_iter().flatten() {
+        let (Some(id), Some(control)) = (given["id"].as_str(), given.get("control")) else { continue };
+        let control: Vec<[f64; 2]> = serde_json::from_value(control.clone()).map_err(bad)?;
+        let control: Vec<V2> = control.into_iter().map(|[x, y]| v2(x, y)).collect();
+        sketch.read_pulls(id, &control);
+        let ours = sketch.curve(id).map(|c| sketch.geometry(c));
+        // Fusion's points come to some 1e-8. What else can bend a spline moves them by 1e-3 and more.
+        let same = matches!(&ours, Some(Drawn::Spline(curve)) if curve.points.len() == control.len()
+            && curve.points.iter().zip(&control).all(|(p, q)| v2(p.x, p.y).dist(*q) < 1e-6));
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Reads a sketch drawn in one frame in another of the same plane. Programs lay a sketch's axes
@@ -447,11 +498,26 @@ fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut V
     for d in &mut sketch.dimensions {
         d.text = map(d.text);
     }
-    if from.z.dot(to.z) < 0.0 {
-        for curve in &mut sketch.curves {
-            if let Shape::Arc { start, end, .. } = &mut curve.shape {
-                std::mem::swap(start, end);
+    let flipped = from.z.dot(to.z) < 0.0;
+    let zero = map([0.0; 2]);
+    for curve in &mut sketch.curves {
+        match &mut curve.shape {
+            Shape::Arc { start, end, .. } if flipped => std::mem::swap(start, end),
+            Shape::Ellipse { major, ends: [_, _, left, right], .. } => {
+                let to = map(*major);
+                *major = [to[0] - zero[0], to[1] - zero[1]];
+                if flipped {
+                    std::mem::swap(left, right);
+                }
             }
+            Shape::EllipseArc { major, minor, .. } => {
+                let to = map(*major);
+                *major = [to[0] - zero[0], to[1] - zero[1]];
+                if flipped {
+                    *minor = -*minor;
+                }
+            }
+            _ => {}
         }
     }
     let (level, upright) = (to.x.dot(from.x).abs() > 1.0 - 1e-9, to.y.dot(from.x).abs() > 1.0 - 1e-9);

@@ -22,7 +22,7 @@ pub(crate) fn run(host: &Arc<Headless>, script: &str) -> Json {
 }
 
 /// Runs a script after the short builders that the parity cases use.
-fn built(host: &Arc<Headless>, script: &str) -> Json {
+pub(crate) fn built(host: &Arc<Headless>, script: &str) -> Json {
     run(host, &format!("{}\n{script}", include_str!("../../../parity/lib.js")))
 }
 
