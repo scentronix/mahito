@@ -1,5 +1,6 @@
 //! Ellipses and splines in sketches. Where a number has many digits, Fusion 2707.1.38 measured it.
 
+use mahito_model::Model;
 use serde_json::{Value as Json, json};
 
 use crate::tests::{built, open};
@@ -257,6 +258,41 @@ fn constraints_and_dimensions_hold_them_as_in_fusion() {
             [[4, 2], 3, 1.5, [1, 0]],
         ]),
     );
+}
+
+/// A point that is on its curve already stays where it is, to the last digit, each time the sketch is solved.
+#[test]
+fn a_point_on_a_curve_keeps_its_numbers() {
+    let host = open();
+    built(
+        &host,
+        &format!(
+            "{SHORT}
+            for (let k = 0; k < 12; k += 1) {{
+                const s = sketch(), slant = 0.3 + k / 50, moved = (x) => four.map(([a, b]) => [a + x, b])
+                const curves = [ellipse(s, [2, 3], [5, 3 + slant], [2, 4.5]), fitted(s, moved(20)), steered(s, moved(40)), oval(s, [60, 3], [3, slant], [-slant / 2, 1.5], 0, 3)]
+                const held = curves.map((curve, i) => {{
+                    const q = s.sketchPoints.add(point(20 * i + 3 + k * 0.13, 5 - k * 0.21, 0)); s.geometricConstraints.addCoincident(q, curve); return q
+                }})
+                if (k > 3) continue
+                const i = root.constructionPlanes.createInput(); i.setByDistanceOnPath(line(s, held[k], point(20 * k + 9, 7, 0)), value(0.4))
+                const on = sketch(root.constructionPlanes.add(i)); for (let n = 1; n < 9; n += 1) circle(on, n / 10, n * 0.7, 0.01)
+            }}"
+        ),
+    );
+    let back = Model::from_outline(&host.model().outline()).unwrap().0;
+    assert_eq!(back.doc.to_json(), host.model().doc.to_json());
+}
+
+/// A curve has no direction where it comes to a point, so nothing is beside it there.
+#[test]
+fn a_point_goes_to_the_cusp_of_a_spline() {
+    let at = script(
+        "const s = sketch(), q = s.sketchPoints.add(point(1.1, 3, 0))
+        s.geometricConstraints.addCoincident(q, steered(s, [[0, 0], [2, 2], [0, 2], [2, 0]]))
+        return at(q)",
+    );
+    is(&at, json!([1, 1.5]));
 }
 
 /// What is not known to come out as in Fusion is refused, and so is what Fusion refuses.
