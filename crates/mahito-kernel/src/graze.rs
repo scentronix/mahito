@@ -455,7 +455,7 @@ fn piece(solid: &Solid, old: &Facet, t: [u32; 3]) -> Facet {
     let flat = if n.len() > 1e-14 { Flat::through(a, n) } else { old.flat };
     let mut out = Facet { flat, loops: vec![t.to_vec()], ..old.clone() };
     if let Some(s) = solid.faces[old.face as usize].surface.free() {
-        let at = centre(s, &out, &solid.points);
+        let at = centre(s, &out, &solid.points, Some(old.at));
         out.at = v2(s.unwound(0, at.x, old.at.x), s.unwound(1, at.y, old.at.y));
     }
     out

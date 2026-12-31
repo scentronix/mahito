@@ -375,8 +375,13 @@ pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
     if thickness <= 0.0 {
         return Err(KernelError::Impossible("A wall needs a thickness above zero.".into()));
     }
-    if (0..brep.faces.len()).any(|f| brep.surface(f).free().is_some()) {
-        return Err(KernelError::Unsupported("Hollowing out a solid with a free-form face".into()));
+    for f in 0..brep.faces.len() {
+        let what = match brep.surface(f) {
+            Surface::Free(_) => "a free-form face",
+            Surface::EllipticalCylinder { .. } => "an elliptical side",
+            _ => continue,
+        };
+        return Err(KernelError::Unsupported(format!("Hollowing out a solid with {what}")));
     }
     // Where the corners do not need the points along the edges to make room, those stay.
     let mut failed = None;

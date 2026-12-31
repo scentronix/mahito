@@ -6,6 +6,7 @@
 //! the result; and a result that does not close is an error, never a solid.
 
 use std::cell::{Cell, OnceCell};
+use std::sync::Arc;
 
 use crate::arrange::{self, Region};
 use crate::brep::{holds_true, settled_points, settled_within};
@@ -13,7 +14,7 @@ use crate::graze::{closer, shared};
 use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
-use crate::surface::{Flat, flatten};
+use crate::surface::{Flat, Surface, flatten};
 use crate::tree::Tree;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1090,11 +1091,27 @@ fn merge_faces(solid: &mut Solid, first_of_b: u32) {
             continue;
         }
         let (p, q) = (&solid.faces[f as usize], &solid.faces[g as usize]);
+        // Of one spline Fusion only joins what was swept from the same part.
+        let apart = |i: usize| (p.part[i] - q.part[i]).abs() > 1e-9;
+        if p.surface.free().is_some() && (apart(0) || apart(1)) {
+            continue;
+        }
         if let Some(agree) = p.surface.same(&q.surface)
             && agree == (p.flip == q.flip)
             && p.surface.stands_for(&q.surface)
         {
             sets.join(f, g);
+            continue;
+        }
+        // What one spline sweeps goes on in what it sweeps further along.
+        let (f, g) = edge_key(sets.find(f), sets.find(g));
+        let (p, q) = (&solid.faces[f as usize], &solid.faces[g as usize]);
+        if let [Some(one), Some(two)] = [p.surface.free(), q.surface.free()]
+            && let Some((both, agree)) = one.joined(two, WELD)
+            && agree == (p.flip == q.flip)
+        {
+            sets.join(f, g);
+            solid.faces[f as usize].surface = Surface::Free(Arc::new(both));
         }
     }
     for facet in &mut solid.facets {

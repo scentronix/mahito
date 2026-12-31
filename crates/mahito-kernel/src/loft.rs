@@ -14,7 +14,7 @@ use crate::surface::Flat;
 #[derive(Clone, Debug)]
 pub enum Section {
     /// All that is round a flat region.
-    Region { plane: Frame, outline: Loop },
+    Region { plane: Frame, outline: Loop<Curve> },
     /// Only the first and the last can be a point. The normal is that of the sketch it is in.
     Point { at: V3, normal: V3 },
 }
@@ -245,8 +245,8 @@ fn oriented(sections: &[Section], closed: bool) -> Result<Vec<Place>> {
         if along.abs() < 1e-3 {
             return Err(needs("A loft that runs along the plane of a section"));
         }
-        let mut curves: Vec<(Curve, Label)> = outline.clone();
-        let left = crate::build::loop_area(&curves) > 0.0;
+        let mut curves = outline.clone();
+        let left = curves.iter().map(|(c, _)| c.swept_area()).sum::<f64>() > 0.0;
         if left != (along > 0.0) {
             curves = curves.iter().rev().map(|(c, label)| (c.reversed(), label.clone())).collect();
         }
@@ -860,7 +860,7 @@ mod tests {
     use crate::brep::Edge;
     use crate::{Brep, Registry, Solid, Ways, sew};
 
-    fn named(curves: impl IntoIterator<Item = Curve>) -> Loop {
+    fn named(curves: impl IntoIterator<Item = Curve>) -> Loop<Curve> {
         curves.into_iter().enumerate().map(|(i, c)| (c, format!("side:{i}").into())).collect()
     }
 

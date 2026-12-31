@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile, Ways};
+use crate::curves::{Drawn, Oval, Stretch};
 use crate::math::{Frame, V2, V3};
-use crate::nurbs::Nurbs;
+use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::sew::{Cap, Patch};
 use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
@@ -86,14 +87,18 @@ keep!(enum Surface {
     3 Sphere { o, r },
     4 Torus { o, axis, major, minor },
     5 Free(surface),
+    6 EllipticalCylinder { o, axis, major, minor },
 });
 keep!(enum Curve { 0 Line { a, b }, 1 Arc { c, r, start, sweep } });
+keep!(enum Drawn { 0 Plain(curve), 1 Oval(oval), 2 Spline(curve) });
+keep!(struct Oval { c, major, minor, start, sweep });
+keep!(struct Stretch { curve, from, to });
 keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {}, 3 Attach {} });
 keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
 keep!(struct Flat { n, d });
-keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, up });
+keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, up, part });
 keep!(struct Back { start, end, left });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
@@ -103,6 +108,27 @@ keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
+
+impl Keep for NurbsCurve {
+    fn put(&self, out: &mut Vec<u8>) {
+        let NurbsCurve { degree, knots, points, weights } = self;
+        degree.put(out);
+        knots.put(out);
+        points.put(out);
+        weights.put(out);
+    }
+
+    fn take(from: &mut &[u8]) -> Option<NurbsCurve> {
+        NurbsCurve::new(Keep::take(from)?, Keep::take(from)?, Keep::take(from)?, Keep::take(from)?).ok()
+    }
+
+    fn is_exactly(&self, other: &NurbsCurve) -> bool {
+        self.degree == other.degree
+            && self.knots.is_exactly(&other.knots)
+            && self.points.is_exactly(&other.points)
+            && self.weights.is_exactly(&other.weights)
+    }
+}
 
 /// The rest of it is worked out from these.
 impl Keep for Nurbs {
@@ -358,6 +384,7 @@ mod tests {
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
             Surface::Free(Arc::new(bow)),
+            Surface::EllipticalCylinder { o, axis, major: axis, minor: 0.7 },
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();
             assert!(back.is_exactly(&surface), "{surface:?} became {back:?}");

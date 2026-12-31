@@ -34,6 +34,14 @@ pub enum Surface {
         major: f64,
         minor: f64,
     },
+    /// Its axis goes through `o`. `major` is the longer half axis of the ellipse, its length included, and
+    /// `minor` how long the other one is.
+    EllipticalCylinder {
+        o: V3,
+        axis: V3,
+        major: V3,
+        minor: f64,
+    },
     /// Any other shape.
     Free(Arc<Nurbs>),
 }
@@ -52,6 +60,39 @@ fn split(p: V3, o: V3, axis: V3) -> (f64, V3) {
 
 fn parallel(a: V3, b: V3) -> bool {
     a.cross(b).len() < 1e-7
+}
+
+/// How far `p` is from an elliptical cylinder, below zero inside, and the unit normal at the nearest point.
+#[inline(never)]
+fn oval_foot(p: V3, o: V3, axis: V3, major: V3, minor: f64) -> (f64, V3) {
+    let (d, long) = (p - o, major.len());
+    let x = major * (1.0 / long);
+    let y = axis.cross(x);
+    let (u, v) = (d.dot(x), d.dot(y));
+    let (e, f) = (long * long, minor * minor);
+    // The nearest point is (e u / (t + e), f v / (t + f)) for the one t at which that is on the ellipse. From
+    // below, Newton's method goes there without a step too far.
+    let on = |t: f64| ((long * u / (t + e)).powi(2), (minor * v / (t + f)).powi(2));
+    let least = (minor * v.abs() - f).max(long * u.abs() - e);
+    let mut t = if on(0.0).0 + on(0.0).1 >= 1.0 { least.max(0.0) } else { least };
+    if t + f < 1e-12 * f {
+        // On the longer axis, so near the middle that the nearest points are beside it.
+        let across = (u * long / (e - f)).clamp(-1.0, 1.0);
+        let at = v2(long * across, (1.0 - across * across).sqrt() * minor * if v < 0.0 { -1.0 } else { 1.0 });
+        let n = (x * (at.x / e) + y * (at.y / f)).unit();
+        return (-at.dist(v2(u, v)), n);
+    }
+    for _ in 0..100 {
+        let (a, b) = on(t);
+        let next = (t + (a + b - 1.0) / (2.0 * (a / (t + e) + b / (t + f)))).max(least);
+        let done = (next - t).abs() <= 1e-16 * (e + t.abs());
+        t = next;
+        if done {
+            break;
+        }
+    }
+    let n = v2(u / (t + e), v / (t + f));
+    (t * n.len(), (x * n.x + y * n.y).unit())
 }
 
 // What a free-form surface does in the functions that run for every point of every edge. Kept out of
@@ -88,12 +129,18 @@ impl Surface {
             Cone { .. } => "Cone",
             Sphere { .. } => "Sphere",
             Torus { .. } => "Torus",
+            EllipticalCylinder { .. } => "EllipticalCylinder",
             Free(_) => "NurbsSurface",
         }
     }
 
     pub fn is_plane(&self) -> bool {
         matches!(self, Plane { .. })
+    }
+
+    /// Whether it is one of those that an ellipse or a spline makes.
+    pub fn is_free_or_oval(&self) -> bool {
+        matches!(self, Surface::EllipticalCylinder { .. } | Surface::Free(_))
     }
 
     /// The surface itself if it is a free-form one.
@@ -127,6 +174,7 @@ impl Surface {
                 let (h, out) = split(p, o, axis);
                 (out.len() - major).hypot(h) - minor
             }
+            EllipticalCylinder { o, axis, major, minor } => oval_foot(p, o, axis, major, minor).0,
         }
     }
 
@@ -152,6 +200,7 @@ impl Surface {
                 let (h, out) = split(p, o, axis);
                 (out - out.unit() * major + axis * h).unit()
             }
+            EllipticalCylinder { o, axis, major, minor } => oval_foot(p, o, axis, major, minor).1,
         }
     }
 
@@ -188,6 +237,14 @@ impl Surface {
                 (o.dist(o2) < T && parallel(axis, a2) && (major - m2).abs() < T && (minor - n2).abs() < T)
                     .then_some(true)
             }
+            (
+                &EllipticalCylinder { o, axis, major, minor },
+                &EllipticalCylinder { o: o2, axis: a2, major: m2, minor: n2 },
+            ) => {
+                let turned = major.dist(m2).min(major.dist(-m2));
+                (parallel(axis, a2) && split(o2, o, axis).1.len() < T && turned < T && (minor - n2).abs() < T)
+                    .then_some(true)
+            }
             _ => None,
         }
     }
@@ -212,14 +269,17 @@ impl Surface {
             Cone { o, axis, half } => Cone { o: by.point(o), axis: by.dir(axis), half },
             Sphere { o, r } => Sphere { o: by.point(o), r },
             Torus { o, axis, major, minor } => Torus { o: by.point(o), axis: by.dir(axis), major, minor },
+            EllipticalCylinder { o, axis, major, minor } => {
+                EllipticalCylinder { o: by.point(o), axis: by.dir(axis), major: by.dir(major), minor }
+            }
         }
     }
 
-    /// The surface `d` away along its normal, unless it shrinks to nothing or is a free-form one, which
-    /// has none of a kind that is known here.
+    /// The surface `d` away along its normal, unless it shrinks to nothing or is one of an ellipse or a
+    /// free-form one, which have none of a kind that is known here.
     pub fn offset(&self, d: f64) -> Option<Surface> {
         match *self {
-            Free(_) => None,
+            Free(_) | EllipticalCylinder { .. } => None,
             Plane { o, n } => Some(Plane { o: o + n * d, n }),
             Cylinder { o, axis, r } => (r + d > 1e-5).then_some(Cylinder { o, axis, r: r + d }),
             Cone { o, axis, half } => Some(Cone { o: o - axis * (d / half.sin()), axis, half }),
@@ -243,11 +303,16 @@ impl Surface {
                 let x = (near - o).unit();
                 Frame::new(o, x.any_perpendicular(), x)
             }
+            EllipticalCylinder { o, axis, major, .. } => Frame::new(o, axis, major),
         };
         let v0 = match *self {
             Torus { major, .. } => {
                 let p = frame.local(near);
                 p.z.atan2(p.x.hypot(p.y) - major)
+            }
+            EllipticalCylinder { major, minor, .. } => {
+                let p = frame.local(near);
+                (p.y / minor).atan2(p.x / major.len())
             }
             _ => 0.0,
         };
@@ -271,7 +336,7 @@ enum Outline {
 
 fn outlines(surface: &Surface, o: V3, axis: V3) -> Vec<Outline> {
     match *surface {
-        Free(_) => vec![],
+        Free(_) | EllipticalCylinder { .. } => vec![],
         Plane { o: at, .. } => vec![Outline::Line { n: v2(1.0, 0.0), d: (at - o).dot(axis) }],
         Cylinder { r, .. } => vec![Outline::Line { n: v2(0.0, 1.0), d: r }],
         Cone { o: apex, axis: up, half } => {
@@ -342,7 +407,7 @@ pub fn circles_shared(surfaces: [&Surface; 2]) -> Vec<(V3, V3, f64)> {
         let Torus { o, axis, major, minor } = *torus else { continue };
         // The ways from the middle of the torus to where the other surface has a tube circle too.
         let ways = match *other {
-            Free(_) => vec![],
+            Free(_) | EllipticalCylinder { .. } => vec![],
             Plane { n, .. } => vec![axis.cross(n)],
             Cylinder { o: at, axis: along, .. } | Cone { o: at, axis: along, .. } => vec![split(o, at, along).1],
             Sphere { o: c, .. } => {
@@ -367,7 +432,7 @@ pub fn circles_shared(surfaces: [&Surface; 2]) -> Vec<(V3, V3, f64)> {
 pub struct Chart<'a> {
     surface: &'a Surface,
     frame: Frame,
-    /// Where a torus's tube angle is measured from, so that a small patch never wraps.
+    /// Where the angle of a torus's tube or of an ellipse is measured from, so that a small patch never wraps.
     v0: f64,
 }
 
@@ -388,6 +453,10 @@ impl Chart<'_> {
             Torus { major, .. } => {
                 let v = q.z.atan2(out - major) - self.v0;
                 (u, v - (v / std::f64::consts::TAU).round() * std::f64::consts::TAU)
+            }
+            EllipticalCylinder { major, minor, .. } => {
+                let u = (q.y / minor).atan2(q.x / major.len()) - self.v0;
+                (Some(u - (u / std::f64::consts::TAU).round() * std::f64::consts::TAU), q.z)
             }
         }
     }
@@ -414,6 +483,10 @@ impl Chart<'_> {
                 let (sv, cv) = (v + self.v0).sin_cos();
                 let r = major + minor * cv;
                 (ring(r, minor * sv), minor * r)
+            }
+            EllipticalCylinder { major, minor, .. } => {
+                let ((s, c), major) = ((u + self.v0).sin_cos(), major.len());
+                (self.frame.point(v3(major * c, minor * s, v)), (major * s).hypot(minor * c))
             }
         }
     }
@@ -632,6 +705,7 @@ mod tests {
             Cone { o, axis, half: 0.5 },
             Sphere { o, r: 2.0 },
             Torus { o, axis, major: 3.0, minor: 0.7 },
+            EllipticalCylinder { o, axis, major: axis.any_perpendicular() * 2.0, minor: 0.5 },
         ]
     }
 
@@ -662,9 +736,27 @@ mod tests {
 
     #[test]
     fn offsets_are_as_far_as_they_say() {
-        for s in all() {
+        for s in all().into_iter().filter(|s| !matches!(s, EllipticalCylinder { .. })) {
             let q = s.offset(0.2).unwrap().project(v3(2.6, 3.1, 1.7));
             assert!((s.dist(q) - 0.2).abs() < 1e-10, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn no_point_of_an_ellipse_is_nearer() {
+        for (long, minor) in [(2.0, 0.5), (3.0, 2.999), (5.0, 0.01), (1.0, 1.0)] {
+            let s = EllipticalCylinder { o: V3::ZERO, axis: V3::Z, major: V3::X * long, minor };
+            for k in 0..400 {
+                let at = |n: i32, wide: f64| f64::from(k * n % 41 - 20) / 20.0 * wide;
+                let p = v3(at(7, 1.3 * long), at(11, 1.5 * minor), 1.0);
+                let (d, q) = (s.dist(p), s.project(p));
+                let on = (q.x / long).hypot(q.y / minor);
+                assert!((on - 1.0).abs() < 1e-12 && (q.dist(p) - d.abs()).abs() < 1e-12, "{long} {minor} {p:?} {q:?}");
+                assert_eq!(d > 0.0, (p.x / long).hypot(p.y / minor) > 1.0, "{long} {minor} {p:?}");
+                let near = (0..3600).map(|i| f64::from(i).to_radians() / 10.0);
+                let least = near.map(|a| v3(long * a.cos(), minor * a.sin(), 1.0).dist(p)).fold(f64::MAX, f64::min);
+                assert!(d.abs() < least + 1e-12, "{long} {minor} {p:?}: {d} is not {least}");
+            }
         }
     }
 

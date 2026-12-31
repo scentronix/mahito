@@ -66,6 +66,9 @@ pub struct Face {
     /// Of a cylinder it is where Fusion begins to count angles, seen from the axis, or zero if that is
     /// not known.
     pub up: V3,
+    /// What part of a spline it was swept from. A surface in Fusion is of no more than that, so what comes of
+    /// another part of the same spline stays another face.
+    pub part: [f64; 2],
 }
 
 /// The edges of a side with the start and with the end of what it was swept from, where both are in one plane. A face
@@ -105,6 +108,7 @@ impl Face {
             back: None,
             halves: Vec::new(),
             up: V3::ZERO,
+            part: [0.0, 1.0],
         }
     }
 

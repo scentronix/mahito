@@ -1,6 +1,7 @@
 //! The document: what a project file holds. Everything in it is text meant to be read, compared
 //! and kept in version control; all geometry is worked out from it.
 
+use mahito_kernel::curves::Stretch;
 use mahito_kernel::{Frame, V3};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1111,7 +1112,7 @@ impl Document {
             let sketch = self.sketch(&r.sketch)?;
             let curve = |name: &String| {
                 let (id, back) = name.strip_prefix('-').map_or((name.as_str(), false), |id| (id, true));
-                let drawn = sketch.geometry(sketch.curve(id)?).plain()?;
+                let drawn = Stretch::from(sketch.geometry(sketch.curve(id)?)).settled();
                 Some(if back { drawn.reversed() } else { drawn })
             };
             let next = |l: &[String], i: usize| Some((curve(&l[i])?, curve(&l[(i + 1) % l.len()])?));

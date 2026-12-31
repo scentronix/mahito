@@ -105,6 +105,12 @@ fn curvature(surface: &Surface, p: V3) -> (V3, [(V3, f64); 2]) {
             let x = n.any_perpendicular();
             return (n, [(x, 1.0 / r), (n.cross(x), 1.0 / r)]);
         }
+        Surface::EllipticalCylinder { axis, major, minor, .. } => {
+            // How far the ellipse goes along the normal, by its half axes.
+            let (long, round) = (major.len(), axis.cross(n));
+            let reach = n.dot(major).hypot(n.dot(axis.cross(major)) * minor / long);
+            return (n, [(round, reach.powi(3) / (long * minor).powi(2)), (n.cross(round), 0.0)]);
+        }
         Surface::Cylinder { o, axis, .. } | Surface::Cone { o, axis, .. } => (o, axis, 0.0),
         Surface::Torus { o, axis, minor, .. } => (o, axis, 1.0 / minor),
         Surface::Free(_) => unreachable!("it knows its own curvature"),
@@ -824,7 +830,7 @@ pub(crate) mod tests {
     }
 
     /// What an outline in the plane of radius and height makes when it is turned round the z axis.
-    fn turned(registry: &mut Registry, outline: Loop) -> Solid {
+    fn turned(registry: &mut Registry, outline: Loop<Curve>) -> Solid {
         revolve(registry, &Frame::WORLD, &Profile::new(vec![outline]), 0.0, TAU, &ends()).unwrap()
     }
 

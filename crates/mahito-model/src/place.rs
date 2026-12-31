@@ -113,8 +113,8 @@ fn laid(brep: &Brep, f: usize) -> (V3, V3) {
 }
 
 /// The middle of a flat face, as Fusion has it: of the box in the axes of a sketch on it, round the control points
-/// of the edges about it. Those of an arc lie outside it. Those of a hole do not count, wherever they are. An error if
-/// an edge can reach furthest whose control points in Fusion are not known.
+/// of all pieces of the edges about it. Those of an arc lie outside it. Those of a hole do not count, wherever
+/// they are. An error if an edge can reach furthest whose control points in Fusion are not known.
 pub fn middle(brep: &Brep, f: usize) -> Result<V3> {
     let (n, x) = laid(brep, f);
     let seen = Frame { o: brep.faces[f].inside, x, y: n.cross(x), z: n };
@@ -122,7 +122,7 @@ pub fn middle(brep: &Brep, f: usize) -> Result<V3> {
     for (e, _) in brep.faces[f].loops.first().into_iter().flatten() {
         let e = *e as usize;
         if let Some(curve) = brep.exact(e) {
-            points.extend(curve.points);
+            points.extend(curve.in_pieces().points);
         } else {
             points.extend(brep.edges[e].vertices.map(|v| brep.vertices[v as usize]));
             others.extend(reach(&brep.spline(e)?));

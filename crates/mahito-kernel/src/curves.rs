@@ -1,12 +1,12 @@
-//! What the curves of a sketch are, and where they meet. Lines, circles and arcs are what the modeller
-//! makes solids of; ellipses and splines are only drawn so far.
+//! What the curves of a sketch are, and where they meet.
 
 use std::f64::consts::{PI, TAU};
 
 use crate::build::Curve;
 use crate::fitted::derived;
-use crate::math::{V2, v2};
+use crate::math::{Frame, V2, V3, v2, v3};
 use crate::nurbs::NurbsCurve;
+use crate::solid::Result;
 
 /// Two curves this close touch.
 const TOUCH: f64 = 1e-7;
@@ -66,6 +66,22 @@ impl Oval {
         (d.dot(self.across()) / self.minor.powi(2)).atan2(d.dot(self.major) / self.major.dot(self.major))
     }
 
+    /// The same with the longer half axis as the first and a parameter that goes round to the left, or the
+    /// arc it is where both are as long.
+    fn settled(self) -> Drawn {
+        let Oval { c, major, minor, start, sweep } = self;
+        let (minor, start, sweep) = if minor < 0.0 { (-minor, -start, -sweep) } else { (minor, start, sweep) };
+        let long = major.len();
+        let full = sweep.abs() > TAU - 1e-9;
+        if (long - minor).abs() < 1e-7 * long {
+            return Curve::Arc { c, r: long, start: start + major.angle(), sweep }.into();
+        }
+        let (major, minor, start) =
+            if long > minor { (major, minor, start) } else { (major.unit().left() * minor, long, start - PI / 2.0) };
+        // Fusion begins a whole one at the far end of its longer axis.
+        Drawn::Oval(Oval { c, major, minor, start: if full { -PI.copysign(sweep) } else { start }, sweep })
+    }
+
     /// How far from the centre the ellipse goes in a direction.
     pub fn reach(&self, n: V2) -> f64 {
         v2(self.major.dot(n), self.across().dot(n)).len()
@@ -83,6 +99,14 @@ impl Drawn {
         match self {
             Drawn::Plain(c) => Some(*c),
             _ => None,
+        }
+    }
+
+    /// How far it turns, in the angle that is its parameter, if it is round.
+    pub(crate) fn sweep(&self) -> f64 {
+        match self {
+            Drawn::Plain(Curve::Arc { sweep, .. }) | Drawn::Oval(Oval { sweep, .. }) => *sweep,
+            _ => 0.0,
         }
     }
 
@@ -260,10 +284,105 @@ pub struct Stretch {
     pub to: f64,
 }
 
+impl From<Drawn> for Stretch {
+    fn from(curve: Drawn) -> Stretch {
+        Stretch { curve, from: 0.0, to: 1.0 }
+    }
+}
+
+impl From<Curve> for Stretch {
+    fn from(c: Curve) -> Stretch {
+        Stretch { curve: c.into(), from: 0.0, to: 1.0 }
+    }
+}
+
 impl Stretch {
+    /// The same with only as much of the curve as it is a part of. A spline stays whole.
+    pub fn settled(self) -> Stretch {
+        let (from, wide) = (self.from, self.to - self.from);
+        let whole = from == 0.0 && wide == 1.0;
+        let curve = match self.curve {
+            Drawn::Plain(c) if whole => c.into(),
+            Drawn::Plain(Curve::Line { .. }) => Curve::Line { a: self.at(from), b: self.at(self.to) }.into(),
+            Drawn::Plain(Curve::Arc { c, r, start, sweep }) => {
+                Curve::Arc { c, r, start: start + sweep * from, sweep: sweep * wide }.into()
+            }
+            Drawn::Oval(o) => Oval { start: o.start + o.sweep * from, sweep: o.sweep * wide, ..o }.settled(),
+            Drawn::Spline(_) => return self,
+        };
+        Stretch { curve, from: 0.0, to: 1.0 }
+    }
+
+    /// The line or arc it is, if it is one.
+    pub fn plain(&self) -> Option<Curve> {
+        self.curve.plain()
+    }
+
+    pub fn start(&self) -> V2 {
+        self.at(self.from)
+    }
+
+    pub fn end(&self) -> V2 {
+        self.at(self.to)
+    }
+
+    pub fn reversed(&self) -> Stretch {
+        match &self.curve {
+            Drawn::Plain(c) => c.reversed().into(),
+            _ => Stretch { from: self.to, to: self.from, ..self.clone() }.settled(),
+        }
+    }
+
+    /// The area between it and the origin, by Green's theorem.
+    pub(crate) fn swept_area(&self) -> f64 {
+        self.plain().map_or_else(|| self.moments().0, |c| c.swept_area())
+    }
+
+    /// The same in other coordinates of the plane, which keep its shape.
+    pub(crate) fn mapped(&self, map: impl Fn(V2) -> V2, mirrored: bool) -> Stretch {
+        let curve = match &self.curve {
+            Drawn::Plain(c) => c.mapped(map, mirrored).into(),
+            Drawn::Oval(o) => {
+                let c = map(o.c);
+                let minor = if mirrored { -o.minor } else { o.minor };
+                Oval { c, major: map(o.c + o.major) - c, minor, ..*o }.settled()
+            }
+            Drawn::Spline(s) => {
+                let points = s.points.iter().map(|p| map(v2(p.x, p.y))).map(|p| v3(p.x, p.y, 0.0)).collect();
+                Drawn::Spline(NurbsCurve { points, ..s.clone() })
+            }
+        };
+        Stretch { curve, ..*self }
+    }
+
+    /// Whether it is all of a closed curve.
+    pub fn is_round(&self) -> bool {
+        (self.to - self.from).abs() > 1.0 - 1e-9 && self.start().dist(self.end()) < JOIN
+    }
+
+    /// It as a B-spline in the plane where z is nothing. Of a spline that is all of it, unless `cut`: then
+    /// only its part.
+    pub(crate) fn spline(&self, cut: bool) -> Result<NurbsCurve> {
+        Ok(match &self.curve {
+            Drawn::Plain(Curve::Line { a, b }) => NurbsCurve::line(v3(a.x, a.y, 0.0), v3(b.x, b.y, 0.0)),
+            Drawn::Plain(Curve::Arc { c, r, start, sweep }) => {
+                NurbsCurve::arc(&Frame::translation(v3(c.x, c.y, 0.0)), *r, *start, *sweep)
+            }
+            Drawn::Oval(o) => {
+                let [c, x, y] = [o.c, o.major, o.across()].map(|p| v3(p.x, p.y, 0.0));
+                NurbsCurve::arc(&Frame { o: c, x, y, z: V3::Z }, 1.0, o.start, o.sweep)
+            }
+            Drawn::Spline(s) if cut => s.part(self.from, self.to),
+            Drawn::Spline(s) => s.clone(),
+        })
+    }
+
     /// The point at a parameter of the curve.
     pub fn at(&self, t: f64) -> V2 {
-        self.curve.at(within(t))
+        match &self.curve {
+            Drawn::Plain(c) => c.at(t),
+            curve => curve.at(within(t)),
+        }
     }
 
     fn has(&self, t: f64) -> bool {
@@ -361,7 +480,7 @@ impl Stretch {
 /// Whether two curves are one on the other from end to end. Of two closed ones that don't meet, one is
 /// inside the other, however close they are.
 pub fn alike(a: &Drawn, b: &Drawn) -> bool {
-    let (near, whole) = (|p: V2, q: V2| p.dist(q) < JOIN, |c: &Drawn| Stretch { curve: c.clone(), from: 0.0, to: 1.0 });
+    let (near, whole) = (|p: V2, q: V2| p.dist(q) < JOIN, |c: &Drawn| Stretch::from(c.clone()));
     let ([p, q], [r, s]) = ([a.at(0.0), a.at(1.0)], [b.at(0.0), b.at(1.0)]);
     let ends = if near(p, q) { near(r, s) } else { (near(p, r) && near(q, s)) || (near(p, s) && near(q, r)) };
     let close = ends && whole(a).holds(&whole(b), ALIKE) && whole(b).holds(&whole(a), ALIKE);

@@ -346,7 +346,7 @@ impl State {
                         let points: Vec<V2> = if found.is_free() {
                             found.round.iter().flatten().flat_map(|(s, _)| s.spread()).collect()
                         } else {
-                            found.profile.curves().flat_map(|(c, _)| spread(&(*c).into())).collect()
+                            found.profile.curves().flat_map(|(c, _)| spread(&c.curve)).collect()
                         };
                         Obj::Bounds(Bounds::of(points.into_iter().map(|p| v3(p.x, p.y, 0.0))))
                     }
@@ -367,7 +367,7 @@ impl State {
             Obj::ProfileCurve(s, found, l, c) => {
                 let (curve, label) = &found.profile.loops[*l][*c];
                 let id = label.rsplit('.').next().unwrap_or_default();
-                let mut shape = shown(&Frame::WORLD, &(*curve).into());
+                let mut shape = shown(&Frame::WORLD, &curve.curve);
                 if self.sketch(s)?.curve(id).is_some_and(|entity| entity.turned) {
                     shape = looks_away(shape);
                 }
@@ -692,7 +692,7 @@ impl State {
             }
             (Obj::OpenProfile(..), _) => Err(needs_fusion("The area of an open profile")),
             (Obj::Profile(_, found), "areaProperties") => {
-                let perimeter = (!found.is_free()).then(|| found.profile.curves().map(|(c, _)| c.len()).sum());
+                let perimeter = (!found.is_free()).then(|| found.profile.curves().map(|(c, _)| c.curve.len()).sum());
                 let (area, c) = (found.area(), found.centroid());
                 // In the sketch's own space, as Fusion has it.
                 Ok(Some(self.put(Obj::Region { area, perimeter, centre: v3(c.x, c.y, 0.0) })))

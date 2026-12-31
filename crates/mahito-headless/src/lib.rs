@@ -596,6 +596,7 @@ impl State {
                 Surface::Cone { .. } => "core.Cone",
                 Surface::Sphere { .. } => "core.Sphere",
                 Surface::Torus { .. } => "core.Torus",
+                Surface::EllipticalCylinder { .. } => "core.EllipticalCylinder",
                 Surface::Free(_) => "core.NurbsSurface",
             },
             Obj::Evaluator(..) => "core.SurfaceEvaluator",
