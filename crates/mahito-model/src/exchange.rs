@@ -12,12 +12,13 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::datum::VertexRef;
 use crate::doc::{
-    Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Operation, Parameter, PlaneRef, ProfileRef,
-    ROOT, Revolve, Sweep, Threaded, What,
+    Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, Import, Operation, Parameter, PlaneRef,
+    ProfileRef, ROOT, Revolve, Sweep, Threaded, What,
 };
 use crate::eval::{
     Body, Model, ModelError, edge_ref, face_ref, find_edge, find_face, find_vertex, made_by, vertex_ref,
 };
+use crate::faces;
 use crate::files::Files;
 use crate::material::{Material, STEEL, STEEL_DENSITY};
 use crate::place::Axes;
@@ -280,6 +281,43 @@ impl Model {
         body
     }
 
+    /// The same for one who has no files to go with it: with the faces of all that is imported.
+    pub fn whole_outline(&self) -> Result<Json> {
+        let mut out = self.outline();
+        for (i, feature) in self.doc.timeline.iter().enumerate() {
+            if let What::Import(import) = &feature.what {
+                out["timeline"][i]["bodies"] = self.brought(i, import)?.into();
+            }
+        }
+        Ok(out)
+    }
+
+    /// The bodies of an import by their faces, also while it is suppressed.
+    fn brought(&self, i: usize, import: &Import) -> Result<Vec<Json>> {
+        let feature = &self.doc.timeline[i];
+        let awake;
+        let model = if feature.suppressed {
+            let mut doc = self.doc.clone();
+            doc.timeline.truncate(i + 1);
+            doc.timeline[i].suppressed = false;
+            awake = self.like(doc)?;
+            &awake
+        } else {
+            self
+        };
+        let Some(output) = model.output(&feature.id) else { return Ok(Vec::new()) };
+        let made = model.bodies_after(i + 1).iter().filter(|b| output.bodies.contains(&b.id));
+        let told = made.map(|b| {
+            let name = self.doc.bodies.get(&b.id).map_or("", String::as_str);
+            let cannot =
+                |e: ModelError| ModelError { message: format!("{name} of {}: {}", import.file, e.message), ..e };
+            let mut told = faces::told(b.brep()).map_err(cannot)?;
+            told["name"] = json!(name);
+            Ok(told)
+        });
+        told.collect()
+    }
+
     /// Whether a body of its own that a feature made touches one that was there. It counts as if while the feature
     /// is suppressed, as nobody can tell then.
     fn touches(&self, i: usize) -> bool {
@@ -377,6 +415,9 @@ impl Model {
                 doc.timeline.push(feature);
                 Ok(())
             })?;
+            if given["type"] == "import" {
+                model.check_import(&id, given)?;
+            }
         }
         for p in read("parameters").as_array().into_iter().flatten() {
             if let Some(gone) = left.iter().find(|gone| gone.is_in(p)) {
@@ -412,9 +453,31 @@ impl Model {
         Ok((model, notes))
     }
 
+    /// Whether an import has the bodies in it that the outline says, if it says so.
+    fn check_import(&self, id: &str, given: &Json) -> Result<()> {
+        let Some(told) = given["bodies"].as_array() else { return Ok(()) };
+        let Some(What::Import(import)) = self.doc.feature(id).map(|f| &f.what) else { return Ok(()) };
+        let Some(own) = self.output(id).filter(|_| given["suppressed"] != true) else { return Ok(()) };
+        let mut left = told.clone();
+        left.retain(|body| {
+            let area = body["area"].as_f64().unwrap_or(0.0);
+            let found = self.body_at(given["component"].as_str().unwrap_or(ROOT), body).ok();
+            !found.is_some_and(|b| own.bodies.contains(&b.id) && (b.brep().area - area).abs() < 1e-3 * area)
+        });
+        if left.is_empty() && told.len() == own.bodies.len() {
+            return Ok(());
+        }
+        let name = given["name"].as_str().unwrap_or_default();
+        let why = format!("{name} was changed in Fusion: what is in it is not what is in {} any more.", import.file);
+        Err(ModelError { feature: Some(name.to_owned()), ..ModelError::new("NEEDS_FUSION", why) })
+    }
+
     /// Reads a feature of an outline, with what it refers to found in the model so far.
     fn settle(&self, mut given: Json, notes: &mut Vec<String>) -> Result<Feature> {
         let component = given["component"].as_str().unwrap_or(ROOT).to_owned();
+        if given["type"] == "import" {
+            given.as_object_mut().and_then(|map| map.remove("bodies"));
+        }
         walk(&mut given, &mut |json| {
             let Some(map) = json.as_object() else { return Ok(None) };
             if let Some(id) = map.get("away") {

@@ -37,7 +37,7 @@ use serde_json::json;
 
 use api::api;
 use features::{ExtentIn, Input};
-pub use files::Project;
+pub use files::{Project, written};
 use geometry::Curve3;
 
 pub(crate) type Got<T = Value> = Result<T, Failure>;

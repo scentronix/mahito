@@ -2,13 +2,17 @@
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
-use mahito_kernel::Frame;
 use mahito_kernel::step::Product;
+use mahito_kernel::{Frame, Registry};
 use mahito_model::doc::{self, What};
 use mahito_model::files::{Closed, Folder};
+use mahito_model::{ModelError, faces};
 use mahito_script::{open, policy};
+use serde_json::Value as Json;
 
+use crate::export::{self, Part};
 use crate::{Got, Obj, State, failure};
 
 /// The most bytes that are read of one file.
@@ -91,6 +95,24 @@ fn told(file: &str, product: &Product) -> (String, String) {
 fn stem(file: &str) -> &str {
     let name = file.rsplit('/').next().unwrap_or(file);
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
+/// The STEP file for bodies that `ma pull` told by their faces, as the part they are in. The same bodies make
+/// the same file, whenever they are pulled.
+pub fn written(bodies: &Json, part: &mahito_model::doc::Component) -> Result<String, ModelError> {
+    let mut parts = Vec::new();
+    for body in bodies.as_array().into_iter().flatten() {
+        let (_, brep) = faces::read(body)?.plan(&mut Registry::default())?.solid(|f| f.to_string().into())?;
+        parts.push(Part { name: body["name"].as_str().unwrap_or_default().to_owned(), brep: Arc::new(brep) });
+    }
+    let whole = export::Product {
+        name: part.name.clone(),
+        number: part.part_number.clone(),
+        description: part.description.clone(),
+        bodies: parts,
+        children: Vec::new(),
+    };
+    Ok(export::step(&[whole], "1970-01-01T00:00:00")?)
 }
 
 impl State {

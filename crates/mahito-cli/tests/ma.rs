@@ -6,10 +6,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use mahito_headless::Headless;
+use mahito_headless::{Headless, Project};
 use mahito_link::Server;
 use mahito_model::units::Units;
-use mahito_model::{Document, Model};
+use mahito_model::{Document, Files, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
 use serde_json::{Value as Json, json};
 
@@ -1614,17 +1614,24 @@ struct Design {
     id: usize,
     /// How far each face is from where it should be.
     off: f64,
+    /// Where the files of imports are, which this has instead of Fusion's base features. `crates/mahito-headless`
+    /// tests how those are made and read.
+    folder: PathBuf,
+    /// Whether they were brought in there, and not by `ma push`.
+    foreign: bool,
+    /// What the design says their file is, if that is something else.
+    says: Option<String>,
 }
 
 /// A new one, as Fusion opens it.
-fn untitled(id: usize) -> Design {
+fn untitled(id: usize, folder: &Path) -> Design {
     let model = Model::new(Document::new("Untitled", Units::Millimetres)).unwrap();
-    Design { model, stamp: Json::Null, id, off: 0.0 }
+    Design { model, stamp: Json::Null, id, off: 0.0, folder: folder.to_owned(), foreign: false, says: None }
 }
 
 impl Fusion {
     fn new(here: &Folder) -> Fusion {
-        let design = Arc::new(Mutex::new(untitled(0)));
+        let design = Arc::new(Mutex::new(untitled(0, &here.0)));
         let slot: Arc<OnceLock<Arc<Server>>> = Arc::default();
         let wake = {
             let (slot, design) = (slot.clone(), design.clone());
@@ -1659,12 +1666,32 @@ impl Fusion {
 impl Design {
     fn answer(&mut self, request: &Json) -> Json {
         if request["cmd"] == "session.new" {
-            *self = untitled(self.id + 1);
+            *self = untitled(self.id + 1, &self.folder);
             return json!({ "document": "Untitled" });
         }
         let name = request["params"]["name"].as_str().unwrap();
         let mut params = request["params"]["params"].clone();
         let stamp = params.as_object_mut().and_then(|params| params.remove("stamp"));
+        let brought = |outline: &Json| outline["timeline"].as_array().unwrap().iter().any(|f| f["type"] == "import");
+        if name == "push" && brought(&params["outline"]) {
+            let files = Files::new(Project::new(&self.folder, &self.folder.join("frame.mahito")));
+            self.model = Model::from_outline_in(&params["outline"], files).unwrap().0;
+            self.stamp = stamp.unwrap();
+            return json!({ "ok": true, "result": { "features": 0, "notes": [] }, "document": "Untitled" });
+        }
+        if name == "pull" && brought(&self.model.outline()) {
+            let mut outline = self.model.whole_outline().unwrap();
+            for step in outline["timeline"].as_array_mut().unwrap().iter_mut().filter(|_| self.foreign) {
+                step.as_object_mut().unwrap().retain(|key, _| !["file", "sum", "supplier"].contains(&key.as_str()));
+            }
+            for step in outline["timeline"].as_array_mut().unwrap().iter_mut().filter(|f| f["type"] == "import") {
+                self.says.iter().for_each(|file| step["file"] = json!(file));
+            }
+            let design = format!("design {}", self.id);
+            let result =
+                json!({ "outline": outline, "design": design, "notes": [], "beyond": [], "stamp": self.stamp });
+            return json!({ "ok": true, "result": result, "document": "Untitled" });
+        }
         let host = Arc::new(Headless::new(self.model.clone(), false));
         let options = Options { params, ..Options::default() };
         let job = Job::Builtin(builtins::find(name).unwrap());
@@ -1714,6 +1741,88 @@ fn part_numbers_are_the_same_there() {
     here.ma(&["pull", "-d", "back"]);
     let parts = here.ma(&["inspect", "components", "-d", "back"])["components"]["items"].take();
     assert_eq!((&parts[1]["part_number"], parts[0].get("description")), (&json!("L-2"), None));
+}
+
+/// A part that was pushed comes back with the file it is from. One that was brought in there gets a file.
+#[test]
+fn a_pull_has_the_files_of_the_parts() {
+    let here = Folder::new();
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "frame"]);
+    here.ma(&["new", "Motor"]);
+    here.ma(&["run", "-d", "Motor", "-e", BOX]);
+    here.ma(&["export", "-d", "Motor", "drive.step"]);
+    here.ma(&["import", "-d", "frame", "drive.step"]);
+    here.ma(&["run", "-d", "frame", "-e", "root.occurrences.item(0).component.partNumber = 'M-1'"]);
+    assert_eq!(here.ma(&["push", "-d", "frame"])["same"], true);
+
+    // From a document in another folder as well.
+    let files = |name: &str| {
+        let doc: Json = serde_json::from_str(&text_of(&here, name)).unwrap();
+        doc["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["file"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    std::fs::create_dir(here.0.join("parts")).unwrap();
+    for (into, file) in [("back", "drive.step"), ("parts/back", "../drive.step")] {
+        let pulled = here.ma(&["pull", "-d", into]);
+        assert_eq!((&pulled["same"], pulled.get("files")), (&json!(true), None), "{pulled:#}");
+        assert_eq!(files(&format!("{into}.mahito")), [file]);
+        assert_eq!(here.ma(&["inspect", "components", "-d", into])["components"]["items"][1]["part_number"], "M-1");
+    }
+    assert!(!here.0.join(".gitignore").exists());
+
+    std::fs::rename(here.0.join("drive.step"), here.0.join("away.step")).unwrap();
+    let lost = here.fails(&["pull", "-d", "lost"]);
+    assert_eq!(lost["code"], "MISSING_FILE");
+    assert!(!here.0.join("lost.mahito").exists());
+    std::fs::rename(here.0.join("away.step"), here.0.join("drive.step")).unwrap();
+
+    // Another file with its name stays what it is.
+    fusion.design().foreign = true;
+    std::fs::write(here.0.join("Motor.step"), "mine").unwrap();
+    let pulled = here.ma(&["pull", "-d", "theirs"]);
+    assert_eq!(pulled["same"], true, "{pulled:#}");
+    let name = json!(["Motor (2).step"]);
+    assert_eq!((&pulled["files"], &pulled["kept_out_of_git"]), (&name, &name));
+    assert_eq!((json!(files("theirs.mahito")), text_of(&here, "Motor.step")), (name, "mine".into()));
+    assert_eq!(text_of(&here, ".gitignore"), "/Motor\\ (2).step\n");
+    assert_eq!(here.ma(&["inspect", "bodies", "-d", "theirs"])["bodies"]["count"], 1);
+    // The next pull finds it.
+    let again = here.ma(&["pull", "-d", "theirs"]);
+    assert_eq!((again.get("files"), again.get("kept_out_of_git"), &again["same"]), (None, None, &json!(true)));
+}
+
+/// The file of a suppressed part is not read, so what the design says of it was never looked at.
+#[test]
+fn a_design_names_no_file_outside_the_project() {
+    let (here, there) = (Folder::new(), Folder::new());
+    let fusion = Fusion::new(&here);
+    here.ma(&["new", "frame"]);
+    make_box(&here);
+    here.ma(&["export", "box.step"]);
+    let step = std::fs::read_to_string(here.0.join("box.step")).unwrap();
+    std::fs::write(here.0.join("part.step"), by("McMaster-Carr", &step)).unwrap();
+    here.ma(&["import", "part.step"]);
+    here.ma(&["push"]);
+    fusion.change("design.timeline.item(design.timeline.count - 1).isSuppressed = true");
+    let up = format!("../{}/x.step", there.0.file_name().unwrap().to_str().unwrap());
+    for file in [there.0.join("x.step").to_str().unwrap().to_owned(), up] {
+        fusion.design().says = Some(file.clone());
+        assert_eq!(here.fails(&["pull", "-d", "back"])["code"], "OUTSIDE_PROJECT", "{file}");
+        assert!(!there.0.join(".gitignore").exists() && !here.0.join("back.mahito").exists(), "{file}");
+    }
+    // What is no name of a file.
+    for file in ["..", "", "parts/.."] {
+        fusion.design().says = Some(file.into());
+        assert_eq!(here.fails(&["pull", "-d", "back"])["code"], "BAD_OUTLINE", "{file:?}");
+        assert!(!here.0.join("back.mahito").exists());
+    }
+    fusion.design().says = None;
+    assert_eq!(here.ma(&["pull", "-d", "back"])["same"], true);
 }
 
 /// A hole that skips a body comes back as one, and the body it skips under its name.
@@ -2037,7 +2146,7 @@ fn a_design_that_was_never_pulled_replaces_nothing_by_its_name() {
     assert_eq!(here.ma(&["pull"])["same"], true);
 
     // Another one. What there is came from Fusion, but that design may be gone by now.
-    *fusion.design() = untitled(1);
+    *fusion.design() = untitled(1, &here.0);
     fusion.change(BOX);
     let was = text_of(&here, "Untitled.mahito");
     let stopped = here.fails(&["pull"]);

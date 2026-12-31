@@ -1,11 +1,12 @@
 //! Commands on Mahito's own documents, for which no other program has to run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, MutexGuard};
 
-use mahito_headless::{Headless, Project};
-use mahito_model::doc::{Import, What};
+use mahito_headless::{Headless, Project, written};
+use mahito_model::doc::{Component, Import, ROOT, What};
+use mahito_model::files::{Closed, Folder, digest};
 use mahito_model::units::Units;
 use mahito_model::{Document, Files, Model};
 use mahito_script::{Host, Job, Options, builtins, edit, execute, policy};
@@ -17,6 +18,8 @@ use crate::store::{self, Moment, Since, Store};
 use crate::{Failure, compare, fusion, kept};
 
 type Params = Map<String, Json>;
+
+const IN_FUSION: &str = "Go on with this design in Fusion: `ma fusion run`, `ma fusion inspect`, ...";
 
 fn model_error(e: mahito_model::ModelError) -> Failure {
     Failure::new(e.code, e.to_string())
@@ -402,11 +405,12 @@ fn push(context: &Context) -> Result<Json, Failure> {
         return Err(Failure::new("MODEL_ERROR", format!("Not everything in the document works out. {issue}"))
             .hint("Mend, suppress or delete that feature first. `ma inspect issues` lists all there are."));
     }
+    let outline = model.whole_outline().map_err(model_error)?;
     let session = context.session.clone().unwrap_or_else(|| store::stem(&path));
     let made = fusion::ask(context, "session.new", json!({ "name": session, "units": model.doc.units.symbol() }))?;
     let there = Context { session: Some(session.clone()), ..context.clone() };
     let stamp = json!({ "document": name_of(&path), "content": store::digest(&text) });
-    let params = json!({ "outline": model.outline(), "stamp": stamp });
+    let params = json!({ "outline": outline, "stamp": stamp });
     let pushed = fusion::builtin(&there, "push", params).map_err(|e| {
         let hint = format!("Nothing was kept: the design opened for it in Fusion ({}) is empty.", made["document"]);
         Failure { hint: Some(e.hint.as_ref().map_or(hint.clone(), |h| format!("{h} {hint}"))), ..e }
@@ -514,6 +518,76 @@ fn note(out: &mut Json, text: String) {
     }
 }
 
+/// The files of a design that is pulled: those the document was pushed with, and new ones for what was brought
+/// in there. The new ones are only written once the pull goes through.
+#[derive(Clone)]
+struct Brought {
+    project: Arc<Project>,
+    new: BTreeMap<String, Vec<u8>>,
+    /// All that are written from faces, also the ones that are there from an earlier pull.
+    written: Vec<String>,
+}
+
+impl Folder for Brought {
+    fn name(&self, path: &str) -> Result<String, Closed> {
+        self.project.name(path)
+    }
+
+    fn read(&self, name: &str) -> Result<Vec<u8>, Closed> {
+        self.new.get(name).map_or_else(|| self.project.read(name), |bytes| Ok(bytes.clone()))
+    }
+}
+
+impl Brought {
+    /// Gives every import in an outline a file, by its name from the document.
+    fn of(outline: &mut Json, project: &Path, document: &Path) -> Result<Brought, Failure> {
+        let own = Arc::new(Project::new(project, document));
+        let mut out = Brought { project: own, new: BTreeMap::new(), written: Vec::new() };
+        let components: Vec<Component> = serde_json::from_value(outline["components"].clone()).unwrap_or_default();
+        for step in outline["timeline"].as_array_mut().into_iter().flatten().filter(|s| s["type"] == "import") {
+            if let Some(file) = step["file"].as_str() {
+                if Path::new(file).file_name().is_none() {
+                    return Err(Failure::new(
+                        "BAD_OUTLINE",
+                        format!("The design says that a part is from the file {file:?}."),
+                    ));
+                }
+                // Another document of the project can be in another folder than the one that was pushed.
+                let is_it = |name: &String| out.read(name).is_ok_and(|bytes| step["sum"] == digest(&bytes));
+                if !is_it(&file.to_owned())
+                    && let Some(there) = out.name(file).ok().filter(is_it)
+                {
+                    step["file"] = json!(there);
+                }
+                continue;
+            }
+            let part = components.iter().find(|c| step["component"] == c.id);
+            let part = part.ok_or_else(|| Failure::new("BAD_OUTLINE", "A base feature is in no component."))?;
+            let bytes = written(&step["bodies"], part).map_err(|e| model_error(e).hint(IN_FUSION))?.into_bytes();
+            let name = if part.id == ROOT { store::stem(document) } else { file_name(&part.name) };
+            let names = std::iter::once(format!("{name}.step")).chain((2..).map(|n| format!("{name} ({n}).step")));
+            for name in names {
+                match out.read(&name) {
+                    Ok(there) if there != bytes => continue,
+                    Ok(_) => {}
+                    Err(_) if document.with_file_name(&name).exists() => continue,
+                    Err(_) => drop(out.new.insert(name.clone(), bytes.clone())),
+                }
+                (step["file"], step["sum"]) = (json!(name), json!(digest(&bytes)));
+                out.written.push(name);
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A name as every system takes it for a file.
+fn file_name(name: &str) -> String {
+    let name: String = name.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+    name.trim().to_owned()
+}
+
 /// Says what imports left out, by their file.
 fn tell_left_out(model: &Model, out: &mut Json, which: impl Fn(&str, &Import) -> bool) {
     let mut told = Map::new();
@@ -559,18 +633,8 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
     beyond.extend(mahito_model::exchange::beyond(&pulled["outline"]).into_iter().map(Json::from));
     if !beyond.is_empty() {
         let message = format!("{from} has {} features that Mahito's own modeller does not have.", beyond.len());
-        return Err(Failure::new("NEEDS_FUSION", message)
-            .hint("Go on with this design in Fusion: `ma fusion run`, `ma fusion inspect`, ...")
-            .details(json!({ "beyond": beyond })));
+        return Err(Failure::new("NEEDS_FUSION", message).hint(IN_FUSION).details(json!({ "beyond": beyond })));
     }
-    let (mut model, more) = Model::from_outline(&pulled["outline"]).map_err(|e| {
-        model_error(e).hint("The design was read, but Mahito's own modeller does not come to the same shape.")
-    })?;
-    let mut notes = pulled["notes"].take();
-    if let Some(list) = notes.as_array_mut() {
-        list.extend(more.into_iter().map(Json::from));
-    }
-
     let stamp = pulled["stamp"].take();
     let pushed_from = stamp["document"].as_str();
     let stamped = store::documents(&context.project).into_iter().find(|path| pushed_from == Some(&*name_of(path)));
@@ -579,10 +643,7 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
     let path = match (&context.document, stamped) {
         (Some(named), _) => store::with_ending(&context.project.join(named)),
         (None, Some(path)) => path,
-        (None, None) => {
-            let name: String = from.chars().map(|c| if r#"/\:*?"<>|"#.contains(c) { '-' } else { c }).collect();
-            context.project.join(format!("{}.{}", name.trim(), store::ENDING))
-        }
+        (None, None) => context.project.join(format!("{}.{}", file_name(&from), store::ENDING)),
     };
     // Whoever names a document answers for it, and a server has checked that already. This one the
     // design named, and it can be a link that leads out.
@@ -590,6 +651,18 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
         context.inside(&path.to_string_lossy()).map_err(|e| {
             e.hint("It is a link that leads out of it. Name the document to pull into with --document.")
         })?;
+    }
+    let files = Brought::of(&mut pulled["outline"], &context.project, &path)?;
+    let (mut model, more) = Model::from_outline_in(&pulled["outline"], Files::new(files.clone())).map_err(|e| {
+        let hint = match e.code {
+            "MISSING_FILE" => "The design was pushed with this file. Put it back as it was, and pull again.",
+            _ => "The design was read, but Mahito's own modeller does not come to the same shape.",
+        };
+        model_error(e).hint(hint)
+    })?;
+    let mut notes = pulled["notes"].take();
+    if let Some(list) = notes.as_array_mut() {
+        list.extend(more.into_iter().map(Json::from));
     }
     let mut out = json!({ "document": name_of(&path), "path": path, "from": from, "notes": notes });
     if let Some(lost) = lost {
@@ -607,6 +680,15 @@ fn pull(context: &Context, overwrite: bool) -> Result<Json, Failure> {
             let known = !by_name || (design.is_some() && store.design() == design);
             check_loss(&mut store, &path, known, &stamp, &text, &mut out)?;
         }
+    }
+    // What Fusion had in it does not say whose it is, so it is not passed on either.
+    let which = |_: &str, import: &Import| import.supplier.is_some() || files.written.contains(&import.file);
+    keep_out(context, &path, &model.doc, &mut out, which)?;
+    for (name, bytes) in &files.new {
+        store::write(&path.with_file_name(name), bytes)?;
+    }
+    if !files.new.is_empty() {
+        out["files"] = json!(files.new.keys().collect::<Vec<_>>());
     }
     out["features"] = json!(model.doc.timeline.len());
     out["step"] = json!(store.save_pulled(&model.doc, &from)?);

@@ -11,6 +11,7 @@ pub mod definition;
 pub mod doc;
 pub mod eval;
 pub mod exchange;
+pub mod faces;
 pub mod files;
 mod keep;
 pub mod material;

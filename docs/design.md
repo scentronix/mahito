@@ -148,6 +148,13 @@ material in Fusion, the note stays as it was, and the pull says so if none of it
 that a feature joins into another or cuts away whole is told along with that feature, as it is of its own
 material again once that is suppressed.
 
+An imported part has no history to rebuild, so `push` builds its bodies from their surfaces and edges, with a
+`BRepBodyDefinition` in a base feature. Fusion's own import loses the names of the bodies, and needs the file
+where Fusion runs. The base feature gets the path and the digest of the file as attributes, and its supplier
+if it has one, and by those `pull` finds it again. One without them was brought in there: `pull` reads its
+bodies face by face and writes them to a STEP file of the project. That does not say whose they are, so
+`.gitignore` leaves it out.
+
 A push leaves the document's name and a digest of its text in the design, and beside the document, where
 a pull writes them too. So a pull can tell a document that was changed since, on another machine as well,
 and stops instead of replacing it. A pull leaves the design as it is, also this note in it. Which design
@@ -380,6 +387,12 @@ of its features. Some of what all that settled:
   turns the axis of an extruded wall over.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
+- `BRepBodyDefinition` says it made a solid of much that is wrong: an edge walked the wrong way on a sphere
+  makes the other part of it, a corner too high only changes the area. So `push` compares the faces, edges,
+  volume and area of what came out before it keeps it. Fusion makes an edge again from the two surfaces it is
+  between, so a cubic near it is enough, and it adds one without a length at the tip of a cone.
+- The bodies of a base feature get their names before `finishEdit`. Later only the body in the design gets it,
+  and the one that is kept in the feature is still `Body1`.
 - A component that nobody gave a part number has the time it was made for one. Setting an empty one does
   nothing. Fusion's STEP import takes both of them from the `PRODUCT` in the file.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.

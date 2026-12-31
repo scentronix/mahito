@@ -28,11 +28,12 @@
 
   // --- telling things by where they are ---------------------------------------------------------
 
-  const body = (b) => {
+  const mass = (b) => {
     // At the accuracy Fusion takes by itself, a body can be off by several per cent.
     const own = native(b), props = own.isSolid ? own.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : own.physicalProperties;
-    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: props.volume };
+    return { centre: xyz(props.centerOfMass), volume: props.volume };
   };
+  const body = (b) => ({ component: ids.get(native(b).parentComponent.id), ...mass(b) });
   const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
   const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
   const profile = (p) => {
@@ -75,6 +76,52 @@
     if (!["SketchLine", "SketchArc", "SketchCircle"].includes(what)) cannot(`a curve that is a ${words(what)}`);
     const own = native(entity), from = idOf(own.parentSketch);
     return { curve: [from, drawn.get(from).curve(own)] };
+  };
+  // A body by its faces and edges, for one that is made of nothing else.
+  const SURFACES = {
+    Plane: (s) => ({ type: "plane", o: xyz(s.origin), n: xyz(s.normal) }),
+    Cylinder: (s) => ({ type: "cylinder", o: xyz(s.origin), axis: xyz(s.axis), r: s.radius }),
+    Cone: (s) => ({ type: "cone", o: xyz(s.origin), axis: xyz(s.axis), r: s.radius, half: s.halfAngle }),
+    Sphere: (s) => ({ type: "sphere", o: xyz(s.origin), r: s.radius }),
+    Torus: (s) => ({ type: "torus", o: xyz(s.origin), axis: xyz(s.axis), major: s.majorRadius, minor: s.minorRadius }),
+  };
+  const round = (type) => (c) => ({ type, o: xyz(c.center), n: xyz(c.normal), r: c.radius });
+  const oval = (type) => (c) => ({ type, o: xyz(c.center), n: xyz(c.normal), x: xyz(c.majorAxis), major: c.majorRadius, minor: c.minorRadius });
+  const CURVES = {
+    Line3D: () => ({ type: "line" }), Circle3D: round("circle"), Arc3D: round("arc"), Ellipse3D: oval("ellipse"), EllipticalArc3D: oval("ellipticArc"),
+    NurbsCurve3D(c) {
+      const [, points, degree, knots, rational, weights] = c.getData();
+      return { type: "nurbs", points: list(points).map(xyz), degree, knots: list(knots), ...(rational ? { weights: list(weights) } : {}) };
+    },
+  };
+  const boundary = (b) => {
+    if (!b.isSolid) cannot("a surface without a volume");
+    if (b.lumps.count !== 1) cannot("a body in several pieces");
+    const faces = list(b.faces), odd = faces.map((f) => kind(f.geometry)).filter((k) => SURFACES[k] === undefined);
+    if (odd.length > 0) {
+      const each = [...new Set(odd)].map((k) => `${odd.filter((o) => o === k).length} ${k === "NurbsSurface" ? "free-form" : words(k)}`);
+      cannot(`a body with faces that are not flat, cylindrical, conical, spherical or toroidal (${odd.length} of its ${faces.length}: ${each.join(", ")})`);
+    }
+    const vertices = [], edges = [], corners = new Map(), curves = new Map();
+    const corner = (v) => {
+      if (!corners.has(v.tempId)) { corners.set(v.tempId, vertices.length); vertices.push(xyz(v.geometry)); }
+      return corners.get(v.tempId);
+    };
+    const edge = (e) => {
+      if (!curves.has(e.tempId)) {
+        curves.set(e.tempId, edges.length);
+        edges.push({ curve: CURVES[kind(e.geometry)](e.geometry), from: corner(e.startVertex), to: corner(e.endVertex), middle: xyz(e.pointOnEdge) });
+      }
+      return curves.get(e.tempId);
+    };
+    // The tip of a cone is an edge without a length.
+    const walk = (loop) => list(loop.coEdges).filter((c) => !c.edge.isDegenerate).map((c) => [edge(c.edge), c.isOpposedToEdge]);
+    const shells = list(b.shells).map((shell) => ({
+      faces: list(shell.faces).map((f) => ({
+        surface: SURFACES[kind(f.geometry)](f.geometry), reversed: f.isParamReversed, loops: list(f.loops).map(walk).filter((loop) => loop.length > 0),
+      })),
+    }));
+    return { vertices, edges, lumps: [shells] };
   };
   const operation = (o) => {
     const all = F.FeatureOperations;
@@ -474,6 +521,14 @@
       if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
       return { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
     },
+    BaseFeature(component, f) {
+      if (["sketches", "meshBodies", "constructionPlanes"].some((what) => list(read(f, what)).length > 0)) cannot("a base feature with more in it than bodies");
+      f.timelineObject.rollTo(false); // its bodies are there from here on
+      const sources = list(f.sourceBodies), mark = (name) => read(read(f, "attributes")?.itemByName("Mahito", name), "value");
+      if (sources.length === 0) cannot("a base feature without a body");
+      const file = mark("file"), it = { type: "import", ...(file ? { file, sum: mark("sum") } : {}), ...(mark("supplier") ? { supplier: mark("supplier") } : {}) };
+      return { ...it, bodies: sources.map((b) => ({ name: b.name, component: ids.get(component.id), ...mass(b), area: b.area, ...(file ? {} : boundary(b)) })) };
+    },
     Occurrence(component, f) {
       if (read(f, "isReferencedComponent")) cannot("a component linked from another file");
       const own = f.component;
@@ -526,7 +581,7 @@
   const several = list(read(design, "materials")).some((m) => m.name !== "Steel" || Math.abs(dense(m) - 7850) > 0.01);
   const sleeping = [], ending = [];
   // What makes a feature of these keeps every body there is.
-  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer"];
+  const KEEPS = ["sketch", "plane", "import", "occurrence", "joint", "thread", "fillet", "chamfer"];
   const full = (component) => list(component.bRepBodies).filter((b) => b.faces.count > 0);
   const steps = [], parts = [], called = (item) => read(item.entity, "name") ?? item.name;
   // What was pinned or let go since the last step. Fusion only lets parts in the root itself be asked.

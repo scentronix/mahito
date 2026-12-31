@@ -440,7 +440,7 @@ impl Model {
     ///
     /// Only what differs is worked out: features that are as they were at the origin, with nothing
     /// different before them, and jobs that were done before, are taken over.
-    fn like(&self, doc: Document) -> Result<Model> {
+    pub(crate) fn like(&self, doc: Document) -> Result<Model> {
         let mut model = Model::unsettled(doc, self.files.clone());
         model.known = self.steps.iter().map(|step| step.made.clone()).collect();
         model.values = values(&model.doc)?;

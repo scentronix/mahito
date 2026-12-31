@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mahito_headless::Headless;
+use mahito_kernel::{Brep, Registry};
 use mahito_model::doc::{Motion, Operation, What};
 use mahito_model::units::Units;
-use mahito_model::{Document, Model};
+use mahito_model::{Document, Model, ModelError, faces};
 use mahito_script::{Host, Job, Options, builtins, execute};
 use serde_json::{Value, json};
 
@@ -1350,4 +1351,37 @@ fn materials_without_a_body_come_back() {
     );
     assert_eq!(given(&back), [None, Some("PLA".to_owned()), None]);
     assert_eq!(notes, json!(["Component2: new bodies in it were to be of Resin, which is not in the design any more"]));
+}
+
+/// `ma push` hands an imported body to Fusion as faces and edges in plain numbers. What those say has to be
+/// that body, whatever it looks like.
+#[test]
+fn bodies_can_be_told_by_their_faces() {
+    let again = |brep: &Brep| -> Result<Brep, ModelError> {
+        // As it goes there.
+        let told = serde_json::from_str(&faces::told(brep)?.to_string()).expect("it is JSON");
+        Ok(faces::read(&told)?.plan(&mut Registry::default())?.solid(|f| format!("face:{f}").into())?.1)
+    };
+    every_case(|name, host, _| {
+        let mut wrong = String::new();
+        for body in host.model().bodies() {
+            // The first time also joins an edge that a sweep left in parts, as reading a file does.
+            let (once, twice) = match again(body.brep()).and_then(|once| Ok((again(&once)?, once))) {
+                Ok((twice, once)) => (once, twice),
+                Err(e) => {
+                    let _ = writeln!(wrong, "{name}, {}: {e}", body.id);
+                    continue;
+                }
+            };
+            let of = |brep: &Brep| (brep.volume, brep.area, brep.faces.len(), brep.edges.len());
+            let same = |a: &Brep, b: &Brep| {
+                let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b;
+                near(a.volume, b.volume) && near(a.area, b.area) && a.faces.len() == b.faces.len()
+            };
+            if !same(&once, body.brep()) || !same(&twice, &once) || once.edges.len() != twice.edges.len() {
+                let _ = writeln!(wrong, "{name}, {}: {:?} {:?} {:?}", body.id, of(body.brep()), of(&once), of(&twice));
+            }
+        }
+        wrong
+    });
 }

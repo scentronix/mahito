@@ -312,6 +312,66 @@
     return point(...add(meet, middle, reach), 0);
   }
 
+  // --- bodies from a file --------------------------------------------------------------------------
+
+  // Fusion's own import gives no hold on what comes out and loses the names, so each body is built from its
+  // faces. `reversed`: the normal of the surface points into the body.
+  const CURVES = {
+    line: (c, a, b) => C.Line3D.create(a, b),
+    circle: (c) => C.Circle3D.createByCenter(point(...c.o), way(c.n), c.r),
+    arc: (c) => C.Arc3D.createByCenter(point(...c.o), way(c.n), way(c.x), c.r, c.start, c.end),
+    ellipse: (c) => C.Ellipse3D.create(point(...c.o), way(c.n), way(c.x), c.major, c.minor),
+    ellipticArc: (c) => C.EllipticalArc3D.create(point(...c.o), way(c.n), way(c.x), c.major, c.minor, c.start, c.end),
+    nurbs: (c) => C.NurbsCurve3D.createNonRational(c.points.map((p) => point(...p)), c.degree, c.knots, false),
+  };
+  const SURFACES = {
+    plane: (s) => C.Plane.create(point(...s.o), way(s.n)),
+    cylinder: (s) => C.Cylinder.create(point(...s.o), way(s.axis), s.r),
+    cone: (s) => C.Cone.create(point(...s.o), way(s.axis), s.r, s.half),
+    sphere: (s) => C.Sphere.create(point(...s.o), s.r),
+    torus: (s) => C.Torus.create(point(...s.o), way(s.axis), s.major, s.minor),
+  };
+  const way = (d) => C.Vector3D.create(...d);
+  // Notes that say nothing is wrong: the id of the body, that a face became a simpler one, and that a whole
+  // sphere or torus has no edges.
+  const FINE = [4, 50], NO_EDGES = 33;
+
+  function solid(body, file) {
+    const wrong = (why) => { throw new Error(`${body.name} of ${file} cannot be built from its faces: ${why}`); };
+    const def = F.BRepBodyDefinition.create(), points = body.vertices.map((p) => point(...p));
+    const vertices = points.map((p) => def.createVertexDefinition(p));
+    const edges = body.edges.map(({ curve, from, to }) =>
+      def.createEdgeDefinitionByCurve(vertices[from], vertices[to], CURVES[curve.type](curve, points[from], points[to])));
+    for (const shells of body.lumps) {
+      const lump = def.lumpDefinitions.add();
+      for (const { faces } of shells) {
+        const shell = lump.shellDefinitions.add();
+        for (const { surface, reversed, loops } of faces) {
+          const face = shell.faceDefinitions.add(SURFACES[surface.type](surface), reversed);
+          for (const loop of loops) {
+            const ring = face.loopDefinitions.add();
+            for (const [edge, opposed] of loop) ring.bRepCoEdgeDefinitions.add(edges[edge], opposed);
+          }
+        }
+      }
+    }
+    const made = def.createBody();
+    if (made === null) wrong("Fusion makes nothing of it");
+    const whole = body.lumps.flat().some(({ faces }) => faces.some((f) => f.loops.length === 0));
+    const says = (def.outcomeInfo ?? []).map((text) => JSON.parse(text)).filter(({ code }) => !FINE.includes(code) && !(whole && code === NO_EDGES));
+    if (says.length > 0) wrong(`Fusion says ${says.map((s) => s.description).join(", ")}`);
+    // It also makes a solid of what is wrong, and does not say so. `verify` looks closer, face by face.
+    if (!made.isSolid || made.lumps.count !== 1) wrong("it is not one solid there");
+    const { faces, edges: count } = body.counts;
+    if (made.faces.count !== faces || made.edges.count !== count) {
+      wrong(`it has ${made.faces.count} faces and ${made.edges.count} edges there, and not ${faces} and ${count}`);
+    }
+    for (const what of ["volume", "area"]) {
+      if (Math.abs(made[what] - body[what]) > 1e-3 * body[what]) wrong(`its ${what} is ${made[what]} there, and not ${body[what]}`);
+    }
+    return made;
+  }
+
   // --- features ----------------------------------------------------------------------------------
 
   const feature = (component, kind, args, fill) => {
@@ -521,6 +581,17 @@
       });
       christen(made.quantity, f.count); christen(made.totalAngle, f.angle);
       return made;
+    },
+    import(component, f) {
+      const base = component.features.baseFeatures.add();
+      // An error in here is not caught: Fusion takes the whole run back, and would stay in the edit otherwise.
+      base.startEdit();
+      // The body that Fusion keeps in the feature only gets a name now, not after the edit.
+      for (const body of f.bodies) component.bRepBodies.add(solid(body, f.file), base).name = body.name;
+      base.finishEdit();
+      // For the pull that brings it back.
+      for (const name of ["file", "sum", "supplier"]) if (f[name]) base.attributes.add("Mahito", name, f[name]);
+      return base;
     },
     occurrence(component, f) {
       const matrix = C.Matrix3D.create(), known = components.get(f.places);

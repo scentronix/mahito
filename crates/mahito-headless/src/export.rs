@@ -374,8 +374,8 @@ impl Step {
 }
 
 /// The exact shape as an AP214 file: products with their bodies, placed in one another. The
-/// first product is the whole.
-pub fn step(products: &[Product]) -> Result<String> {
+/// first product is the whole. `when` is the time it says it was written.
+pub fn step(products: &[Product], when: &str) -> Result<String> {
     let mut s = Step::default();
     let app = s.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
     s.add(format!("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"));
@@ -429,7 +429,7 @@ pub fn step(products: &[Product]) -> Result<String> {
         "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Mahito model'),'2;1');\n\
          FILE_NAME({name},'{}',(''),(''),'Mahito {}','Mahito','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 3 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
-        mahito_script::now(),
+        when,
         env!("CARGO_PKG_VERSION"),
         s.out
     ))

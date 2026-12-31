@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mahito_headless::{Headless, Project};
+use mahito_headless::{Headless, Project, written};
+use mahito_model::eval::Body;
 use mahito_model::units::Units;
 use mahito_model::{Document, Files, Model};
-use mahito_script::{Host, Job, Options, execute};
+use mahito_script::{Host, Job, Options, builtins, execute};
 use serde_json::{Value as Json, json};
 
 struct Folder(PathBuf);
@@ -200,6 +201,8 @@ fn a_cut_keeps_to_the_imported_bodies_it_was_made_on() {
         let doc = Document::from_json(text).unwrap();
         Arc::new(Headless::new(Model::in_folder(doc, here.files()).unwrap(), false))
     };
+    let (read, _) = Model::from_outline_in(&host.model().outline(), here.files()).unwrap();
+    assert_eq!(listed(&read.doc.to_json()), json!(["f2:0"]), "also after a pull");
     // Without the file it stands on nothing. Once that is back, so is the cut.
     std::fs::remove_file(&path).unwrap();
     let gone = open(&text);
@@ -274,4 +277,115 @@ fn every_component_has_a_number_and_a_description() {
     );
     assert_eq!(told, json!([["A-1", ""], ["L-1", "The lid"]]));
     assert!(host.model().doc.to_json().contains("\"mahito\": 5"));
+}
+
+/// Runs `push` and then `pull` on the scripted Fusion in `fusion.js`. `between` is what happens there in between.
+fn there_and_back(here: &Folder, outline: &Json, between: &str) -> Json {
+    let source = |name| builtins::find(name).unwrap().source;
+    let bodies = outline["timeline"].as_array().unwrap().iter().flat_map(|f| f["bodies"].as_array()).flatten();
+    let measures: Vec<&Json> = bodies.collect();
+    let script = format!(
+        "const {{ outline, measures }} = ma.params, fusion = ({})(measures)
+         const there = (adsk, design, root, point) => ({{ push: ({}\n), pull: ({}\n) }})
+         const {{ push, pull }} = there(fusion.adsk, fusion.design, fusion.root, fusion.point)
+         const pushed = push({{ outline, stamp: {{ document: 'frame.mahito', content: 'sum' }} }}), {{ log, design, root }} = fusion
+         {between}
+         return {{ pushed, log, pulled: pull() }}",
+        include_str!("fusion.js"),
+        source("push"),
+        source("pull"),
+    );
+    let host: Arc<dyn Host> = here.open("fusion");
+    let params = json!({ "outline": outline, "measures": measures });
+    execute(&host, Job::Script(&script), &Options { params, ..Options::default() })
+}
+
+/// An imported part gets to Fusion by its faces. What was asked of Fusion there says the same body, and the
+/// pull has the file it came from.
+#[test]
+fn an_imported_part_goes_to_fusion_and_back() {
+    let here = Folder::new("fusion");
+    // With every surface, a tip, a hollow, a ring without edges, and holes that meet in free-form edges.
+    let script = "
+        const spin = (draw, name, axis = root.zConstructionAxis) => {
+          const s = sketch(XZ), at = (x, z) => s.modelToSketchSpace(point(x, 0, z)); draw(s, at)
+          const input = root.features.revolveFeatures.createInput(prof(s), axis, NEW); input.setAngleExtent(false, value('360 deg'))
+          root.features.revolveFeatures.add(input).bodies.item(0).name = name
+        }
+        const path = (points) => (s, at) => points.forEach((p, i) => line(s, at(...p), at(...points[(i + 1) % points.length])))
+        spin(path([[0, 0], [2, 0], [0, 3]]), 'Tip')
+        spin(path([[10, 0], [12, 0], [11, 1], [10, 1]]), 'Dish')
+        spin((s, at) => s.sketchCurves.sketchCircles.addByCenterRadius(at(20, 0), 1), 'Ring')
+        const block = box(30, 0, 34, 4, 4).bodies.item(0); block.name = 'Block'
+        rod(32, 2, 1, 4, CUT)
+        const s = sketch(XZ), at = s.modelToSketchSpace(point(32, 0, 2)); s.sketchCurves.sketchCircles.addByCenterRadius(at, 0.6)
+        const cross = root.features.extrudeFeatures.createInput(prof(s), CUT); cross.setSymmetricExtent(value('20 cm'), true); cross.participantBodies = [block]
+        root.features.extrudeFeatures.add(cross)
+        fillet(block.edges.toArray().filter(along('z')).slice(0, 2), 0.5)
+        design.exportManager.execute(design.exportManager.createSTEPExportOptions('parts/P-1_All of it.step', root))";
+    here.run(&here.open("Motor"), script);
+    let host = here.open("frame");
+    // With materials, which are not in the file.
+    let script = "const part = bring('parts/P-1_All of it.step').component, listed = app.materialLibraries.itemByName('Mahito').materials
+        part.material = listed.itemByName('PLA'); part.bRepBodies.item(1).material = listed.itemByName('Copper')";
+    here.run(&host, script);
+    let model = host.model();
+    let outline = model.whole_outline().unwrap();
+    let mut report = there_and_back(&here, &outline, "");
+    assert_eq!(report["ok"], true, "{:#}", report["error"]);
+    let result = report["result"].take();
+    assert_eq!(result["pushed"], json!({ "features": 2, "notes": [] }));
+    assert_eq!(result["log"], json!(["start", "body", "body", "body", "body", "finish Tip,Dish,Ring,Block"]));
+    let pulled = &result["pulled"];
+    assert_eq!((&pulled["notes"], &pulled["beyond"]), (&json!([]), &json!([])));
+    let (part, base) = (&pulled["outline"]["components"][1], &pulled["outline"]["timeline"][1]);
+    assert_eq!((&part["part_number"], &part["description"]), (&json!("P-1"), &json!("All of it")));
+    assert_eq!(pulled["outline"]["components"][0]["part_number"], "", "the time it was made is no number");
+    assert_eq!((&base["type"], &base["file"]), (&json!("import"), &json!("parts/P-1_All of it.step")));
+    let (back, notes) = Model::from_outline_in(&pulled["outline"], here.files()).unwrap();
+    let measured = |model: &Model| {
+        let of =
+            |b: &Arc<Body>| (model.doc.bodies[&b.id].clone(), b.brep().volume, b.brep().area, b.brep().edges.len());
+        model.bodies().iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!((measured(&back), notes.len()), (measured(&model), 0));
+    let made_of = |model: &Model| {
+        let given = model.doc.components.iter().map(|c| model.doc.material_in(&c.id).to_owned());
+        given.chain(model.bodies().iter().map(|b| model.doc.material_of(&b.id).to_owned())).collect::<Vec<_>>()
+    };
+    assert_eq!(made_of(&model), ["Steel", "PLA", "PLA", "Copper", "PLA", "PLA"]);
+    assert_eq!(made_of(&back), made_of(&model));
+
+    // Brought in there, it has no file. It is told by its faces, and those make one.
+    let unmarked = "design.timeline.item(1).entity.attributes = { itemByName: () => null }";
+    let mut told = there_and_back(&here, &outline, unmarked);
+    let base = told["result"]["pulled"]["outline"]["timeline"][1].take();
+    assert!(base.get("file").is_none(), "{base}");
+    let part = &model.doc.components[1];
+    let text = written(&base["bodies"], part).unwrap();
+    assert_eq!(text, written(&base["bodies"], part).unwrap());
+    std::fs::write(here.0.join("parts/again.step"), &text).unwrap();
+    let second = here.open("frame");
+    let about = here
+        .run(&second, "const c = bring('parts/again.step').component; return [c.name, c.partNumber, c.description]");
+    assert_eq!(about, json!(["Motor", "P-1", "All of it"]));
+    for (one, other) in measured(&second.model()).iter().zip(measured(&model)) {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9 * b;
+        assert!(near(one.1, other.1) && near(one.2, other.2), "{one:?} {other:?}");
+        assert_eq!((&one.0, one.3), (&other.0, other.3));
+    }
+
+    // Changed there, it is not the file's any more.
+    let less = "const part = design.allComponents.item(1).bRepBodies.toArray()[0]; Object.defineProperty(part, 'area', { value: 1 })";
+    let changed = there_and_back(&here, &outline, less);
+    let error = Model::from_outline_in(&changed["result"]["pulled"]["outline"], here.files()).unwrap_err();
+    assert_eq!(error.code, "NEEDS_FUSION");
+    assert!(error.message.contains("what is in it is not what is in parts/P-1_All of it.step any more"), "{error}");
+
+    // What Fusion makes otherwise is not kept.
+    let mut wrong = outline.clone();
+    wrong["timeline"][1]["bodies"][3]["counts"]["edges"] = json!(7);
+    let refused = there_and_back(&here, &wrong, "");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Block of parts/P-1_All of it.step cannot be built from its faces: it has"), "{message}");
 }
