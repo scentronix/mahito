@@ -401,7 +401,8 @@ impl Blending {
 
     /// The solid with its edges blended.
     pub fn on(&self, brep: &Brep) -> Result<Solid> {
-        let mut out = brep.solid.clone();
+        // Its corners are in their exact places, which is not where its facets were cut.
+        let mut out = brep.solid.clone().unbent();
         for (tool, op) in &self.tools {
             out = combine(&out, tool, *op)?;
         }

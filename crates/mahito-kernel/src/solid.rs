@@ -544,11 +544,23 @@ impl Solid {
         any.then_some(sets)
     }
 
-    /// Cuts every facet whose points have left its plane into triangles, which have planes of their
-    /// own.
+    /// Gives every facet whose points have left its plane the plane they are in now. Where they are in
+    /// none, it becomes triangles, which have planes of their own.
     pub fn unbent(mut self) -> Solid {
-        let off = |f: &Facet| f.loops.iter().flatten().any(|&v| f.flat.dist(self.points[v as usize]).abs() > 1e-7);
-        let bent: Vec<bool> = self.facets.iter().map(off).collect();
+        let on = |flat: &Flat, f: &Facet| {
+            f.loops.iter().flatten().all(|&v| flat.dist(self.points[v as usize]).abs() <= 1e-7)
+        };
+        let mut bent = vec![false; self.facets.len()];
+        let mut facets = std::mem::take(&mut self.facets);
+        for (facet, bent) in facets.iter_mut().zip(&mut bent).filter(|(f, _)| !on(&f.flat, f)) {
+            let first = self.points[facet.loops[0][0] as usize];
+            let at = |v: u32| self.points[v as usize] - first;
+            let n = edges_of(&facet.loops).fold(V3::ZERO, |sum, (a, b)| sum + at(a).cross(at(b)));
+            let flat = if n.len() > 1e-12 { Flat::through(first, n) } else { facet.flat };
+            *bent = !on(&flat, facet);
+            facet.flat = if *bent { facet.flat } else { flat };
+        }
+        self.facets = facets;
         let mut pieces = Vec::new();
         for (t, i) in self.cut_up().into_iter().filter(|(_, i)| bent[*i as usize]) {
             let ([a, b, c], old) = (t.map(|v| self.points[v as usize]), &self.facets[i as usize]);

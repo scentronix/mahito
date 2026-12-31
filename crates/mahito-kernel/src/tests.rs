@@ -452,6 +452,41 @@ fn chamfers_match_fusion() {
     close(b.volume, PI * (0.8 + 0.2 / 3.0 * (1.0 + 0.8 + 0.64)));
 }
 
+/// Its ends lie on the round face, whose facets were cut where that edge is and then moved to it.
+#[test]
+fn the_edge_of_a_flat_on_a_bar_is_filleted_and_chamfered() {
+    let mut r = Registry::default();
+    for i in 1..19 {
+        let (flat, size) = (f64::from(i) * 0.1, 0.1);
+        let bar = rod(&mut r, 0.0, 0.0, 2.0, 0.0, 1.0);
+        let bar = combine(&bar, &cuboid(v3(flat, -3.0, 0.0), v3(5.0, 3.0, 1.0)), Op::Difference).unwrap();
+        let b = Brep::of(&blended(&mut r, &bar, Blend::Fillet(size), |e| {
+            e.kind() == "Line3D" && e.points.iter().all(|p| p.z > 0.99)
+        }));
+        assert_eq!(b.faces.len(), 5, "{flat}");
+        // The bar, less a slice of what the fillet takes at every place across it.
+        let wide = |x: f64| 2.0 * (4.0 - x * x).sqrt();
+        let whole = PI * 2.0 + flat * wide(flat) / 2.0 + 4.0 * (flat / 2.0).asin();
+        let n = 2000;
+        let taken: f64 = (0..n)
+            .map(|k| {
+                let t = (f64::from(k) + 0.5) / f64::from(n) * PI / 2.0;
+                wide(flat - size + size * t.sin()) * size * (1.0 - t.cos()) * size * t.cos() * PI / 2.0 / f64::from(n)
+            })
+            .sum();
+        assert!((b.volume - whole + taken).abs() < 1e-6, "{flat}: {} is not {}", b.volume, whole - taken);
+
+        let b = Brep::of(&blended(&mut r, &bar, Blend::Chamfer(size), |e| {
+            e.kind() == "Line3D" && e.points.iter().all(|p| p.z > 0.99)
+        }));
+        let step = size / f64::from(n);
+        let taken: f64 =
+            (0..n).map(|k| (f64::from(k) + 0.5) * step).map(|deep| wide(flat - deep) * (size - deep) * step).sum();
+        assert_eq!(b.faces.len(), 5, "{flat}");
+        assert!((b.volume - whole + taken).abs() < 1e-6, "{flat}: {} is not {}", b.volume, whole - taken);
+    }
+}
+
 #[test]
 fn an_inside_corner_is_filled() {
     let mut r = Registry::default();
