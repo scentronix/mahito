@@ -158,10 +158,12 @@ pub enum What {
 
 impl What {
     /// How many numbers of dimensions Fusion uses up without showing them, after those it shows: a tapped
-    /// hole takes two for the offset and length of its thread, also when that goes all the way.
+    /// hole takes two for the offset and length of its thread, also when that goes all the way, and an offset
+    /// plane one for its `ExtraOffset`.
     pub fn unseen(&self) -> u32 {
         match self {
             What::Hole(Hole { thread: Some(Thread { reach: None, .. }), .. }) => 2,
+            What::Plane(_) => 1,
             _ => 0,
         }
     }
@@ -1071,7 +1073,7 @@ macro_rules! walk_quantities {
                     visit("Dimension", kind, & $($m)? d.value);
                 }
             }
-            What::Plane(p) => visit("Offset", Kind::Length, & $($m)? p.offset),
+            What::Plane(p) => visit("AlongDistance", Kind::Length, & $($m)? p.offset),
             What::Extrude(e) => match & $($m)? e.extent {
                 Extent::Distance { distance, taper } | Extent::Symmetric { distance, taper, .. } => {
                     visit("AlongDistance", Kind::Length, distance);

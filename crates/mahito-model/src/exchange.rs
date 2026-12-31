@@ -627,9 +627,9 @@ impl Document {
             }
             if let What::Hole(Hole { thread: Some(thread), .. }) = &f.what {
                 seen.push(("Thread".into(), thread.number));
-                let named = |q: &Quantity| tail(&q.name).filter(|(word, _)| word == "d");
-                f.what.each(&mut |_, _, q| seen.extend(named(q).map(|(word, n)| (word, n + f.what.unseen()))));
             }
+            let named = |q: &Quantity| tail(&q.name).filter(|(word, _)| word == "d");
+            f.what.each(&mut |_, _, q| seen.extend(named(q).map(|(word, n)| (word, n + f.what.unseen()))));
         }
         seen.extend(self.components.iter().filter_map(|c| tail(&c.name)).filter(|(word, _)| word == "Component"));
         seen.extend(self.names_in_use().iter().filter_map(|n| tail(n)).filter(|(word, _)| word == "d"));
