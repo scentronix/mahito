@@ -3,7 +3,7 @@
 use mahito_kernel::build::{Curve, loop_area, strung};
 use mahito_kernel::curves::Drawn;
 use mahito_kernel::wall::{band, beside, turns};
-use mahito_kernel::{Frame, Label, Loop, Profile, V2};
+use mahito_kernel::{Frame, Label, Loop, Profile, V2, V3};
 
 use super::areas::picked;
 use super::parting::lean;
@@ -14,6 +14,13 @@ use crate::sketch::Found;
 
 /// What the names of the inner sides of a wall end in, where the outer ones have those of the profile.
 const WITHIN: &str = ":within";
+
+/// What those of the two short ends of a wall along open curves are.
+const SHORT: [&str; 2] = ["begin", "finish"];
+
+pub(super) fn is_short(label: &str) -> bool {
+    label.rsplit(':').next().is_some_and(|name| SHORT.contains(&name))
+}
 
 /// The outside of a wall and what is left open inside it.
 struct Hollow {
@@ -166,7 +173,7 @@ impl Work<'_> {
     }
 
     /// The wall along curves that do not close, in the plane of their sketch.
-    pub(super) fn wall_along(&self, line: &Line, e: &Extrude) -> Result<(Frame, Vec<Profile>)> {
+    pub(super) fn wall_along(&self, line: &Line, e: &Extrude) -> Result<(Frame, V3, Vec<Profile>)> {
         let frame = self.feature_frame(&line.sketch)?;
         let thin = e.thin.as_ref().ok_or_else(|| ModelError::model("Curves that do not close need a wall."))?;
         let [within, beyond] = self.thickness(&thin.one)?;
@@ -197,7 +204,7 @@ impl Work<'_> {
             }
         };
         let [l, r] = if left { [within, beyond] } else { [beyond, within] };
-        Ok((frame, vec![band(&strung(curves), l, r, ["begin".into(), "finish".into()], &WITHIN.into())?]))
+        Ok((frame, frame.y, vec![band(&strung(curves), l, r, SHORT.map(Into::into), &WITHIN.into())?]))
     }
 }
 

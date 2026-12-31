@@ -790,7 +790,7 @@ impl Tube<'_> {
                 ranks: [0, 0],
                 ways: Ways::RANKS,
                 up: V3::ZERO,
-                unknown: [false; 3],
+                laid: [None; 3],
             };
             if let Some(ends) = ends {
                 if w[0] == 0 {
@@ -828,7 +828,7 @@ fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube)
         ranks: [0, 0],
         ways: Ways::RANKS,
         up: V3::ZERO,
-        unknown: [false; 3],
+        laid: [None; 3],
     };
     let bounds: Vec<Bounds> =
         spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();

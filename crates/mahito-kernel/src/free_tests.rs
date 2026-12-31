@@ -227,14 +227,7 @@ fn a_loft_over_more_sections() {
 }
 
 fn ends() -> Ends {
-    Ends {
-        start: "start".into(),
-        end: "end".into(),
-        ranks: [-1, 1],
-        ways: Ways::RANKS,
-        up: V3::ZERO,
-        unknown: [false; 3],
-    }
+    Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO, laid: [None; 3] }
 }
 
 fn cuboid(min: V3, max: V3) -> Solid {

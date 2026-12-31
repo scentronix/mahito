@@ -353,7 +353,7 @@ impl Work<'_> {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         Ok(Arc::new(prism(&mut self.model.registry, plane, &profile, from, to, 0.0, &ends)?))
     }

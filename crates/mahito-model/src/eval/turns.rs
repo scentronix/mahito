@@ -106,7 +106,7 @@ impl Work<'_> {
                 ranks: [0; 2],
                 ways: Ways::RANKS,
                 up: V3::ZERO,
-                unknown: [false, true, false],
+                laid: [None; 3],
             },
         };
         Ok(Recipe::Without { whole: Box::new(turned(out.angle().rem_euclid(TAU))), less: vec![beyond] })

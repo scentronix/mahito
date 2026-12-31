@@ -816,7 +816,7 @@ pub(crate) mod tests {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         }
     }
 

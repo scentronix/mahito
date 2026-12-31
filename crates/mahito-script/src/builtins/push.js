@@ -455,6 +455,18 @@
     return point(...add(meet, middle, reach), 0);
   }
 
+  // The placements that come along with the feature that makes their component, by that feature. In no other
+  // way does a script get a feature to take something from another component.
+  const apart = new Map(outline.timeline.flatMap((f, i, all) => {
+    const place = all[i - 1], cannot = (why) => { throw new Error(`${f.name} could not be rebuilt: ${why}`); };
+    if (!f.home) return [];
+    const first = all.findIndex((p) => p.type === "occurrence" && p.places === f.component) === i - 1;
+    if (!first || place.component !== f.home || f.operation !== "new") cannot("it takes something from another component than its own, which a script can only do as it makes that component");
+    const moved = (place.start ?? place.transform).some((v, k) => Math.abs(v - (k % 5 === 0 ? 1 : 0)) > 1e-9);
+    if (moved) cannot(`its component ${place.start ? "has to be somewhere else at first for its joints to take it to where it is" : "was moved"}, and one that a feature makes is where the profile is`);
+    return [[f, place]];
+  })), along = new Set(apart.values());
+
   // --- features ----------------------------------------------------------------------------------
 
   const feature = (component, kind, args, fill) => {
@@ -467,12 +479,12 @@
   // them. It does for an empty one as well, so a join that has none but touches something is a new body there.
   const doing = (f) => {
     const kept = (f.bodies ?? []).filter((b) => !b.away), away = (f.bodies ?? []).filter((b) => b.away);
-    const apart = f.operation === "join" && f.alone;
+    const alone = f.operation === "join" && f.alone;
     if (away.length > 0) notes.push(`${f.name}: it keeps to ${away.map((b) => b.name).join(", ")}, which Fusion was not told, as it is not there now`);
     if (f.in_pieces) notes.push(`${f.name}: ${inPieces}. Made anew it has one here too`);
-    if (apart) notes.push(`${f.name}: it is joined to nothing, also where it touches something, so it is a new body there and not a join`);
+    if (alone) notes.push(`${f.name}: it is joined to nothing, also where it touches something, so it is a new body there and not a join`);
     const all = kept.length > 0 ? standing(f.component) : [];
-    return { operation: operation(apart ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
+    return { operation: f.home ? OPS.NewComponentFeatureOperation : operation(alone ? "new" : f.operation ?? "cut"), bodies: all.length === kept.length ? all : kept.map(bodyAt) };
   };
   const target = (f, component, { plane, face, vertex, body }) => inFirst(f.component, plane ? planeOf(component, plane) : face ? faceAt(face) : body ? bodyAt(body) : cornerAt(vertex));
   const upTo = (f, component, { what, offset, chained, last, hint }) => {
@@ -576,7 +588,7 @@
       });
       const turned = made.extentDefinition;
       // What goes up to something has an angle too, that no definition leads to.
-      const unused = () => component.modelParameters.toArray().find((p) => p.role === "AlongAngle" && p.createdBy?.name === made.name);
+      const unused = () => made.parentComponent.modelParameters.toArray().find((p) => p.role === "AlongAngle" && p.createdBy?.name === made.name);
       christen(f.to ? unused() : f.against ? turned.angleOne : turned.angle, f.angle);
       if (f.against) christen(turned.angleTwo, f.against);
       return made;
@@ -757,11 +769,6 @@
         given = product(S, inverse(W), inverse(S), W, matrix);
       }
       const made = known ? component.occurrences.addExistingComponent(known, given) : component.occurrences[outline.components.find((c) => c.id === f.places).rule ? "addNewSheetMetalComponent" : "addNewComponent"](matrix);
-      if (!known) {
-        components.set(f.places, made.component);
-        call(made.component, outline.components.find((c) => c.id === f.places).name);
-        sheet.rule(f.places);
-      }
       // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. It can be put elsewhere
       // from just after it, seen from the root, with the timeline rolled back.
       if (known && made.initialTransform.asArray().some((v, i) => Math.abs(v - start[i]) > 1e-9)) {
@@ -773,8 +780,7 @@
         last.deleteMe();
         forward();
       }
-      if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
-      return made;
+      return settled(made, f);
     },
     joint(component, f) {
       // Fusion adds no joint whose first part is pinned, but takes it well when that is pinned before it afterwards.
@@ -870,17 +876,33 @@
   const taken = new Set(outline.timeline.filter((f) => !yields(f)).map((f) => `${f.component} ${f.name}`));
 
   const bent = outline.timeline.some((f) => f.type === "sheet");
+  const settled = (made, f) => {
+    if (!components.has(f.places)) {
+      components.set(f.places, made.component);
+      call(made.component, outline.components.find((c) => c.id === f.places).name);
+      sheet.rule(f.places);
+    }
+    if (made.isGroundToParent !== f.grounded) made.isGroundToParent = f.grounded;
+    return made;
+  };
+
   for (const f of outline.timeline) {
+    if (along.has(f)) continue;
     try {
       for (const body of f.ends ?? []) leave(body, f);
-      const made = MAKE[f.type](components.get(f.component), f);
+      const home = components.get(f.home ?? f.component), made = MAKE[f.type](home, f), place = apart.get(f);
       done.set(f.id, made);
+      if (place) {
+        const its = home.occurrences.toArray().find((o) => o.component.id === made.parentComponent.id);
+        done.set(place.id, settled(its, place));
+        if (place.suppressed) its.timelineObject.isSuppressed = true;
+      }
       if (yields(f) && taken.has(`${f.component} ${f.name}`)) {
         made.name = `Mahito ${waiting.length}`;
         waiting.push([made, f.name]);
       } else if (f.type !== "occurrence") call(made, f.name);
       // A pin counts for the joints after it only, and Fusion does not add one whose first part is pinned.
-      for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) { back(); done.get(it.id).isGrounded = pin.on; forward(); }
+      for (const it of outline.timeline) for (const pin of it.pins ?? []) if ([f.id, place?.id].includes(pin.after)) { back(); done.get(it.id).isGrounded = pin.on; forward(); }
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
       blame(e, `${f.name} could not be rebuilt`);

@@ -128,7 +128,7 @@ impl Work<'_> {
         let hint = until.hint.map(V3::from);
         let free = || ModelError::needs_fusion("An extrusion up to an elliptical or a free-form face");
         let skin = |body: Arc<Body>, last| {
-            if body.component != self.component {
+            if body.component != self.from {
                 return Err(ModelError::needs_fusion("An extrusion up to a body of another component"));
             }
             if offset != 0.0 {

@@ -85,6 +85,12 @@
     const own = native(entity), from = idOf(own.parentSketch);
     return { curve: [from, drawn.get(from).curve(own)] };
   };
+  // The component that a feature takes its profile from. That can be another one than it makes things in.
+  const home = (component, feature) => {
+    const [first] = list(kind(feature.profile) === "ObjectCollection" || Array.isArray(feature.profile) ? feature.profile : [feature.profile]);
+    return kind(first) === "BRepFace" ? native(first).body.parentComponent : kind(first) === "Profile" ? native(first.parentSketch).parentComponent : component;
+  };
+  const away = (component, from) => (from.id === component.id ? {} : { home: ids.get(from.id) });
   const operation = (o) => {
     const all = F.FeatureOperations;
     const name = { new: all.NewBodyFeatureOperation, join: all.JoinFeatureOperation, cut: all.CutFeatureOperation, intersect: all.IntersectFeatureOperation };
@@ -455,13 +461,14 @@
     ExtrudeFeature(component, f) {
       if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
-      const does = operation(f.operation), it = { type: "extrude", ...areas(f), joined: true, forward: true, operation: does, extent: extent(component, f), ...limited(f, does) };
+      const from = home(component, f), does = operation(f.operation);
+      const it = { type: "extrude", ...away(component, from), ...areas(f), joined: true, forward: true, operation: does, extent: extent(from, f), ...limited(f, does) };
       if (read(f, "isThinExtrude")) {
         const L = F.ThinExtrudeWallLocation, places = { inside: L.Side1, centre: L.Center, outside: L.Side2 };
         const wall = (n) => ({ place: Object.keys(places).find((p) => places[p] === f[`thinExtrudeWallLocation${n}`]), thickness: quantity(f[`thinExtrudeWallThickness${n}`]) });
         it.thin = { one: wall("One"), ...(f.extentType === F.FeatureExtentTypes.TwoSidesFeatureExtentType ? { two: wall("Two") } : {}) };
       }
-      if (kind(start) === "FromEntityStartDefinition") it.start = { on: until(component, start) };
+      if (kind(start) === "FromEntityStartDefinition") it.start = { on: until(from, start) };
       else if (kind(start) === "OffsetStartDefinition") it.start = { offset: quantity(start.offset) };
       else if (!["nothing", "ProfilePlaneStartDefinition"].includes(kind(start))) cannot(`an extrusion that starts at a ${words(kind(start))}`);
       return it;
@@ -472,10 +479,10 @@
       if (to && read(turn, "matchShape")) cannot("a revolution that takes the shape of what it goes up to");
       if (!two && !to && kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
       if (read(f, "isSolid") === false) cannot("a revolved surface");
-      const axis = axisOf(component, f.axis), does = operation(f.operation);
+      const from = home(component, f), axis = axisOf(from, f.axis), does = operation(f.operation);
       const unused = () => list(component.modelParameters).find((p) => p.role === "AlongAngle" && read(p.createdBy, "name") === f.name);
-      const how = to ? { angle: quantity(unused()), to: target(component, turn.toEntity, "a revolution"), symmetric: false } : two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
-      return { type: "revolve", ...areas(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
+      const how = to ? { angle: quantity(unused()), to: target(from, turn.toEntity, "a revolution"), symmetric: false } : two ? { angle: quantity(turn.angleOne), against: quantity(turn.angleTwo), symmetric: false } : { angle: quantity(turn.angle), symmetric: turn.isSymmetric };
+      return { type: "revolve", ...away(component, from), ...areas(f), joined: true, axis, operation: does, ...how, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");

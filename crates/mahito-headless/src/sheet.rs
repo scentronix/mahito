@@ -1,7 +1,7 @@
 //! Sheet metal: its rules, and the components that have one.
 
 use mahito_model::Way;
-use mahito_model::doc::{Circular, Component, Document, Mirror, PathPattern, ROOT, Rectangular, Repeated, What};
+use mahito_model::doc::{Circular, Document, Mirror, PathPattern, ROOT, Rectangular, Repeated, What};
 use mahito_model::sheet::{Length, Placement, ReliefShape, Rule, Sheet, ThreeBendShape, TwoBendShape};
 use mahito_model::units::{Kind, Units};
 use mahito_script::{Failure, Value};
@@ -156,22 +156,12 @@ impl State {
         let rule = if sheet { Some(self.first_rule(true)?) } else { None };
         let end = self.model.doc.timeline.len();
         self.change(end, |doc| {
-            // In a document from `ma pull` the ids can be ahead of the numbers in the names.
-            let (n, id) = loop {
-                let n = doc.count("Component");
-                let id = format!("c{n}");
-                if doc.component(&id).is_none() {
-                    break (n, id);
-                }
-            };
-            let name = doc.free_component_name(&format!("Component{n}"), &id);
-            let rule = rule.map(|rule| {
+            let id = doc.new_component(parent);
+            if let Some(rule) = rule {
                 use_a_number(doc, &rule);
-                doc.add_rule(rule)
-            });
-            // What comes in it will be of the same as in the component it is made in.
-            let material = doc.component(parent).and_then(|c| c.material.clone());
-            doc.components.push(Component { id: id.clone(), name, material, rule });
+                let rule = doc.add_rule(rule);
+                doc.components.iter_mut().filter(|c| c.id == id).for_each(|c| c.rule = Some(rule.clone()));
+            }
             Ok(id)
         })
     }

@@ -53,7 +53,7 @@ fn lengthened(registry: &mut Registry, surface: &Surface, bounds: &Bounds) -> Re
         ranks: [-1, 1],
         ways: Ways::RANKS,
         up: V3::ZERO,
-        unknown: [false; 3],
+        laid: [None; 3],
     };
     let reach = |o: V3, axis: V3| {
         let (middle, half) = ((bounds.centre() - o).dot(axis), bounds.size() * 0.5 + 1.0);
@@ -192,8 +192,10 @@ pub fn upto(registry: &mut Registry, whole: &Solid, stop: &Stop, how: &Upto) -> 
         if let Some(label) = face.label.strip_prefix(MARK) {
             face.label = if skin { format!("{}:{label}", how.end).into() } else { how.end.clone() };
             face.rank = how.rank * if steep { 1 } else { 2 };
-            // Nobody knows how Fusion lays a sketch on a flat piece of such an end, or counts angles on a round one.
-            face.up = if face.surface.is_plane() { UNKNOWN } else { V3::ZERO };
+            // Nobody knows how Fusion lays a sketch on a step in such an end, or on a level one of what leans.
+            let level = matches!(face.surface, Surface::Plane { n, .. } if n.cross(how.run).len() < 1e-9);
+            let unsure = steep || level && how.lean != 0.0;
+            face.up = if face.surface.is_plane() && unsure { UNKNOWN } else { V3::ZERO };
         }
     }
     Ok(Some(out))

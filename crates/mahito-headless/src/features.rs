@@ -368,6 +368,15 @@ impl State {
         Ok(out)
     }
 
+    /// The operation of an extrusion or a revolution in a component, and that component if it has to make one
+    /// of its own.
+    fn operation_from(&self, args: &Args, i: usize, component: &str) -> Got<(Operation, Option<String>)> {
+        match args.index(i) {
+            Ok(4) => Ok((Operation::New, Some(component.to_owned()))),
+            _ => Ok((self.operation(args, i)?, None)),
+        }
+    }
+
     fn operation(&self, args: &Args, i: usize) -> Got<Operation> {
         match args.index(i)? {
             0 => Ok(Operation::Join),
@@ -728,6 +737,10 @@ impl State {
             What::Revolve(r) if r.operation == Operation::New => &r.faces,
             _ => return Vec::new(),
         };
+        // Into a new component: nobody has looked.
+        if feature.component != feature.home() {
+            return Vec::new();
+        }
         let bodies = || self.model.bodies().iter().filter(|b| b.component == feature.component);
         let mut ids: Vec<String> = Vec::new();
         for (body, _) in faces.iter().filter_map(|area| find_face(bodies(), &area.face)) {
@@ -937,8 +950,9 @@ impl State {
             }
             _ => {}
         }
-        let component = self.component_of(id);
-        let Some(what) = self.model.doc.feature(id).map(|f| f.what.clone()) else { return Ok(None) };
+        let Some((component, what)) = self.model.doc.feature(id).map(|f| (f.home().to_owned(), f.what.clone())) else {
+            return Ok(None);
+        };
         let operation = |o: Operation| {
             Some(Value::Num(match o {
                 Operation::Join => 0.0,
@@ -1225,6 +1239,11 @@ impl State {
                 match prop {
                     "profile" if input.class == "fusion.SweepFeatureInput" => drop(self.profile_refs(args, 0, &c)?),
                     "profile" => drop(self.areas(args, 0, &c)?),
+                    "operation"
+                        if matches!(input.class, "fusion.ExtrudeFeatureInput" | "fusion.RevolveFeatureInput") =>
+                    {
+                        self.operation_from(args, 0, &c)?;
+                    }
                     "operation" => drop(self.operation(args, 0)?),
                     "path" => drop(self.path_refs(args, 0, &c)?),
                     "startExtent" => drop(self.start(args, 0, &c)?),
@@ -1433,7 +1452,7 @@ impl State {
         match (kind.3, name) {
             ("Extrude", "createInput") => {
                 self.areas(args, 0, c)?;
-                self.operation(args, 1)?;
+                self.operation_from(args, 1, c)?;
                 keep("profile", 0);
                 keep("operation", 1);
             }
@@ -1443,9 +1462,10 @@ impl State {
                     return Err(thin_only());
                 }
                 let distance = self.quantity(args, 1, Kind::Length)?;
-                let operation = self.operation(args, 2)?;
+                let (operation, home) = self.operation_from(args, 2, c)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
                 let what = What::Extrude(Extrude {
+                    home,
                     profiles,
                     faces,
                     open,
@@ -1463,7 +1483,7 @@ impl State {
             ("Revolve", "createInput") => {
                 self.areas(args, 0, c)?;
                 self.axis_ref(args, 1, c)?;
-                self.operation(args, 2)?;
+                self.operation_from(args, 2, c)?;
                 keep("profile", 0);
                 keep("axis", 1);
                 keep("operation", 2);
@@ -1814,12 +1834,14 @@ impl State {
                         _ => thin.two = None,
                     }
                 }
+                let (operation, home) = input.read("operation", |a| self.operation_from(a, 0, &c))?;
                 What::Extrude(Extrude {
+                    home,
                     profiles,
                     faces,
                     open,
                     thin,
-                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    operation,
                     start: if has("startExtent") { input.read("startExtent", |a| self.start(a, 0, &c))? } else { None },
                     extent,
                     bodies: kept(self)?,
@@ -1832,11 +1854,13 @@ impl State {
                 if open.is_some() {
                     return Err(needs_fusion("A revolution of curves that do not close"));
                 }
+                let (operation, home) = input.read("operation", |a| self.operation_from(a, 0, &c))?;
                 What::Revolve(Revolve {
+                    home,
                     profiles,
                     faces,
                     axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
-                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    operation,
                     angle: if has("to") {
                         plain("0.0 deg")
                     } else if has("angle") {

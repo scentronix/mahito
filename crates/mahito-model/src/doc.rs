@@ -156,6 +156,11 @@ pub struct Feature {
 }
 
 impl Feature {
+    /// The component that what it refers to is in.
+    pub fn home(&self) -> &str {
+        self.what.home().unwrap_or(&self.component)
+    }
+
     /// Gives a joint another motion. As in Fusion its name goes along, unless it was given one.
     pub fn set_motion(&mut self, motion: Motion) {
         let number = self.name.strip_prefix(self.what.word()).and_then(|rest| rest.strip_prefix(' '));
@@ -242,6 +247,15 @@ impl What {
             | What::Circular(Circular { forward, .. }) => *forward,
             What::Joint(j) => j.one.centred || j.two.centred,
             _ => false,
+        }
+    }
+
+    /// The component that what it refers to is in, if it says one.
+    pub fn home(&self) -> Option<&str> {
+        match self {
+            What::Extrude(e) => e.home.as_deref(),
+            What::Revolve(r) => r.home.as_deref(),
+            _ => None,
         }
     }
 
@@ -518,6 +532,9 @@ pub struct Plane {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extrude {
+    /// The component its profiles, and what it starts from or goes up to, are in, if that is not its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     pub profiles: Vec<ProfileRef>,
     /// Flat faces that count as profiles too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -621,7 +638,8 @@ impl Extrude {
     /// Whether it has something that only the fifth format knows.
     pub(crate) fn is_late(&self) -> bool {
         let late = |side: &Side| !matches!(side.end, Far::Distance(_)) || !side.taper.stays_zero();
-        self.start.is_some()
+        self.home.is_some()
+            || self.start.is_some()
             || !self.faces.is_empty()
             || self.thin.is_some()
             || match &self.extent {
@@ -702,6 +720,9 @@ pub enum Direction {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
+    /// As of an extrusion, and its axis too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
     pub profiles: Vec<ProfileRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<Area>,
@@ -730,7 +751,7 @@ pub struct Revolve {
 impl Revolve {
     /// Whether it has something that only the fifth format knows.
     pub(crate) fn is_late(&self) -> bool {
-        self.against.is_some() || !self.faces.is_empty() || self.to.is_some()
+        self.home.is_some() || self.against.is_some() || !self.faces.is_empty() || self.to.is_some()
     }
 }
 
@@ -1394,6 +1415,45 @@ impl Document {
         let n = self.counters.entry(word.to_owned()).or_default();
         *n += 1;
         *n
+    }
+
+    /// Adds a feature at the end of the timeline. Returns its id.
+    pub(crate) fn append(&mut self, component: &str, mut what: What) -> String {
+        let id = format!("f{}", self.count("feature"));
+        self.name_quantities(&mut what);
+        if let What::Hole(Hole { thread: Some(thread), .. }) = &mut what {
+            thread.number = self.count("Thread");
+        }
+        for _ in 0..what.unseen() {
+            self.count("d");
+        }
+        let (word, counter) = (what.word(), what.counter(component));
+        // One that made its component is the first there. What comes after it counts on from that.
+        let there = || self.timeline.iter().filter(|f| f.component == component);
+        let apart = counter == word && (what.home().is_some() || there().any(|f| f.what.home().is_some()));
+        let last = there().filter_map(|f| f.name.strip_prefix(word)?.parse::<u32>().ok()).max().unwrap_or(0);
+        let name = match what {
+            What::Joint(_) => format!("{word} {}", self.count(&counter)),
+            What::Occurrence(_) => String::new(),
+            // Of the features it names itself, Fusion only looks whether a sketch's name is taken.
+            What::Sketch(_) => {
+                let name = format!("{word}{}", self.count(&counter));
+                self.free_name(&name, &id, component, &what)
+            }
+            What::Sheet(_) => format!("{}{}", what.called(), self.count(&counter)),
+            _ if apart => format!("{word}{}", last + 1),
+            _ => format!("{word}{}", self.count(&counter)),
+        };
+        self.timeline.push(Feature {
+            id: id.clone(),
+            name,
+            component: component.to_owned(),
+            suppressed: false,
+            otherwise: false,
+            elsewhere: false,
+            what,
+        });
+        id
     }
 
     /// Names the dimensions that have no name yet, as Fusion would: `d1`, `d2`, ...

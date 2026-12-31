@@ -118,7 +118,7 @@ fn through(sheet: &Brep, flat: &FlatPattern) -> Got<(Vec<Path>, usize)> {
         ranks: [-1, 1],
         ways: Ways::RANKS,
         up: V3::ZERO,
-        unknown: [false; 3],
+        laid: [None; 3],
     };
     let plate = |loops| prism(&mut Registry::default(), &plane, &Profile::new(loops), deep, 0.0, 0.0, &ends);
     let both = |a: &Solid, b: &Solid, op: Op| combine(a, b, op).map_err(broken);

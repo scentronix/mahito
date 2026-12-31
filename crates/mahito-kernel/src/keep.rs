@@ -105,7 +105,7 @@ keep!(struct Settled { flat, left, shared });
 keep!(struct Back { start, end, left });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
-keep!(struct Ends { start, end, ranks, ways, up, unknown });
+keep!(struct Ends { start, end, ranks, ways, up, laid });
 keep!(enum Ways { 0 Old {}, 1 Settled(runs) });
 keep!(struct Run { side, end, left, shared });
 keep!(struct Slab { from, to, areas });
@@ -428,7 +428,7 @@ mod tests {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         let half = vec![
             (

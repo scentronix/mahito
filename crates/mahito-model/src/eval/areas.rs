@@ -2,55 +2,61 @@
 
 use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::Drawn;
-use mahito_kernel::{Brep, Frame, Label, Loop, Profile, V2};
+use mahito_kernel::{Brep, Frame, Label, Loop, Profile, UNKNOWN, V2, V3};
 
 use super::{ModelError, Result, Work, project, sketch_frame};
 use crate::doc::{Area, PlaneRef, ProfileRef};
+use crate::place::plane_of;
 use crate::sketch::{Shape, Sketch};
 
 impl Work<'_> {
-    /// The profiles and faces a feature is made from, by the plane they are in. All their normals are the same.
+    /// The profiles and faces a feature is made from, by the plane they are in, with the way y points in a sketch
+    /// there, see `Face::up`. All their normals are the same.
     pub(super) fn areas(
         &self,
         profiles: &mut Vec<ProfileRef>,
         faces: &mut [Area],
-    ) -> Result<Vec<(Frame, Vec<Profile>)>> {
+    ) -> Result<Vec<(Frame, V3, Vec<Profile>)>> {
         let mut planes = Vec::new();
         if !profiles.is_empty() || faces.is_empty() {
-            planes.push(self.profiles(profiles)?);
+            let (plane, profiles) = self.profiles(profiles)?;
+            planes.push((plane, plane.y, profiles));
         }
         let mut touched = vec![false; planes.len()];
         for area in faces {
-            let (plane, profile) = self.area(area)?;
+            let (plane, y, profile) = self.area(area)?;
             let there = planes
                 .iter()
-                .position(|(p, _): &(Frame, _)| p.z.dist(plane.z) < 1e-7 && (plane.o - p.o).dot(p.z).abs() < 1e-6);
+                .position(|(p, ..): &(Frame, _, _)| p.z.dist(plane.z) < 1e-7 && (plane.o - p.o).dot(p.z).abs() < 1e-6);
             match there {
                 Some(i) => {
                     let onto = planes[i].0;
-                    planes[i].1.push(profile.mapped(|p| onto.flat(plane.at(p)), false));
+                    planes[i].2.push(profile.mapped(|p| onto.flat(plane.at(p)), false));
+                    if planes[i].1.dist(y) > 1e-9 {
+                        planes[i].1 = UNKNOWN;
+                    }
                     touched[i] = true;
                 }
                 // With normals that differ, which one counts depends on the order in a way nobody knows.
-                None if planes.first().is_some_and(|(p, _)| p.z.dist(plane.z) > 1e-7) => {
+                None if planes.first().is_some_and(|(p, ..)| p.z.dist(plane.z) > 1e-7) => {
                     return Err(ModelError::needs_fusion(
                         "One feature from faces or profiles that look different ways",
                     ));
                 }
                 None => {
-                    planes.push((plane, vec![profile]));
+                    planes.push((plane, y, vec![profile]));
                     touched.push(false);
                 }
             }
         }
-        for ((_, profiles), _) in planes.iter_mut().zip(touched).filter(|(_, touched)| *touched) {
+        for ((.., profiles), _) in planes.iter_mut().zip(touched).filter(|(_, touched)| *touched) {
             *profiles = together(profiles)?;
         }
         Ok(planes)
     }
 
     /// A face as a profile in its own plane. The curves go by the faces across them.
-    fn area(&self, area: &mut Area) -> Result<(Frame, Profile)> {
+    fn area(&self, area: &mut Area) -> Result<(Frame, V3, Profile)> {
         let (body, f) = self.face(&mut area.face)?;
         let brep = body.brep();
         if !brep.surface(f).is_plane() {
@@ -58,6 +64,8 @@ impl Work<'_> {
         }
         let at = brep.faces[f].inside;
         let plane = sketch_frame(at, brep.normal(f, at));
+        let known = self.model.doc.knows_sketches_on(brep.label(f));
+        let y = plane_of(brep, f).ok().filter(|_| known).map_or(UNKNOWN, |on| on.y);
         let round = across(brep, f);
         if area.round.is_empty() {
             area.round = round;
@@ -81,7 +89,7 @@ impl Work<'_> {
             }
             loops.push(curves);
         }
-        Ok((plane, Profile::new(loops)))
+        Ok((plane, y, Profile::new(loops)))
     }
 }
 

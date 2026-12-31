@@ -1,6 +1,6 @@
 //! What an extrusion sweeps, from one height over its profile to another.
 
-use mahito_kernel::{Bounds, Ends, Flat, Frame, Profile, Ways};
+use mahito_kernel::{Bounds, Ends, Flat, Frame, Profile, UNKNOWN, V3, Ways};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -62,31 +62,56 @@ impl Reach {
     }
 }
 
-/// Marks the ends in the plane of a sketch or where the extrusion starts, where those are two, where it is of a
-/// face, or where only a wall goes along the profile. In which of them Fusion gives an end the axes of the sketch
-/// is not known, and neither are the axes on the sides of such a wall, or of what starts from a round face.
-pub(super) fn unsure(shape: &mut Recipe, e: &Extrude, [sketch, plane]: [&Frame; 2], reach: &Reach) {
+/// Tells how Fusion lays a sketch on the faces of what an extrusion sweeps: `Ends::laid`. `y` is that of a sketch
+/// where its profile is, which one on the start has too, and on the far end of what leans.
+pub(super) fn lay(shape: &mut Recipe, e: &Extrude, y: V3, plane: &Frame, reach: &Reach) {
     let flat = |frame: &Frame, height: f64| Flat::through(frame.o + frame.z * height, frame.z);
-    let (caps, ends) = match shape {
-        Recipe::Prism { plane, from, to, ends, .. } => ([flat(plane, *from), flat(plane, *to)], ends),
-        Recipe::Between { base, top, ends, .. } => ([*base, *top], ends),
+    let (caps, ends, way) = match shape {
+        Recipe::Prism { plane, from, to, ends, .. } => ([flat(plane, *from), flat(plane, *to)], ends, plane.z),
+        Recipe::Between { base, top, ends, up, .. } => ([*base, *top], ends, *up),
         Recipe::Opening { plane, slabs, ends, .. } => {
-            ([flat(plane, slabs[0].from), flat(plane, slabs[slabs.len() - 1].to)], ends)
+            ([flat(plane, slabs[0].from), flat(plane, slabs[slabs.len() - 1].to)], ends, plane.z)
         }
         Recipe::Without { whole, less } => {
-            unsure(whole, e, [sketch, plane], reach);
-            return less.iter_mut().for_each(|part| unsure(part, e, [sketch, plane], reach));
+            return less.iter_mut().chain([&mut **whole]).for_each(|part| lay(part, e, y, plane, reach));
         }
-        Recipe::Upto { whole, .. } => return unsure(whole, e, [sketch, plane], reach),
+        Recipe::Upto { whole, .. } => return lay(whole, e, y, plane, reach),
         Recipe::Turned { .. } | Recipe::Swept { .. } | Recipe::Lofted { .. } | Recipe::Again { .. } => return,
     };
-    ends.unknown[0] |= e.thin.is_some() || reach.round.is_some();
-    let starts = [flat(sketch, 0.0), reach.from.unwrap_or(flat(plane, 0.0))];
-    if e.faces.is_empty() && e.thin.is_none() && starts[0].same(&starts[1]) {
-        return;
+    // On its sides x goes along the start.
+    if let Some(from) = reach.from {
+        let one = matches!(reach.sides, Sides::One { .. });
+        ends.laid[0] = Some(if one { from.n * from.n.dot(way).signum() } else { UNKNOWN });
+    } else if reach.round.is_some() {
+        ends.laid[0] = Some(UNKNOWN);
     }
-    for (unknown, cap) in ends.unknown[1..].iter_mut().zip(caps) {
-        *unknown = starts.iter().any(|start| start.same(&cap));
+    let base = reach.from.unwrap_or(flat(plane, 0.0));
+    let on = matches!(e.start, Some(Start::On(_)));
+    let start = if on || e.open.is_some() { V3::ZERO } else { y };
+    let far = |cap: &Flat| {
+        let (taper, to) = match &reach.sides {
+            Sides::One { taper, to, .. } => (*taper, *to),
+            Sides::Both { ends, tapers } => {
+                let at = |limit: &Limit| match limit {
+                    Limit::Level(d) => base.same(&Flat { d: cap.d - cap.n.dot(plane.z) * d, ..*cap }),
+                    Limit::Flat(flat) => flat.same(cap),
+                    Limit::Stop => false,
+                };
+                let Some(i) = ends.iter().position(at) else { return V3::ZERO };
+                let to = matches!(&e.extent, Extent::Sides { one, two } if [one, two][i].until().is_some());
+                (tapers[i], to)
+            }
+        };
+        if taper.abs() < 1e-12 || cap.n.cross(plane.z).len() > 1e-9 {
+            V3::ZERO
+        } else if to || on {
+            UNKNOWN
+        } else {
+            y
+        }
+    };
+    for (laid, cap) in ends.laid[1..].iter_mut().zip(caps) {
+        *laid = Some(if cap.same(&base) { start } else { far(&cap) });
     }
 }
 
@@ -154,7 +179,8 @@ impl Work<'_> {
     pub(super) fn spans(&self, plane: Frame, reach: &Reach, profile: &Profile) -> Result<Vec<Recipe>> {
         let Some([along, against]) = reach.heights() else { return self.slanting(plane, reach, profile) };
         let upright = |from: f64, to: f64| {
-            let (profile, ends) = (profile.clone(), self.ends([1, 1], Ways::Old, plane.y));
+            let laid = [(from.max(to) <= 0.0).then_some(-plane.z), None, None];
+            let (profile, ends) = (profile.clone(), Ends { laid, ..self.ends([1, 1], Ways::Old, plane.y) });
             vec![Recipe::Prism { plane, profile, from, to, taper: 0.0, ends }]
         };
         Ok(match reach.sides {
@@ -186,7 +212,7 @@ impl Work<'_> {
     /// How far it is through everything, whichever way. A mirror or pattern can turn the feature round, so
     /// it is not less one way than the other.
     pub(super) fn through(&self, plane: &Frame) -> Result<f64> {
-        let bounds = Bounds::of(self.own().flat_map(|b| {
+        let bounds = Bounds::of(self.step.bodies.iter().filter(|b| b.component == self.component).flat_map(|b| {
             let b = b.solid.bounds();
             [b.min, b.max]
         }));
@@ -208,8 +234,7 @@ impl Work<'_> {
     ) -> Result<Vec<Recipe>> {
         let (behind, flipped) = backwards(&plane, profile);
         // The ends of a side that does not lean rank as those of any other extrusion.
-        // Which way the walls against the normal count as extruded is not known.
-        let ends = |start: &str, end: &str, taper: f64, unknown: bool| {
+        let ends = |start: &str, end: &str, taper: f64| {
             let rank = if taper.abs() < 1e-12 { 1 } else { -1 };
             Ends {
                 start: self.label(start),
@@ -217,7 +242,7 @@ impl Work<'_> {
                 ranks: [rank; 2],
                 ways: Ways::Old,
                 up: plane.y,
-                unknown: [unknown, false, false],
+                laid: [None; 3],
             }
         };
         let prism = |plane, profile: &Profile, from: f64, to: f64, taper: f64, ends| -> Result<Recipe> {
@@ -226,17 +251,19 @@ impl Work<'_> {
         };
         let (low, high) = ((-against).min(along), along.max(-against));
         Ok(if low >= 0.0 || (tapers[0] + tapers[1]).abs() < 1e-12 {
-            vec![prism(plane, profile, low, high, tapers[0], ends("start", "end", tapers[0], false))?]
+            let mut ends = ends("start", "end", tapers[0]);
+            ends.laid[0] = (high <= 0.0).then_some(behind.z);
+            vec![prism(plane, profile, low, high, tapers[0], ends)?]
         } else if high <= 0.0 {
-            vec![prism(behind, &flipped, -high, -low, tapers[1], ends("end", "start", tapers[1], true))?]
+            vec![prism(behind, &flipped, -high, -low, tapers[1], ends("end", "start", tapers[1]))?]
         } else {
             // The walls of the two sides are faces of their own. The first outrank the second, as an end that is
             // joined to something passes its rank on.
-            let mut first = ends("middle", "end", tapers[0], false);
+            let mut first = ends("middle", "end", tapers[0]);
             first.ranks[0] = -1;
             vec![
                 prism(plane, profile, 0.0, high, tapers[0], first)?,
-                prism(behind, &flipped, 0.0, -low, tapers[1], ends("middle", "start", tapers[1], true))?,
+                prism(behind, &flipped, 0.0, -low, tapers[1], ends("middle", "start", tapers[1]))?,
             ]
         })
     }

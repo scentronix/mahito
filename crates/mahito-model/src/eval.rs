@@ -25,6 +25,7 @@ mod again;
 mod along;
 mod chain;
 pub use chain::Drive;
+mod apart;
 mod areas;
 mod datum;
 mod parting;
@@ -478,8 +479,17 @@ impl Recipe {
             Recipe::Between { plane, run, up, profile, taper, base, top, ends } => {
                 let mut solid = between(registry, (plane, *run), profile, *taper, [base, top], ends)?;
                 let sides = solid.faces.len() - 2;
+                let mut curves = profile.curves();
                 for face in &mut solid.faces[..sides] {
-                    face.up = if face.surface.is_plane() { *up } else { V3::ZERO };
+                    // Of an arc nobody has looked at which end angles begin.
+                    let circle = curves.next().is_some_and(|(c, _)| c.plain().is_some_and(|c| c.is_circle()));
+                    face.up = if face.surface.is_plane() {
+                        *up
+                    } else if circle {
+                        face.up
+                    } else {
+                        V3::ZERO
+                    };
                 }
                 solid
             }
@@ -507,11 +517,16 @@ impl Recipe {
             | Recipe::Between { ends, .. }
             | Recipe::Opening { ends, .. } => ends,
         };
-        if ends.unknown != [false; 3] {
+        if ends.laid != [None; 3] {
             for face in &mut solid.faces {
                 let which = [2, 1].into_iter().find(|i| face.label == *[&ends.start, &ends.end][i - 1]).unwrap_or(0);
-                if ends.unknown[which] {
-                    face.up = if face.surface.is_plane() { UNKNOWN } else { V3::ZERO };
+                let flat = face.surface.is_plane();
+                match ends.laid[which] {
+                    // The two short ends of a wall along open curves have no such rule.
+                    _ if which == 0 && flat && walls::is_short(&face.label) => face.up = V3::ZERO,
+                    Some(up) if flat => face.up = up,
+                    Some(UNKNOWN) => face.up = V3::ZERO,
+                    _ => {}
                 }
             }
         }
@@ -559,7 +574,7 @@ impl Recipe {
                 }
             },
             up: up(e.up),
-            unknown: e.unknown,
+            laid: e.laid.map(|laid| laid.map(|it| if it == UNKNOWN { it } else { up(it) })),
         };
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
@@ -929,8 +944,9 @@ impl Model {
         self.steps.iter().filter_map(|step| step.issue.as_ref()).find(|issue| !issue.warning)
     }
 
-    /// Adds a feature at the end of the timeline. Returns its id.
-    pub fn add(&mut self, component: &str, mut what: What) -> Result<String> {
+    /// Adds a feature at the end of the timeline, in a component. One with a `home` gets a new component, in
+    /// that. Returns its id.
+    pub fn add(&mut self, component: &str, what: What) -> Result<String> {
         // There Fusion stops at the end of whatever is visible. An older document can have one, and keeps it.
         if let What::Extrude(e) = &what
             && e.extent.is_endless()
@@ -938,41 +954,16 @@ impl Model {
         {
             return Err(ModelError::needs_fusion("Going through everything with a new body or a join"));
         }
+        match what.home().map(str::to_owned) {
+            Some(home) => self.add_apart(&home, what),
+            None => self.append(|doc| Ok(doc.append(component, what))),
+        }
+    }
+
+    fn append(&mut self, add: impl FnOnce(&mut Document) -> Result<String>) -> Result<String> {
         if self.marker.is_some() {
             return Err(ModelError::needs_fusion("Adding a feature in the middle of the timeline"));
         }
-        let add = |doc: &mut Document| {
-            let id = format!("f{}", doc.count("feature"));
-            doc.name_quantities(&mut what);
-            if let What::Hole(Hole { thread: Some(thread), .. }) = &mut what {
-                thread.number = doc.count("Thread");
-            }
-            for _ in 0..what.unseen() {
-                doc.count("d");
-            }
-            let (word, counter) = (what.word(), what.counter(component));
-            let name = match what {
-                What::Joint(_) => format!("{word} {}", doc.count(&counter)),
-                What::Occurrence(_) => String::new(),
-                // Of the features it names itself, Fusion only looks whether a sketch's name is taken.
-                What::Sketch(_) => {
-                    let name = format!("{word}{}", doc.count(&counter));
-                    doc.free_name(&name, &id, component, &what)
-                }
-                What::Sheet(_) => format!("{}{}", what.called(), doc.count(&counter)),
-                _ => format!("{word}{}", doc.count(&counter)),
-            };
-            doc.timeline.push(Feature {
-                id: id.clone(),
-                name,
-                component: component.to_owned(),
-                suppressed: false,
-                otherwise: false,
-                elsewhere: false,
-                what,
-            });
-            Ok(id)
-        };
         let id = self.attempt(self.doc.timeline.len(), add, |id| Some(id.clone()))?;
         self.choose_bodies(&id);
         Ok(id)
@@ -1249,6 +1240,7 @@ impl Model {
             model: self,
             step,
             component: component.to_owned(),
+            from: component.to_owned(),
             feature: String::new(),
             splits: Vec::new(),
             known: Vec::new(),
@@ -1314,8 +1306,13 @@ impl Model {
             return step;
         }
         let known = self.known.get(i).cloned().unwrap_or_default();
-        let mut work =
-            Work { step: before.clone(), feature: feature.id.clone(), known, ..self.work(&feature.component) };
+        let mut work = Work {
+            step: before.clone(),
+            from: feature.home().to_owned(),
+            feature: feature.id.clone(),
+            known,
+            ..self.work(&feature.component)
+        };
         let mut step = match work.run(&mut feature.what).and_then(|()| work.measured()) {
             Ok(()) => {
                 feature.otherwise = work.otherwise || work.changed().any(|b| b.solid.runs_otherwise());
@@ -1904,6 +1901,8 @@ pub(crate) struct Work<'a> {
     model: &'a mut Model,
     step: Step,
     component: String,
+    /// Where what the feature refers to is: its own component, or the one it says.
+    from: String,
     feature: String,
     /// The bodies it has cut so far, as the document keeps their pieces.
     splits: Vec<String>,
@@ -1988,7 +1987,7 @@ impl Work<'_> {
     }
 
     fn own(&self) -> impl Iterator<Item = &Arc<Body>> + Clone {
-        self.step.bodies.iter().filter(|b| b.component == self.component)
+        self.step.bodies.iter().filter(|b| b.component == self.from)
     }
 
     fn face(&self, r: &mut FaceRef) -> Result<(Arc<Body>, usize)> {
@@ -2676,7 +2675,7 @@ impl Work<'_> {
     /// The ends of what this feature sweeps. How Fusion ranks them against the sides is read off
     /// from what it makes: see `Face::rank`.
     fn ends(&self, ranks: [i32; 2], ways: Ways, up: V3) -> Ends {
-        Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up, unknown: [false; 3] }
+        Ends { start: self.label("start"), end: self.label("end"), ranks, ways, up, laid: [None; 3] }
     }
 
     /// How the edges run that a sweep has with `end`, in the plane of its sketch: those of the outline as their curves
@@ -2748,22 +2747,22 @@ impl Work<'_> {
             None => self.areas(&mut e.profiles, &mut e.faces)?,
         };
         self.within_reach(e)?;
-        for (home, profiles) in from {
+        for (home, y, profiles) in from {
             let (plane, reach) = self.reach(e, home)?;
             // A wall goes along the outline of them all, also if they are of several sketches.
             let profiles = if e.thin.is_some() && profiles.len() > 1 { areas::together(&profiles)? } else { profiles };
-            swept.extend(profiles.into_iter().map(|profile| (home, plane, reach.clone(), profile)));
+            swept.extend(profiles.into_iter().map(|profile| (y, plane, reach.clone(), profile)));
         }
         let from = swept.iter().map(|(_, plane, reach, profile)| (*plane, reach.from, profile));
         self.beside(&e.extent, &from.collect::<Vec<_>>())?;
         let mut shapes: Vec<Recipe> = Vec::new();
-        for (home, plane, reach, profile) in swept {
+        for (y, plane, reach, profile) in swept {
             self.unbroken(&e.extent, &plane, &profile)?;
             let mut parts = match &e.thin {
                 Some(thin) => self.walled(e, thin, plane, &reach, profile)?,
                 None => self.drawn(e, plane, &reach, &self.owned(profile, e.joined))?,
             };
-            parts.iter_mut().for_each(|part| spans::unsure(part, e, [&home, &plane], &reach));
+            parts.iter_mut().for_each(|part| spans::lay(part, e, y, &plane, &reach));
             shapes.append(&mut parts);
         }
         // Each looks for something round, or a body, where it is itself.
@@ -2784,7 +2783,7 @@ impl Work<'_> {
     fn revolve(&mut self, r: &mut Revolve) -> Result<()> {
         let areas = self.areas(&mut r.profiles, &mut r.faces)?;
         let (o, d) = self.axis(&mut r.axis)?;
-        if areas.iter().any(|(plane, _)| d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6) {
+        if areas.iter().any(|(plane, ..)| d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6) {
             return Err(ModelError::model("The axis is not in the profile's plane."));
         }
         let angle = self.value(&r.angle);
@@ -2805,14 +2804,18 @@ impl Work<'_> {
         let back = on && start < 0.0;
         let (start, sweep) = if back { (start + sweep, -sweep) } else { (start, sweep) };
         self.otherwise |= r.forward && !full && (both || !r.symmetric);
-        if both && r.against.is_some() && areas.iter().flat_map(|(_, all)| all).any(|profile| profile.plain().is_none())
+        if both
+            && r.against.is_some()
+            && areas.iter().flat_map(|(.., all)| all).any(|profile| profile.plain().is_none())
         {
             return Err(ModelError::needs_fusion(
                 "A revolution with an angle each way of a profile with an ellipse or a spline round it",
             ));
         }
         let mut tools = Vec::new();
-        for (plane, profile) in areas.into_iter().flat_map(|(plane, all)| all.into_iter().map(move |p| (plane, p))) {
+        for (plane, y, profile) in
+            areas.into_iter().flat_map(|(plane, y, all)| all.into_iter().map(move |p| (plane, y, p)))
+        {
             // The side of the axis the profile is on becomes its outward direction.
             let out = d.cross(plane.z);
             let side = profile
@@ -2865,18 +2868,20 @@ impl Work<'_> {
             } else {
                 1
             };
-            // Nobody knows the axes of an end that is where the face is that was turned, or at what it goes up to.
-            let from_face = |angle: f64| !r.faces.is_empty() && angle.abs() < 1e-9;
-            let unknown = [false, from_face(start), from_face(start + sweep)];
+            // A sketch on either end lies as one on the profile, turned as far as that end is.
+            let turned = |angle: f64| Some(if y == UNKNOWN { y } else { Frame::rotation(V3::ZERO, d, angle).dir(y) });
             let profile = profile.mapped(map, mirrored);
             tools.push(Tool {
                 shape: match &mut r.to {
                     Some(to) => {
-                        let unknown = [false, from_face(0.0), true];
-                        self.turned_to(to, axis, profile, Ends { unknown, ..self.ends([-1, 1], ways, plane.y) })?
+                        let laid = [None, turned(0.0), None];
+                        self.turned_to(to, axis, profile, Ends { laid, ..self.ends([-1, 1], ways, plane.y) })?
                     }
                     None => {
-                        let mut ends = Ends { unknown, ..self.ends(ranks, ways, plane.y) };
+                        let mut ends = Ends {
+                            laid: [None, turned(start), turned(start + sweep)],
+                            ..self.ends(ranks, ways, plane.y)
+                        };
                         if back {
                             std::mem::swap(&mut ends.start, &mut ends.end);
                         }
@@ -3587,7 +3592,7 @@ impl Work<'_> {
         }
         if !self.model.doc.bodies.contains_key(&id) {
             let n = self.model.doc.count(&format!("body:{}", self.component));
-            let own = self.own().map(|b| &b.id);
+            let own = self.step.bodies.iter().filter(|b| b.component == self.component).map(|b| &b.id);
             let name = self.model.doc.free_body_name(&format!("Body{n}"), &id, own);
             self.model.doc.bodies.insert(id.clone(), name);
         }
@@ -4714,7 +4719,7 @@ mod tests {
                 ranks: [-1, 1],
                 ways: Ways::RANKS,
                 up: V3::ZERO,
-                unknown: [false; 3],
+                laid: [None; 3],
             };
             let along = Frame::new(V3::ZERO, V3::X, V3::Y);
             let mut tool = prism(&mut registry, &along, &round, -9.0, 9.0, 0.0, &ends).unwrap();

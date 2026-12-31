@@ -7,14 +7,7 @@ fn label(text: &str) -> Label {
 }
 
 fn ends() -> Ends {
-    Ends {
-        start: label("start"),
-        end: label("end"),
-        ranks: [-1, 1],
-        ways: Ways::RANKS,
-        up: V3::ZERO,
-        unknown: [false; 3],
-    }
+    Ends { start: label("start"), end: label("end"), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO, laid: [None; 3] }
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop<Curve> {

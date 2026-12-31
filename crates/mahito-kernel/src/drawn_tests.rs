@@ -7,14 +7,7 @@ use crate::curves::{Drawn, Oval, Stretch};
 use crate::*;
 
 fn ends() -> Ends {
-    Ends {
-        start: "start".into(),
-        end: "end".into(),
-        ranks: [-1, 1],
-        ways: Ways::RANKS,
-        up: V3::ZERO,
-        unknown: [false; 3],
-    }
+    Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::ZERO, laid: [None; 3] }
 }
 
 fn oval(x: f64, y: f64, major: V2, minor: f64, start: f64, sweep: f64) -> Stretch {

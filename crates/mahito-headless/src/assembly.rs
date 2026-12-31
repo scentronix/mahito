@@ -473,6 +473,16 @@ impl State {
             (Obj::Occurrence(path), "initialTransform") => {
                 let Some(id) = path.last() else { return Ok(false) };
                 let place = self.rigid(args, 0)?;
+                let its = self.model.doc.feature(id).map(|f| &f.what);
+                let made =
+                    |of: &str| self.model.doc.timeline.iter().any(|f| f.what.home().is_some() && f.component == of);
+                if matches!(its, Some(What::Occurrence(o)) if made(&o.places)) {
+                    return Err(Failure::new(
+                        "MODEL_ERROR",
+                        "Selected occurrence is not valid for Edit Initial Position.",
+                    )
+                    .hint("A feature made its component, where its profile is. Set `transform2` instead."));
+                }
                 let at = self.model.doc.position(id).unwrap_or(end);
                 if self.model.marker() != at + 1 {
                     return Err(Failure::new("MODEL_ERROR", "Where a part was put can only be changed from just after it.")

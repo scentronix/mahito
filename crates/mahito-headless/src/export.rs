@@ -495,7 +495,7 @@ mod tests {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         let plate = prism(&mut Registry::default(), &Frame::WORLD, &Profile::new(loops), 0.0, 1.0, 0.0, &ends)
             .expect("a plate");

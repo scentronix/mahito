@@ -194,14 +194,13 @@ impl Work<'_> {
         let (run, y) = (plane.z, plane.y);
         let (plane, profile) =
             if upright { (plane, profile.clone()) } else { self.leaning_from(plane, reach, profile) };
-        let unknown = [!upright && (!up || reach.from.is_some()), false, false];
         let ends = |start, end| Ends {
             start: self.label(start),
             end: self.label(end),
             ranks,
             ways: Ways::Old,
             up: y,
-            unknown,
+            laid: [None; 3],
         };
         Ok(Some(if up {
             let ends = ends("middle", "end");
@@ -253,8 +252,7 @@ impl Work<'_> {
                 let ranks = [own, if taper != 0.0 && !to { -1 } else { 1 }];
                 let (plane, profile) =
                     if taper == 0.0 { (plane, profile.clone()) } else { self.leaning_from(plane, reach, profile) };
-                let sides = [taper != 0.0 && reach.from.is_some(), false, false];
-                let ends = Ends { unknown: sides, ..self.ends(ranks, Ways::Old, y) };
+                let ends = self.ends(ranks, Ways::Old, y);
                 Ok(vec![if up {
                     Recipe::Between { plane, run, up: run, profile, taper, base: start, top: end, ends }
                 } else {
@@ -289,10 +287,9 @@ impl Work<'_> {
                 };
                 let (plane, profile) =
                     if upright { (plane, profile.clone()) } else { self.leaning_from(plane, reach, profile) };
-                // Which way the walls against the normal count as extruded is not known.
-                let sides = [!upright && (reach.from.is_some() || !(up[0] || up[1])), false, false];
-                let ends = Ends { unknown: sides, ..self.ends(if upright { [1, 1] } else { [-1, -1] }, Ways::Old, y) };
-                Ok(vec![Recipe::Between { plane, run, up: run, profile, taper, base, top, ends }])
+                let ends = self.ends(if upright { [1, 1] } else { [-1, -1] }, Ways::Old, y);
+                let way = if up[0] || up[1] { run } else { -run };
+                Ok(vec![Recipe::Between { plane, run, up: way, profile, taper, base, top, ends }])
             }
         }
     }

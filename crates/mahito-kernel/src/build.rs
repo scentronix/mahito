@@ -746,8 +746,9 @@ pub struct Ends {
     pub ways: Ways,
     /// The way y points in the sketch the profile is from, which it does on an end in that plane too.
     pub up: V3,
-    /// Whether nobody knows how Fusion lays a sketch on the sides, the start and the end, see `Face::up`.
-    pub unknown: [bool; 3],
+    /// What `Face::up` is on the flat ones of the sides, the start and the end, where that is not what follows from
+    /// the sweep.
+    pub laid: [Option<V3>; 3],
 }
 
 impl Ends {

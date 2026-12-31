@@ -1558,6 +1558,171 @@ const aside = () => { const i = root.constructionPlanes.createInput(); i.setByAn
     .collect();
     refused(&no.iter().map(|(words, script)| (*words, &**script)).collect::<Vec<_>>());
 }
+
+/// In a component called host, on a sketch 10 mm above its origin.
+const APART: &str = r#"
+const APART = F.FeatureOperations.NewComponentFeatureOperation, still = adsk.core.Matrix3D.create()
+const host = root.occurrences.addNewComponent(still).component; host.name = 'host'
+const high = (() => { const i = host.constructionPlanes.createInput(); i.setByOffset(host.xYConstructionPlane, mm(10)); return host.constructionPlanes.add(i) })()
+const drawn = (x0, x1, on = high) => { const s = host.sketches.addWithoutEdges(on); rect(s, x0, x0, x1, x1); return prof(s) }
+const own = (profile, set) => { const list = host.features.extrudeFeatures, i = list.createInput(profile, APART); set(i); return list.add(i) }
+"#;
+
+#[test]
+fn a_feature_makes_a_component_of_its_own() {
+    let of = |script: &str| format!("{APART} {script}");
+    every(&[
+        ("a distance", &of("return own(drawn(0, 1), (i) => i.setDistanceExtent(false, mm(20)))"), [2.0, 10.0], 6),
+        ("at once", &of("return host.features.extrudeFeatures.addSimple(drawn(0, 1), mm(20), APART)"), [2.0, 10.0], 6),
+        (
+            "two profiles",
+            &of("return own(collection([drawn(0, 1), drawn(3, 4)]), (i) => i.setDistanceExtent(false, mm(10)))"),
+            [2.0, 12.0],
+            12,
+        ),
+        (
+            "a revolution",
+            &of(
+                "const s = host.sketches.addWithoutEdges(host.xYConstructionPlane); rect(s, 1, 0, 2, 1); const list = host.features.revolveFeatures, i = list.createInput(prof(s), host.yConstructionAxis, APART); i.setAngleExtent(false, deg(90)); return list.add(i)",
+            ),
+            [2.35619449, 11.42477796],
+            6,
+        ),
+        (
+            "a revolution up to a plane",
+            &of(
+                "const s = host.sketches.addWithoutEdges(host.xYConstructionPlane); rect(s, 1, 0, 2, 1); const list = host.features.revolveFeatures, i = list.createInput(prof(s), host.yConstructionAxis, APART); i.setOneSideToExtent(host.yZConstructionPlane); return list.add(i)",
+            ),
+            [2.35619449, 11.42477796],
+            6,
+        ),
+        // On the box of the component it comes from: a face of it as profile, up to another, and from one.
+        (
+            "of a face",
+            &of(
+                "const box = own(drawn(0, 1), (i) => i.setDistanceExtent(false, mm(20))).bodies.item(0), list = box.parentComponent.features.extrudeFeatures, i = list.createInput(box.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - 3) < 1e-9), APART); i.setDistanceExtent(false, mm(5)); return list.add(i)",
+            ),
+            [0.5, 4.0],
+            6,
+        ),
+        (
+            "up to a face",
+            &of(
+                "const box = host.features.extrudeFeatures.addSimple(drawn(0, 1), mm(20), NEW).bodies.item(0), top = box.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - 3) < 1e-9); return own(drawn(2, 3), (i) => i.setOneSideExtent(F.ToEntityExtentDefinition.create(top, false), UP))",
+            ),
+            [2.0, 10.0],
+            6,
+        ),
+        (
+            "up to a body and from a face",
+            &of(
+                "const list = host.features.extrudeFeatures, box = list.addSimple(drawn(0, 1), mm(20), NEW).bodies.item(0), lid = list.addSimple(drawn(-1, 4, host.xYConstructionPlane), mm(5), NEW), low = lid.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - 0.5) < 1e-9); return own(drawn(0.2, 0.8, host.xYConstructionPlane), (i) => { i.startExtent = F.FromEntityStartDefinition.create(low, mm(0)); i.setOneSideExtent(F.ToEntityExtentDefinition.create(box, false), UP) })",
+            ),
+            [0.18, 1.92],
+            6,
+        ),
+    ]);
+    refused(&[(
+        "NEEDS_FUSION",
+        &of(
+            "const list = host.features.sweepFeatures; return list.createInput(drawn(0, 1), host.features.createPath(host.sketches.item(0).sketchCurves.sketchLines.item(0)), APART)",
+        ),
+    )]);
+}
+
+/// Two steps in the timeline, with the names, numbers and placement that Fusion gave them.
+#[test]
+fn a_component_of_a_feature_is_as_fusion_makes_it() {
+    let script = format!(
+        "{APART}
+        const f = own(drawn(0, 1), (i) => i.setDistanceExtent(false, mm(20)))
+        const g = own(collection([drawn(0, 1), drawn(3, 4)]), (i) => i.setDistanceExtent(false, mm(10)))
+        const place = host.occurrences.item(0), its = f.parentComponent, list = its.features.extrudeFeatures
+        const out = {{
+          steps: design.timeline.toArray().map((t) => t.name.trim()),
+          f: [f.name, f.operation, its.name, f.bodies.item(0).name, f.profile.parentSketch.parentComponent.name],
+          g: [g.name, g.parentComponent.name, ...g.bodies.toArray().map((b) => b.name)],
+          place: [place.name, place.isGroundToParent, place.transform.isEqualTo(still)],
+          counts: [host.features.count, host.sketches.count, its.features.count, its.modelParameters.count],
+          active: design.activeComponent.name === root.name,
+        }}
+        const more = list.addSimple(f.bodies.item(0).faces.item(0), mm(5), NEW)
+        out.next = [more.name, design.rootComponent.features.count]
+        f.extentOne.distance.expression = '30 mm'
+        out.larger = f.bodies.item(0).volume
+        g.deleteMe()
+        out.left = [host.occurrences.count, host.occurrences.item(1).component.bRepBodies.count]
+        return out"
+    );
+    let (model, told) = ask(&script).expect("it is made");
+    let steps =
+        ["host:1", "Plane1", "Sketch1", "Component2:1", "Extrude1", "Sketch2", "Sketch3", "Component3:1", "Extrude1"];
+    let want = json!({
+        "steps": steps,
+        "f": ["Extrude1", 3, "Component2", "Body1", "host"],
+        "g": ["Extrude1", "Component3", "Body1", "Body2"],
+        "place": ["Component2:1", true, true],
+        "counts": [0, 3, 1, 2],
+        "active": true,
+        "next": ["Extrude2", 0],
+        "larger": 3,
+        "left": [2, 0],
+    });
+    let mut wrong = String::new();
+    differ("it", &told, &want, &mut wrong);
+    assert_eq!(wrong, "");
+    assert!(model.doc.to_json().contains("\"mahito\": 5"));
+}
+
+/// What a script could not have Fusion make, `push` does not make otherwise either.
+#[test]
+fn a_component_that_was_moved_after_its_feature_is_not_pushed() {
+    let script = format!(
+        "{APART}
+        const f = own(drawn(0, 1), (i) => i.setDistanceExtent(false, mm(20))), to = adsk.core.Matrix3D.create()
+        to.translation = adsk.core.Vector3D.create(5, 0, 0)
+        host.occurrences.item(0).transform = to
+        return f"
+    );
+    let (model, bodies) = build(&script).expect("it is made");
+    assert!((sums(&bodies).0[0] - 2.0).abs() < 1e-9);
+    let empty = Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates");
+    let (report, _) = builtin(empty, "push", json!({ "outline": model.outline() }));
+    let why = report["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("its component was moved"), "{report}");
+}
+
+/// Which of the ways to extrude and revolve a Mahito before them reads otherwise, or not at all.
+#[test]
+fn a_document_says_that_it_needs_a_newer_mahito() {
+    let own = |script: &str| format!("{BOX}{ENDS}{TURNS} return {script}");
+    let format = |script: &str| {
+        let (model, _) = build(&own(script)).unwrap_or_else(|e| panic!("{script}: {e}"));
+        let text = model.doc.to_json();
+        text.split_once("\"mahito\": ").and_then(|(_, rest)| rest.chars().next()).expect("it says so")
+    };
+    for script in [
+        "from(off(5), (i) => i.setOneSideExtent(dist(10), UP))",
+        "up(top(box(0, 0, 1, 1)))",
+        "make(square(), (i) => { i.setOneSideExtent(dist(10), UP); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(1)) })",
+        "until(plane(25))",
+        "make(square(), (i) => i.setTwoSidesExtent(to(plane(25)), dist(10)))",
+        "make(square(), (i) => i.setTwoSidesExtent(dist(10), dist(10), deg(5), deg(0)))",
+        "make(square(), (i) => i.setSymmetricExtent(mm(10), true, deg(5)))",
+        "turn((i) => i.setTwoSideAngleExtent(deg(60), deg(30)))",
+        "meet(plate(40))",
+    ] {
+        assert_eq!(format(script), '5', "{script}");
+    }
+    for script in [
+        "make(square(), (i) => i.setTwoSidesExtent(dist(10), dist(20)))",
+        "make(square(), (i) => i.setSymmetricExtent(mm(10), true, deg(0)))",
+        "make(square(), (i) => i.setOneSideExtent(dist(10), UP, deg(5)))",
+    ] {
+        assert_eq!(format(script), '1', "{script}");
+    }
+}
+
 /// Which surface it goes up to can only be said before, and then nothing has changed.
 #[test]
 fn what_a_made_extrusion_goes_up_to_stays() {
@@ -1634,6 +1799,206 @@ fn a_body_goes_through_everything_on_neither_side() {
     ]);
 }
 
+/// A sketch on each flat face of what a feature made: which way its x goes, or that it is refused. The names are
+/// `swept` for x along `d × n`, with d the way that side was extruded, `drawn` for that of the profile's sketch,
+/// turned with it, or round where the face looks against it, and `default` for that of any other face. In YZ the
+/// first differs from the others, in XZ the second.
+const LIES: &str = r#"
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = (a) => a.map((c) => c / Math.hypot(...a))
+const YZ = root.yZConstructionPlane, of = (v) => [v.x, v.y, v.z], along = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const lies = (f, { d, on = YZ, turned = 0 } = {}) => {
+  const s = root.sketches.addWithoutEdges(on), y = of(s.yDirection), up = cross(of(s.xDirection), y), angle = turned * Math.PI / 180
+  const round = ([a, b, c]) => [a * Math.cos(angle) - b * Math.sin(angle), a * Math.sin(angle) + b * Math.cos(angle), c]
+  const faces = f.bodies.toArray().flatMap((b) => b.faces.toArray()).filter((face) => face.geometry.objectType.endsWith("Plane"))
+  return faces.map((face) => {
+    const n = of(face.evaluator.getNormalAtPoint(face.pointOnFace)[1]), at = along(of(face.pointOnFace), up), low = at < -1e-9
+    const cap = turned && Math.abs(along(n, round(up))) > 0.999, what = (low ? "low " : "") + (cap ? "turned" : along(n, up) > 0.9 ? "end" : along(n, up) < -0.9 ? "start" : "side")
+    try {
+      const s = root.sketches.addWithoutEdges(face), x = of(s.xDirection); s.deleteMe()
+      const ways = { swept: cross(d ?? up.map((c) => (low ? -c : c)), n), drawn: cross(cap ? round(y) : y, n), default: cross(Math.abs(n[1]) > 0.8660254 ? [1, 0, 0] : [0, 1, 0], n) }
+      return `${what}: ${Object.keys(ways).filter((way) => Math.hypot(...ways[way]) > 1e-6 && unit(ways[way]).every((c, i) => Math.abs(c - x[i]) < 1e-6)).join("/") || x}`
+    } catch (e) {
+      return `${what}: ${e.message.includes("not known how Fusion turns it") ? "refused" : e.message}`
+    }
+  }).sort().filter((it, i, all) => it !== all[i - 1]).join(", ")
+}
+const rise = (d, angle = 0) => (i) => i.setOneSideExtent(dist(d), UP, deg(angle)), sink = (d, angle = 0) => (i) => i.setOneSideExtent(dist(d), DOWN, deg(angle))
+const slope = (z0, z1, z) => wedge([[z, -2], [z0, -2], [z1, 4], [z, 4]])
+const spin = (set, p = square(1, 2, YZ)) => { const i = revolves.createInput(p, root.zConstructionAxis, NEW); set(i); return revolves.add(i) }
+const thin = (d, angle) => (i) => { rise(d, angle)(i); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(6)) }
+"#;
+
+#[test]
+fn a_sketch_on_a_new_face_has_the_axes_fusion_gives_it_or_is_refused() {
+    let cases = [
+        (
+            "up",
+            "return lies(make(square(0, 1, YZ), rise(10)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "down",
+            "return lies(make(square(0, 1, YZ), sink(10)))",
+            "end: drawn/default, low side: swept, low start: drawn/default",
+        ),
+        (
+            "up, in XZ",
+            "return lies(make(square(0, 1, XZ), rise(10)), { on: XZ })",
+            "end: default, side: swept/default, start: drawn",
+        ),
+        (
+            "a taper",
+            "return lies(make(square(0, 1, YZ), rise(10, 5)))",
+            "end: drawn/default, side: swept, side: swept/default, side: swept/drawn/default, start: drawn/default",
+        ),
+        (
+            "a taper, in XZ",
+            "return lies(make(square(0, 1, XZ), rise(10, 5)), { on: XZ })",
+            "end: drawn, side: swept/default, side: swept/drawn/default, start: drawn",
+        ),
+        (
+            "a taper down, in XZ",
+            "return lies(make(square(0, 1, XZ), sink(10, 5)), { on: XZ })",
+            "end: drawn, low side: swept, low side: swept/drawn, low start: drawn",
+        ),
+        (
+            "a taper to a point",
+            "return lies(make(square(0, 1, YZ), rise(30, -20)))",
+            "side: swept, side: swept/default, side: swept/drawn/default, start: drawn/default",
+        ),
+        (
+            "a taper each way",
+            "return lies(make(square(0, 1, YZ), (i) => i.setTwoSidesExtent(dist(10), dist(20), deg(5), deg(-3))))",
+            "end: drawn/default, low side: swept, low side: swept/drawn, low start: drawn/default, side: swept, side: swept/default, side: swept/drawn/default",
+        ),
+        (
+            "a taper each way, in XZ",
+            "return lies(make(square(0, 1, XZ), (i) => i.setTwoSidesExtent(dist(10), dist(20), deg(5), deg(-3))), { on: XZ })",
+            "end: drawn, low side: swept, low side: swept/drawn, low start: drawn, side: swept/default, side: swept/drawn/default",
+        ),
+        (
+            "from an offset",
+            "return lies(from(off(5), rise(10), square(0, 1, YZ)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "from an offset, in XZ",
+            "return lies(from(off(5), rise(10), square(0, 1, XZ)), { on: XZ })",
+            "end: default, side: swept/default, start: drawn",
+        ),
+        (
+            "from an offset back to the sketch",
+            "return lies(from(off(5), sink(5), square(0, 1, YZ)), { d: [-1, 0, 0] })",
+            "end: drawn/default, side: swept, start: drawn/default",
+        ),
+        (
+            "from an offset past the sketch",
+            "return lies(from(off(5), sink(10), square(0, 1, YZ)), { d: [-1, 0, 0] })",
+            "end: drawn/default, low start: drawn/default, side: swept",
+        ),
+        (
+            "of a face",
+            "const a = make(square(0, 1, YZ), rise(10)); return lies(make(a.endFaces.item(0), rise(10)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "a wall",
+            "return lies(make(square(0, 2, YZ), thin(10, 0)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "a wall, in XZ",
+            "return lies(make(square(0, 2, XZ), thin(10, 0)), { on: XZ })",
+            "end: default, side: swept/default, start: drawn",
+        ),
+        (
+            "a wall that comes apart",
+            "return lies(make(outline([[0, 0], [6, 0], [6, 1], [3, 1], [3, 3], [0, 3]].map(([y, z]) => [0, y, z]), YZ), thin(20, 20)))",
+            "end: drawn/default, side: swept, side: swept/default, side: swept/drawn/default, start: drawn/default",
+        ),
+        (
+            "up to a plane",
+            "return lies(make(square(0, 1, YZ), (i) => i.setOneSideExtent(to(plane(-10, YZ)), UP)))",
+            "end: drawn/default, low side: swept, low start: drawn/default",
+        ),
+        (
+            "up to a plane, leaning",
+            "return lies(make(square(0, 1, XZ), (i) => i.setOneSideExtent(to(plane(10, XZ)), UP, deg(5))), { on: XZ })",
+            "end: refused, side: swept/default, side: swept/drawn/default, start: drawn",
+        ),
+        (
+            "up to a slope",
+            "return lies(make(square(0, 1, YZ), (i) => i.setOneSideExtent(to(slanted(slope(2, 3, 5))), UP)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "down to a slope, leaning",
+            "return lies(make(square(0, 1, YZ), (i) => i.setOneSideExtent(to(slanted(slope(-2, -3, -5))), UP, deg(5))))",
+            "end: drawn/default, low side: swept, low side: swept/drawn, low start: drawn/default",
+        ),
+        (
+            "from a slope",
+            "return lies(from(at(slanted(slope(-2, -3, -5))), rise(10), square(0, 1, YZ)), { d: [6, 0, 1] })",
+            "low end: drawn/default, low side: swept, low start: drawn/default",
+        ),
+        (
+            "from a slope, leaning",
+            "return lies(from(at(slanted(slope(-2, -3, -5))), rise(10, 5), square(0, 1, YZ)), { d: [6, 0, 1] })",
+            "low end: drawn/default, low side: swept, low side: swept/drawn, low start: drawn/default",
+        ),
+        (
+            "to a slope and up, leaning",
+            "return lies(make(square(0, 1, YZ), (i) => i.setTwoSidesExtent(dist(10), to(slanted(slope(-2, -3, -5))), deg(5), deg(5))))",
+            "end: drawn/default, low side: swept, low side: swept/drawn, low start: drawn/default, side: swept, side: swept/default, side: swept/drawn/default",
+        ),
+        (
+            "up to a body",
+            "return lies(make(square(0, 1, YZ), (i) => i.setOneSideExtent(to(slope(2, 3, 5)), UP)))",
+            "end: drawn/default, side: swept, side: swept/default, start: drawn/default",
+        ),
+        (
+            "down to a body",
+            "return lies(make(square(0, 1, YZ), (i) => i.setOneSideExtent(to(slope(-2, -3, -5)), UP)))",
+            "end: drawn/default, low side: swept, low start: drawn/default",
+        ),
+        (
+            "from a round face",
+            r#"const rod = make(disc(-12, 0, 9), (i) => i.setSymmetricExtent(mm(90), true)).bodies.item(0).faces.toArray().find((s) => s.geometry.objectType.endsWith("Cylinder")); return lies(from(at(rod), rise(30), square(0, 1, YZ)))"#,
+            "low side: refused",
+        ),
+        (
+            "turned",
+            "return lies(spin((i) => i.setAngleExtent(false, deg(60))), { turned: 60 })",
+            "side: drawn/default, side: swept/drawn/default, start: drawn/default",
+        ),
+        (
+            "turned, in XZ",
+            "return lies(spin((i) => i.setAngleExtent(false, deg(60)), square(1, 2, XZ)), { on: XZ, turned: 60 })",
+            "side: swept/default, start: drawn, turned: drawn",
+        ),
+        (
+            "turned to a plane",
+            "return lies(spin((i) => i.setOneSideToExtent(XZ)))",
+            "side: drawn/default, side: swept/default, start: drawn/default",
+        ),
+        (
+            "turned, of a face",
+            "const a = make(square(1, 2, YZ), sink(10)); return lies(spin((i) => i.setAngleExtent(false, deg(60)), a.startFaces.item(0)), { turned: 60 })",
+            "end: drawn/default, low side: swept, low start: drawn/default, side: drawn/default, side: swept/drawn/default, start: drawn/default",
+        ),
+    ];
+    let wrong = |(name, script, want): &(&str, &str, &str)| {
+        let script = format!("return (() => {{ {BOX}{ENDS}{LIES}\n{script} }})()");
+        let got = ask(&script).map(|(_, told)| told);
+        (got != Ok(json!(want))).then(|| format!("{name}: {got:?}\n"))
+    };
+    let wrong: String = std::thread::scope(|scope| {
+        let running: Vec<_> = cases.iter().map(|case| scope.spawn(move || wrong(case))).collect();
+        running.into_iter().filter_map(|t| t.join().unwrap_or_else(|_| Some("a case panicked\n".into()))).collect()
+    });
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// Zero can be a parameter that is something else later.
 #[test]
 fn a_taper_that_is_zero_for_now_is_kept() {
@@ -1648,6 +2013,67 @@ fn a_taper_that_is_zero_for_now_is_kept() {
     let (b, h) = (1.0 + 4.0 * 5f64.to_radians().tan(), 2.0);
     assert!((sums(&bodies).0[0] - (144.0 - 2.0 * h / 3.0 * (1.0 + b + b * b))).abs() < 1e-8, "{bodies}");
     assert_eq!(carried("tilt", &model), "");
+}
+
+/// Its placement can be left out, or be pinned between it and a joint, like that of any other.
+#[test]
+fn the_part_that_a_feature_made_can_be_left_out_and_pinned() {
+    let made = "const f = make(square(), (i) => i.setOneSideExtent(dist(20), UP), F.FeatureOperations.NewComponentFeatureOperation), o = root.occurrences.item(0)";
+    let own = |change: &str| {
+        let script = format!("{made}; {change}; return 1");
+        let (model, _) = ask(&script).unwrap_or_else(|e| panic!("{change}: {e}"));
+        assert_eq!(carried(change, &model), "");
+        model
+    };
+    own("o.isGrounded = true");
+    own("o.timelineObject.isSuppressed = true");
+    let first = "design.timeline.item(1).rollTo(false); o.initialTransform = adsk.core.Matrix3D.create()";
+    refused(&[("not valid for Edit Initial Position", &format!("{made}; {first}; return f"))]);
+}
+
+/// Bodies of other materials that one of these joins into another, or that are in the component one makes. What
+/// has gone into another comes back of what it was.
+#[test]
+fn materials_stay_with_the_bodies() {
+    let start = r#"
+        const block = (x, h) => { const s = root.sketches.addWithoutEdges(XY); rect(s, x, 0, x + 2, 2); return extrudes.addSimple(prof(s), mm(h), NEW).bodies.item(0) }
+        const of = (name) => { const m = design.materials.addByCopy(design.materials.item(0), name); return m }
+        const a = block(0, 10), b = block(4, 20); a.material = of("Red"); b.material = of("Blue")
+        const top = a.faces.toArray().find((f) => Math.abs(f.pointOnFace.z - 1) < 1e-6)
+        const bridge = () => { const s = root.sketches.addWithoutEdges(XY); rect(s, 0.5, 0.5, 5.5, 1.5); return prof(s) }"#;
+    let joined = ["Red"];
+    let cases = [
+        ("make(bridge(), (i) => i.setOneSideExtent(to(top), UP), JOIN)", &joined[..]),
+        ("make(bridge(), (i) => i.setTwoSidesExtent(dist(5), dist(5), deg(5), deg(-3)), JOIN)", &joined),
+        ("from(off(5), (i) => i.setOneSideExtent(dist(10), DOWN), bridge(), JOIN)", &joined),
+        (
+            "make(bridge(), (i) => { i.setOneSideExtent(dist(5), UP); i.setThinExtrude(F.ThinExtrudeWallLocation.Side1, mm(2)) }, JOIN)",
+            &joined,
+        ),
+        (
+            "make(bridge(), (i) => i.setOneSideExtent(dist(5), UP), F.FeatureOperations.NewComponentFeatureOperation)",
+            &["Red", "Blue", "Green"],
+        ),
+    ];
+    for (script, want) in cases {
+        let (model, told) = ask(&format!(
+            "{ENDS}{start}
+            const it = {script}, own = it.parentComponent; if (own.id !== root.id) it.bodies.item(0).material = of('Green')
+            return [root.bRepBodies, ...(own.id === root.id ? [] : [own.bRepBodies])].flatMap((all) => all.toArray().map((x) => x.material.name))"
+        ))
+        .unwrap_or_else(|e| panic!("{script}: {e}"));
+        assert_eq!(told, json!(want), "{script}");
+        let wrong = carried(script, &model);
+        assert!(wrong.is_empty(), "{wrong}");
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model, false));
+        let back =
+            "const f = root.features.extrudeFeatures, it = f.item(f.count - 1); it.timelineObject.isSuppressed = true
+            return root.bRepBodies.toArray().map((b) => b.material.name)";
+        let report = execute(&host, Job::Script(back), &Options::default());
+        if want.len() == 1 {
+            assert_eq!(report["result"], json!(["Red", "Blue"]), "{script}: {report}");
+        }
+    }
 }
 
 /// The axis of a round face runs the way its side was extruded, and zero of a tangent plane is at the axes of the
@@ -1862,4 +2288,48 @@ fn copies_of_what_finds_its_end_are_refused() {
             refused(&[("that goes up to something", &format!("{COPIES} {make}; {copy}"))]);
         }
     }
+}
+
+#[test]
+fn copies_of_a_feature_stay_in_the_component_it_made() {
+    let apart = "const f = make(square(1, 2), (i) => i.setDistanceExtent(false, mm(10)), F.FeatureOperations.NewComponentFeatureOperation)";
+    for copy in ["gap([f])", "follow([f])", "mirrored([f], plane(70, YZ))"] {
+        refused(&[("something of another component", &format!("{COPIES} {apart}; {copy}"))]);
+    }
+}
+
+/// Parts that features made hang in a chain that nothing holds, with one that is pinned after its joint. Wherever its
+/// joints are driven to, the chain stands as it does in all the ways it is carried on.
+#[test]
+fn parts_that_features_made_hang_in_loose_chains() {
+    let chain = r#"
+const APART = F.FeatureOperations.NewComponentFeatureOperation
+root.occurrences.addNewComponent(C.Matrix3D.create()) // The first of all is grounded by itself.
+const part = (x) => { const f = make(disc(x, 0, 1), (i) => i.setDistanceExtent(false, mm(20)), APART); return root.occurrences.toArray().find((o) => o.component.equals(f.parentComponent)) }
+const rim = (o, high) => F.JointGeometry.createByCurve(o.component.bRepBodies.item(0).edges.toArray().find((e) => e.pointOnEdge.z > 1 === high).createForAssemblyContext(o), F.JointKeyPointTypes.CenterKeyPoint)
+const tie = (one, two, to) => { const i = root.joints.createInput(rim(one, false), rim(two, true)); i.setAsRevoluteJointMotion(F.JointDirections.ZAxisJointDirection); const j = root.joints.add(i); j.jointMotion.rotationValue = to; return j }
+const a = part(0), b = part(10), c = part(20)
+"#;
+    let made = |more: &str| ask(&format!("{chain} {more}; return 1")).unwrap_or_else(|e| panic!("{more}: {e}")).0;
+    for more in [
+        "tie(b, a, 0.4); tie(c, b, 0.3)",
+        "tie(b, a, 0.4); tie(b, c, 0.3)",
+        "tie(b, a, 0.4); a.isGrounded = true; tie(c, b, 0.3)",
+        "tie(b, a, 0.4); const d = part(30); tie(c, d, 0.3); d.isGrounded = true",
+    ] {
+        assert_eq!(carried(more, &made(more)), "");
+    }
+    let push = |model: &Model| {
+        let empty = Model::new(Document::new("here", Units::Millimetres)).expect("an empty document evaluates");
+        builtin(empty, "push", json!({ "outline": model.outline() })).0["error"]["message"].to_string()
+    };
+    // The part that gave way stood elsewhere before its joint.
+    let gave = made(
+        "const j = tie(b, a, 0.4); b.isGrounded = true; const d = part(30); tie(d, b, 0.5); j.jointMotion.rotationValue = 0.7",
+    );
+    assert!(push(&gave).contains("its component was moved"), "{}", push(&gave));
+    // Fusion drives a joint of an older Mahito otherwise, so that the chain has to begin elsewhere.
+    let text = made("tie(b, a, 0.4); tie(b, c, 0.3)").doc.to_json().replace("\"carries\": true", "\"carries\": false");
+    let older = Model::new(Document::from_json(&text).expect("it reads")).expect("it works out");
+    assert!(push(&older).contains("has to be somewhere else at first"), "{}", push(&older));
 }

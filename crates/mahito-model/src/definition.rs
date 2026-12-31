@@ -27,7 +27,7 @@ impl Definition {
         let hits = features.map(|feature| {
             let mut hits = Vec::new();
             strip(&mut feature.what.clone(), &mut |r, occurrence| {
-                hits.extend(r.look(seen, &feature.component, occurrence));
+                hits.extend(r.look(seen, feature.home(), occurrence));
             });
             hits
         });
@@ -224,6 +224,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
         What::Extrude(Extrude {
+            home: _,
             profiles,
             faces,
             open: _,
@@ -255,6 +256,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             visit(Reference::Profiles(profiles), None)
         }
         What::Revolve(Revolve {
+            home: _,
             profiles,
             faces,
             axis,

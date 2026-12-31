@@ -909,13 +909,20 @@ impl Document {
             Some((word.trim_end().to_owned(), name[word.len()..].parse().ok()?))
         };
         let mut reached = 0;
+        // In a component that a feature made the names count for themselves, but for those of sketches.
+        let made: Vec<&str> =
+            self.timeline.iter().filter(|f| f.what.home().is_some()).map(|f| f.component.as_str()).collect();
         for f in &self.timeline {
             seen.extend(tail(&f.id).map(|(_, n)| ("feature".into(), n)));
             let joint = matches!(f.what, What::Joint(_));
+            let apart = !joint && !matches!(f.what, What::Sketch(_)) && made.contains(&f.component.as_str());
             // An older document has joints that are called by a motion they no longer have.
             let own = |word: &str| word == f.what.called() || joint && ["Rigid", "Revolute", "Slider"].contains(&word);
-            if let Some((_, n)) = tail(&f.name).filter(|(word, _)| own(word)) {
-                seen.push((f.what.counter(&f.component), n));
+            let counter = f.what.counter(&f.component);
+            // Axes and points are counted in every component on its own.
+            let counted = !apart || counter != f.what.word();
+            if let Some((_, n)) = tail(&f.name).filter(|(word, _)| own(word) && counted) {
+                seen.push((counter, n));
             }
             if let What::Sheet(_) = f.what {
                 // The first of them used up a number along with its rule.

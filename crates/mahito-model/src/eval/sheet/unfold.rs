@@ -229,7 +229,7 @@ impl Bend {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         Ok(prism(registry, &self.frame, &profile, from.y, to.y, 0.0, &ends)?)
     }
@@ -247,7 +247,7 @@ impl Bend {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         // A slot can have divided it. The borders of holes go round the other way.
         let turns = |b: &Border| (0..b.len()).map(|i| b[i].0.cross(b[(i + 1) % b.len()].0)).sum::<f64>();

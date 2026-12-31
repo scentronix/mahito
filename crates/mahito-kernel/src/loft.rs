@@ -916,7 +916,7 @@ mod tests {
             ranks: [-1, 1],
             ways: Ways::RANKS,
             up: V3::ZERO,
-            unknown: [false; 3],
+            laid: [None; 3],
         };
         let (patches, caps) = loft(sections, leave, closed, &ends)?;
         sew(&mut Registry::default(), &patches, &caps)
@@ -1297,7 +1297,7 @@ mod tests {
                 ranks: [-1, 1],
                 ways: Ways::RANKS,
                 up: V3::ZERO,
-                unknown: [false; 3],
+                laid: [None; 3],
             };
             let (patches, _) = loft(&ring, [Leave::Free; 2], true, &ends).unwrap();
             let volume = patches.iter().map(|patch| below(&patch.surface)).sum::<f64>().abs();

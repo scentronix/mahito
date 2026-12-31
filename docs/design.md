@@ -334,6 +334,11 @@ of its features. Some of what all that settled:
   that was found, so Mahito refuses that. The feature follows the height of its face, but when an earlier one
   puts a hole in it, Fusion goes on with the outline there was. Mahito then says that it cannot. The body of the
   face is among the `bodies` of a feature that makes a new one, after that.
+- An extrusion or a revolution into a new component makes two steps: the placement, at no transform, and the feature,
+  which is in the new component and counts its name from 1 there. The sketch stays where it was. The operation reads
+  back as a new body, so `pull` tells it by its profile, which is of another component. Deleting the feature leaves
+  the component. `push` can only make it at no transform, and refuses one that was moved, or that has to begin
+  elsewhere for its joints.
 - A thin extrusion is a profile without the same profile moved inwards. Corners stay sharp, a line going
   straight on and an arc round its circle, and what vanishes between two walls is left out. When nothing is left
   open inside, Fusion refuses it. A wall that leans is as thick as it is square to itself. What is left open can
@@ -517,7 +522,7 @@ of its features. Some of what all that settled:
   W is where the component is and S where the first one is, both seen from the root. The first is not the oldest, but
   the one that is met first from the root down, each with all that is in it before the next. A document has the place
   that comes of it, and `ma push` works out the matrix for that.
-- `initialTransform` is set as seen from the root.
+- `initialTransform` is set as seen from the root. A part that a feature made has it, and it cannot be set there.
 - Rolling the timeline back undoes what joints were driven to, and so does `computeAll`. In Mahito they stay as they are.
 - A joint, sketch or part that is added puts the parts back to where they were before any joint was driven. The values
   stay, and once the script is done Fusion works out the places from them: of a loose chain of sliders the third part
@@ -528,13 +533,15 @@ of its features. Some of what all that settled:
   what is in it has no `index`. An open one has none itself. Taking a run back closes no group that it opened,
   and opens one in which it turned a step on. Fusion's own STEP import makes a closed one.
 - The axes of a sketch on a face depend on how the face was made. The sides of an extrusion have y the way it
-  was extruded, also where they are walls of a cut, and a face in the plane of a sketch has that sketch's y.
-  Most others have Y upwards, or X if they look within 30 degrees of Y, and so has all of a loft, its ends too.
+  was extruded, also where they are walls of a cut: each of its two sides has its own, but a wall that goes
+  straight on through both has the normal. From a slanted start it is square to that. An end in the plane of the
+  profile, or where an offset starts, has the y of the profile's sketch, and so has the far end of a taper over a
+  distance. At the ends of a revolution that y has turned along. Most others, with all that lie on or go up to a
+  face or a plane, have Y upwards, or X if they look within 30 degrees of Y, and so has all of a loft, its ends too.
   A mirrored or patterned face takes its axes along. The kernel's `Face::up` holds that direction.
-- How a sketch lies on some faces of an extrusion or a revolution was never asked of Fusion: leaning walls that go
-  against the normal, an end in the plane of the sketch or of the start where those are two, an end where a face is
-  that was the profile, all sides of a wall, and what goes up to something round, to a body, or by a turn to anything.
-  These are marked (`Ends::unknown`), and a sketch on one is refused.
+- Where no rule fits what Fusion does, or nobody asked, `Face::up` is `UNKNOWN` and a sketch or a plane there is
+  refused: the sides of what starts at a round face or goes two ways from a slanted one, and the level end of a taper
+  that starts at something or goes up to it.
 - The axis of a round face runs the way its side was extruded. It is refused for an extrusion that starts at a
   face, or has two sides of which the first is below zero or one goes up to something. Which way an edge runs is only
   known of the plain ways to extrude and revolve. Of an extrusion that goes both ways one upright edge runs down
