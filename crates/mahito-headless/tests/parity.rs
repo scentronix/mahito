@@ -187,6 +187,11 @@ fn documents_come_back_from_their_outlines() {
     });
 }
 
+/// Whether a design has sheet metal, which is not sent to Fusion or read from there yet. Both have to say so.
+fn has_sheet_metal(model: &Model) -> bool {
+    model.doc.timeline.iter().any(|f| matches!(f.what, mahito_model::doc::What::Sheet(_)))
+}
+
 fn first_difference(name: &str, was: &str, is: &str) -> String {
     let differs = was.lines().zip(is.lines()).enumerate().find(|(_, (a, b))| a != b);
     differs.map_or(String::new(), |(i, (a, b))| format!("{name}: line {}: {} became {}\n", i + 1, a.trim(), b.trim()))
@@ -198,6 +203,10 @@ fn first_difference(name: &str, was: &str, is: &str) -> String {
 fn documents_can_be_rebuilt_feature_by_feature() {
     every_case(|name, host, _| {
         let (report, there) = pushed(&host.model());
+        if has_sheet_metal(&host.model()) {
+            let refused = report["ok"] != true && report["error"].to_string().contains("could not be rebuilt");
+            return if refused { String::new() } else { format!("{name}: {report}\n") };
+        }
         // What a push has to say of that one is in `a_push_tells_which_splines_run_otherwise`.
         let notes = if name == "splines_drawn" { &json!([]) } else { &report["result"]["notes"] };
         if report["ok"] != true || *notes != json!([]) {
@@ -794,6 +803,10 @@ fn documents_can_be_read_back_feature_by_feature() {
         let pull = builtins::find("pull").expect("pull is a built-in script");
         let report = execute(&host, Job::Builtin(pull), &Options::default());
         let (notes, beyond) = (&report["result"]["notes"], &report["result"]["beyond"]);
+        if has_sheet_metal(&model) {
+            let refused = beyond.to_string().contains("a flange");
+            return if refused { String::new() } else { format!("{name}: {report}\n") };
+        }
         if report["ok"] != true || *notes != json!([]) || *beyond != json!([]) {
             return format!("{name}: {} {notes} {beyond}\n", report["error"]);
         }

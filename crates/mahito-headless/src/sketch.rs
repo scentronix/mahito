@@ -309,6 +309,10 @@ impl State {
                 Ok(on.map(|id| self.named(s, id)))
             }
             Obj::Dimension(s, name) => self.get_dimension(s, name, prop),
+            Obj::OpenProfile(s, _) => match prop {
+                "parentSketch" => Ok(Some(self.put(Obj::Sketch(s.clone())))),
+                _ => Err(needs_fusion("Telling the loops or the size of an open profile")),
+            },
             Obj::Profile(s, found) => {
                 let made = match prop {
                     "parentSketch" => Obj::Sketch(s.clone()),
@@ -552,6 +556,11 @@ impl State {
                     if !site.brep.surface(i).is_plane() {
                         return Err(Failure::new("MODEL_ERROR", "A sketch needs a flat face."));
                     }
+                    if self.model.doc.is_of_sheet(site.brep.label(i)) {
+                        return Err(needs_fusion("A sketch on a face that a flange made").hint(
+                            "Draw it on a plane of the origin, or on a construction plane at the height of the face.",
+                        ));
+                    }
                     let axes = Axes::new(&site.brep, i);
                     sketch.frame = Some(axes);
                     if name == "add" {
@@ -616,6 +625,7 @@ impl State {
                 };
                 Ok(Some(line.map_or(Value::Null, |l| self.put(Obj::SketchCurve(s.clone(), l)))))
             }
+            (Obj::OpenProfile(..), _) => Err(needs_fusion("The area of an open profile")),
             (Obj::Profile(_, found), "areaProperties") => {
                 let perimeter = (!found.is_free()).then(|| found.profile.curves().map(|(c, _)| c.len()).sum());
                 let (area, c) = (found.area(), found.centroid());

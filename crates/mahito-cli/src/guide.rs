@@ -42,7 +42,10 @@ const ERRORS: &[(&str, &str)] = &[
         "It cannot be made with these values: a profile that is not closed, a radius too large, a name that is taken.",
     ),
     ("LOST_REFERENCE", "A feature was made on a face, edge or profile that is no longer there."),
-    ("NEEDS_FUSION", "Mahito's own modeller cannot do this and says so rather than come close. Fusion may: `ma push`."),
+    (
+        "NEEDS_FUSION",
+        "Mahito's own modeller cannot do this and says so rather than come close. The hint has the way on.",
+    ),
     ("LIMIT", "The script ran out of time, memory or steps."),
     ("DENIED", "The script reached for something that has to be allowed first. See `ma guide confinement`."),
     ("OUTSIDE_PROJECT", "A file path leaves the project folder."),

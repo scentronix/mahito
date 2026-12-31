@@ -24,6 +24,9 @@
   const TOOLPATH = ["valid", "out of date", "suppressed", "no toolpath"];
   const SETUPS = ["milling", "turning", "cutting", "additive"];
 
+  const RULE = ["thickness", "kFactor", "bendRadius", "gap", "reliefShape", "reliefWidth", "reliefDepth", "reliefRemnant",
+    "twoBendReliefShape", "twoBendReliefSize", "twoBendReliefPlacement", "threeBendReliefShape", "threeBendReliefRadius"];
+
   const need = () => {
     if (nothing(design)) H.fail("NO_DESIGN", "The document has no design to look at.");
     return design;
@@ -75,6 +78,17 @@
     // Reading them all takes a while in a design that has thousands.
     if (out.parameters <= 1000) {
       out.expressions = Object.fromEntries(list(read(design, "allParameters")).map((p) => [p.name, read(p, "expression")]));
+      const ruled = (of, rule) => {
+        for (const key of RULE) out.expressions[`${of}.${key}`] = read(rule, key, "expression") ?? read(rule, key);
+      };
+      for (const c of all) {
+        const rule = read(c, "activeSheetMetalRule");
+        if (rule === undefined) continue;
+        const of = `${c.name}.activeSheetMetalRule`;
+        out.expressions[of] = read(rule, "name");
+        ruled(of, rule);
+      }
+      for (const rule of list(read(design, "designSheetMetalRules"))) if (!read(rule, "isUsed")) ruled(`the rule ${read(rule, "name")}`, rule);
     }
     // The one from before comes back as JSON, which has no `undefined`.
     out.densities = Object.fromEntries(list(read(design, "materials")).map((m) => [read(m, "name"), kgPerM3(m) ?? null]));
@@ -145,6 +159,19 @@
     const out = { name: p.name, expression: read(p, "expression"), value: round(read(p, "value")), unit: read(p, "unit") ?? "" };
     if (read(p, "comment")) out.comment = p.comment;
     return out;
+  };
+
+  // Mahito cannot tell it of every piece and copy.
+  const sheetMetal = (b) => {
+    try { return b.isSheetMetal ? { sheet_metal: true } : {} } catch { return { sheet_metal: "not known" } }
+  };
+  const sheetRule = (c) => {
+    const rule = read(c, "activeSheetMetalRule");
+    if (rule === undefined) return {};
+    return { sheet_metal_rule: {
+      name: read(rule, "name"), thickness: round(read(rule, "thickness", "value")),
+      bend_radius: round(read(rule, "bendRadius", "value")), k_factor: read(rule, "kFactor"),
+    } };
   };
 
   const joint = (j) => {
@@ -253,7 +280,7 @@
       ...listing(components(), limit, (c) => ({
         name: read(c, "name"), root: c.equals(design.rootComponent), bodies: count(read(c, "bRepBodies")),
         sketches: count(read(c, "sketches")), joints: count(read(c, "joints")),
-        children: list(read(c, "occurrences")).slice(0, 50).map((o) => read(o, "name")),
+        children: list(read(c, "occurrences")).slice(0, 50).map((o) => read(o, "name")), ...sheetRule(c),
       })),
       occurrences: listing(list(read(design, "rootComponent", "allOccurrences")), limit, (o) => ({
         path: read(o, "fullPathName"), component: read(o, "component", "name"), visible: read(o, "isLightBulbOn") ?? true,
@@ -266,7 +293,7 @@
         name: read(b, "name"), component, solid: read(b, "isSolid") ?? false, visible: read(b, "isLightBulbOn") ?? true,
         volume_cm3: round(read(props, "volume") ?? read(b, "volume")), area_cm2: round(read(props, "area") ?? read(b, "area")),
         faces: count(read(b, "faces")), edges: count(read(b, "edges")), bounding_box: extent(b),
-        material: read(b, "material", "name"), mass_kg: round(read(props, "mass"), 9),
+        material: read(b, "material", "name"), mass_kg: round(read(props, "mass"), 9), ...sheetMetal(b),
       };
     }),
     materials(limit) {

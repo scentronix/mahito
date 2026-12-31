@@ -463,6 +463,64 @@ fn one_thing_is_shown_alone() {
 }
 
 #[test]
+fn sheet_metal_is_told_and_not_pushed() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = format!("{}\nSM.base([0, 0, 6, 4])", include_str!("../../../parity/lib.js"));
+    here.ma(&["run", "-e", &script]);
+    let said = here.ma(&["inspect", "bodies,components"]);
+    assert_eq!(said["bodies"]["items"][0]["sheet_metal"], true);
+    let rule = &said["components"]["items"][0]["sheet_metal_rule"];
+    assert_eq!(rule, &json!({ "name": "Steel", "thickness": 0.25, "bend_radius": 0.25, "k_factor": 0.44 }));
+    let error = here.fails(&["push"]);
+    assert_eq!(error["code"], "NEEDS_FUSION");
+    assert_eq!(error["message"], "BaseFlange1 is sheet metal, which `ma push` cannot send to Fusion yet.");
+    let set = |key: &str| format!("part.activeSheetMetalRule.{key}");
+    let said = here.ma(&["run", "-e", "root.activeSheetMetalRule.thickness.expression = '2 mm'"]);
+    assert_eq!(said["changed"], json!({ "set": { set("thickness"): "2.5mm -> 2 mm" } }));
+    // Nor is a rule that nothing goes by dropped without a word.
+    here.ma(&["run", "-e", "design.timeline.item(1).entity.deleteMe()"]);
+    let error = here.fails(&["push"]);
+    assert!(error["message"].as_str().unwrap().contains("goes by a sheet metal rule, Steel"), "{error}");
+}
+
+#[test]
+fn a_change_of_a_sheet_metal_rule_is_told() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = "const o = root.occurrences.addNewSheetMetalComponent(adsk.core.Matrix3D.create()); o.deleteMe()";
+    here.ma(&["run", "-e", script]);
+    // No component goes by it any more.
+    let change = "design.designSheetMetalRules.item(0).kFactor = 0.4";
+    let said = here.ma(&["run", "-e", change]);
+    assert_eq!(said["changed"], json!({ "set": { "the rule Steel (mm).kFactor": "0.44 -> 0.4" } }));
+    assert_eq!(
+        here.ma(&["diff"])["sheet_metal_rules"],
+        json!({ "same": 0, "changed": { "Steel (mm)": { "k": "0.44 -> 0.4" } } })
+    );
+    // So it keeps nothing from Fusion.
+    make_box(&here);
+    assert_ne!(here.fails(&["push"])["code"], "NEEDS_FUSION");
+}
+
+#[test]
+fn a_body_says_whether_it_is_sheet_metal() {
+    let here = Folder::new();
+    here.ma(&["new", "part"]);
+    let script = "SM.base([1, 0, 6, 4]); box(10, 0, 12, 2, '5 mm')
+        const m = root.features.mirrorFeatures, bodies = root.bRepBodies.toArray()
+        for (const b of bodies) m.add(m.createInput(collection([b]), YZ))
+        const s = sketch(); rect(s, 3, -1, 4, 5); const cut = root.features.extrudeFeatures.createInput(prof(s), CUT)
+        cut.setDistanceExtent(false, value('5 mm')); cut.participantBodies = [bodies[0]]; root.features.extrudeFeatures.add(cut)";
+    here.ma(&["run", "-e", &format!("{}\n{script}", include_str!("../../../parity/lib.js"))]);
+    let said = here.ma(&["inspect", "bodies"]);
+    let mut kinds: Vec<_> =
+        said["bodies"]["items"].as_array().unwrap().iter().map(|b| b["sheet_metal"].clone()).collect();
+    kinds.sort_by_key(Json::to_string);
+    assert_eq!(kinds, [json!(null), json!(null), json!(true), json!(true), json!(true)]);
+}
+
+#[test]
 fn files_are_written_inside_the_project() {
     let here = Folder::new();
     here.ma(&["new", "part"]);
@@ -1028,6 +1086,7 @@ fn the_recipes_work() {
     assert_eq!(results[6]["arm_z"], json!([1, 2]));
     assert_eq!(results[7]["faces"], 5);
     assert_eq!(results[8]["faces"], 8);
+    assert_eq!(results[10], &json!({ "faces": 6 + 4 * 10, "height_mm": 15 }));
     assert_eq!(results[9]["thread"], "Thread1");
     for (key, wide) in [("shaft_mm", 9.85), ("hole_mm", 4.234)] {
         assert!((results[9][key].as_f64().unwrap() - wide).abs() < 1e-3, "{}", results[9]);

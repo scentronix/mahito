@@ -199,3 +199,31 @@ tapped.setLengthAndOffset(value("10 mm"), value("0 mm")) // or isFullLength = tr
 const hole = holes.add(tapped)
 return { thread: thread.name, shaft_mm: thread.faces.item(0).geometry.radius * 20, hole_mm: hole.sideFaces.item(0).geometry.radius * 20 }
 ```
+
+## A tray of sheet metal
+
+The rule of a component says how thick its sheets are and how they bend. This one begins with `Steel (mm)`: 2.5 mm
+thick, with as large a bend radius. Any other component gets `Steel` with its first flange, and needs another
+`twoBendReliefShape` before two bends can meet.
+
+```js
+const sheet = root.occurrences.addNewSheetMetalComponent(adsk.core.Matrix3D.create())
+sheet.activate() // new flanges go into the active component
+const tray = sheet.component, flanges = tray.features.flangeFeatures
+tray.activeSheetMetalRule.thickness.expression = "2 mm" // or a parameter
+const plan = tray.sketches.add(tray.xYConstructionPlane)
+plan.sketchCurves.sketchLines.addTwoPointRectangle(point(0, 0, 0), point(mm(80), mm(50), 0))
+const plate = flanges.add(flanges.createBaseFlangeInput([plan.profiles.item(0)])).bodies.item(0)
+const rim = plate.edges.toArray().filter((e) => Math.abs(e.pointOnEdge.z - mm(2)) < 1e-6 && Math.abs(e.startVertex.geometry.z - e.endVertex.geometry.z) < 1e-6)
+const walls = flanges.createEdgeFlangeInput(rim, value("15 mm")) // from the top edges they go up
+walls.angle = value("80 deg") // from the plate on; without this 90
+const made = flanges.add(walls)
+design.activateRootComponent()
+return { faces: made.bodies.item(0).faces.count, height_mm: made.definition.distance.value * 10 }
+```
+
+A contour flange follows open lines, each drawn from the end of the one before it, and the sheet is to their right:
+`flanges.createContourFlangeInput([tray.createOpenProfile(firstLine, true)], value("40 mm"))`. For a hem, make
+`tray.features.hemFeatures.createHemFeatureInput()`, then
+`input.setFlatHem(edge, value("8 mm"), false, adsk.fusion.BendPositionTypes.StartEdgeBendPositionType)`. Its length is from
+the outside of the bend.

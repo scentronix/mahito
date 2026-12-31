@@ -19,6 +19,8 @@ use crate::tree::Tree;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Union,
+    /// A union in which the faces of the two stay apart, also where one goes on level with the other.
+    Attach,
     Difference,
     Intersection,
 }
@@ -63,7 +65,7 @@ fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let (box_a, box_b) = (a.bounds(), b.bounds());
     if a.is_empty() || b.is_empty() || !box_a.touches(&box_b, WELD) {
         return Ok(match op {
-            Op::Union => a.clone().beside(b),
+            Op::Union | Op::Attach => a.clone().beside(b),
             Op::Difference => a.clone(),
             Op::Intersection => Solid::default(),
         });
@@ -82,7 +84,9 @@ fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
         }
     }
     let mut out = out?;
-    merge_faces(&mut out, a.faces.len() as u32);
+    if op != Op::Attach {
+        merge_faces(&mut out, a.faces.len() as u32);
+    }
     let out = out.dissolve();
     out.check()?;
     Ok(collapse(&out).unwrap_or(out))
@@ -146,7 +150,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     out.faces.extend_from_slice(&b.faces);
     for (piece, kind) in pieces_a.iter().zip(&kinds_a) {
         let keep = match op {
-            Op::Union => matches!(kind, Kind::Outside | Kind::Same),
+            Op::Union | Op::Attach => matches!(kind, Kind::Outside | Kind::Same),
             Op::Difference => matches!(kind, Kind::Outside | Kind::Opposite),
             Op::Intersection => matches!(kind, Kind::Inside | Kind::Same),
         };
@@ -157,7 +161,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let turned = op == Op::Difference;
     for (piece, kind) in pieces_b.iter().zip(&kinds_b) {
         let keep = match op {
-            Op::Union => *kind == Kind::Outside,
+            Op::Union | Op::Attach => *kind == Kind::Outside,
             Op::Difference | Op::Intersection => *kind == Kind::Inside,
         };
         if keep {
@@ -183,7 +187,12 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     let joined = gone(&pieces_a, &kinds_a, &fa).filter(|_| op == Op::Union && gone(&pieces_b, &kinds_b, &fb).is_some());
     // The second solid takes the place of that end there, so it is over the sides if the end was.
     let over = op == Op::Intersection || joined.is_some_and(|end| outranks(a, end));
-    let shift = if over { high + 1 - least } else { low - 1 - most };
+    let shift = match op {
+        // Pieces of a sheet have ranks that count between them too.
+        Op::Attach => 0,
+        _ if over => high + 1 - least,
+        _ => low - 1 - most,
+    };
     second.iter_mut().for_each(|f| f.rank += shift);
     mend(&mut out);
     out.check()?;

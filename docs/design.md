@@ -374,6 +374,33 @@ of its features. Some of what all that settled:
   turns the axis of an extruded wall over.
 - When a corner is cut away, a point on it goes to the nearest corner that the same faces meet in, even if
   another point is there, and returns with its own.
+- A component of `addNewSheetMetalComponent` has a copy of the library's rule `Steel (mm)`, which trims two bends
+  that meet. Any other has none until its first flange brings one called `Steel`, which gives them a round
+  relief, and uses up a number of dimensions. Rules can share a name, so a component names its rule by id. In a
+  rule `Thickness` is its own, a bare number is in the rule's unit, and a change rebuilds what goes by it.
+- Flanges and hems are numbered together, `BaseFlange1`, `EdgeFlange2`, `Hem3`, and the gap of a hem before its
+  length. A mirrored or patterned copy of sheet metal is sheet metal, and so is each piece a cut leaves of it.
+- A base flange goes into the active component, whichever component's `flangeFeatures` made it. Mahito
+  refuses the two to differ.
+- Which axes a sketch on a face of a flange has was not measured yet, so Mahito makes none there. One that a pull
+  finds keeps those it has in Fusion, until its face turns.
+- An edge flange bends to the side of the edge that was picked. The faces of its bend and wall stay apart from
+  those of the plate, also where they are level. Walls of one feature that meet in a corner end where their
+  inner faces would, less half the rule's gap; walls of later features do not look for each other. What the
+  corner reliefs `round`, `tear` and the welds leave on the bends is free-form, so Mahito refuses those.
+- Beside a flange that takes part of its edge there is a slot. What is left between that and the end of the edge
+  goes too if it is no wider than the rule's remnant. Past the end of the edge only the wall goes on: the bend
+  ends with the edge, and the relief is cut out of the wall, over all of what is past it. From where that is as
+  wide as the remnant beside a straight relief, the wall comes down again there.
+- The first end of an edge is where it starts with the sheet on its left, seen from the side that was picked. For
+  the lower edge of a plate without holes it is as for the upper one. We know it for the edges of a plate only.
+- Edges of a flange run from the tip to its foot on the picked side, and back on the other. A contour's run along
+  its lines. `parity` compares the directions of arcs, and faces carry a rank and a run for them.
+- A contour flange is always a new body, with side one to the right of its lines and the radius on the inside of
+  each bend, whichever side it is on. In lines that were drawn both ways the side follows no rule we know, and
+  lines that only end in the same place, without sharing the point, make a flange without a body.
+- The lengths of a hem run from the outermost point of its bend back to its tip, and the rule's radius is not
+  used. A flat hem still has 0.01 mm inside. A roll that comes round into the sheet melts into it: refused.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

@@ -357,8 +357,8 @@ pub const COMMANDS: &[Command] = &[
                   `before` and `after` have `material` and `mass_kg` too where it is made of something else. \
                   One that is the same, by what `ma verify` calls the same and by the name of its material, is only \
                   counted. `same` says that all of them are, though names may differ. `features`, `sketches`, \
-                  `parameters` and `materials` have what was changed itself, not what only followed from that. \
-                  `issues` lists the features with a warning or an error in the later step. A `problem` is something that could not be compared, and why.",
+                  `parameters`, `materials` and `sheet_metal_rules` have what was changed itself, not what only \
+                  followed from that. `issues` lists the features with a warning or an error in the later step. A `problem` is something that could not be compared, and why.",
         params: &[
             param("from", Kind::Whole, "The step to compare from, as `history` numbers them.").subject().default("the one before the other"),
             param("to", Kind::Whole, "The step to compare it with.").subject().default("the document as it is now"),

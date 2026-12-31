@@ -19,6 +19,7 @@ mod materials;
 mod measure;
 mod pack;
 mod render;
+mod sheet;
 mod sketch;
 #[cfg(test)]
 mod tests;
@@ -100,6 +101,8 @@ pub(crate) enum List {
     Constraints(String),
     Dimensions(String),
     Profiles(String),
+    /// The sheet metal rules of the design.
+    Rules,
     /// Settled when it was made.
     Fixed(&'static str, Arc<[Obj]>),
 }
@@ -185,11 +188,15 @@ pub(crate) enum Obj {
     /// By the name of its parameter.
     Dimension(String, String),
     Profile(String, Arc<Found>),
+    /// Curves of a sketch that a contour flange follows.
+    OpenProfile(String, Arc<[String]>),
     ProfileLoop(String, Arc<Found>, usize),
     ProfileCurve(String, Arc<Found>, usize, usize),
 
     Feature(String),
+    Sheet(sheet::Thing),
     Input(Box<Input>),
+    SheetInput(Box<sheet::Input>),
     /// The edge sets of a fillet or chamfer that is being put together.
     EdgeSets(u32),
     EdgeSet(String, usize),
@@ -229,6 +236,8 @@ pub(crate) struct State {
     change: Option<render::Change>,
     pub saved: bool,
     pub modified: bool,
+    /// The component that is being worked in.
+    active: String,
     /// Counts the model's changes, for what is kept to know when it is out of date.
     revision: u64,
     profiles: HashMap<String, (u64, Vec<Arc<Found>>)>,
@@ -268,6 +277,7 @@ impl Headless {
             change: None,
             saved,
             modified: false,
+            active: mahito_model::doc::ROOT.into(),
             revision: 0,
             profiles: HashMap::new(),
             placed: HashMap::new(),
@@ -310,8 +320,10 @@ impl Headless {
 
 pub(crate) fn failure(error: ModelError) -> Failure {
     let hint = match error.code {
+        _ if error.way.is_some() => error.way.map(sheet::way),
         "NEEDS_FUSION" => Some(
-            "Fusion may be able to: `ma push` rebuilds the document there, and `ma fusion run` runs a script in it.",
+            "Fusion may be able to: `ma push` rebuilds the document there, unless it has sheet metal, and \
+             `ma fusion run` runs a script in it.",
         ),
         "LOST_REFERENCE" => {
             Some("Something it was built on changed or is gone. Pick it again from the design as it is now.")
@@ -574,6 +586,7 @@ impl State {
                 List::Constraints(_) => "fusion.GeometricConstraints",
                 List::Dimensions(_) => "fusion.SketchDimensions",
                 List::Profiles(_) => "fusion.Profiles",
+                List::Rules => "fusion.SheetMetalRules",
                 List::Fixed(class, _) => class,
             },
             Obj::Component(_) => "fusion.Component",
@@ -592,11 +605,13 @@ impl State {
             Obj::SketchCurve(sketch, curve) => self.curve_class(sketch, curve),
             Obj::Constraint(sketch, id) => self.constraint_class(sketch, id),
             Obj::Dimension(sketch, name) => self.dimension_class(sketch, name),
-            Obj::Profile(..) => "fusion.Profile",
+            Obj::Profile(..) | Obj::OpenProfile(..) => "fusion.Profile",
             Obj::ProfileLoop(..) => "fusion.ProfileLoop",
             Obj::ProfileCurve(..) => "fusion.ProfileCurve",
             Obj::Feature(id) => self.feature_class(id),
+            Obj::Sheet(thing) => self.thing_class(thing),
             Obj::Input(input) => input.class(),
+            Obj::SheetInput(input) => input.class(),
             Obj::EdgeSets(input) => match self.at(*input) {
                 Ok(Obj::Input(input)) if input.class == "fusion.ChamferFeatureInput" => "fusion.ChamferEdgeSets",
                 _ => "fusion.FilletEdgeSetInputs",
@@ -661,6 +676,7 @@ impl State {
                 let words = features::words(*class);
                 self.features_of(component, words).map(Obj::Feature).collect()
             }
+            List::Rules => self.sheet_rules(),
             List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_) | List::Profiles(_) => {
                 self.sketch_items(list)?
             }
@@ -695,6 +711,7 @@ impl State {
             | (ModelParameter(a), ModelParameter(b)) => a == b,
             (Occurrence(a), Occurrence(b)) => a == b,
             (Material(a), Material(b)) => a == b,
+            (Sheet(a), Sheet(b)) => a == b,
             (Body(p, a), Body(q, b)) => p == q && a == b,
             (Place(p, a), Place(q, b)) | (OriginPoint(p, a), OriginPoint(q, b)) => p == q && a == b,
             (OriginPlane(p, a), OriginPlane(q, b)) | (OriginAxis(p, a), OriginAxis(q, b)) => p == q && a == b,
@@ -702,6 +719,7 @@ impl State {
             | (SketchCurve(p, a), SketchCurve(q, b))
             | (Constraint(p, a), Constraint(q, b))
             | (Dimension(p, a), Dimension(q, b)) => p == q && a == b,
+            (OpenProfile(p, a), OpenProfile(q, b)) => p == q && a == b,
             (Profile(p, a), Profile(q, b)) => p == q && a.curves == b.curves && a.inside.dist(b.inside) < 1e-6,
             (Face(p, a), Face(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_face(site, i)),
             (Edge(p, a), Edge(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_edge(site, i)),
@@ -799,6 +817,7 @@ impl State {
             | Obj::Constraint(..)
             | Obj::Dimension(..)
             | Obj::Profile(..)
+            | Obj::OpenProfile(..)
             | Obj::ProfileLoop(..)
             | Obj::ProfileCurve(..)
             | Obj::List(List::Curves(..)) => self.get_sketch(&obj, prop),
@@ -810,6 +829,8 @@ impl State {
             | Obj::Place(..)
             | Obj::Definition(_) => self.get_construction(&obj, prop),
             Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.get_thread(&obj, prop),
+            Obj::Sheet(thing) => self.get_sheet(thing, prop),
+            Obj::SheetInput(_) => self.get_sheet_given(&sheet::Of::Input(handle), prop),
             Obj::List(List::Features(_, Some("fusion.ThreadFeatures"))) if prop == "threadDataQuery" => {
                 Ok(Some(self.put(Obj::ThreadQuery)))
             }
@@ -856,6 +877,8 @@ impl State {
                     Ok(true)
                 }
             }
+            Obj::Sheet(thing) => self.set_sheet(thing, prop, args),
+            Obj::SheetInput(input) => self.set_shape(handle, input, prop, args),
             Obj::Feature(_)
             | Obj::Input(_)
             | Obj::Plane(_)
@@ -899,6 +922,9 @@ impl State {
             }
         }
         match &obj {
+            Obj::Sheet(_) => self.call_sheet(&obj, name, args),
+            Obj::SheetInput(_) => self.call_shape(handle, name, args),
+            Obj::List(list) if sheet::is_list(list) => self.call_sheet(&obj, name, args),
             Obj::Measurer | Obj::Loose(_) => self.call_measure(&obj, name, args),
             Obj::Material(_) | Obj::List(List::Materials | List::Listed) => self.call_material(&obj, name, args),
             Obj::Design if name.ends_with("nterference") || name.ends_with("InterferenceInput") => {
@@ -938,6 +964,7 @@ impl State {
             | Obj::Constraint(..)
             | Obj::Dimension(..)
             | Obj::Profile(..)
+            | Obj::OpenProfile(..)
             | Obj::List(
                 List::Sketches(_) | List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_),
             ) => self.call_sketch(&obj, name, args),
@@ -974,6 +1001,7 @@ impl State {
             | Obj::TimelineItem(id) => doc.feature(id).map(|f| doc.feature_name(f)),
             Obj::HoleThread(id) => self.hole_thread_name(id),
             Obj::Material(_) | Obj::Density(_) | Obj::Library => self.material_name(obj),
+            Obj::Sheet(thing) => self.sheet_name(thing),
             Obj::UserParameter(name) | Obj::ModelParameter(name) => Some(name.clone()),
             Obj::Document => Some(doc.name.clone()),
             Obj::OriginPlane(_, name) | Obj::OriginAxis(_, name) => Some((*name).to_owned()),

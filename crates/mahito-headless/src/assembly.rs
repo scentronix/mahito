@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mahito_kernel::{Bounds, Brep, Frame, V3};
-use mahito_model::doc::{Along, Component, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
+use mahito_model::doc::{Along, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
 use mahito_model::eval::{edge_spot, face_spot, find_edge, find_face, joint_frame};
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
@@ -222,6 +222,7 @@ impl State {
                 return Ok(Some(self.put_all(all)));
             }
             "modelParameters" => Obj::List(List::ModelParameters(own)),
+            "activeSheetMetalRule" => return self.get_rules(Some(id), prop).map(Some),
             "xYConstructionPlane" => Obj::OriginPlane(own, "XY"),
             "xZConstructionPlane" => Obj::OriginPlane(own, "XZ"),
             "yZConstructionPlane" => Obj::OriginPlane(own, "YZ"),
@@ -428,6 +429,7 @@ impl State {
                     Ok(())
                 })?;
             }
+            (Obj::Component(id), "activeSheetMetalRule") => self.set_rule(id, args)?,
             (Obj::Body(_, id), "name") => {
                 let name = args.text(0)?;
                 if name.is_empty() {
@@ -640,6 +642,10 @@ impl State {
             (Obj::Occurrence(path), "getPhysicalProperties") => {
                 self.whole(&self.component_at(path), path, "physicalProperties")
             }
+            (Obj::Occurrence(path), "activate") => {
+                self.active = self.component_at(path);
+                Ok(Some(true.into()))
+            }
             (Obj::Feature(id), "deleteMe") => self.delete_feature(id),
             (Obj::Feature(id), _) => {
                 let Some(motion) = self.motion_named(name, args)? else { return Ok(None) };
@@ -651,29 +657,17 @@ impl State {
                 })?;
                 Ok(Some(true.into()))
             }
-            (Obj::List(List::Occurrences(parent)), "addNewComponent" | "addExistingComponent") => {
-                let new = name == "addNewComponent";
+            (
+                Obj::List(List::Occurrences(parent)),
+                "addNewComponent" | "addNewSheetMetalComponent" | "addExistingComponent",
+            ) => {
+                let new = name != "addExistingComponent";
                 let place = self.rigid(args, if new { 0 } else { 1 })?;
                 let doc = &self.model.doc;
                 let first =
                     !doc.timeline.iter().any(|f| f.component == *parent && matches!(f.what, What::Occurrence(_)));
                 let places = if new {
-                    let end = doc.timeline.len();
-                    self.change(end, |doc| {
-                        // In a document from `ma pull` the ids can be ahead of the numbers in the names.
-                        let (n, id) = loop {
-                            let n = doc.count("Component");
-                            let id = format!("c{n}");
-                            if doc.component(&id).is_none() {
-                                break (n, id);
-                            }
-                        };
-                        let name = doc.free_component_name(&format!("Component{n}"), &id);
-                        // What comes in it will be of the same as in the component it is made in.
-                        let material = doc.component(parent).and_then(|c| c.material.clone());
-                        doc.components.push(Component { id: id.clone(), name, material });
-                        Ok(id)
-                    })?
+                    self.new_component(parent, name == "addNewSheetMetalComponent")?
                 } else {
                     let Obj::Component(id) = self.obj(args, 0, "a Component")? else {
                         return Err(args.wrong(0, "a Component"));

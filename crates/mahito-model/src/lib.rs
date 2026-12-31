@@ -14,10 +14,11 @@ pub mod exchange;
 mod keep;
 pub mod material;
 pub mod place;
+pub mod sheet;
 pub mod sketch;
 pub mod thread;
 pub mod units;
 
 pub use definition::Definition;
 pub use doc::Document;
-pub use eval::{Body, Model, ModelError, Output};
+pub use eval::{Body, Model, ModelError, Output, Way};

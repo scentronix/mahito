@@ -84,3 +84,55 @@ const measureBody = (b) => {
   }
 }
 const measure = () => root.bRepBodies.toArray().map(measureBody).sort((a, b) => b.volume - a.volume || a.centre[0] - b.centre[0] || a.centre[1] - b.centre[1] || a.centre[2] - b.centre[2])
+
+// Sheet metal, in the active component.
+const SM = {
+  home: () => design.activeComponent,
+  flanges: () => SM.home().features.flangeFeatures,
+  rule: () => SM.home().activeSheetMetalRule,
+  // What two bends that meet get in a component made for sheet metal. In any other their relief is round.
+  trim() { SM.rule().twoBendReliefShape = F.TwoBendReliefShapes.TrimToBendTwoBendReliefShape },
+  // A closed line through these points, or round a rectangle told by two corners.
+  outline(at, plane = SM.home().xYConstructionPlane) {
+    const s = SM.home().sketches.add(plane), lines = s.sketchCurves.sketchLines
+    if (at.length === 4 && !Array.isArray(at[0])) { rect(s, ...at); return s }
+    const first = lines.addByTwoPoints(point(...at[0], 0), point(...at[1], 0)); let last = first
+    for (const p of at.slice(2)) last = lines.addByTwoPoints(last.endSketchPoint, point(...p, 0))
+    lines.addByTwoPoints(last.endSketchPoint, first.startSketchPoint)
+    return s
+  },
+  base(at, side = "SideOne", plane) {
+    const input = SM.flanges().createBaseFlangeInput([prof(SM.outline(at, plane))])
+    input.orientation = F.FlangeOrientations[`${side}FlangeOrientation`]
+    return SM.flanges().add(input)
+  },
+  // The straight edge of the active component whose middle is nearest to a point.
+  at(x, y, z) {
+    const off = (e) => { const [a, b] = ends(e); return Math.hypot((a.x + b.x) / 2 - x, (a.y + b.y) / 2 - y, (a.z + b.z) / 2 - z) }
+    const all = SM.home().bRepBodies.toArray().flatMap((b) => b.edges.toArray()).filter(isLine)
+    return all.reduce((p, q) => (off(q) < off(p) ? q : p))
+  },
+  edge(edges, height, set = () => {}) {
+    const input = SM.flanges().createEdgeFlangeInput([edges].flat(), value(height))
+    set(input)
+    return SM.flanges().add(input)
+  },
+  // Lines from point to point, each from the end of the one before it.
+  path(at, plane = SM.home().xYConstructionPlane) {
+    const lines = SM.home().sketches.add(plane).sketchCurves.sketchLines; let last
+    for (const [i, p] of at.slice(1).entries()) last = lines.addByTwoPoints(last ? last.endSketchPoint : point(...at[i], 0), point(...p, 0))
+    return lines.item(0)
+  },
+  contour(curves, width, set = () => {}) {
+    const input = SM.flanges().createContourFlangeInput([SM.home().createOpenProfile(curves, true)], value(width))
+    set(input)
+    return SM.flanges().add(input)
+  },
+  // SM.hem("Open", edge, "8 mm", "2 mm"): the lengths in the order of that method.
+  hem(shape, edge, ...given) {
+    const at = given.at(-1) === "TangentToSide" ? given.pop() : "StartEdge", hems = SM.home().features.hemFeatures
+    const input = hems.createHemFeatureInput()
+    input[`set${shape}Hem`](edge, ...given.map(value), false, F.BendPositionTypes[`${at}BendPositionType`])
+    return hems.add(input)
+  },
+}

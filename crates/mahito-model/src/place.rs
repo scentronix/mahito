@@ -41,11 +41,16 @@ impl Axes {
         Axes::of(&Frame { o: n * n.dot(brep.faces[f].inside), x, y: n.cross(x), z: n })
     }
 
+    /// Whether a face only slid since a sketch lay on it here.
+    pub fn is_along(&self, brep: &Brep, f: usize) -> bool {
+        self.frame().z.cross(laid(brep, f).0).len() < TURNED
+    }
+
     /// Where a sketch that lay here lies now that its face is this one. None if that turned nearly right over.
     pub fn followed(&self, brep: &Brep, f: usize) -> Option<Axes> {
         let was = self.frame();
         let (n, x) = laid(brep, f);
-        if was.z.cross(n).len() < TURNED {
+        if self.is_along(brep, f) {
             // It keeps its x and only slides. On a face that looks the other way now, y turns over.
             let y = if was.z.dot(n) < 0.0 { -was.y } else { was.y };
             let far = was.z.dot(brep.faces[f].inside - was.o);

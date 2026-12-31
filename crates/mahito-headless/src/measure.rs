@@ -167,7 +167,7 @@ impl State {
                 "volume" => return Ok(Some(brep.volume.into())),
                 "area" => return Ok(Some(brep.area.into())),
                 "isSolid" => return Ok(Some(true.into())),
-                "isLightBulbOn" | "isVisible" => return Ok(Some(false.into())),
+                "isLightBulbOn" | "isVisible" | "isSheetMetal" => return Ok(Some(false.into())),
                 "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
                 "physicalProperties" => {
                     let density = STEEL_DENSITY / 1e6;

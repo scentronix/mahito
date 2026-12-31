@@ -100,7 +100,8 @@ core.NurbsSurface < Surface
 
 fusion.Design < Product
   rootComponent activeComponent allComponents userParameters allParameters timeline exportManager designType fusionUnitsManager materials
-  computeAll() createInterferenceInput(entities) analyzeInterference(input)
+  designSheetMetalRules librarySheetMetalRules
+  activateRootComponent() computeAll() createInterferenceInput(entities) analyzeInterference(input)
 fusion.InterferenceInput < Base
   areCoincidentFacesIncluded=
 fusion.InterferenceResults < Base
@@ -114,21 +115,23 @@ fusion.Component < Base
   occurrences allOccurrences joints allJoints modelParameters
   xYConstructionPlane xZConstructionPlane yZConstructionPlane xConstructionAxis yConstructionAxis zConstructionAxis
   originConstructionPoint boundingBox preciseBoundingBox physicalProperties
+  activeSheetMetalRule=
+  createOpenProfile(curves,chainCurves)
   findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly) getPhysicalProperties(accuracy)
 fusion.Occurrences < Base
   count asList
-  item(index) itemByName(name) addNewComponent(transform) addExistingComponent(component,transform)
+  item(index) itemByName(name) addNewComponent(transform) addNewSheetMetalComponent(transform) addExistingComponent(component,transform)
 fusion.OccurrenceList < Base
   count item(index) itemByName(name)
 fusion.Occurrence < Base
   name fullPathName component sourceComponent assemblyContext bRepBodies childOccurrences boundingBox preciseBoundingBox physicalProperties
   transform= transform2= initialTransform= isGrounded= isGroundToParent= isLightBulbOn isVisible timelineObject
-  deleteMe() getPhysicalProperties(accuracy) createForAssemblyContext(occurrence)
+  activate() deleteMe() getPhysicalProperties(accuracy) createForAssemblyContext(occurrence)
 
 fusion.BRepBodies < Base
   count item(index) itemByName(name)
 fusion.BRepBody < Base
-  name= volume area isSolid isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
+  name= volume area isSolid isSheetMetal isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
   material= parentComponent assemblyContext nativeObject
   pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy)
 core.Material < Base
@@ -377,7 +380,7 @@ fusion.ProfileCurve < Base
 
 fusion.Features < Base
   count extrudeFeatures revolveFeatures sweepFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
-  rectangularPatternFeatures circularPatternFeatures threadFeatures
+  rectangularPatternFeatures circularPatternFeatures threadFeatures flangeFeatures hemFeatures
   item(index) itemByName(name) createPath(curve,isChain)
 fusion.Feature < Base
   name= bodies faces isSuppressed= healthState errorOrWarningMessage parentComponent timelineObject
@@ -515,6 +518,68 @@ fusion.CircularPatternFeatureInput < Base
 fusion.CircularPatternFeature < Feature
   inputEntities axis quantity totalAngle isSymmetric
 
+fusion.SheetMetalRules < Base
+  count item(index) itemByName(name) addByCopy(existingSheetMetalRule,name)
+fusion.SheetMetalRule < Base
+  name= kFactor= units parentDesign isUsed thickness bendRadius gap reliefShape= reliefWidth reliefDepth reliefRemnant
+  twoBendReliefShape= twoBendReliefSize twoBendReliefPlacement= threeBendReliefShape= threeBendReliefRadius deleteMe()
+fusion.SheetMetalRuleValue < Base
+  expression= value=
+fusion.FlangeFeatures < Base
+  count item(index) itemByName(name) createBaseFlangeInput(profiles) createEdgeFlangeInput(edges,distance)
+  createContourFlangeInput(profiles,distance) add(input)
+fusion.BaseFlangeInput < Base
+  profiles= orientation= operation=
+fusion.EdgeFlangeInput < Base
+  angle= bendPositionType= heightDatumType= isFlipped= isMiteredCorners= distance extentType edgeDefinitions toEntity toEntityOffset
+  bendRadiusOverride setDistanceExtent(distance) setToObjectExtent(toEntity,offset)
+fusion.ContourFlangeInput < Base
+  profiles= orientation= operation= direction distance= distanceTwo= bendRadiusOverride
+  setOneSideDirection(distance) setSymmetricDirection(distance) setTwoSidesDirection(distanceOne,distanceTwo)
+fusion.FlangeEdgeDefinitions < Base
+  count item(index) addFullLengthEdge(edge) addSymmetricEdge(edge,width) addTwoSidedEdge(edge,distanceOne,distanceTwo)
+  addTwoOffsetsEdge(edge,offsetOne,offsetTwo)
+fusion.FlangeEdgeDefinition < Base
+  edge isTemporary widthType deleteMe()
+fusion.FullLengthFlangeEdgeDefinition < FlangeEdgeDefinition
+fusion.SymmetricFlangeEdgeDefinition < FlangeEdgeDefinition
+  width widthValue=
+fusion.TwoSidedFlangeEdgeDefinition < FlangeEdgeDefinition
+  distanceOne distanceOneValue= distanceTwo distanceTwoValue=
+fusion.TwoOffsetsFlangeEdgeDefinition < FlangeEdgeDefinition
+  offsetOne offsetOneValue= offsetTwo offsetTwoValue=
+fusion.BendRadiusOverride < Base
+  isOverridden isTemporary bendRadius bendRadiusValue= setOverride(bendRadius) clearOverride()
+fusion.FlangeFeature < Feature
+  definition definitionType bendRadiusOverride
+fusion.BaseFlangeFeatureDefinition < Base
+  profiles orientation
+fusion.EdgeFlangeFeatureDefinition < Base
+  angle bendPositionType heightDatumType isFlipped isMiteredCorners distance extentType edgeDefinitions toEntity toEntityOffset
+fusion.ContourFlangeFeatureDefinition < Base
+  profiles orientation direction distance distanceTwo
+fusion.HemFeatures < Base
+  count item(index) itemByName(name) createHemFeatureInput() add(input)
+fusion.HemFeatureInput < Base
+  setFlatHem(edge,length,isFlipped,bendPositionType) setOpenHem(edge,length,gap,isFlipped,bendPositionType)
+  setRolledHem(edge,radius,angle,isFlipped,bendPositionType) setTeardropHem(edge,radius,length,gap,isFlipped,bendPositionType)
+  setDoubleHem(edge,gap,length,setback,isFlipped,bendPositionType) setRopeHem(edge,length,gap,radius,isFlipped,bendPositionType)
+fusion.HemFeature < FlangeFeature
+fusion.HemFeatureDefinition < Base
+  hemEdge isFlipped bendPositionType
+fusion.FlatHemFeatureDefinition < HemFeatureDefinition
+  length
+fusion.OpenHemFeatureDefinition < HemFeatureDefinition
+  length gap
+fusion.RolledHemFeatureDefinition < HemFeatureDefinition
+  radius angle
+fusion.TeardropHemFeatureDefinition < HemFeatureDefinition
+  radius length gap
+fusion.RopeHemFeatureDefinition < HemFeatureDefinition
+  length gap radius
+fusion.DoubleHemFeatureDefinition < HemFeatureDefinition
+  gap length setback
+
 fusion.Joints < Base
   count item(index) itemByName(name) createInput(geometryOrOriginOne,geometryOrOriginTwo) add(input)
 fusion.JointGeometry < Base
@@ -583,6 +648,18 @@ enum fusion.HoleTypes SimpleHoleType CounterboreHoleType CountersinkHoleType
 enum fusion.SweepOrientationTypes PerpendicularOrientationType ParallelOrientationType
 enum fusion.HoleTapTypes SimpleHoleTapType ClearanceHoleTapType TappedHoleTapType TaperTappedHoleTapType
 enum fusion.ThreadLocations HighEndThreadLocation LowEndThreadLocation
+enum fusion.BendPositionTypes LegacyBendPositionType OutsideBendPositionType InsideBendPositionType StartEdgeBendPositionType TangentToSideBendPositionType
+enum fusion.FlangeHeightDatumTypes InnerFacesFlangeHeightDatumType OuterFacesFlangeHeightDatumType TangentToBendFlangeHeightDatumType
+enum fusion.FlangeWidthTypes FullEdgeWidthFlangeWidthType SymmetricFlangeWidthType TwoSidedFlangeWidthType TwoOffsetsFlangeWidthType
+enum fusion.FlangeExtentTypes DistanceFlangeExtentType ToObjectFlangeExtentType
+enum fusion.FlangeOrientations SideOneFlangeOrientation SideTwoFlangeOrientation CenteredFlangeOrientation
+enum fusion.FlangeFeatureDefinitionTypes UndefinedFlangeFeatureDefinitionType EdgeFlangeFeatureDefinitionType BaseFlangeFeatureDefinitionType ContourFlangeFeatureDefinitionType
+enum fusion.FlangeDirections OneSideFlangeDirection TwoSidesFlangeDirection SymmetricFlangeDirection
+enum fusion.HemFeatureDefinitionTypes UndefinedHemFeatureDefinitionType FlatHemFeatureDefinitionType OpenHemFeatureDefinitionType RolledHemFeatureDefinitionType TeardropHemFeatureDefinitionType RopeHemFeatureDefinitionType DoubleHemFeatureDefinitionType
+enum fusion.BendReliefShapes StraightBendReliefShape TearBendReliefShape RoundBendReliefShape
+enum fusion.TwoBendReliefShapes RoundTwoBendReliefShape SquareTwoBendReliefShape TearTwoBendReliefShape TrimToBendTwoBendReliefShape LinearWeldTwoBendReliefShape ArcWeldTwoBendReliefShape LaserWeldTwoBendReliefShape
+enum fusion.TwoBendReliefPlacements NoTwoBendReliefPlacement IntersectionTwoBendReliefPlacement TangentTwoBendReliefPlacement VertexTwoBendReliefPlacement
+enum fusion.ThreeBendReliefShapes NoReplacementThreeBendReliefShape IntersectionThreeBendReliefShape FullRoundThreeBendReliefShape RoundWithRadiusThreeBendReliefShape
 enum fusion.JointDirections XAxisJointDirection YAxisJointDirection ZAxisJointDirection CustomJointDirection
 enum fusion.JointKeyPointTypes StartKeyPoint MiddleKeyPoint EndKeyPoint CenterKeyPoint
 enum fusion.JointTypes RigidJointType RevoluteJointType SliderJointType CylindricalJointType PinSlotJointType PlanarJointType BallJointType
