@@ -232,6 +232,7 @@ of its features. Some of what all that settled:
 - A tapped hole that is not told how long its thread is gets 10 mm of it, below its counterbore or countersink.
   Its thread counts along with the others, `Hole1-Thread1`, and it uses up two more numbers of dimensions (`d1`,
   `d2`) than a plain one, also when the thread goes all the way.
+- An offset plane uses up two numbers of dimensions: `AlongDistance`, and an `ExtraOffset` that is zero.
 - A new body is made of what its component was given last, and not of what the others in it are; a piece, and
   a copy that a pattern or mirror makes of a body or a feature, of what their source is made of when it comes.
   Fusion knows a copy by its source and its place in the pattern, counted from the original, so it keeps its
