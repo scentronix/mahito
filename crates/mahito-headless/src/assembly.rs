@@ -459,6 +459,10 @@ impl State {
             }
             (Obj::Motion(MotionOf::Joint(id)), "rotationValue" | "slideValue") => {
                 let to = args.num(0)?;
+                // Fusion does nothing then, without a word.
+                if self.model.issue(id).is_some_and(|issue| issue.warning) {
+                    return Ok(true);
+                }
                 self.change_joint(id, |j| match &mut j.motion {
                     Motion::Revolute { value, .. } | Motion::Slider { value, .. } => *value = to,
                     Motion::Rigid => {}

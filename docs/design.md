@@ -223,7 +223,11 @@ of its features. Some of what all that settled:
 - A joint takes its steps in one order, from the frame of its second part: motion, offset, angle, flip. So the
   offset turns along with the motion.
 - The first part of a joint goes to the second, with all that is joined to it. If it is grounded, the second comes
-  to it.
+  to it. If neither can move, the joint is there with a warning, the one issue that a new feature may have, and
+  driving it does nothing.
+- A joint with a warning still ties its parts: one that is let go moves there first when it is the first part of a
+  next joint. Fusion also moves it when it works the joint out again, as after a change of an earlier parameter.
+  That goes by the history and not by the design, so Mahito leaves the part where a new build in order has it.
 - A pin (`isGrounded`) is a step in the timeline: only joints after it heed it. So is letting go. In the timeline both
   show as the occurrence they are about. Only parts in the root can be pinned. `isGroundToParent` is no step, so it
   counts for every joint.

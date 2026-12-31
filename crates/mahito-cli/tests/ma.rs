@@ -243,6 +243,50 @@ fn a_kept_older_design_changes_no_answer() {
     }
 }
 
+/// The same for parts, with a joint that only warns and pins that count from the middle on.
+#[test]
+fn kept_joints_change_no_answer() {
+    let here = Folder::new();
+    here.ma(&["new", "parts"]);
+    let parts = "const F = adsk.fusion, shift = (x, y) => { const m = adsk.core.Matrix3D.create(); m.translation = vector(x, y, 0); return m }
+        const part = (x, y) => { const o = root.occurrences.addNewComponent(shift(x, y)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 0, 0), 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3); return o }
+        const rim = (o, i) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().sort((p, q) => p.boundingBox.minPoint.z - q.boundingBox.minPoint.z)[i], F.JointKeyPointTypes.CenterKeyPoint)
+        const join = (one, two) => { const i = root.joints.createInput(rim(one, 0), rim(two, 1)); i.setAsRevoluteJointMotion(2); return root.joints.add(i) }
+        const [a, b, c, d] = [part(0, 0), part(5, 0), part(9, 0), part(20, 0)]
+        b.isGrounded = true; join(a, b); b.isGrounded = false; join(c, b).jointMotion.rotationValue = 1; c.isGrounded = true
+        b.isGroundToParent = true; join(d, c); root.occurrences.addExistingComponent(d.component, shift(0, 0))";
+    here.ma(&["run", "-e", parts]);
+    let (kept, all) = (here.0.join("home/worked-out"), "const all = design.allParameters.toArray();");
+    let state =
+        "return [root.occurrences.toArray().map((o) => [o.transform2.asArray(), o.isGrounded, o.isGroundToParent]),
+        root.joints.toArray().map((j) => [j.healthState, j.errorOrWarningMessage])]";
+    let answers = || {
+        let parts = here.ma(&["run", "--probe", "-e", state])["result"].take();
+        [parts, here.ma(&["measure"]), here.ma(&["inspect", "timeline,issues"])]
+    };
+    let mut warned = Vec::new();
+    for change in [
+        "",
+        &format!("{all} all[0].expression = '22 mm'"),
+        "root.joints.item(1).offset.expression = '3 mm'",
+        "root.joints.item(1).deleteMe()",
+        "root.occurrences.item(2).isGrounded = false",
+    ] {
+        here.ma(&["run", "-e", change]);
+        let warm = answers();
+        std::fs::remove_dir_all(&kept).unwrap();
+        assert_eq!(answers(), warm, "{change}");
+        assert_eq!(answers(), warm, "{change}, and once more");
+        warned.push(warm[0][1][0][0].clone());
+        if change.contains("deleteMe") {
+            let told = here.ma(&["diff"])["features"].take();
+            assert_eq!(told["changed"], json!(null), "a pin after it is after another now: {told:#}");
+        }
+    }
+    assert_eq!(warned, [1; 5], "the first joint warns all the time");
+}
+
 /// What a pin is about is the joints after it, and not which feature happens to be before it.
 #[test]
 fn a_diff_says_which_parts_are_pinned_for_other_joints() {

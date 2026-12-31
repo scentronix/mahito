@@ -23,11 +23,13 @@ pub struct ModelError {
     pub message: String,
     /// The feature that failed.
     pub feature: Option<String>,
+    /// Whether Fusion makes the feature all the same, and only warns.
+    pub warning: bool,
 }
 
 impl ModelError {
     pub fn new(code: &'static str, message: impl Into<String>) -> ModelError {
-        ModelError { code, message: message.into(), feature: None }
+        ModelError { code, message: message.into(), feature: None, warning: false }
     }
 
     /// This kernel cannot do it; Fusion may.
@@ -532,8 +534,8 @@ impl Model {
         let result = change(&mut self.doc).and_then(|value| {
             self.update(from)?;
             match must(&value).and_then(|id| self.issue(&id)) {
-                Some(issue) => Err(issue.clone()),
-                None => Ok(value),
+                Some(issue) if !issue.warning => Err(issue.clone()),
+                _ => Ok(value),
             }
         });
         if result.is_err() {
@@ -549,7 +551,7 @@ impl Model {
 
     /// The first feature that could not be worked out.
     pub fn first_issue(&self) -> Option<&ModelError> {
-        self.steps.iter().find_map(|step| step.issue.as_ref())
+        self.steps.iter().filter_map(|step| step.issue.as_ref()).find(|issue| !issue.warning)
     }
 
     /// Adds a feature at the end of the timeline. Returns its id.
@@ -875,18 +877,19 @@ impl Model {
         let known = self.known.get(i).cloned().unwrap_or_default();
         let mut work =
             Work { step: before.clone(), feature: feature.id.clone(), known, ..self.work(&feature.component) };
-        match work.run(&mut feature.what) {
+        let mut step = match work.run(&mut feature.what) {
             Ok(()) => {
                 let step = Step { lines: work.model.registry.count(), ..work.step };
                 // References found again are written back with where they are now.
                 self.doc.timeline[i] = feature;
                 step
             }
-            Err(e) => {
-                let name = e.feature.clone().unwrap_or_else(|| self.doc.feature_name(&self.doc.timeline[i]));
-                Step { issue: Some(ModelError { feature: Some(name), ..e }), lines: self.registry.count(), ..before }
-            }
+            Err(e) => Step { issue: Some(e), lines: self.registry.count(), ..before },
+        };
+        if let Some(issue) = &mut step.issue {
+            issue.feature.get_or_insert_with(|| self.doc.feature_name(&self.doc.timeline[i]));
         }
+        step
     }
 }
 
@@ -1286,6 +1289,24 @@ fn joint_steps(motion: Motion, offset: V3, angle: f64, flip: bool) -> Frame {
     let turned = Frame::rotation(own.o, own.z, angle);
     let flipped = if flip { Frame { y: -own.y, z: -own.z, ..own } } else { own };
     motion.then(&Frame::translation(offset)).then(&turned).then(&flipped)
+}
+
+/// The occurrences that joints tie to one, itself included.
+fn tied(occurrence: &str, links: &[Joint]) -> Vec<String> {
+    let mut out = vec![occurrence.to_owned()];
+    let mut i = 0;
+    while i < out.len() {
+        for j in links {
+            let (Some(a), Some(b)) = (&j.one.occurrence, &j.two.occurrence) else { continue };
+            for (p, q) in [(a, b), (b, a)] {
+                if *p == out[i] && !out.contains(q) {
+                    out.push(q.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 /// One feature being worked out.
@@ -2460,43 +2481,37 @@ impl Work<'_> {
         }
     }
 
-    /// The occurrences rigidly tied to one by earlier joints, itself included.
-    fn tied(&self, occurrence: &str) -> Vec<String> {
-        let mut out = vec![occurrence.to_owned()];
-        let mut i = 0;
+    /// The joints before this feature: those that hold, and those that only warned. Any other that could not be
+    /// worked out ties nothing.
+    fn joints(&self) -> [Vec<Joint>; 2] {
         let end = self.model.doc.position(&self.feature).unwrap_or(0);
-        while i < out.len() {
-            for f in &self.model.doc.timeline[..end] {
-                let What::Joint(j) = &f.what else { continue };
-                if f.suppressed {
-                    continue;
-                }
-                let (Some(a), Some(b)) = (&j.one.occurrence, &j.two.occurrence) else { continue };
-                for (p, q) in [(a, b), (b, a)] {
-                    if *p == out[i] && !out.contains(q) {
-                        out.push(q.clone());
-                    }
-                }
+        let [mut hold, mut warned] = [Vec::new(), Vec::new()];
+        for (f, step) in self.model.doc.timeline[..end].iter().zip(&self.model.steps) {
+            match (&f.what, &step.issue) {
+                (What::Joint(j), None) if !f.suppressed => hold.push(j.clone()),
+                (What::Joint(j), Some(issue)) if !f.suppressed && issue.warning => warned.push(j.clone()),
+                _ => {}
             }
-            i += 1;
         }
-        out
+        [hold, warned]
     }
 
     fn pinned(&self, occurrence: &str) -> bool {
         self.model.doc.pinned(occurrence, self.model.doc.position(&self.feature).unwrap_or(0))
     }
 
-    fn held(&self, group: &[String]) -> bool {
-        let end = self.model.doc.position(&self.feature).unwrap_or(0);
-        self.model.doc.timeline[..end].iter().any(|f| match &f.what {
-            What::Occurrence(o) => (o.grounded || self.pinned(&f.id)) && group.contains(&f.id),
-            What::Joint(j) if !f.suppressed => {
+    /// Whether any of these occurrences is held where it is. Grounded to its parent it is for every joint,
+    /// and pinned only for those that come later.
+    fn held(&self, group: &[String], links: &[Joint]) -> bool {
+        let grounded = |id: &str| match self.model.doc.feature(id).map(|f| &f.what) {
+            Some(What::Occurrence(o)) => o.grounded,
+            _ => false,
+        };
+        group.iter().any(|id| grounded(id) || self.pinned(id))
+            || links.iter().any(|j| {
                 let ends = [&j.one.occurrence, &j.two.occurrence];
                 ends.iter().any(|e| e.is_none()) && ends.iter().any(|e| e.as_ref().is_some_and(|id| group.contains(id)))
-            }
-            _ => false,
-        })
+            })
     }
 
     /// A joint's frame on one side: in its component, and where that component is.
@@ -2537,40 +2552,63 @@ impl Work<'_> {
                  the other way round.",
             ));
         };
+        // One that warned ties its parts too, once they can move. The part that is to move goes there first.
+        let [mut links, mut warned] = self.joints();
+        let of = |group: &[String], j: &Joint| {
+            [&j.one, &j.two].iter().any(|end| end.occurrence.as_ref().is_some_and(|id| group.contains(id)))
+        };
         let first = first.clone();
+        while let Some(i) = warned.iter().position(|w| of(&tied(&first, &links), w)) {
+            let mut earlier = warned.remove(i);
+            if self.bring(&mut earlier, &links)? {
+                links.push(earlier);
+            }
+        }
+        if let Some(second) = &j.two.occurrence
+            && self.held(&tied(&first, &links), &links)
+            && !self.held(&tied(second, &links), &links)
+            && warned.iter().any(|w| of(&tied(second, &links), w))
+        {
+            return Err(ModelError::needs_fusion(
+                "A joint that moves a part which an earlier one, with a warning, is on",
+            ));
+        }
+        if !self.bring(j, &links)? {
+            let message = "Both parts are held where they are, so the joint moves neither. Set `isGroundToParent` of \
+                           one to false, or suppress the joint that holds it. If one is pinned, set its `isGrounded` \
+                           to false and make this joint again.";
+            self.step.issue = Some(ModelError { warning: true, ..ModelError::model(message) });
+        }
+        Ok(())
+    }
+
+    /// Brings the parts of a joint together, each with all that is tied to it. False if neither can move.
+    fn bring(&mut self, j: &mut Joint, links: &[Joint]) -> Result<bool> {
         let (one, place_one) = self.joint_end(&mut j.one)?;
         let (two, place_two) = self.joint_end(&mut j.two)?;
         let steps = joint_steps(j.motion, V3::Z * self.value(&j.offset), self.value(&j.angle), j.flip);
         let wanted = place_two.then(&two).then(&steps).then(&one.inverse());
+        self.step.output.frame = Some(place_two.then(&two));
 
-        let group = self.tied(&first);
+        let group = |end: &JointEnd| end.occurrence.as_ref().map(|id| tied(id, links));
+        let (mut moving, second) = (group(&j.one).unwrap_or_default(), group(&j.two));
         let mut moves = wanted.then(&place_one.inverse());
-        let mut moving = group.clone();
-        if let Some(second) = &j.two.occurrence {
-            if group.contains(second) {
-                if moves.near(&Frame::WORLD, 1e-6) {
-                    self.step.output.frame = Some(place_two.then(&two));
-                    return Ok(());
-                }
-                return Err(ModelError::needs_fusion("A joint that closes a loop of parts"));
+        let there = moves.near(&Frame::WORLD, 1e-6);
+        if j.two.occurrence.as_ref().is_some_and(|second| moving.contains(second)) {
+            return if there { Ok(true) } else { Err(ModelError::needs_fusion("A joint that closes a loop of parts")) };
+        }
+        if self.held(&moving, links) {
+            match second.filter(|others| !self.held(others, links)) {
+                Some(others) => (moves, moving) = (moves.inverse(), others),
+                None => return Ok(there),
             }
-            if self.held(&group) {
-                let others = self.tied(second);
-                if self.held(&others) {
-                    return Err(ModelError::model("Both parts of the joint are held in place already."));
-                }
-                (moves, moving) = (moves.inverse(), others);
-            }
-        } else if self.held(&group) {
-            return Err(ModelError::model("The part the joint would move is held in place already."));
         }
         for id in moving {
             if let Some(place) = self.step.places.get_mut(&id) {
                 *place = moves.then(place);
             }
         }
-        self.step.output.frame = Some(place_two.then(&two));
-        Ok(())
+        Ok(true)
     }
 }
 
