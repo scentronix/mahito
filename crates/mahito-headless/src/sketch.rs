@@ -544,6 +544,7 @@ impl State {
                     .plane_ref(&on, component)
                     .ok_or_else(|| args.wrong(0, "a flat face or a construction plane"))??;
                 let mut sketch = Sketch::new(plane.clone());
+                sketch.edges = matches!(plane, PlaneRef::Face(_)).then_some(name == "add");
                 if let (PlaneRef::Face(r), "add") = (&plane, name)
                     && let Some(Obj::Face(site, i)) = self.face_obj(r, component)
                 {

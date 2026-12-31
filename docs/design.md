@@ -43,7 +43,9 @@ a *host* for members by name and gets values and objects back:
 
 The commands `inspect`, `measure`, `interference`, `clearance`, `preview`, `export`, `push` and `pull`
 are scripts too (`mahito-script/src/builtins`), so there is one of each, and what they report means the
-same on both sides. They get a few services that scripts do not, such as checked file paths.
+same on both sides. They get a few services that scripts do not, such as checked file paths. Only DXF is
+Mahito's alone: Fusion's API has no way to write a face as one, and its export of a sketch is a preview, which
+may change or go.
 
 Scripts run in [Psychoscript](https://crates.io/crates/psychoscript), an interpreter with no file,
 network or process access. A run works on a copy: a document changes when a script has finished, or
@@ -194,6 +196,8 @@ of its features. Some of what all that settled:
   its axes, and `majorAxisLine` is null.
 - Such a sketch goes on following its face. Where an edge becomes one of another kind, as when a slanted cut
   is made level, so does its curve, and curves come and go with the edges. In Mahito they only change kind.
+  An export as DXF refuses a sketch that others have come for.
+- Fusion refuses a whole DXF if a layer in it names no plot style (group 390).
 - Where two curves of a sketch share a part, that counts once. Two closed splines that cross are one up to
   1e-4 cm from each other, so also two through the same points that begin at different ones. Two that don't
   meet are always two, also at 1e-6 cm. Mahito takes parts that lie as close for one too, as of an ellipse and

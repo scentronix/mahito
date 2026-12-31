@@ -748,6 +748,17 @@ impl State {
                 };
                 Ok(true.into())
             }
+            // Without a path, whether that can be done here.
+            "dxf" if args.first() == Some(&Value::Null) => Ok(true.into()),
+            "dxf" => {
+                let [Value::Str(path), Value::Object(what), view] = args else {
+                    return Err(Failure::new("INTERNAL", "A DXF is of one thing."));
+                };
+                let view = if let Value::Str(view) = view { Some(view.as_str()) } else { None };
+                let (file, about) = self.dxf(&self.at(what.handle)?.clone(), view)?;
+                write(path, &file)?;
+                Ok((&about).into())
+            }
             "document" => Ok(self.model.doc.to_json().into()),
             // Nothing here happens in the background, so there is nothing to wait for.
             "pump" => Ok(Value::Null),

@@ -10,6 +10,7 @@ mod brep;
 #[cfg(test)]
 mod curve_tests;
 mod design;
+mod dxf;
 mod export;
 mod features;
 mod geometry;

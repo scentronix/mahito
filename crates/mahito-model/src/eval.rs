@@ -1565,6 +1565,25 @@ impl Work<'_> {
             found.push((c.id.clone(), body, e));
         }
         follow(s, found.iter().filter_map(|(id, body, e)| Some((id, project(&frame, &body.brep().edges[*e])?))));
+        s.lacks = found
+            .iter()
+            .map(|(_, body, e)| &body.brep().edges[*e])
+            .filter(|e| project(&frame, e).is_none())
+            .map(|e| e.middle().array())
+            .collect();
+        if let PlaneRef::Face(face) = &mut s.plane {
+            let (body, f) = self.face(face)?;
+            let brep = body.brep();
+            let own: Vec<usize> = brep.faces[f].loops.iter().flatten().map(|(e, _)| *e as usize).collect();
+            let has = |e: &usize| found.iter().any(|(_, b, o)| b.id == body.id && o == e);
+            let plain = |e: &usize| matches!(brep.edges[*e].curve, EdgeCurve::Line | EdgeCurve::Circle { .. });
+            // An older document does not say so. It has all lines and circles, if any, unless somebody chose.
+            let edges =
+                *s.edges.get_or_insert_with(|| own.iter().any(&has) && own.iter().filter(|e| plain(e)).all(&has));
+            if edges {
+                s.lacks.extend(own.iter().filter(|e| !has(e)).map(|e| brep.edges[*e].middle().array()));
+            }
+        }
         let values: Vec<f64> = s.dimensions.iter().map(|d| self.value(&d.value)).collect();
         s.solve(&values).map_err(|unmet| unmet.error)?;
         if let Some(why) = s.undrawn() {

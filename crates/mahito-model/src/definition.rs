@@ -144,7 +144,7 @@ impl Reference<'_> {
 /// has said whether it follows from something else.
 fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match what {
-        What::Sketch(Sketch { plane, points, curves, constraints: _, dimensions, next }) => {
+        What::Sketch(Sketch { plane, points, curves, constraints: _, dimensions, edges, lacks, next }) => {
             self::plane(plane, visit);
             let follows =
                 curves.iter().filter(|c| c.projected.is_some()).flat_map(|c| c.shape.points().into_iter().cloned());
@@ -173,7 +173,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             for Dimension { value: _, measure: _, on: _, text, way } in dimensions {
                 (*text, *way) = ([0.0; 2], None);
             }
-            *next = 0;
+            (*edges, *lacks, *next) = (None, Vec::new(), 0);
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _ }) => {

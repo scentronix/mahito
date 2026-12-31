@@ -477,6 +477,8 @@ fn reports_and_files() {
     assert!(shot.is_file());
     assert_eq!(fusion.ma(&["export", "out/a.f3d"])["bytes"], "archive".len());
     assert_eq!(fusion.fails(&["export", "../a.f3d"])["code"], "OUTSIDE_PROJECT");
+    assert!(text(&fusion.fails(&["export", "a.dxf"]), "hint").contains("`ma pull`"));
+    assert!(!text(&fusion.fails(&["export", "a.txt"]), "hint").contains("dxf"));
     let saved = fusion.ma(&["snapshot", "save", "first try"]);
     assert!(fusion.folder.join(text(&saved, "file")).is_file());
     let list = fusion.ma(&["snapshot", "list"]);

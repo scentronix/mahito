@@ -1,5 +1,6 @@
 // Finds the component or the body that is meant by name. A component is seen where it is placed: of several
-// places, the first. `bodies` has all that are in it, each with the place `p` of its own component.
+// places, the first. `parts` has the components in it with itself, once each, and `bodies` all that are in it,
+// each with the place `p` of its own component.
 ({ component, body }, S) => {
   const fail = (message, hint) => S("fail", "BAD_PARAMS", message, hint);
   if (design === null) S("fail", "NO_DESIGN", `${doc.name} has no design to look at.`);
@@ -19,8 +20,9 @@
   const [place] = called;
   const inside = place.at === root ? places
     : [place, ...places.slice(1).filter((p) => p.at.fullPathName.startsWith(`${place.at.fullPathName}+`))];
+  const parts = () => components(inside).map((p) => p.of);
   const bodies = () => inside.flatMap((p) => p.at.bRepBodies.toArray().map((one) => ({ p, one, name: one.name })));
-  if (body === undefined) return { ...place, bodies, shown: [place.at] };
+  if (body === undefined) return { ...place, parts, bodies, shown: [place.at] };
 
   const all = bodies(), named = all.filter((b) => b.name === body);
   if (named.length === 0) fail(`There is no body named '${body}'${component === undefined ? "" : ` in ${component}`}.`, known(all.map((b) => b.name)));
@@ -31,5 +33,5 @@
     fail(`There is a body named '${body}' in each of: ${homes.join(", ")}.`, hint.join(" ").trim());
   }
   const own = named.filter((b) => b.p === named[0].p);
-  return { ...named[0].p, bodies: () => own, shown: own.map((b) => b.one) };
+  return { ...named[0].p, parts, bodies: () => own, shown: own.map((b) => b.one) };
 }
