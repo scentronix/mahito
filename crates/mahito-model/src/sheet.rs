@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Component, Document, EdgeRef, Feature, ProfileRef, Quantity, What};
+use crate::doc::{Component, Document, EdgeRef, FaceRef, Feature, ProfileRef, Quantity, What};
 use crate::eval::{Model, ModelError, made_by};
 use crate::units::{Kind, Units, evaluate, names, renamed};
 
@@ -239,6 +239,8 @@ pub enum Sheet {
     Edge(EdgeFlange),
     Contour(Contour),
     Hem(Hem),
+    Unfold(Unfold),
+    Refold(Refold),
 }
 
 /// A flat sheet with the outline of a profile: the first of a part.
@@ -379,10 +381,26 @@ pub enum HemShape {
     Double { gap: Quantity, length: Quantity, setback: Quantity },
 }
 
+/// Bends rolled out into the plane of a sheet, for the features after it to be made there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unfold {
+    /// A face of the sheet that stays where it is.
+    pub still: FaceRef,
+    /// A face of each bend. Missing: all the bends there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bends: Option<Vec<FaceRef>>,
+}
+
+/// What was rolled out bent again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Refold {
+    pub unfold: String,
+}
+
 macro_rules! walk {
     ($self:expr, $visit:expr, $iter:ident $(, $m:tt)?) => {
         match $self {
-            Sheet::Base(_) => {}
+            Sheet::Base(_) | Sheet::Unfold(_) | Sheet::Refold(_) => {}
             Sheet::Edge(EdgeFlange { edges, distance, angle, radius, .. }) => {
                 for edge in edges.$iter() {
                     match & $($m)? edge.width {
@@ -452,6 +470,8 @@ impl Sheet {
         match self {
             Sheet::Base(_) | Sheet::Edge(_) | Sheet::Contour(_) => "Flange",
             Sheet::Hem(_) => "Hem",
+            Sheet::Unfold(_) => "Unfold",
+            Sheet::Refold(_) => "Refold",
         }
     }
 
@@ -462,7 +482,14 @@ impl Sheet {
             Sheet::Edge(_) => "EdgeFlange",
             Sheet::Contour(_) => "ContourFlange",
             Sheet::Hem(_) => "Hem",
+            Sheet::Unfold(_) => "Unfold",
+            Sheet::Refold(_) => "Refold",
         }
+    }
+
+    /// Whether it adds sheet to a part.
+    pub fn is_flange(&self) -> bool {
+        !matches!(self, Sheet::Unfold(_) | Sheet::Refold(_))
     }
 
     /// The profiles it is made from.
@@ -503,6 +530,20 @@ impl Document {
     pub fn knows_sketches_on(&self, label: &str) -> bool {
         let part = label.split_once(':').map_or("", |(_, part)| part);
         !self.is_of_sheet(label) || !["relief.", "notch.", "back", "beside."].iter().any(|cut| part.starts_with(cut))
+    }
+
+    /// Whether the face with this label is one of the two sides of a sheet, and not an edge of it.
+    pub fn is_side_of_sheet(&self, label: &str) -> bool {
+        let own = label.split('#').next().unwrap_or(label);
+        let Some(What::Sheet(made)) = own.split_once(':').and_then(|(id, _)| self.feature(id)).map(|f| &f.what) else {
+            return false;
+        };
+        let sides = match made {
+            Sheet::Base(_) => ["start", "end"],
+            Sheet::Contour(_) => ["left", "right"],
+            _ => ["in", "out"],
+        };
+        sides.contains(&own.rsplit(':').next().unwrap_or_default())
     }
 
     /// The sheet metal rule of a component, if it has one.

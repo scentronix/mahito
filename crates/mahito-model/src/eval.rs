@@ -24,6 +24,8 @@ use crate::units::{Kind, evaluate};
 mod datum;
 mod pattern;
 mod sheet;
+pub(crate) use sheet::Unrolled;
+pub use sheet::bends;
 
 pub use datum::{find_vertex, origin_seat, vertex_ref};
 pub(crate) use pattern::Course;
@@ -54,6 +56,8 @@ pub enum Way {
     TangentHeight,
     /// Begin a hem at the edge or tangent to its side.
     HemPosition,
+    /// Refold a part that is still unfolded.
+    RefoldFirst,
     /// Nothing that is known, and `push` does not send sheet metal.
     OtherSheet,
 }
@@ -210,6 +214,8 @@ pub struct Output {
     pub(crate) courses: Vec<Course>,
     /// The threads it made, and the copies of threads.
     pub(crate) threads: Vec<ThreadPlace>,
+    /// What it rolled out flat.
+    pub(crate) unrolled: Option<Unrolled>,
 }
 
 /// Where a thread is in its component. It is on faces, and only becomes shorter: what is made anew where some of it
@@ -2025,7 +2031,8 @@ impl Work<'_> {
             (PlaneRef::Face(face), Some(axes)) => {
                 let (body, f) = self.flat_face(face)?;
                 let brep = body.brep();
-                if !self.model.doc.knows_sketches_on(brep.label(f)) && !axes.is_along(brep, f) {
+                let known = self.model.doc.knows_sketches_on(brep.label(f)) && !self.model.was_unfolded(&body.solid);
+                if !known && !axes.is_along(brep, f) {
                     return Err(ModelError::needs_fusion("A sketch on this face of sheet metal, which has turned,"));
                 }
                 *axes = axes
@@ -2754,6 +2761,9 @@ impl Work<'_> {
         let [border] = &brep.faces[f].loops[..] else {
             return Err(ModelError::needs_fusion("A loft of a face with a hole in it"));
         };
+        if border.len() == 1 && self.model.was_unfolded(&body.solid) {
+            return Err(ModelError::needs_fusion("A loft of a round face on a body with a flange that was unfolded"));
+        }
         let at = brep.faces[f].inside;
         let out = brep.normal(f, at);
         // A circle on it runs as the edge does.

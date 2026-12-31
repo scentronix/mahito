@@ -9,7 +9,7 @@ use crate::doc::{
     Sweep, Thread, Threaded, Through, Way, What,
 };
 use crate::eval::Model;
-use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
+use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
 use crate::sketch::{Dimension, Entity, Meant, Point, Shape, Sketch};
 
 /// A feature without its dimensions, and without what only follows from others: where the things it
@@ -293,6 +293,11 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Sheet(sheet) => match sheet {
             Sheet::Base(Base { profiles, side: _ }) => visit(Reference::Profiles(profiles), None),
             Sheet::Contour(Contour { sketch: _, curves: _, side: _, reach: _, radius: _ }) => {}
+            Sheet::Unfold(Unfold { still, bends }) => {
+                visit(Reference::Face(still), None);
+                bends.iter_mut().flatten().for_each(|face| visit(Reference::Face(face), None));
+            }
+            Sheet::Refold(Refold { unfold: _ }) => {}
             Sheet::Hem(Hem { edge, shape: _, position: _, flipped: _ }) => visit(Reference::Edge(edge), None),
             Sheet::Edge(EdgeFlange {
                 edges,

@@ -86,7 +86,10 @@ impl Work<'_> {
                     let unknown = is_edge && beyond.abs() < HALFWAY;
                     (!unknown).then_some(if beyond < -HALFWAY { -d } else { d })
                 }
-                _ if runs => edge.as_ref().and_then(|(body, e)| self.first_way(body, *e)),
+                _ if runs => {
+                    let known = edge.as_ref().filter(|(body, _)| !self.model.was_unfolded(&body.solid));
+                    known.and_then(|(body, e)| self.first_way(body, *e))
+                }
                 _ => Some(d),
             };
             let goes = match (&row.way, &edge) {

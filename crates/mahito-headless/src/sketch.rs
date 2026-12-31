@@ -592,8 +592,15 @@ impl State {
                     if !site.brep.surface(i).is_plane() {
                         return Err(Failure::new("MODEL_ERROR", "A sketch needs a flat face."));
                     }
-                    if !self.model.doc.knows_sketches_on(site.brep.label(i)) {
-                        return Err(needs_fusion("A sketch on a face that a flange cut into its sheet").hint(
+                    let on = if !self.model.doc.knows_sketches_on(site.brep.label(i)) {
+                        Some("A sketch on a face that a flange cut into its sheet")
+                    } else if self.model.was_unfolded(&site.brep.solid) {
+                        Some("A sketch on a body with a flange that was unfolded")
+                    } else {
+                        None
+                    };
+                    if let Some(what) = on {
+                        return Err(needs_fusion(what).hint(
                             "Draw it on a plane of the origin, or on a construction plane at the height of the face.",
                         ));
                     }

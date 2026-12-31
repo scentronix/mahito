@@ -556,6 +556,15 @@ of its features. Some of what all that settled:
   lines that only end in the same place, without sharing the point, make a flange without a body.
 - The lengths of a hem run from the outermost point of its bend back to its tip, and the rule's radius is not
   used. A flat hem still has 0.01 mm inside. A roll that comes round into the sheet melts into it: refused.
+- An unfolded bend of angle `A` is `A (R + K T)` long, and the faces of the flat sheet stay apart. What is cut
+  there bends by the same: `u` past the start of the bend is at the angle `u / (R + K T)`. A round or slanted cut
+  in a bend becomes free-form, so Mahito refuses it. A refold brings back the very same shape in the same place. But
+  unless both faces of each bend were listed, Fusion can show the part on its other side until `computeAll`, and a
+  cut made before that misses it for good. A
+  component has one unfolded body at a time: until that is refolded, an unfold of it or of another body fails. A
+  sketch on a part that was unfolded has other axes, also after the refold. So Mahito makes none there, nor a
+  construction plane, nor anything that goes by which way an edge or the axis of a round face runs. The face that
+  stays can only be read right before the unfold.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

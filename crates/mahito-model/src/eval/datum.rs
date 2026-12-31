@@ -256,6 +256,11 @@ impl Work<'_> {
                         "A construction plane on a face that a flange cut into its sheet",
                     ));
                 }
+                if self.model.was_unfolded(&body.solid) {
+                    return Err(ModelError::needs_fusion(
+                        "A construction plane on a body with a flange that was unfolded",
+                    ));
+                }
                 Ok(plane_of(body.brep(), f))
             }
         }
@@ -282,7 +287,7 @@ impl Work<'_> {
         let line = self.straight(r)?;
         let AxisRef::Edge(edge) = r else { return Ok(line) };
         let (body, e) = self.edge(edge)?;
-        self.edge_way(body.brep(), e, line.1).ok_or_else(|| {
+        self.edge_way(body.brep(), e, line.1).filter(|_| !self.model.was_unfolded(&body.solid)).ok_or_else(|| {
             let message =
                 "Which way that edge goes is only known in Fusion. Two corners or a sketch line say it here too.";
             ModelError::new("NEEDS_FUSION", message)
@@ -348,7 +353,8 @@ impl Work<'_> {
             Some(What::Extrude(_)) => mirrored < 2,
             Some(What::Revolve(_) | What::Hole(_)) => mirrored == 0,
             _ => false,
-        } && face.run != V3::ZERO;
+        } && face.run != V3::ZERO
+            && !self.model.was_unfolded(&body.solid);
         if !known {
             return Err(ModelError::needs_fusion(
                 "Something built on the axis of a round face that is not just extruded, revolved or drilled",

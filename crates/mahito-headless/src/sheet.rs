@@ -10,6 +10,7 @@ use crate::{Args, Got, List, Obj, State, failure, needs_fusion};
 
 mod flanges;
 mod hems;
+mod unfold;
 
 pub(crate) use flanges::{Input, Of, is_list};
 
@@ -60,6 +61,9 @@ pub(crate) fn way(way: Way) -> &'static str {
              `bendPositionType` to StartEdge or TangentToSide of adsk.fusion.BendPositionTypes."
         }
         Way::HemPosition => "Use StartEdge or TangentToSide of adsk.fusion.BendPositionTypes.",
+        Way::RefoldFirst => {
+            "Refold it first: `refolds.add(refolds.createInput(unfold))`, with `component.features.refoldFeatures`."
+        }
         Way::OtherSheet => {
             "Change its measures, or make the part in Fusion with `ma fusion run`: `ma push` does not send sheet \
              metal yet."
@@ -331,6 +335,17 @@ impl State {
                 let end = self.model.doc.timeline.len();
                 let id = self.change(end, |doc| Ok(doc.add_rule(Rule { name, ..from })))?;
                 Ok(Some(self.put(Obj::Sheet(Thing::Rule(Some(id))))))
+            }
+            (Obj::List(list @ List::Features(c, of)), _) if unfold::is_list(list) => {
+                let refold = *of == Some("fusion.RefoldFeatures");
+                match name {
+                    "add" => self.add_fold(c, refold, args).map(Some),
+                    "createInput" => {
+                        let sheet = self.begin_fold(c, refold, args)?;
+                        Ok(Some(self.new_input(c, Some(sheet))))
+                    }
+                    _ => Ok(None),
+                }
             }
             (Obj::List(List::Features(c, of)), "add") => {
                 self.add_flange(c, *of == Some("fusion.HemFeatures"), args).map(Some)
