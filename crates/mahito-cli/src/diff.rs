@@ -484,7 +484,11 @@ fn contents(out: &mut Json, before: &Document, after: &Document, models: [Option
             continue;
         };
         let name = before.feature_name(was);
-        let differs = changes(was, now, &definitions, &renames, models, pulled);
+        let mut differs = changes(was, now, &definitions, &renames, models, pulled);
+        if !pulled && pinned_otherwise(was, before, after) {
+            let changed = differs.entry("changed").or_insert(json!([]));
+            changed.as_array_mut().into_iter().for_each(|list| list.push(json!("pins")));
+        }
         match (differs.is_empty(), told["name"] == name.as_str()) {
             (true, true) => lists.same += 1,
             (true, false) => lists.add("renamed", json!({ "from": name, "to": told["name"] })),
@@ -541,6 +545,14 @@ fn changes(
         out.insert("changed".into(), json!(parts));
     }
     out
+}
+
+/// Whether a part is pinned in one document and not in the other, for a joint that both have or at the end.
+fn pinned_otherwise(part: &Feature, before: &Document, after: &Document) -> bool {
+    let joints = before.timeline.iter().enumerate().filter(|(_, f)| matches!(f.what, What::Joint(_)));
+    let mut counts = joints.filter_map(|(i, f)| Some((i, after.position(&f.id)?)));
+    let differs = |(was, now)| before.pinned(&part.id, was) != after.pinned(&part.id, now);
+    counts.any(differs) || differs((before.timeline.len(), after.timeline.len()))
 }
 
 /// What was drawn otherwise in a sketch, for one whose dimensions have not changed. What is projected

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mahito_headless::Headless;
+use mahito_model::doc::What;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
 use mahito_script::{Host, Job, Options, builtins, execute};
@@ -381,6 +382,38 @@ fn names_arrive_as_they_are() {
     assert_eq!(report["error"], json!(null));
     assert_eq!(names(&there.model()), [&["x", "x", "Extrude1", "x (1)"][..], &parts[..]].concat());
     assert_eq!(report["result"]["notes"].as_array().map(Vec::len), Some(1), "{report}");
+}
+
+/// Between the joints, which go by whether a part is pinned at that moment.
+#[test]
+fn pins_are_pushed_to_where_they_changed() {
+    let model = build(
+        r#"const part = (x) => {
+          const m = C.Matrix3D.create(); m.translation = vector(x, 0, 0)
+          const o = root.occurrences.addNewComponent(m), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          rect(s, 0, 0, 3, 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW); return o }
+        const side = (o, high) => F.JointGeometry.createByPlanarFace(flat(o.bRepBodies.item(0), "z", high), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const join = (one, two) => { const i = root.joints.createInput(side(one, false), side(two, true)); i.setAsRigidJointMotion(); root.joints.add(i) }
+        const [, a, b, c, d] = [-5, 0, 5, 10, 15].map(part)
+        b.isGrounded = true; join(a, b); b.isGrounded = false; join(b, c); b.isGrounded = c.isGrounded = true; join(d, c); c.isGrounded = false
+        // The only joint there was when it was pinned goes, and the one left is from before the part.
+        const e = part(20); join(e, d); e.isGrounded = true; root.joints.item(3).deleteMe()"#,
+    );
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let there = there.model();
+    let (back, _) = Model::from_outline(&model.outline()).expect("the outline reads");
+    let pins = |model: &Model| -> Vec<Vec<bool>> {
+        let doc = &model.doc;
+        let counts =
+            |id: &str| (doc.position(id).unwrap() + 1..=doc.timeline.len()).map(|n| doc.pinned(id, n)).collect();
+        let parts = doc.timeline.iter().filter(|f| matches!(f.what, What::Occurrence(_)));
+        parts.map(|f| counts(&f.id)).collect()
+    };
+    assert_eq!((pins(&there), pins(&back)), (pins(&model), pins(&model)));
+    let mut wrong = String::new();
+    compare("pins", &facts(Headless::new(there, false)), &facts(Headless::new(model, false)), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
 }
 
 /// `ma pull` runs the same script in Fusion. The document it reads back has to come to the same.

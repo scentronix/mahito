@@ -243,6 +243,35 @@ fn a_kept_older_design_changes_no_answer() {
     }
 }
 
+/// What a pin is about is the joints after it, and not which feature happens to be before it.
+#[test]
+fn a_diff_says_which_parts_are_pinned_for_other_joints() {
+    let parts = "const F = adsk.fusion, shift = (x) => { const m = adsk.core.Matrix3D.create(); m.translation = vector(x, 0, 0); return m }
+        const part = (x) => { const o = root.occurrences.addNewComponent(shift(x)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+          s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 0, 0), 1); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3); return o }
+        const rim = (o, i) => F.JointGeometry.createByCurve(o.bRepBodies.item(0).edges.toArray().sort((p, q) => p.boundingBox.minPoint.z - q.boundingBox.minPoint.z)[i], F.JointKeyPointTypes.CenterKeyPoint)
+        const join = (one, two) => { const i = root.joints.createInput(rim(one, 0), rim(two, 1)); i.setAsRigidJointMotion(); return root.joints.add(i) }
+        const other = (name) => { root.sketches.add(root.xYConstructionPlane).name = name }";
+    let changed = |make: &str, change: &str| {
+        let here = Folder::new();
+        here.ma(&["new", "parts"]);
+        here.ma(&["run", "-e", &format!("{parts}\n{make}")]);
+        here.ma(&["run", "-e", change]);
+        here.ma(&["diff"])["features"]["changed"].take()
+    };
+    let past = changed(
+        "const [, b, a] = [part(-9), part(0), part(6)]; other('before'); a.isGrounded = true; join(b, a)",
+        "const a = root.occurrences.item(2); root.joints.item(0).timelineObject.rollTo(true); a.isGrounded = false
+         design.timeline.moveToEnd(); a.isGrounded = true",
+    );
+    assert_eq!(past, json!([{ "name": "Component3:1", "type": "Component", "changed": ["pins"] }]), "{past:#}");
+    let gone = changed(
+        "const a = [part(0), part(6)][1]; a.isGrounded = true; other('one'); other('gone'); a.isGrounded = false; other('two'); a.isGrounded = true",
+        "root.sketches.itemByName('gone').deleteMe()",
+    );
+    assert_eq!(gone, json!(null), "{gone:#}");
+}
+
 /// A project can come from somebody else, and what is in it may not go for a design that was worked out.
 #[cfg(unix)]
 #[test]

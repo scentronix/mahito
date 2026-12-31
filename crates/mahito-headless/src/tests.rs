@@ -453,6 +453,78 @@ fn a_document_keeps_where_a_part_was_before() {
     assert!(host.model().doc.to_json().contains("\"mahito\": 1"));
 }
 
+/// A pull reads such a design feature by feature, and the first Mahitos would move the wrong part.
+#[test]
+fn a_document_keeps_when_a_part_was_pinned() {
+    let host = open();
+    jointed(&host, "const one = part(put(8)), two = part(put(0)); one.isGroundToParent = false");
+    let format = |doc: &Document| serde_json::from_str::<Json>(&doc.to_json()).unwrap()["mahito"].clone();
+    assert_eq!(format(&host.model().doc), 1);
+    jointed(&host, "root.occurrences.item(1).isGrounded = true");
+    let stood = jointed(
+        &host,
+        "const [one, two] = root.occurrences.toArray(); onto(one, two); one.isGrounded = true; return at(one)",
+    );
+    assert_eq!(stood, json!([0, 2, 1]));
+    let (back, _) = Model::from_outline(&host.model().outline()).expect("it comes back");
+    for doc in [back.doc, Document::from_json(&host.model().doc.to_json()).unwrap()] {
+        assert_eq!(format(&doc), 2);
+        let host = Arc::new(Headless::new(Model::new(doc).unwrap(), false));
+        let now = jointed(&host, "return [at(root.occurrences.item(0)), root.joints.item(0).healthState]");
+        assert_eq!(now, json!([[0, 2, 1], 0]));
+    }
+}
+
+/// The first format does not say since when a part is pinned. Fusion takes only one order.
+#[test]
+fn an_older_document_has_its_pins_after_the_joints_they_would_forbid() {
+    let host = open();
+    let script = "part(put(-9)); const a = part(put(0, 20)), b = part(put(8, 20)), c = part(put(0, 30)), d = part(put(8, 30)); onto(b, a); onto(d, c)
+         const nest = root.occurrences.addNewComponent(put(0, 50)).component; part(put(0), nest); part(put(5), nest)";
+    jointed(&host, script);
+    let mut json: Json = serde_json::from_str(&host.model().doc.to_json()).unwrap();
+    let parts: Vec<_> =
+        json["timeline"].as_array_mut().unwrap().iter_mut().filter(|f| f["type"] == "occurrence").collect();
+    let [_, _, b, c, _, _, _, nested] = &mut parts.into_iter().collect::<Vec<_>>()[..] else { panic!("eight parts") };
+    for part in [b, c, nested] {
+        part["pinned"] = json!(true);
+    }
+    let doc = Document::from_json(&json.to_string()).expect("it reads");
+    let host = Arc::new(Headless::new(Model::new(doc).expect("it opens"), false));
+    let seen = jointed(
+        &host,
+        "const all = root.occurrences.toArray(), [, a, b, c, d, nest] = all, j = root.joints.item(0)
+         const out = [...[a, b, c, d].map(at), nest.component.occurrences.toArray().map((o) => o.isGroundToParent), root.joints.toArray().map((j) => j.healthState), [a, b, c, d].map((o) => o.isGrounded)]
+         j.timelineObject.rollTo(false); out.push([b, c].map((o) => o.isGrounded)); j.timelineObject.rollTo(true); out.push([b, c].map((o) => o.isGrounded))
+         return out",
+    );
+    let wanted = json!([
+        [0, 20, 0],
+        [0, 22, 1],
+        [0, 30, 0],
+        [0, 32, 1],
+        [true, true],
+        [0, 0],
+        [false, true, true, false],
+        [true, true],
+        [false, true]
+    ]);
+    assert_eq!(seen, wanted, "{seen}");
+}
+
+/// As Fusion 2707.1.38 has it: a pin has a place of its own in the timeline, and only parts in the root have one.
+#[test]
+fn a_pin_counts_from_where_it_is_in_the_timeline() {
+    let seen = jointed(
+        &open(),
+        "part(put(-50)); const a = part(put(0, 40)), b = part(put(8, 40)), j = onto(b, a); root.sketches.add(root.xYConstructionPlane); b.isGrounded = true
+         j.timelineObject.rollTo(false); const out = [b.isGrounded]; design.timeline.moveToEnd(); out.push(b.isGrounded)
+         const inner = part(put(0), a.component); for (const f of [() => inner.isGrounded, () => { inner.isGrounded = true }]) try { f() } catch (e) { out.push(e.message.includes('sub component')) }
+         return [...out, inner.isGroundToParent]",
+    );
+    assert_eq!(seen, json!([false, true, true, true, true]));
+}
+
 /// As Fusion 2707.1.38 has it.
 #[test]
 fn parts_are_grounded_without_being_asked() {
