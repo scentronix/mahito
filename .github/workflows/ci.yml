@@ -66,7 +66,7 @@ jobs:
         env:
           MAHITO_STATIC: ${{ runner.os == 'Linux' && '1' || '' }}
       - name: Load the module that is shipped
-        run: cargo test -p mahito-fusion python_loads_the_module
+        run: cargo test --workspace --lib python_loads_the_module
         env:
           MAHITO_MODULE: ${{ github.workspace }}/addin/Mahito/lib/${{ runner.os == 'Windows' && '_mahito.pyd' || '_mahito.abi3.so' }}
       - run: scripts/package.sh
