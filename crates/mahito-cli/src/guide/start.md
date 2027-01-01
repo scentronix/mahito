@@ -43,11 +43,12 @@ ma push                            # the same design in Fusion, timeline and all
   ellipses and splines, also from a file with `sketch.importSVG("logo.svg", x, y, scale)`, with
   bodies from profiles of the first three; extrude, revolve, sweep along lines and arcs, loft
   without rails between sections with as many corners (or a circle or point) and no holes, hole,
-  tapped hole, thread, fillet, chamfer, shell, combine, mirror, patterns; sheet metal rules, base,
-  edge and contour flanges, hems, unfold and refold; construction planes, axes and points;
-  components, joints that are rigid, revolute or slide; materials, for the mass. Asked for more, it
-  changes nothing and says so: `NO_MEMBER` for a part of the API it does not have, `NEEDS_FUSION`
-  for a shape it cannot make. It never gives an approximation and calls it the real thing.
+  tapped hole, thread, fillet, chamfer, shell, combine, mirror, patterns, also of components; sheet
+  metal rules, base, edge and contour flanges, hems, unfold and refold; construction planes, axes
+  and points; components, joints that are rigid, revolute or slide; materials, for the mass. Asked
+  for more, it changes nothing and says so: `NO_MEMBER` for a part of the API it does not have,
+  `NEEDS_FUSION` for a shape it cannot make. It never gives an approximation and calls it the real
+  thing.
 - **The document is plain JSON**, so it can be compared, reviewed and kept in version control. Undo
   history is beside it in `.mahito/`, which ignores itself there.
 - **Files stay in the project folder**, the one `ma` was started in. `ma guide confinement` says

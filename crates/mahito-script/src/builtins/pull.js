@@ -91,6 +91,7 @@
   const repeated = (feature) => {
     const all = list(feature.inputEntities), bodies = all.filter((e) => kind(e) === "BRepBody");
     if (bodies.length === all.length) return { bodies: bodies.map(body) };
+    if (all.every((e) => kind(e) === "Occurrence" && kind(e.timelineObject.entity) === "Occurrence")) return { occurrences: all.map(idOf) };
     const odd = all.find((e) => !kind(e).endsWith("Feature"));
     if (bodies.length > 0 || odd !== undefined) cannot(`repeating a ${words(kind(odd ?? bodies[0]))}${bodies.length > 0 ? " along with features" : ""}`);
     return { features: all.map(idOf) };
@@ -548,6 +549,7 @@
         if (!point && (geometry.keyPointType !== F.JointKeyPointTypes.CenterKeyPoint || !["BRepFace", "BRepEdge"].includes(what))) cannot("a joint on anything but a point or the centre of a flat face or a round edge");
         const it = point ? { on: { point: pointOf(on) } } : what === "BRepFace" ? { on: { face: face(on) }, centred: true } : { on: { edge: edge(on) } };
         if (read(occurrence, "assemblyContext") !== undefined) cannot("a joint to a part inside a subassembly");
+        if (kind(occurrence) === "Occurrence" && kind(occurrence.timelineObject.entity) !== "Occurrence") cannot("a joint to a part that a pattern made");
         return kind(occurrence) === "Occurrence" ? { occurrence: idOf(occurrence), ...it } : it;
       };
       for (const more of ["offsetX", "offsetY", "angleX", "angleY"]) if (Math.abs(read(f, more)?.value ?? 0) > 1e-9) cannot("a joint with more than one offset or angle");
@@ -594,7 +596,7 @@
     items.forEach((entity, i) => { if (kind(entity) === "Joint") turned.set(`f${i + 1}`, read(entity.jointMotion, "rotationValue") ?? read(entity.jointMotion, "slideValue")); });
     design.computeAll();
   }
-  const steps = [], parts = [], called = (item) => read(item.entity, "name") ?? item.name;
+  const steps = [], parts = [], repeats = [], called = (item) => read(item.entity, "name") ?? item.name;
   // What was pinned or let go since the last step. Fusion only lets parts in the root itself be asked.
   const pins = () => {
     for (const [step, part] of parts) {
@@ -633,6 +635,8 @@
       const known = what === "Occurrence" && steps.some((step) => step.places === it.places && step.number === it.number);
       if (!known) steps.push({ id: `f${i + 1}`, name, component: ids.get(component.id), ...(off ? { suppressed: true } : {}), ...(woken.length > 0 ? { along: called(timeline.item(woken[0])) } : {}), ...it });
       if (what === "Occurrence" && !known) parts.push([steps.at(-1), entity]);
+      // Which parts a pattern repeats can only be asked for from here too.
+      if (it.what?.occurrences) repeats.push([name, i, component, list(entity.inputEntities)]);
       if (!off && several && it.operation !== "new" && !KEEPS.includes(it.type)) {
         // A body that it joins into another or takes away can only be seen before it. A copy can go the same way at
         // once, and is then of what the original is.
@@ -663,6 +667,12 @@
   if (unrolled) timeline.moveToBeginning();
   timeline.markerPosition = end;
   pins();
+  // A copy keeps what it was given when it was made, whatever its original is given later.
+  for (const [name, i, component, from] of repeats) {
+    const as = (o) => (e) => e.component.id === o.component.id && e.isGroundToParent === o.isGroundToParent;
+    const made = list(component.occurrences).filter((o) => read(o, "timelineObject")?.index === i);
+    if (!made.every((o) => from.some(as(o)))) beyond.push(`${name}: copies that are not grounded to their parent as their original is`);
+  }
   if (end < timeline.count) notes.push("The timeline is rolled back; what comes after the marker was left out");
 
   const inside = list(design.allComponents).filter((c) => ids.has(c.id));

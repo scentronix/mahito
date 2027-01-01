@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
-use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
+use mahito_model::doc::{EdgeRef, FaceRef, ROOT};
 use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
 
@@ -19,10 +19,7 @@ impl State {
     /// The component at the end of a path.
     pub fn component_at(&self, path: &[String]) -> String {
         path.last()
-            .and_then(|id| match &self.model.doc.feature(id)?.what {
-                What::Occurrence(o) => Some(o.places.clone()),
-                _ => None,
-            })
+            .and_then(|id| Some(self.model.doc.occurrence(id)?.places.clone()))
             .unwrap_or_else(|| ROOT.to_owned())
     }
 

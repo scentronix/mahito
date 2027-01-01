@@ -13,18 +13,19 @@ use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
 
-/// The versions of the file format that are read. A document is of the oldest that says all there is in it:
-/// the second with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it
-/// was moved or since when it is pinned, which they forget, the third with a list of the bodies a feature keeps
-/// to, which they leave out or read otherwise, or with copies that touch, which they make one body, the fourth
-/// with an ellipse, a spline or a curve that is held in place, for those before it to say that it needs a newer one,
-/// the fifth with materials, with where a sketch on a face or on a plane parallel to one lies, with which face a curve
-/// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
-/// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
-/// which they do not know, or with a joint that they have beside the middle of a face, or with a curve from a
-/// file that looks down or an edge that runs as in Fusion, which they would turn round, or with a chain of joints
-/// that is driven as in Fusion, which they would put elsewhere, or with a side of several curves that is one face,
-/// which they would cut up, and the sixth with sheet metal, which they cannot read. All others are of the first.
+/// The versions of the file format that are read. A document is of the oldest that says all there is in it: the second
+/// with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it was moved or
+/// since when it is pinned, which they forget, the third with a list of the bodies a feature keeps to, which they leave
+/// out or read otherwise, or with copies that touch, which they make one body, the fourth with an ellipse, a spline or
+/// a curve that is held in place, for those before it to say that it needs a newer one, the fifth with materials, with
+/// where a sketch on a face or on a plane parallel to one lies, with which face a curve came or with which way a
+/// pattern goes, which they leave out, or with what is there for construction but planes parallel to an origin plane or
+/// a face, and what is built on it, a joint on a corner or on the origin of a part, or a pattern or mirror of
+/// components, or of a fillet, chamfer, shell or combine, which they do not know, or with a joint that they have beside
+/// the middle of a face, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
+/// would turn round, or with a chain of joints that is driven as in Fusion, which they would put elsewhere, or with a
+/// side of several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot
+/// read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,6 +64,10 @@ pub struct Document {
     /// What it is made of goes by that, as its id shifts when there come more. Empty for one that is gone.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub copies: std::collections::BTreeMap<String, String>,
+    /// Which of a component's placements a copy by a pattern is, by the pattern, the occurrence and the place there:
+    /// the 3 of `wheel:3` for `f4:f2:1,0`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub numbers: std::collections::BTreeMap<String, u32>,
     /// Counters for the names Fusion-style numbering hands out.
     #[serde(default)]
     pub counters: std::collections::BTreeMap<String, u32>,
@@ -261,7 +266,17 @@ impl What {
         };
         match what {
             Repeated::Features(ids) => ids,
-            Repeated::Bodies(_) => &[],
+            Repeated::Bodies(_) | Repeated::Occurrences(_) => &[],
+        }
+    }
+
+    /// The occurrences that it places again.
+    pub fn repeated_parts(&self) -> &[String] {
+        match self {
+            What::Mirror(Mirror { what: Repeated::Occurrences(ids), .. })
+            | What::Rectangular(Rectangular { what: Repeated::Occurrences(ids), .. })
+            | What::Circular(Circular { what: Repeated::Occurrences(ids), .. }) => ids,
+            _ => &[],
         }
     }
 
@@ -752,6 +767,8 @@ pub struct Combine {
 pub enum Repeated {
     Bodies(Vec<String>),
     Features(Vec<String>),
+    /// Components where they are placed: each copy is one more placement of the same.
+    Occurrences(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -991,6 +1008,7 @@ impl Document {
             materials: Vec::new(),
             made_of: Default::default(),
             copies: Default::default(),
+            numbers: Default::default(),
             counters: Default::default(),
         }
     }
@@ -1054,7 +1072,7 @@ impl Document {
     pub(crate) fn format(&self) -> u32 {
         let again = |id: &String| self.feature(id).is_some_and(|f| f.what.is_done_again());
         let newest = |what: &What| match what {
-            what if what.repeated().iter().any(again) => true,
+            what if what.repeated().iter().any(again) || !what.repeated_parts().is_empty() => true,
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) => true,
             What::Revolve(r) => constructed(&r.axis),
@@ -1212,11 +1230,36 @@ impl Document {
     /// The name of a feature. A placement is called after its component.
     pub fn feature_name(&self, feature: &Feature) -> String {
         match &feature.what {
-            What::Occurrence(o) => {
-                format!("{}:{}", self.component(&o.places).map_or("?", |c| &c.name), o.number)
-            }
+            What::Occurrence(o) => self.part_name(o, o.number),
             _ => feature.name.clone(),
         }
+    }
+
+    fn part_name(&self, o: &Occurrence, number: u32) -> String {
+        format!("{}:{number}", self.component(&o.places).map_or("?", |c| &c.name))
+    }
+
+    /// The occurrence that this is, or that it is a copy of by a pattern.
+    pub fn occurrence(&self, id: &str) -> Option<&Occurrence> {
+        match &self.feature(id.split(':').nth(1).unwrap_or(id))?.what {
+            What::Occurrence(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    pub fn occurrence_name(&self, id: &str) -> Option<String> {
+        let o = self.occurrence(id)?;
+        Some(self.part_name(o, self.numbers.get(id).copied().unwrap_or(o.number)))
+    }
+
+    /// The number for one more occurrence of a component. One that went leaves a gap.
+    pub fn next_number(&self, component: &str) -> u32 {
+        let own = self.timeline.iter().filter_map(|f| match &f.what {
+            What::Occurrence(o) if o.places == component => Some(o.number),
+            _ => None,
+        });
+        let copies = self.numbers.iter().filter(|(id, _)| self.occurrence(id).is_some_and(|o| o.places == component));
+        own.chain(copies.map(|(_, n)| *n)).max().unwrap_or(0) + 1
     }
 
     pub fn feature(&self, id: &str) -> Option<&Feature> {

@@ -25,6 +25,7 @@ mod again;
 mod chain;
 pub use chain::Drive;
 mod datum;
+mod parts;
 mod pattern;
 mod sheet;
 pub(crate) use sheet::Unrolled;
@@ -843,6 +844,7 @@ impl Model {
             doc.bodies.retain(|body, _| !body.starts_with(&prefix));
             doc.made_of.retain(|body, _| !body.starts_with(&prefix));
             doc.copies.retain(|body, _| !body.starts_with(&prefix));
+            doc.numbers.retain(|copy, _| !copy.starts_with(&prefix));
             doc.touching.remove(&gone.id);
             // What a list still names, and what that was cut from: it goes on standing for it.
             let listed: BTreeSet<&String> =
@@ -2004,6 +2006,9 @@ impl Work<'_> {
             What::Chamfer(c) => self.blends(&mut c.sets, false),
             What::Shell(s) => self.shell(s),
             What::Combine(c) => self.combine(c),
+            What::Mirror(Mirror { what: Repeated::Occurrences(_), .. }) => {
+                Err(ModelError::needs_fusion("Mirroring a component"))
+            }
             What::Mirror(m) => {
                 let plane = self.plane(&mut m.plane)?;
                 self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
@@ -3564,6 +3569,7 @@ impl Work<'_> {
                 }
                 Ok(())
             }
+            Repeated::Occurrences(ids) => self.copy_parts(ids, moves),
             Repeated::Features(ids) => {
                 let mut ids: Vec<&String> = ids.iter().collect();
                 // In the order they were made in, for a copy to find the copy of the body it keeps to, whatever
@@ -3607,8 +3613,9 @@ impl Work<'_> {
         } else if self.model.output(id).is_none() {
             lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
         } else if matches!(&feature.what, What::Mirror(_) | What::Rectangular(_) | What::Circular(_)) {
+            let own = if feature.what.repeated_parts().is_empty() { "bodies" } else { "components" };
             ModelError::needs_fusion(&format!(
-                "Repeating '{name}', which repeats bodies and no features, does not add to them: repeat its bodies. It"
+                "Repeating '{name}', which repeats {own} and no features, does not add to them: repeat its {own}. It"
             ))
         } else if let What::Sheet(_) = &feature.what {
             ModelError::needs_fusion(&format!("Repeating '{name}', a feature of sheet metal,"))
@@ -3759,6 +3766,7 @@ impl Work<'_> {
                 None => return Ok(there),
             }
         }
+        // The copies that a pattern has made of them by now stay where they are.
         for id in moving {
             if let Some(place) = self.step.places.get_mut(&id) {
                 *place = moves.then(place);
