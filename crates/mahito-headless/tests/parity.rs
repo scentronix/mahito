@@ -277,6 +277,79 @@ fn sheet_metal_is_pushed_and_pulled_with_its_rules_and_folds() {
     assert_eq!(wrong, "");
 }
 
+/// Also which way each face looks and each edge runs.
+#[test]
+fn surfaces_are_pushed_and_pulled_as_they_are() {
+    let cases = [
+        include_str!("../../../parity/cases/surface_extrude.js"),
+        include_str!("../../../parity/cases/surface_taper.js"),
+        include_str!("../../../parity/cases/surface_revolve.js"),
+        include_str!("../../../parity/cases/surface_on_axis.js"),
+        include_str!("../../../parity/cases/surface_copies.js"),
+        include_str!("../../../parity/cases/surface_beside.js"),
+        include_str!("../../../parity/cases/surface_profiles.js"),
+        // An arc is picked first, and a line or another arc goes on from it at either end.
+        r#"for (const [y, end, mid, to] of [[0, "startSketchPoint", [2.5, -0.2], [3, 1]], [9, "endSketchPoint", [-1.2, 9.9], [-2, 9]]]) {
+            const bow = (s) => turning(s, point(0, y, 0), point(1, y, 0), Math.PI / 2)
+            { const s = sketch(), a = bow(s); line(s, a[end], point(4, y + 3, 0)); SF.extrude(SF.open(a), "10 mm") }
+            { const s = sketch(), a = bow(s); s.sketchCurves.sketchArcs.addByThreePoints(a[end], point(...mid, 0), point(...to, 0)); SF.extrude(SF.open(a), "-4 mm") }
+            { const s = sketch(), a = bow(s); line(s, a[end], point(4, y + 3, 0)); SF.revolve(SF.open(a), root.yConstructionAxis, "90 deg") }
+        }"#,
+        // Two that cross in their middles, where the one has as much area as the other.
+        r#"const made = [[[0, 0], [4, 0]], [[2, -2], [2, 2]]].map((at) => SF.extrude(SF.open(SF.lines(sketch(), at)[0]), "10 mm").bodies.item(0))
+        const { mirrorFeatures: mirrors } = root.features
+        mirrors.add(mirrors.createInput(collection([made[0]]), XY)); mirrors.add(mirrors.createInput(collection([made[1]]), YZ))"#,
+        // So little of a solid that it is known by its faces, as a surface is.
+        r#"chamfer([box(5, 5, 5.008, 5.008, "0.08 mm").bodies.item(0).edges.item(0)], "0.02 mm")"#,
+    ];
+    for case in cases {
+        let model = run(empty(), case);
+        let told = |model: &Model| {
+            let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+            let script = format!("{}\nreturn SF.all()", include_str!("../../../parity/lib.js"));
+            execute(&host, Job::Script(&script), &Options::default())["result"].take()
+        };
+        let (here, mut wrong) = (told(&model), String::new());
+        let (report, there) = pushed(&model);
+        assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])), "{case}");
+        compare("pushed", &told(&there.model()), &here, 1e-9, &mut wrong);
+        let report = pulled(&there.model());
+        let result = &report["result"];
+        assert_eq!((&report["error"], &result["beyond"], &result["notes"]), (&json!(null), &json!([]), &json!([])));
+        let (back, notes) = Model::from_outline(&result["outline"]).expect("it can be read");
+        assert_eq!(notes, Vec::<String>::new());
+        compare("pulled", &told(&back), &here, 1e-9, &mut wrong);
+        assert_eq!(wrong, "", "{case}");
+    }
+}
+
+/// As measured in Fusion. Of lines in line the first of the path says which side is out, and which that was `pull` cannot
+/// tell.
+#[test]
+fn a_surface_from_lines_that_were_drawn_both_ways_is_pushed_as_it_looks() {
+    let (apart, towards) = (["1, 0", "0, 0", "1, 0", "3, 0"], ["0, 0", "1, 0", "3, 0", "1, 0"]);
+    for (at, meet, picked, looks) in [
+        (apart, "start", "one", -1.0),
+        (apart, "start", "two", 1.0),
+        (towards, "end", "one", -1.0),
+        (towards, "end", "two", 1.0),
+    ] {
+        let [a, b, c, d] = at.map(|p| format!("point({p}, 0)"));
+        let two =
+            if meet == "start" { format!("one.startSketchPoint, {d}") } else { format!("{c}, one.endSketchPoint") };
+        let script = format!(
+            "const s = sketch(), one = line(s, {a}, {b}), two = line(s, {two}); SF.extrude(SF.open({picked}), '10 mm')"
+        );
+        let model = run(empty(), &script);
+        let (report, there) = pushed(&model);
+        assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+        for model in [&model, &there.model()] {
+            let brep = model.bodies()[0].brep().clone();
+            assert_eq!(brep.normal(0, brep.faces[0].inside).y.round(), looks, "{script}");
+        }
+    }
+}
+
 /// Two rules can have one name, and two bends one axis.
 #[test]
 fn a_pull_keeps_rules_of_one_name_and_bends_on_one_axis_apart() {
