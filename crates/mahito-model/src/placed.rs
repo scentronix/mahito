@@ -12,7 +12,7 @@ pub enum Spots {
     /// At points of a sketch.
     Sketch { sketch: String, points: Vec<String> },
     /// One, by itself.
-    Placed(Placed),
+    Placed(Box<Placed>),
 }
 
 /// Goes in against the normal of what it is on.
@@ -32,7 +32,7 @@ pub enum Position {
         hint: Held,
         one: Away,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        two: Option<Away>,
+        two: Option<Box<Away>>,
     },
     /// In the middle of a circle or an arc.
     Centre(EdgeRef),

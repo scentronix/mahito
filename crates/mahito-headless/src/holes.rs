@@ -17,10 +17,10 @@ impl State {
                 one: Away { edge: self.hole_edge(args, 2, c)?, distance: self.quantity(args, 3, Kind::Length)? },
                 two: match args.get(4) {
                     None | Some(Value::Null) => None,
-                    Some(_) => Some(Away {
+                    Some(_) => Some(Box::new(Away {
                         edge: self.hole_edge(args, 4, c)?,
                         distance: self.quantity(args, 5, Kind::Length)?,
-                    }),
+                    })),
                 },
             },
             "setPositionAtCenter" => Position::Centre(self.hole_edge(args, 1, c)?),
@@ -72,7 +72,7 @@ impl State {
 
     pub(crate) fn hole_place_class(&self, id: &str) -> &'static str {
         match self.hole_spots(id) {
-            Some(Spots::Placed(Placed { by, .. })) => match by {
+            Some(Spots::Placed(placed)) => match placed.by {
                 Position::Point(_) => "fusion.PointHolePositionDefinition",
                 Position::Edges { .. } => "fusion.PlaneAndOffsetsHolePositionDefinition",
                 Position::Centre(_) => "fusion.AtCenterHolePositionDefinition",
@@ -90,7 +90,7 @@ impl State {
                 let points = points.into_iter().map(|p| Obj::SketchPoint(sketch.clone(), p)).collect();
                 return Ok((prop == "sketchPoints").then(|| self.fixed("core.ObjectCollection", points)));
             }
-            Spots::Placed(placed) => placed,
+            Spots::Placed(placed) => *placed,
         };
         let found = match (prop, &by) {
             ("planarEntity", _) => self.plane_obj(&on, &c),

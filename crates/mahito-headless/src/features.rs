@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
-    Hole, Loft, Mirror, Motion, Operation, PathRef, Placed, PlaneRef, Position, ProfileRef, Quantity, Reach,
-    Rectangular, Repeated, Revolve, Row, Shell, Side, Spots, Sweep, Threaded, Way, What,
+    Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, Position, ProfileRef, Quantity, Reach, Rectangular,
+    Repeated, Revolve, Row, Shell, Side, Spots, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -815,15 +815,16 @@ impl State {
                             let first = points.first().map(|p| Obj::SketchPoint(sketch.clone(), p.clone()));
                             first.map_or(Ok(None), |p| self.get_sketch(&p, "worldGeometry"))?
                         }
-                        // As in Fusion the point for the side, and not where that puts the hole.
-                        Spots::Placed(Placed {
-                            by: Position::Point(held) | Position::Edges { hint: held, .. },
-                            ..
-                        }) => Some(self.put(Obj::Point(held.at.into()))),
-                        Spots::Placed(_) => {
-                            let at = self.model.hole_at(id).map(Obj::Point);
-                            or_null(self, at)
-                        }
+                        Spots::Placed(placed) => match &placed.by {
+                            // As in Fusion the point for the side, and not where that puts the hole.
+                            Position::Point(held) | Position::Edges { hint: held, .. } => {
+                                Some(self.put(Obj::Point(held.at.into())))
+                            }
+                            _ => {
+                                let at = self.model.hole_at(id).map(Obj::Point);
+                                or_null(self, at)
+                            }
+                        },
                     },
                     "holePositionDefinition" => Some(self.put(Obj::HolePlace(id.to_owned()))),
                     "isDefaultDirection" => Some((!h.turned).into()),
@@ -1255,7 +1256,7 @@ impl State {
                     input.spots = Some(Spots::Sketch { sketch, points });
                 }
                 "setPositionByPlaneAndOffsets" | "setPositionByPoint" | "setPositionAtCenter" | "setPositionOnEdge" => {
-                    input.spots = Some(Spots::Placed(self.hole_place(name, args, &c)?))
+                    input.spots = Some(Spots::Placed(Box::new(self.hole_place(name, args, &c)?)))
                 }
                 "setOneSideToExtent" => {
                     if args.get(2).is_some() {

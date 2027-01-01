@@ -268,7 +268,8 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Hole(Hole { spots, turned: _, diameter: _, tip: _, depth: _, to, head: _, thread, bodies: _ }) => {
             thread.iter_mut().for_each(self::thread);
-            if let Spots::Placed(Placed { on, by }) = spots {
+            if let Spots::Placed(placed) = spots {
+                let Placed { on, by } = &mut **placed;
                 plane(on, visit);
                 position(by, visit);
             }
@@ -358,7 +359,7 @@ fn position(by: &mut Position, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         Position::Point(point) => held(point),
         Position::Edges { hint, one, two } => {
             held(hint);
-            for Away { edge, distance: _ } in std::iter::once(one).chain(two) {
+            for Away { edge, distance: _ } in std::iter::once(one).chain(two.as_deref_mut()) {
                 visit(Reference::Edge(edge), None);
             }
         }

@@ -1426,7 +1426,9 @@ macro_rules! walk_quantities {
                     }
                     None => {}
                 }
-                if let Spots::Placed(Placed { by: Position::Edges { one, two, .. }, .. }) = & $($m)? h.spots {
+                if let Spots::Placed(placed) = & $($m)? h.spots
+                    && let Position::Edges { one, two, .. } = & $($m)? placed.by
+                {
                     visit("RefDim1", Kind::Length, & $($m)? one.distance);
                     if let Some(two) = two {
                         visit("RefDim2", Kind::Length, & $($m)? two.distance);
