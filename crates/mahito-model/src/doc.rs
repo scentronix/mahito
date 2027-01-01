@@ -577,7 +577,8 @@ pub struct Revolve {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sweep {
     pub profiles: Vec<ProfileRef>,
-    /// Lines and arcs that connect, in any order.
+    /// Lines and arcs that connect, in the order Fusion takes them, which can be any up to 0.1.4. Round a closed path the
+    /// first says the way: see `onward`.
     pub path: Vec<PathRef>,
     pub operation: Operation,
     /// How much of the path it takes: 1 for everything. With the profile in the middle of the path

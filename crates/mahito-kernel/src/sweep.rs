@@ -238,6 +238,17 @@ impl Path {
         Ok(path)
     }
 
+    /// Whether each of the curves goes on from one end or the other of those before it. Fusion leaves out one that does
+    /// not.
+    pub fn in_turn(curves: &[(Leg, Label)]) -> bool {
+        let mut ends = curves.iter().map(|(piece, _)| piece.ends());
+        let Some(mut free) = ends.next() else { return true };
+        ends.all(|next| {
+            let meet = [0, 1].into_iter().find_map(|i| Some((i, free.iter().position(|p| p.dist(next[i]) < WELD)?)));
+            meet.map(|(i, end)| free[end] = next[1 - i]).is_some()
+        })
+    }
+
     /// The pieces that follow on each other, by number.
     fn joints(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         let (n, round) = (self.pieces.len(), self.closed && self.pieces.len() > 1);

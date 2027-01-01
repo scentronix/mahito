@@ -1751,6 +1751,12 @@ fn a_path_whose_way_is_not_known_is_refused() {
     assert_eq!(format(), 1);
 }
 
+#[test]
+fn a_path_of_curves_that_are_not_in_its_order_is_refused() {
+    let order = "const sides = rect(sketch(), 0, 0, 4, 3).toArray(); return root.features.createPath(collection([sides[0], sides[2], sides[1]]), false)";
+    refused(order, "MODEL_ERROR", "not in its order");
+}
+
 /// The profile counts from its middle, here to the start of the path and to its last side, which lies
 /// in the plane of the profile. Fusion changes over at the same place.
 #[test]

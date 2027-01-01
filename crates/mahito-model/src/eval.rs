@@ -1122,9 +1122,17 @@ impl Model {
         Ok(if both_ways(&path, at) { [true; 2] } else { [along, !along] })
     }
 
-    /// Whether curves make a path that ends where it began. An error if they make none.
+    /// Whether curves make a path that ends where it began. An error if they make none, or are not in its order.
     pub fn closes(&mut self, component: &str, path: &[PathRef]) -> Result<bool> {
-        Ok(self.work(component).path(&mut path.to_vec())?.closed)
+        let curves = self.work(component).legs(&mut path.to_vec())?;
+        let in_turn = Path::in_turn(&curves);
+        let closed = Path::new(curves)?.closed;
+        if !in_turn {
+            return Err(ModelError::model(
+                "The curves of the path are not in its order. Fusion leaves out one that does not go on from those before it.",
+            ));
+        }
+        Ok(closed)
     }
 
     /// Whether it is known which way a curve of a path runs in Fusion.
