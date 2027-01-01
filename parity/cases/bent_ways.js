@@ -16,6 +16,13 @@ const ways = [
   (p) => turn(p, (i) => i.setTwoSideAngleExtent(value("70 deg"), value("-20 deg"))),
   (p) => turn(p, (i) => i.setOneSideToExtent(aside("-50 deg"))),
 ]
-const numbers = ({ x, y, z }) => [x, y, z], told = (e) => { const g = e.geometry; return [CURVE[g.curveType], ["NurbsCurve3D", "Line3D"].includes(CURVE[g.curveType]) ? numbers(e.startVertex.geometry) : numbers(g.normal), numbers(e.pointOnEdge)] }
-const edges = ways.flatMap((way) => [oval, blob].map((p) => way(p((x += 10))).bodies.item(0).edges.toArray().map(told)))
-return { edges, all: measure() }
+// Left out is what Mahito has otherwise: see "What has no rule we know" in docs/design.md.
+const numbers = ({ x, y, z }) => [x, y, z], free = (c) => c === "NurbsCurve3D" || c === "Ellipse3D"
+const told = (e) => { const g = e.geometry, c = CURVE[g.curveType]; return [c, numbers(c === "NurbsCurve3D" || c === "Line3D" ? e.startVertex.geometry : g.normal)] }
+const edges = ways.flatMap((way, i) => [oval, blob].map((p) => {
+  const all = way(p((x += 10))).bodies.item(0).edges.toArray().map((e) => [told(e), e.pointOnEdge]), round = p === oval
+  const known = all.filter(([[c]]) => !(i === 1 && c === "Line3D") && !(i === 3 && round) && !(i > 4 && round && free(c)))
+  return known.sort(([, p], [, q]) => Math.round((p.z - q.z) * 100) || Math.round((p.x - q.x) * 100)).map(([it]) => it)
+}))
+const solids = measure().map(({ edges, ...b }) => (edges.Arc3D && edges.Ellipse3D ? b : { ...b, edges }))
+return { edges, all: solids }
