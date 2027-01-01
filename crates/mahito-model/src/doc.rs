@@ -20,12 +20,13 @@ use crate::units::{Kind, Units};
 /// a curve that is held in place, for those before it to say that it needs a newer one, the fifth with materials, with
 /// where a sketch on a face or on a plane parallel to one lies, with which face a curve came or with which way a
 /// pattern goes, which they leave out, or with what is there for construction but planes parallel to an origin plane or
-/// a face, and what is built on it, a joint on a corner or on the origin of a part, or a pattern or mirror of
-/// components, or of a fillet, chamfer, shell or combine, which they do not know, or with a joint that they have beside
-/// the middle of a face, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
-/// would turn round, or with a chain of joints that is driven as in Fusion, which they would put elsewhere, or with a
-/// side of several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot
-/// read. All others are of the first.
+/// a face, and what is built on it, a joint on a corner or on the origin of a part, a pattern or mirror of components,
+/// or of a fillet, chamfer, shell or combine, a pattern that leaves copies out, goes to both sides or has none in a
+/// row, a circle whose angle none can have, which they do not know, or with a joint that they have beside the middle of
+/// a face, or with a curve from a file that looks down or an edge that runs as in Fusion, which they would turn round,
+/// or with a chain of joints that is driven as in Fusion, which they would put elsewhere, or with a side of several
+/// curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read. All others
+/// are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -785,6 +786,9 @@ pub struct Row {
     /// Which way it goes along a line or an edge, if there is more than one it could be.
     #[serde(default, skip_serializing_if = "Way::is_drawn")]
     pub way: Way,
+    /// Whether it goes to both sides of the original.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symmetric: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -796,10 +800,27 @@ pub struct Rectangular {
     /// Whether the distances are the whole length of a row and not the gap between two.
     #[serde(default)]
     pub whole: bool,
+    /// The copies that are left out, by their place in each of the two directions, counted from the original.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<[i64; 2]>,
+}
+
+impl Row {
+    /// How many of so many come before the original. To both sides an even number has one more in the way it goes.
+    pub fn before(&self, count: u32) -> u32 {
+        if self.symmetric { count.saturating_sub(1) / 2 } else { 0 }
+    }
+}
+
+impl Circular {
+    /// How many of so many come before the original: to both sides one more than after it, if it has to be.
+    pub fn before(&self, count: u32) -> u32 {
+        if self.symmetric { count / 2 } else { 0 }
+    }
 }
 
 impl Rectangular {
-    pub(crate) fn rows(&self) -> impl Iterator<Item = &Row> {
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
         std::iter::once(&self.one).chain(&self.two)
     }
 
@@ -841,6 +862,13 @@ pub struct Circular {
     /// tip of a cone, for one, and its copies have to stay where they are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward: bool,
+    /// The copies that are left out, by their place, counted from the original.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<i64>,
+    /// Whether its angle was changed to one that no circle can have, so that there is none. One from before Mahito
+    /// looked can go round further all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub impossible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1068,6 +1096,13 @@ impl Document {
         profiles.iter().any(|r| goes_on(r) == Some(true)).then_some(joined)
     }
 
+    /// Whether a number comes to 0 when it is rounded.
+    fn is_none(&self, count: &Quantity) -> bool {
+        let plain = count.expression.trim().parse().ok();
+        let value = || crate::eval::values(self).ok()?.get(&count.name).map(|(n, _)| *n);
+        plain.or_else(value).is_some_and(|n| n.round() == 0.0)
+    }
+
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
         let again = |id: &String| self.feature(id).is_some_and(|f| f.what.is_done_again());
@@ -1076,8 +1111,13 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) => true,
             What::Revolve(r) => constructed(&r.axis),
-            What::Circular(p) => constructed(&p.axis),
-            What::Rectangular(p) => p.rows().any(|row| row.way != Way::Drawn || constructed(&row.axis)),
+            What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
+            What::Rectangular(p) => {
+                let new = |row: &Row| {
+                    row.way != Way::Drawn || row.symmetric || constructed(&row.axis) || self.is_none(&row.count)
+                };
+                !p.without.is_empty() || p.rows().any(new)
+            }
             What::Joint(j) => [&j.one, &j.two].iter().any(|end| matches!(end.on, Spot::Point(_))),
             _ => false,
         };

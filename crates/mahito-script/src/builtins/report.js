@@ -63,6 +63,7 @@
     if (nothing(design) || read(design, "isValid") === false) return null;
     const all = components();
     const sum = (what) => all.reduce((n, c) => n + count(read(c, what)), 0);
+    const inside = (c, one) => (c.equals(design.rootComponent) ? "" : `${read(c, "name")}/`) + read(one, "name");
     const out = {
       components: all.length,
       occurrences: count(read(design, "rootComponent", "allOccurrences")),
@@ -84,6 +85,9 @@
         for (const key of RULE) out.expressions[`${of}.${key}`] = read(rule, key, "expression") ?? read(rule, key);
       };
       for (const c of all) {
+        for (const kind of ["rectangularPatternFeatures", "circularPatternFeatures"]) {
+          for (const f of list(read(c, "features", kind))) out.expressions[`${inside(c, f)}.suppressedElementsIds`] = String(read(f, "suppressedElementsIds") ?? "") || "none";
+        }
         const rule = read(c, "activeSheetMetalRule");
         if (rule === undefined) continue;
         const of = `${c.name}.activeSheetMetalRule`;
@@ -98,7 +102,7 @@
       out.made_of = {};
       for (const c of all) {
         for (const b of list(read(c, "bRepBodies"))) {
-          const name = (c.equals(design.rootComponent) ? "" : `${read(c, "name")}/`) + read(b, "name");
+          const name = inside(c, b);
           let key = name;
           for (let n = 2; key in out.made_of; n += 1) key = `${name} (${n})`;
           out.made_of[key] = read(b, "material", "name") ?? null;

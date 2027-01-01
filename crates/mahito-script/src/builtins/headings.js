@@ -1,7 +1,9 @@
-// What `push` and `pull` both need to say which way a row of a pattern goes in Fusion: along an edge as the first
-// of its coedges runs. And, with `inspect`, at which end of a round face a thread begins.
+// What `push` and `pull` share: how to read what may not be there, and which way a row of a pattern goes in
+// Fusion. Along an edge it goes as the first of its coedges runs. And, with `inspect`, at which end of a round face a
+// thread begins.
 (() => {
   const read = (target, name) => { try { return target[name] ?? undefined; } catch { return undefined; } };
+  const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
   const xyz = (p) => [p.x, p.y, p.z];
   // None for what is not a straight edge.
   const heading = (edge) => {
@@ -18,5 +20,5 @@
     const along = (by) => face.evaluator.getParameterAtPoint(adsk.core.Point3D.create(...from.map((v, i) => v + by * way[i])))[1].x;
     return along(0.001) < along(0) ? way.map((v) => -v) : way;
   };
-  return { read, xyz, heading, highEnd };
+  return { read, list, xyz, heading, highEnd };
 })()

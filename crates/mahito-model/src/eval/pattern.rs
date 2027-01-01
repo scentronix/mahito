@@ -20,6 +20,27 @@ pub struct Course {
 }
 
 impl Model {
+    /// Marks the circles whose angle has just become one that none can have, and those that have a good one again.
+    /// Returns the place of the first of them.
+    pub(super) fn circles_too_far(&mut self, before: &Model) -> Option<usize> {
+        let mut first = None;
+        for (i, feature) in self.doc.timeline.iter_mut().enumerate() {
+            let What::Circular(Circular { angle, impossible, .. }) = &mut feature.what else { continue };
+            let Some((now, _)) = self.values.get(&angle.name).copied() else { continue };
+            let was = before.doc.feature(&feature.id).and_then(|f| match &f.what {
+                What::Circular(p) => before.values.get(&p.angle.name).map(|(turn, _)| *turn),
+                _ => None,
+            });
+            let good = now != 0.0 && now.abs() <= std::f64::consts::TAU + 1e-9;
+            let is = !good && (*impossible || was != Some(now));
+            if is != *impossible {
+                *impossible = is;
+                first = first.or(Some(i));
+            }
+        }
+        first
+    }
+
     /// What it is about an edge that has it run this way.
     pub(crate) fn way_along(&self, component: &str, edge: &EdgeRef, way: [f64; 3]) -> Result<Way> {
         let (body, e) = self.clone().work(component).edge(&mut edge.clone())?;
@@ -37,6 +58,8 @@ impl Work<'_> {
         }
         let courses = self.courses(p)?;
         self.step.output.courses.clone_from(&courses);
+        // Of none in either direction there is the original all the same, and nothing else.
+        let none = p.rows().any(|row| self.value(&row.count).round() == 0.0);
         let (mut rows, whole_length) = (Vec::new(), p.whole);
         for (row, course) in p.rows_mut().zip(courses) {
             let why = if course.runs && matches!(row.way, Way::Read(_)) {
@@ -52,20 +75,46 @@ impl Work<'_> {
                 // Axes and single lines go as they are drawn in an older document too.
                 row.way = if row.way != Way::Drawn && course.turns { Way::Fusion } else { Way::Drawn };
             }
-            let (n, distance) = (whole(self.value(&row.count))?, self.value(&row.distance));
-            rows.push((d, n, if whole_length && n > 1 { distance / f64::from(n - 1) } else { distance }));
+            let n = whole(self.value(&row.count), 0)?;
+            let n = if none { 1 } else { n };
+            // The whole length is that to one side.
+            let (before, gaps) = (row.before(n), if row.symmetric { n / 2 } else { n - 1 });
+            let distance = self.value(&row.distance);
+            rows.push((d, if whole_length && gaps > 0 { distance / f64::from(gaps) } else { distance }, n, before));
         }
-        let (d2, n2, s2) = rows.get(1).copied().unwrap_or((V3::ZERO, 1, 0.0));
-        let (d1, n1, s1) = rows[0];
-        let moves = (0..n2)
-            .flat_map(|j| (0..n1).map(move |i| (i, j)))
-            .skip(1)
-            .map(|(i, j)| {
-                let by = d1 * (s1 * f64::from(i)) + d2 * (s2 * f64::from(j));
-                ([i.into(), j.into()], Frame::translation(by))
-            })
-            .collect();
+        let (d2, s2, n2, before2) = rows.get(1).copied().unwrap_or((V3::ZERO, 0.0, 1, 0));
+        let (d1, s1, n1, before1) = rows[0];
+        let mut moves = Vec::new();
+        for (j, i) in (0..n2).flat_map(|j| (0..n1).map(move |i| (j, i))).filter(|at| *at != (before2, before1)) {
+            let [k, l] = [i64::from(i) - i64::from(before1), i64::from(j) - i64::from(before2)];
+            if p.without.contains(&[k, l]) {
+                self.left_out.insert(moves.len());
+            }
+            moves.push(([k, l], Frame::translation(d1 * (s1 * k as f64) + d2 * (s2 * l as f64))));
+        }
         self.repeat(&p.what, moves)
+    }
+
+    /// Spares ids for the bodies of the copies that are left out and that would have been made by now.
+    pub(super) fn spare_ids(&mut self, at: usize) {
+        while let Some((_, count, nth)) = self.spares.first().copied().filter(|(before, ..)| *before <= at) {
+            self.spares.remove(0);
+            for _ in 0..count {
+                self.spare_id(nth);
+            }
+        }
+    }
+
+    /// Spares the id of the next body, for a copy that is left out. If that comes back it is a new body, as in Fusion.
+    pub(super) fn spare_id(&mut self, nth: usize) {
+        let (id, [i, j], doc) = (self.free_id(), self.places[nth], &mut self.model.doc);
+        // As the pattern grows an id can go to another copy, whose name stays.
+        if doc.copies.get(&id).is_some_and(|copy| copy.ends_with(&format!(" {}@{i},{j}", self.feature))) {
+            doc.bodies.remove(&id);
+            doc.copies.remove(&id);
+            doc.made_of.remove(&id);
+        }
+        self.spare.insert(id);
     }
 
     /// The way each row goes, for as far as it is there to look at.
