@@ -6,7 +6,7 @@
 	"description": {
 		"": "Lets an agent work in this Fusion: run scripts as single undo steps, inspect the design, capture the viewport. Listens on this machine only unless configured otherwise."
 	},
-	"version": "0.1.4",
+	"version": "0.1.5",
 	"runOnStartup": true,
 	"supportedOS": "windows|mac",
 	"editEnabled": true
