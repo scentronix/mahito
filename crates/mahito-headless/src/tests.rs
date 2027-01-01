@@ -4242,6 +4242,21 @@ fn a_chamfer_round_an_end_points_as_in_fusion() {
     assert_eq!(out, json!([ways, ways, ways]));
 }
 
+/// As measured in Fusion. Which way a pattern about a ring turns nobody has looked.
+#[test]
+fn the_axis_of_a_ring_goes_with_its_revolution() {
+    let ring = "const ring = (angle) => { const s = sketch(); circle(s, 3, 0, 1)
+        const l = root.features.revolveFeatures, i = l.createInput(prof(s), root.yConstructionAxis, NEW); i.setAngleExtent(false, value(angle))
+        return l.add(i).bodies.item(0).faces.toArray().find((f) => f.geometry.surfaceType === C.SurfaceTypes.TorusSurfaceType) };";
+    let out =
+        built(&open(), &format!("{ring} return ['-90 deg', '90 deg', '360 deg'].map((a) => ring(a).geometry.axis.y)"));
+    assert_eq!(out, json!([1, -1, -1]));
+    let part = "const l = root.features.circularPatternFeatures, face = ring('-90 deg'), i = l.createInput(collection([box(9, 9, 10, 10, '3 mm').bodies.item(0)]), face)
+        i.quantity = value('2'); i.totalAngle = value('90 deg')
+        try { l.add(i) } catch (e) { return e.code }";
+    assert_eq!(built(&open(), &format!("{ring}{part}")), "NEEDS_FUSION");
+}
+
 /// Which way the other sides of lofts point nobody has looked.
 #[test]
 fn what_is_not_known_of_the_side_of_a_loft_is_refused() {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
-use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face};
+use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face, ring_way};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
@@ -223,8 +223,9 @@ impl State {
     /// The axis of a round face, if it points the other way than in the model. There that of a cone goes away from its
     /// tip, and a mirror does not turn one over.
     pub(crate) fn turned_axis(&self, brep: &Brep, i: usize) -> Option<V3> {
-        let (Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. }) = *brep.surface(i) else { return None };
-        axis_way(&self.model, brep, i).filter(|way| way.dot(axis) < 0.0)
+        let (_, axis) = brep.surface(i).axis()?;
+        let way = axis_way(&self.model, brep, i).or_else(|| ring_way(&self.model, brep, i));
+        way.filter(|way| way.dot(axis) < 0.0)
     }
 
     fn get_face(&mut self, site: &Site, i: usize, prop: &str) -> Option<Value> {

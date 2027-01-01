@@ -136,6 +136,17 @@ pub(super) fn is_plain(loft: &Loft) -> bool {
 /// The same for what is not lofted. It is known of what these make, and of extrusions also when mirrored once.
 fn swept_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
     let (Surface::Cylinder { axis, .. } | Surface::Cone { axis, .. }) = *brep.surface(f) else { return None };
+    along_run(model, brep, f, axis)
+}
+
+/// That of a ring. Which way a pattern about one turns nobody has looked, so it is not among those of [`axis_way`].
+pub fn ring_way(model: &Model, brep: &Brep, f: usize) -> Option<V3> {
+    let Surface::Torus { axis, .. } = *brep.surface(f) else { return None };
+    along_run(model, brep, f, axis)
+}
+
+/// The way of this axis that goes with what the face was swept along.
+fn along_run(model: &Model, brep: &Brep, f: usize, axis: V3) -> Option<V3> {
     let face = &brep.solid.faces[brep.faces[f].source as usize];
     let mut names = face.label.split('#');
     let maker = |name: &str| model.doc.feature(name.split([':', '.']).next()?).map(|f| &f.what);

@@ -27,7 +27,7 @@ mod sheet;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
-pub use datum::{axis_way, find_vertex, origin_seat, vertex_ref};
+pub use datum::{axis_way, find_vertex, origin_seat, ring_way, vertex_ref};
 pub(crate) use pattern::Course;
 
 /// Why a document, or a change to one, does not work out.
