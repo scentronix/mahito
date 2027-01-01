@@ -4391,3 +4391,34 @@ fn a_face_of_what_overlaps_is_only_looked_at() {
     let refused = "NEEDS_FUSION";
     assert_eq!(said, json!([6, 12, 8, 4, true, 2, true, refused, refused, refused, refused, refused]));
 }
+
+/// Two bodies of a component have the same in common in every place where that is, and it is only worked out once.
+#[test]
+fn what_overlaps_in_a_component_does_in_its_copies() {
+    let host = open();
+    let found = built(
+        &host,
+        r#"const at = (x, turn = 0) => { const m = C.Matrix3D.create(); if (turn) m.setToRotation(turn, C.Vector3D.create(1, 2, 3), point(0, 0, 0)); m.translation = C.Vector3D.create(x, 0, 0); return m }
+        const slab = (c, x, h) => { const s = c.sketches.add(c.xYConstructionPlane); rect(s, x, 0, x + 1, 1); c.features.extrudeFeatures.addSimple(prof(s), value(h), NEW) }
+        const o = root.occurrences.addNewComponent(at(0)), c = o.component; slab(c, 0, 1); slab(c, 0.7, 2)
+        slab(c.occurrences.addNewComponent(at(0.4)).component, 0, 0.5)
+        for (const [x, turn] of [[5, 1], [10, 2.2]]) root.occurrences.addExistingComponent(c, at(x, turn))
+        const all = root.allOccurrences.toArray().flatMap((o) => o.bRepBodies.toArray()), input = design.createInterferenceInput(collection(all))
+        const found = design.analyzeInterference(input).toArray().map(({ interferenceBody: b }) => { const p = b.physicalProperties.centerOfMass; return [b.volume, p.x, p.y, p.z] })
+        const places = root.occurrences.toArray().map((o) => o.transform2)
+        return places.map((m) => [[0.3, 0.85, 0.5, 0.5], [0.3, 0.7, 0.5, 0.25], [0.35, 1.05, 0.5, 0.25]].map(([v, x, y, z]) => {
+          const p = point(x, y, z); p.transformBy(m)
+          return found.filter(([w, ...q]) => Math.abs(v - w) < 1e-9 && point(...q).distanceTo(p) < 1e-9).length
+        }))"#,
+    );
+    assert_eq!(found, json!([[1, 1, 1], [1, 1, 1], [1, 1, 1]]));
+
+    // Each is worked out once until the design changes, also one that cannot be.
+    let again = "const input = design.createInterferenceInput(collection(root.allOccurrences.toArray().flatMap((o) => o.bRepBodies.toArray())))
+        try { return design.analyzeInterference(input).count } catch (e) { return e.message }";
+    assert_eq!(host.state().common.1.len(), 3);
+    host.state().common.1.values_mut().for_each(|(_, found)| *found = Err("as it was".into()));
+    assert!(run(&host, again).as_str().is_some_and(|said| said.ends_with("could not be worked out: as it was")));
+    built(&host, "root.sketches.add(root.xYConstructionPlane)");
+    assert_eq!(run(&host, again), 9);
+}

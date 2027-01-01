@@ -1,10 +1,11 @@
 //! Distances between parts, and what they have in common.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mahito_kernel::math::WELD;
-use mahito_kernel::{Bounds, Brep, Extent, Nearest, Overlap, Shape, Solid, nearest, overlap};
+use mahito_kernel::{Bounds, Brep, Extent, Frame, Nearest, Overlap, Shape, Solid, nearest, overlap};
 use mahito_model::material::STEEL_DENSITY;
 use mahito_script::{Failure, Value};
 
@@ -30,6 +31,12 @@ impl Part {
         self.shape.get_or_init(|| Shape::new(self.brep.clone(), self.extent))
     }
 }
+
+/// Two bodies of a component, each with where it is in that.
+pub(crate) type Pair = [(Vec<String>, String); 2];
+
+/// What they have in common or why that is unknown, and where the component was then.
+pub(crate) type Common = (Frame, Result<Overlap, String>);
 
 impl State {
     /// The bodies, or the face or edge, that an argument stands for.
@@ -68,6 +75,37 @@ impl State {
             let _ = part.solid.set(body.solid.moved(&self.frame_at(&part.path)));
         }
         Ok(part.solid.get().expect("it was just set"))
+    }
+
+    /// What two parts have in common. Two in one component have the same in every place where that is, so it is only
+    /// worked out in the first, until the model changes.
+    fn in_common(&mut self, a: &Part, b: &Part) -> Got<Overlap> {
+        if self.common.0 != self.revision {
+            self.common = (self.revision, HashMap::new());
+        }
+        // In one order whichever was given first, so that the answer is one too.
+        let (p, q) = if (&a.path, &a.body) < (&b.path, &b.body) { (a, b) } else { (b, a) };
+        let shared = p.path.iter().zip(q.path.iter()).take_while(|(a, b)| a == b).count();
+        let place = self.frame_at(&p.path[..shared]);
+        let pair = [p, q].map(|part| (part.path[shared..].to_vec(), part.body.clone()));
+        if !self.common.1.contains_key(&pair) {
+            let found = overlap(p.shape(), q.shape(), [self.solid_of(p)?, self.solid_of(q)?]);
+            self.common.1.insert(pair.clone(), (place, found.map_err(|e| e.to_string())));
+        }
+        let (first, found) = &self.common.1[&pair];
+        match found {
+            Ok(Overlap::Part(brep)) if *first != place => {
+                let on = place.then(&first.inverse());
+                Ok(Overlap::Part(Box::new(Brep::of(&brep.solid.moved(&on)))))
+            }
+            Ok(found) => Ok(found.clone()),
+            Err(e) => {
+                let (a, b) = (self.full_name(a), self.full_name(b));
+                let message = format!("What {a} and {b} have in common could not be worked out: {e}");
+                Err(Failure::new("MODEL_ERROR", message)
+                    .hint("Fusion may be able to: `ma push`, then `ma fusion interference`."))
+            }
+        }
     }
 
     /// A body's name with where it is, as `ma measure` gives it: `lid:1/Body1`.
@@ -134,16 +172,7 @@ impl State {
                             {
                                 continue;
                             }
-                            // In one order whichever was given first, so that the answer is one too.
-                            let (p, q) = if (&a.path, &a.body) < (&b.path, &b.body) { (a, b) } else { (b, a) };
-                            let both = [self.solid_of(p)?, self.solid_of(q)?];
-                            let common = overlap(p.shape(), q.shape(), both).map_err(|e| {
-                                let (a, b) = (self.full_name(a), self.full_name(b));
-                                let message = format!("What {a} and {b} have in common could not be worked out: {e}");
-                                Failure::new("MODEL_ERROR", message)
-                                    .hint("Fusion may be able to: `ma push`, then `ma fusion interference`.")
-                            })?;
-                            let brep = match common {
+                            let brep = match self.in_common(a, b)? {
                                 Overlap::Nothing => continue,
                                 Overlap::Part(brep) => Some(Arc::new(*brep)),
                                 Overlap::Thin => None,
