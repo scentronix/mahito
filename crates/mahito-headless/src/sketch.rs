@@ -45,12 +45,16 @@ impl State {
     }
 
     pub(crate) fn curve_class(&self, sketch: &str, curve: &str) -> &'static str {
-        match self.model.doc.sketch(sketch).and_then(|s| s.curve(curve)).map(|c| &c.shape) {
+        let entity = self.model.doc.sketch(sketch).and_then(|s| s.curve(curve));
+        match entity.map(|c| &c.shape) {
             Some(Shape::Circle { .. }) => "fusion.SketchCircle",
             Some(Shape::Arc { .. }) => "fusion.SketchArc",
             Some(Shape::Ellipse { .. }) => "fusion.SketchEllipse",
             Some(Shape::EllipseArc { .. }) => "fusion.SketchEllipticalArc",
             Some(Shape::Spline { .. }) => "fusion.SketchFittedSpline",
+            Some(Shape::ControlSpline { .. }) if entity.is_some_and(|c| c.projected.is_some()) => {
+                "fusion.SketchFixedSpline"
+            }
             Some(Shape::ControlSpline { .. }) => "fusion.SketchControlPointSpline",
             _ => "fusion.SketchLine",
         }
@@ -83,6 +87,9 @@ impl State {
             List::Curves(id, class) => {
                 let s = self.sketch(id)?;
                 let fits = |c: &&Entity| {
+                    if matches!(c.shape, Shape::ControlSpline { .. }) && c.projected.is_some() {
+                        return matches!(*class, "fusion.SketchCurves" | "fusion.SketchFixedSplines");
+                    }
                     matches!(
                         (*class, &c.shape),
                         ("fusion.SketchCurves", _)
@@ -243,8 +250,12 @@ impl State {
                         if entity.turned {
                             curve = looks_away(curve);
                         }
-                        if let Curve3::Spline { periodic, .. } = &mut curve {
-                            *periodic = matches!(shape, Shape::Spline { closed: true, .. });
+                        if let Curve3::Spline { curve, closed, periodic } = &mut curve {
+                            let p = &curve.points;
+                            let (off, on) = (p[1] - p[0], p[p.len() - 1] - p[p.len() - 2]);
+                            // One that came from an edge runs on where it closes, unless it has a corner there.
+                            let smooth = entity.projected.is_some() && *closed && off.unit().dist(on.unit()) < 1e-6;
+                            *periodic = smooth || matches!(shape, Shape::Spline { closed: true, .. });
                         }
                         Obj::Curve(curve)
                     }
@@ -391,6 +402,7 @@ impl State {
                     "sketchEllipticalArcs" => "fusion.SketchEllipticalArcs",
                     "sketchFittedSplines" => "fusion.SketchFittedSplines",
                     "sketchControlPointSplines" => "fusion.SketchControlPointSplines",
+                    "sketchFixedSplines" => "fusion.SketchFixedSplines",
                     _ => return Ok(None),
                 };
                 Ok(Some(self.put(Obj::List(List::Curves(s.clone(), class)))))
@@ -910,7 +922,7 @@ impl State {
                 }
                 self.edit(s, true, |s| {
                     let points: Vec<String> = points.into_iter().map(|p| p.place(s)).collect();
-                    let id = s.add_curve(Shape::ControlSpline { points: points.clone(), degree });
+                    let id = s.add_curve(Shape::ControlSpline { points: points.clone(), degree, knots: Vec::new() });
                     frame(s, &points);
                     id
                 })?
@@ -1234,32 +1246,31 @@ impl State {
             if self.home(&site.body) != component || !site.path.is_empty() {
                 return Err(needs_fusion("Projecting an edge of another component"));
             }
-            let edge = &site.brep.edges[e];
             let curve = match face {
-                Some((_, forward)) => project_round(&frame, edge, forward),
-                None => project(&frame, edge),
+                Some((_, forward)) => project_round(&frame, &site.brep, e, forward),
+                None => project(&frame, &site.brep, e),
             };
             let curve = curve.ok_or_else(|| {
-                needs_fusion("Projecting an edge that does not land as a line, a circle or an ellipse of the same size")
+                needs_fusion("Projecting an edge that does not land as a line or as its own circle, ellipse or spline")
             })?;
             drawn.push((curve, self.edge_of(&site, e), face.map(|(f, _)| self.face_of(&site, f))));
         }
         let ids = self.edit(s, false, |s| {
             drawn
                 .into_iter()
-                .filter_map(|(curve, edge, face)| {
+                .map(|(curve, edge, face)| {
                     let shape = shape_of(&curve, |role, p| {
                         let near = |q: &&Point| s.at(&q.id).dist(p) < 1e-7 && q.id != "p0";
                         match s.points.iter().find(near) {
-                            Some(q) if !matches!(role, Role::Tip(_)) => q.id.clone(),
+                            Some(q) if !matches!(role, Role::Tip(_) | Role::Control(_)) => q.id.clone(),
                             _ => s.add_point(p),
                         }
-                    })?;
+                    });
                     let id = s.add_curve(shape);
                     if let Some(c) = s.curves.last_mut() {
                         (c.projected, c.face) = (Some(edge), face);
                     }
-                    Some(id)
+                    id
                 })
                 .collect::<Vec<_>>()
         })?;

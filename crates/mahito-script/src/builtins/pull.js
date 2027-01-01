@@ -158,6 +158,13 @@
     return past(angle([x, y])) <= past(angle(flat(c.endSketchPoint))) + near;
   };
 
+  // Whether a spline in a sketch has the control points of an edge, whichever way it runs.
+  const copies = (s, c, e) => {
+    const here = [...c.geometry.controlPoints], there = [...read(e.geometry, "controlPoints") ?? []].map((p) => s.modelToSketchSpace(p));
+    const same = (list) => list.length === here.length && here.every((p, i) => far([p.x, p.y], [list[i].x, list[i].y]) < 1e-5);
+    return same(there) || same(there.reverse());
+  };
+
   function sketch(component, s) {
     // A face it is on can only be asked for from before it, and what is in it only afterwards.
     s.timelineObject.rollTo(true);
@@ -219,15 +226,18 @@
         const first = [x, y].map((v, i) => flat(c.centerSketchPoint)[i] + v / size * long * Math.cos(from) + [-y, x][i] / size * it.minor * Math.sin(from));
         if (far(flat(c.endSketchPoint), first) < far(flat(c.startSketchPoint), first)) [it.start, it.end] = [it.end, it.start];
       } else if (bare(c)) {
-        const [, at, degree, , , weights] = c.geometry.getData();
-        if (degree !== at.length - 1 || weights.some((w) => Math.abs(w - 1) > 1e-9)) cannot("a spline of several pieces or with weights that is held in place in a sketch");
-        const more = ({ x, y }) => { const id = `p${next++}`; points.push({ id, at: [x, y], fixed: true }); return id; };
+        const [, at, degree, knots, , weights] = c.geometry.getData();
+        if ((!it.projected && degree !== at.length - 1) || weights.some((w) => Math.abs(w - 1) > 1e-9)) cannot("a spline of several pieces or with weights that is held in place in a sketch");
+        const more = ({ x, y }) => { const id = `p${next++}`; points.push({ id, at: [x, y], ...(it.projected ? {} : { fixed: true }) }); return id; };
         const inner = at.slice(1, -1).map(more), ends = ["startSketchPoint", "endSketchPoint"].map((name) => read(c, name));
         // One that closes by itself can be without ends. A push puts a fixed point there.
         const shut = () => points.find((p) => p.fixed && spot({ x: p.at[0], y: p.at[1] }) === spot(at[0]))?.id ?? more(at[0]);
         const [start, end] = ends.includes(undefined) ? Array(2).fill(shut()) : ends.map(point);
         it.points = [start, ...inner, end];
-        it.control = at.map((p) => [p.x, p.y]); it.degree = degree; it.fixed = true;
+        it.control = at.map((p) => [p.x, p.y]); it.degree = degree;
+        // Of one that runs on where it closes, Fusion leaves out the knots at its ends that only repeat.
+        const [low, high] = [knots[0], knots.at(-1)], full = (t) => Array(degree + 1).fill(t);
+        if (it.projected) it.knots = [...full(low), ...knots.filter((t) => t > low && t < high), ...full(high)]; else it.fixed = true;
       } else {
         const points = through(c), tried = (name, p) => { try { return c[name](p) ?? undefined; } catch { return undefined; } };
         it.points = points.map(point);
@@ -260,8 +270,8 @@
       if (c.isReference) {
         const from = read(c, "referencedEntity");
         // Edges of a face projected as a whole only tell the face.
-        const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => covers(c, s.modelToSketchSpace(e.pointOnEdge))) : from;
-        if ((plain || it.shape.startsWith("ellipse")) && kind(source) === "BRepEdge") {
+        const source = kind(from) === "BRepFace" ? list(from.edges).find((e) => (kind(c) === "SketchFixedSpline" ? copies(s, c, e) : covers(c, s.modelToSketchSpace(e.pointOnEdge)))) : from;
+        if ((plain || it.shape.startsWith("ellipse") || kind(c) === "SketchFixedSpline") && kind(source) === "BRepEdge") {
           it.projected = edge(source);
           if (source !== from) it.face = face(from);
         } else {

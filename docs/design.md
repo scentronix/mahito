@@ -252,7 +252,12 @@ of its features. Some of what all that settled:
   rule that was found, and is refused: to touch a line, one of 3 by 1.5 turned by 6.6 degrees and shifted by
   8 mm where 7 mm straight up would do. So is a line that is made perpendicular to an ellipse.
 - A sketch on a face with an ellipse in its outline has that ellipse with its centre alone: it has no lines for
-  its axes, and `majorAxisLine` is null.
+  its axes, and `majorAxisLine` is null. A spline there is a `SketchFixedSpline` with the control points of the
+  edge, which it shows none of, and `isFixed` is false. One that closes without a corner is periodic, and told
+  without the knots at its ends that only repeat, while its edge is told with all. It runs as the edge does. When the body comes to go down
+  instead of up, one that was projected by itself begins at its other end, and one that came with a closed side of
+  the body goes on as it was. What the open ones of a face do then is not the same at both ends of the body, and
+  Mahito refuses that.
 - Such a sketch goes on following its face. Where an edge becomes one of another kind, as when a slanted cut
   is made level, so does its curve, and curves come and go with the edges. In Mahito they only change kind.
   An export as DXF refuses a sketch that others have come for.

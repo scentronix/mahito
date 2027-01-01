@@ -654,6 +654,57 @@ fn ellipses_and_their_edges_run_as_in_fusion() {
     );
 }
 
+/// A sketch on the end of a body has its splines, as one curve each that Fusion holds, and they go with the body.
+#[test]
+fn a_sketch_on_a_spline_body_has_its_splines() {
+    let got = solid(
+        r#"
+        const s = sketch(); wave(s); const b = up(s).bodies.item(0), t = root.sketches.add(flat(b, "z", true)), c = t.sketchCurves.sketchFixedSplines.item(0), from = name(c.referencedEntity)
+        const drawn = s.sketchCurves.sketchFittedSplines.item(0); circle(t, 3, 1, 0.4); extrude(t.profiles.toArray().sort((p, q) => area(q) - area(p))[0], 1, JOIN)
+        const all = () => { const m = measureBody(body()), bottom = area(prof(s)); return [m.volume - 3 * bottom + 0.16 * Math.PI, m.faces, t.profiles.count, Math.abs(c.length - drawn.length), c.geometry.controlPointCount] }
+        const was = all(); drawn.fitPoints.item(3).move(vector(1, 0.5, 0))
+        return [was, all(), name(c), c.isReference, c.isFixed, t.sketchPoints.count, t.sketchCurves.sketchControlPointSplines.count, from, at(c.startSketchPoint), at(c.endSketchPoint)]"#,
+    );
+    let same = json!([0, { "Cylinder": 1, "Nurbs": 1, "Plane": 6 }, 2, 0, 20]);
+    is(&got, json!([same, same, "SketchFixedSpline", true, false, 6, 0, "BRepFace", [7, 4], [0, 2]]));
+}
+
+/// A cut that comes to slant leaves the end of a body a curve without a formula. What hangs on the splines that were
+/// there is left out then, and not made as it was.
+#[test]
+fn a_spline_that_lost_its_formula_is_not_kept_as_it_was() {
+    let got = solid(
+        r#"
+        const s = sketch(); rect(s, -10, -10, 10, 10); const c = fitted(s, [[1, 1], [4, 1.5], [5, 4], [2, 3]]); c.isClosed = true
+        const big = (s) => s.profiles.toArray().sort((p, q) => area(q) - area(p))[0]; extrude(big(s), "40 mm")
+        const i = sketch(XZ), a = line(i, point(-20, -2, 0), point(20, -2, 0)), b = line(i, a.endSketchPoint, point(20, -19, 0)), d = line(i, b.endSketchPoint, point(-20, -19, 0)); line(i, d.endSketchPoint, a.startSketchPoint)
+        const input = root.features.extrudeFeatures.createInput(prof(i), CUT); input.setSymmetricExtent(value("400 mm"), true); root.features.extrudeFeatures.add(input)
+        const t = root.sketches.add(flat(body(), "z", true)); extrude(big(t), "10 mm"); const was = [ma.issues().length, root.bRepBodies.count]
+        a.endSketchPoint.move(vector(0, -0.01, 0)); c.fitPoints.item(2).move(vector(2, 3, 0))
+        const slanted = [ma.issues().map((i) => i.name), root.bRepBodies.count], on = root.sketches.add(flat(body(), "z", true))
+        return [was, slanted, says(() => extrude(big(on), "10 mm"))]"#,
+    );
+    let why = "NEEDS_FUSION: Extrude4: A profile over an edge without a formula, which its sketch lacks, is not something Mahito's own kernel can do.";
+    assert_eq!(got, json!([[0, 2], [["Sketch3", "Extrude3"], 1], why]));
+}
+
+/// A spline that is projected runs as its edge does. When the body comes to go down, one that was projected by itself
+/// turns round, and the line from its start stays where it is.
+#[test]
+fn a_projected_spline_keeps_its_way_along_the_face() {
+    let got = solid(
+        r#"
+        const s = sketch(); wave(s); const e = up(s, 1), b = e.bodies.item(0), low = (e) => Math.abs(e.pointOnEdge.z) < 1e-6
+        const wavy = b.edges.toArray().filter((e) => !isLine(e)), all = [wavy.find(low), wavy.find((e) => !low(e))].map((edge) => {
+          const t = sketch(), c = t.project(edge).item(0); return [c, line(t, c.startSketchPoint, point(9, 9, 0))] })
+        const look = () => all.map(([c, l]) => [at(c.startSketchPoint)[0], at(c.endSketchPoint)[0], cps(c)[0][0], at(l.startSketchPoint)[0]]), was = look()
+        e.extentOne.distance.expression = "-1 cm"; const down = look(); e.extentOne.distance.expression = "1 cm"
+        return [was, down, look()]"#,
+    );
+    let was = json!([[0, 6, 0, 0], [6, 0, 6, 6]]);
+    is(&got, json!([was, [[6, 0, 6, 0], [0, 6, 0, 6]], was]));
+}
+
 /// Where Fusion makes something that Mahito has no exact way to, or nobody has looked what it is.
 #[test]
 fn what_cannot_be_made_of_them_is_refused() {

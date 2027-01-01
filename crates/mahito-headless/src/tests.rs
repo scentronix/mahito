@@ -143,14 +143,17 @@ fn a_free_form_face_is_evaluated() {
 /// Something of everything, and all of it returned.
 const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
-/// Lofts with every end there is, one of which gives a free-form face, and a body from an ellipse.
+/// Lofts with every end there is, one of which gives a free-form face, a body from an ellipse and a sketch
+/// on one from a spline.
 const CURVED: &str = r#"
     const at = (x) => [circleAt(200, 2, x), circleAt(204, 1, x)], held = []
     const f = loft(at(200), NEW, (input, [a, b]) => { a.setDirectionEndCondition(value("60 deg"), value("1")); held.push(a.endCondition, b.endCondition, input.centerLineOrRails) })
     loft([circleAt(200, 2, 210), pointAt(204, 210)], NEW, (input, [, b]) => { b.setPointTangentEndCondition(value("1")); held.push(b.endCondition) })
     held.push(loft([circleAt(200, 2, 220), pointAt(204, 220)]).loftSections.item(1).endCondition)
     const s = sketch(); s.sketchCurves.sketchEllipses.add(point(200, 230, 0), point(203, 230, 0), point(200, 231, 0))
-    return [f.loftSections, f.sideFaces.item(0).geometry, extrude(prof(s), 1).sideFaces.item(0).geometry]"#;
+    const round = sketch(); round.sketchCurves.sketchFittedSplines.add(collection([point(210, 230, 0), point(213, 230, 0), point(211, 233, 0)])).isClosed = true
+    const { sketchFixedSplines } = root.sketches.add(extrude(prof(round), 1).endFaces.item(0)).sketchCurves
+    return [f.loftSections, f.sideFaces.item(0).geometry, extrude(prof(s), 1).sideFaces.item(0).geometry, sketchFixedSplines]"#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]

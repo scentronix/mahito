@@ -2156,7 +2156,16 @@ impl Work<'_> {
                 regrouped |= !named || is_regrouped(&edge_names(brep, e), &edge.between);
                 homes.entry(of).or_insert(own);
             }
-            if let Some(curve) = project(&frame, &brep.edges[e]) {
+            if let Some(mut curve) = project(&frame, brep, e) {
+                if let (Drawn::Spline(s), None) = (&mut curve, side) {
+                    // Beside the same face it goes on the same way, whichever way the edge runs by now.
+                    let [left, right] = brep.edges[e].faces.map(|f| brep.label(f as usize));
+                    let now = (left != right).then_some(left < right);
+                    if c.ahead.zip(now).is_some_and(|(was, now)| was != now) {
+                        *s = s.reversed();
+                    }
+                    c.ahead = c.ahead.or(now);
+                }
                 match side {
                     Some(side) => {
                         let ahead = is_ahead(brep, brep.edges[e].faces[side] as usize, &frame);
@@ -2180,10 +2189,35 @@ impl Work<'_> {
                 face.at = body.brep().faces[*f].inside.array();
             }
         }
+        let now: BTreeMap<&str, bool> = round.iter().filter_map(|(id, now)| Some((id.as_str(), now.ahead?))).collect();
+        // What hangs on such a spline goes another way on the near end of a body than on the far one.
+        if s.curves.iter().any(|c| {
+            let open = c.shape.ends().is_some_and(|[a, b]| a != b) && matches!(c.shape, Shape::ControlSpline { .. });
+            let turned = c.ahead.zip(now.get(c.id.as_str())).is_some_and(|(was, now)| (was != over) != *now);
+            open && c.face.is_some() && (over || turned)
+        }) {
+            return Err(ModelError::needs_fusion("A sketch with the splines of a face that has turned over"));
+        }
         s.turned ^= over && !round.is_empty();
         let back = torn(s, &round, &drawn);
         round.iter_mut().filter(|(id, _)| back.contains(id)).for_each(|(_, now)| now.turn_back());
+        let splines: Vec<(usize, Drawn)> = drawn
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, d))| matches!(d, Drawn::Spline(_)))
+            .map(|(i, (_, d))| (i, d.clone()))
+            .collect();
         keep_ends(s, &mut drawn, &before.unwrap_or(frame), &frame);
+        // The points of a spline stay where they are too, but it begins in the other one if it runs the other way.
+        for (i, as_it_runs) in splines {
+            let (id, kept) = &mut drawn[i];
+            if kept.at(0.0).dist(as_it_runs.at(0.0)) > 1e-6
+                && let Some([start, end]) = ends_of(s, id)
+            {
+                s.set_ends(id, [end, start]);
+                *kept = as_it_runs;
+            }
+        }
         let laps = laps(s, &round);
         let was = |id: &str| s.curve(id).and_then(|c| c.ahead).map(|was| was != over);
         let ahead: BTreeMap<&str, bool> =
@@ -2208,7 +2242,7 @@ impl Work<'_> {
         drawn.extend(round.into_iter().map(|(id, round)| (id, round.drawn)));
         follow(s, drawn.iter());
         // It would stay where it was, and what is built on it would be wrong.
-        if found.iter().any(|(_, body, e)| project(&frame, &body.brep().edges[*e]).is_none()) {
+        if found.iter().any(|(_, body, e)| project(&frame, body.brep(), *e).is_none()) {
             return Err(ModelError::needs_fusion("A sketch with a curve from an edge that has no formula any more"));
         }
         s.lacks.clear();
@@ -2226,9 +2260,8 @@ impl Work<'_> {
             }
             // Also with one of them deleted, Fusion has the others.
             if edges || s.curves.iter().any(|c| c.face.is_some()) {
-                let unseen = |e: &&usize| {
-                    !has(e) && brep.edges[**e].length > 1e-6 && project(&frame, &brep.edges[**e]).is_none()
-                };
+                let unseen =
+                    |e: &&usize| !has(e) && brep.edges[**e].length > 1e-6 && project(&frame, brep, **e).is_none();
                 self.step.output.unseen = own.iter().filter(unseen).map(|e| brep.edges[*e].points.clone()).collect();
             }
         }
@@ -3931,7 +3964,8 @@ fn whole(n: f64, least: u32) -> Result<u32> {
 }
 
 /// An edge's shadow on a sketch plane, if it is one a sketch can hold.
-pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
+pub fn project(plane: &Frame, brep: &Brep, e: usize) -> Option<Drawn> {
+    let edge = &brep.edges[e];
     let curve = match &edge.curve {
         EdgeCurve::Line => {
             let (a, b) = (plane.flat(edge.points[0]), plane.flat(edge.points[edge.points.len() - 1]));
@@ -3957,14 +3991,30 @@ pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
             let (c, major) = (plane.flat(frame.o), v2(long.x, long.y));
             return Some(Drawn::Oval(Oval { c, major, minor, start, sweep: *sweep }));
         }
+        // What Fusion makes of a cut inside a free-form face is its own.
+        EdgeCurve::Free if !edge.inside => {
+            let mut spline = brep.exact(e).filter(|s| !s.is_rational())?;
+            let high = plane.local(spline.points[0]).z;
+            if spline.points.iter().any(|p| (plane.local(*p).z - high).abs() > 1e-7) {
+                return None;
+            }
+            for p in &mut spline.points {
+                let at = plane.flat(*p);
+                *p = v3(at.x, at.y, 0.0);
+            }
+            spline.weights.fill(1.0);
+            let (from, to) = spline.range();
+            spline.knots.iter_mut().for_each(|k| *k = (*k - from) / (to - from));
+            return Some(Drawn::Spline(spline));
+        }
         _ => return None,
     };
     Some(curve.into())
 }
 
 /// The same of an edge that comes with a face, which lies on its left if the way round that is `forward`.
-pub fn project_round(plane: &Frame, edge: &mahito_kernel::Edge, forward: bool) -> Option<Drawn> {
-    Some(Rounding::new(project(plane, edge)?, plane, edge, forward, None).drawn)
+pub fn project_round(plane: &Frame, brep: &Brep, e: usize, forward: bool) -> Option<Drawn> {
+    Some(Rounding::new(project(plane, brep, e)?, plane, &brep.edges[e], forward, None).drawn)
 }
 
 /// The ends of the axes of an ellipse, in the order a sketch has them.
@@ -3979,12 +4029,14 @@ pub enum Role {
     End(usize),
     /// An end of an axis.
     Tip(usize),
+    /// A control point of a spline between its ends.
+    Control(usize),
 }
 
 /// What a sketch has for a curve, with the points it asks for.
-pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Option<Shape> {
+pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Shape {
     let ends = |at: &mut dyn FnMut(Role, V2) -> String| [0, 1].map(|i| at(Role::End(i), drawn.at(i as f64)));
-    Some(match drawn {
+    match drawn {
         Drawn::Plain(Curve::Line { .. }) => {
             let [start, end] = ends(&mut at);
             Shape::Line { start, end }
@@ -4009,13 +4061,22 @@ pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Option
             let centre = at(Role::Centre, o.c);
             Shape::EllipseArc { centre, start, end, major: [o.major.x, o.major.y], minor: o.minor }
         }
-        Drawn::Spline(_) => return None,
-    })
+        Drawn::Spline(s) => {
+            let last = s.points.len() - 1;
+            let flat = |p: &V3| v2(p.x, p.y);
+            let start = at(Role::End(0), flat(&s.points[0]));
+            let inner = (1..last).map(|i| at(Role::Control(i), flat(&s.points[i]))).collect::<Vec<_>>();
+            let closed = s.points[0].dist(s.points[last]) < 1e-6;
+            let end = if closed { start.clone() } else { at(Role::End(1), flat(&s.points[last])) };
+            let points = [vec![start], inner, vec![end]].concat();
+            Shape::ControlSpline { points, degree: s.degree, knots: s.knots.clone() }
+        }
+    }
 }
 
-/// Turns lines round that are drawn along their edges, as an edge can come to run the other way than it did: those
-/// with a point in common have to meet in it, and if they do both ways, each end goes to the place that is nearer to
-/// where it was. Curves that are round go by the lines, in `follow`.
+/// Turns lines and splines round that are drawn along their edges, as an edge can come to run the other way than it
+/// did: those with a point in common have to meet in it, and if they do both ways, each end goes to the place that is
+/// nearer to where it was. Curves that are round go by those, in `follow`.
 fn keep_ends(s: &Sketch, curves: &mut [(String, Drawn)], before: &Frame, now: &Frame) {
     let ends: Vec<Option<[&String; 2]>> = curves.iter().map(|(id, _)| s.curve(id)?.shape.ends()).collect();
     let mut at: BTreeMap<&String, Vec<usize>> = BTreeMap::new();
@@ -4061,8 +4122,10 @@ fn keep_ends(s: &Sketch, curves: &mut [(String, Drawn)], before: &Frame, now: &F
             (None, None) => continue,
         };
         for (i, _) in group.iter().zip(turned).filter(|(_, turn)| *turn) {
-            if let Drawn::Plain(Curve::Line { a, b }) = &mut curves[*i].1 {
-                std::mem::swap(a, b);
+            match &mut curves[*i].1 {
+                Drawn::Plain(Curve::Line { a, b }) => std::mem::swap(a, b),
+                Drawn::Spline(s) => *s = s.reversed(),
+                _ => {}
             }
         }
     }
@@ -4077,7 +4140,8 @@ const FELL_APART: &str = "What goes by the outline of a face that has come apart
 
 /// A curve that came with a face, as it is drawn now.
 struct Rounding {
-    /// A line begins where its way round the face does. What is round turns as it always does.
+    /// A line begins where its way round the face does. What is round turns as it always does, and a spline runs as
+    /// its edge does.
     drawn: Drawn,
     /// Which of its ends is where that way begins.
     first: usize,
@@ -4313,13 +4377,13 @@ fn turn_measures(s: &mut Sketch, turned: &BTreeSet<String>, laps: &[Lap]) {
 fn follow<'a>(s: &mut Sketch, curves: impl Iterator<Item = &'a (String, Drawn)>) {
     let curves: Vec<(&String, Shape, &Drawn)> =
         curves.filter_map(|(id, drawn)| Some((id, s.curve(id)?.shape.clone(), drawn))).collect();
-    let is_line = |shape: &Shape| matches!(shape, Shape::Line { .. });
-    let straight = |drawn: &Drawn| matches!(drawn, Drawn::Plain(Curve::Line { .. }));
+    let is_kept = |shape: &Shape| matches!(shape, Shape::Line { .. } | Shape::ControlSpline { .. });
+    let stays = |drawn: &Drawn| matches!(drawn, Drawn::Plain(Curve::Line { .. }) | Drawn::Spline(_));
     // Where those that stay what they are take their ends.
     let mut taken: Vec<(String, V2)> = Vec::new();
-    for (_, was, drawn) in curves.iter().filter(|(_, was, drawn)| is_line(was) == straight(drawn)) {
+    for (_, was, drawn) in curves.iter().filter(|(_, was, drawn)| is_kept(was) == stays(drawn)) {
         let ends = was.ends().into_iter().flatten().zip([0.0, 1.0]);
-        if is_line(was) {
+        if is_kept(was) {
             taken.extend(ends.map(|(id, t)| (id.clone(), drawn.at(t))));
         }
     }
@@ -4339,6 +4403,10 @@ fn follow<'a>(s: &mut Sketch, curves: impl Iterator<Item = &'a (String, Drawn)>)
                 std::mem::swap(a, b);
             }
         }
+        let inner = match (was, drawn) {
+            (Shape::ControlSpline { points, .. }, Drawn::Spline(s)) if points.len() == s.points.len() => &points[..],
+            _ => &[],
+        };
         let (centre, tips) = match was {
             Shape::Circle { centre, .. } | Shape::Arc { centre, .. } | Shape::EllipseArc { centre, .. } => {
                 (Some(centre), None)
@@ -4349,7 +4417,9 @@ fn follow<'a>(s: &mut Sketch, curves: impl Iterator<Item = &'a (String, Drawn)>)
         let shape = shape_of(drawn, |role, at| {
             let known = match role {
                 Role::Centre => centre.map(String::as_str),
-                Role::End(i) => ends.map(|ends| ends[i]),
+                // One that was closed had one point for both.
+                Role::End(i) => ends.filter(|ends| i == 0 || ends[0] != ends[1]).map(|ends| ends[i]),
+                Role::Control(i) => inner.get(i).map(String::as_str),
                 Role::Tip(i) => tips.map(|tips| tips[i].as_str()),
             };
             if let Some(p) = known.and_then(|id| s.points.iter_mut().find(|p| p.id == id)) {
@@ -4362,7 +4432,7 @@ fn follow<'a>(s: &mut Sketch, curves: impl Iterator<Item = &'a (String, Drawn)>)
             }
             id
         });
-        if let (Some(shape), Some(c)) = (shape, s.curves.iter_mut().find(|c| c.id == **id)) {
+        if let Some(c) = s.curves.iter_mut().find(|c| c.id == **id) {
             c.shape = shape;
         }
     }
@@ -4392,7 +4462,7 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, bodies: &[Arc<Body>], brep:
     let mut joints: Vec<(V2, String)> = Vec::new();
     let face = face_ref(bodies.iter(), brep, f, &Frame::WORLD);
     for (e, forward) in brep.faces[f].loops.iter().flatten() {
-        let Some(drawn) = project_round(plane, &brep.edges[*e as usize], *forward) else { continue };
+        let Some(drawn) = project_round(plane, brep, *e as usize, *forward) else { continue };
         let shape = shape_of(&drawn, |role, p| {
             let known = joints.iter().find(|(q, _)| matches!(role, Role::End(_)) && q.dist(p) < 1e-6);
             if let Some((_, id)) = known {
@@ -4404,7 +4474,6 @@ pub fn draw_face(sketch: &mut Sketch, plane: &Frame, bodies: &[Arc<Body>], brep:
             }
             id
         });
-        let Some(shape) = shape else { continue };
         let id = sketch.fresh("c");
         let projected = Some(edge_ref(bodies.iter(), brep, *e as usize, &Frame::WORLD));
         sketch.curves.push(Entity {
