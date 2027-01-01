@@ -1732,12 +1732,13 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
             let halves = &solid.faces[faces[*f as usize].source as usize].halves;
             halves.iter().any(|p| p.dist(solid.points[v as usize]) < 1e-6)
         };
-        // Where a border is a point, an edge ends on both sides of it.
-        let tip = |f: &u32| {
-            solid.faces[faces[*f as usize].source as usize].surface.free().is_some_and(|s| {
+        // Where a border is a point, an edge ends on both sides of it, as at the tip of a cone.
+        let tip = |f: &u32| match &solid.faces[faces[*f as usize].source as usize].surface {
+            Surface::Cone { o, .. } => o.dist(solid.points[v as usize]) < 1e-6,
+            surface => surface.free().is_some_and(|s| {
                 let mut poles = SIDES.into_iter().filter(|side| s.is_pole(*side));
                 poles.any(|side| s.on_side(side, s.range(1 - side.0).0).p.dist(solid.points[v as usize]) < 1e-6)
-            })
+            }),
         };
         // Two surfaces that are level in a point can cross along two lines there, and an edge goes from one
         // to the other.

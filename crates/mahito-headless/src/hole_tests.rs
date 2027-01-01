@@ -77,6 +77,17 @@ fn a_hole_is_placed_by_edges_a_centre_a_corner_or_a_point() {
     );
 }
 
+/// The edge of the plate goes through the tip, where two straight edges meet.
+#[test]
+fn a_hole_on_an_edge_halves_its_tip() {
+    let got = script(
+        r#"
+        block(FLAT); put(6, (i) => i.setPositionOnEdge(top(), edgeAt(2.5, 0), 1)); const m = measure()[0]
+        return [m.volume, m.area, m.edges, body().vertices.toArray().some((v) => v.geometry.distanceTo(point(2.5, 0, 0.31974181)) < 1e-8)]"#,
+    );
+    is(&got, json!([19.9208197, 58.14071868, { "Arc3D": 2, "Line3D": 17 }, true]));
+}
+
 /// Each keeps to what holds it, and a point to the middle of its face.
 #[test]
 fn a_hole_follows_its_face() {

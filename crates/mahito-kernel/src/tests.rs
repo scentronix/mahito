@@ -110,6 +110,19 @@ fn cone_cut_by(cut: &Solid) -> Vec<&'static str> {
 }
 
 #[test]
+fn a_cone_that_is_halved_through_its_tip_has_two_edges_there() {
+    let side = Profile::new(vec![vec![
+        (Curve::Line { a: v2(0.0, 0.0), b: v2(1.0, 0.0) }, label("base")),
+        (Curve::Line { a: v2(1.0, 0.0), b: v2(0.0, 2.0) }, label("slope")),
+        (Curve::Line { a: v2(0.0, 2.0), b: v2(0.0, 0.0) }, label("axis")),
+    ]]);
+    let cone = revolve(&mut Registry::default(), &Frame::WORLD, &side, 0.0, TAU, &ends()).unwrap();
+    let b = Brep::of(&combine(&cone, &cuboid(v3(-5.0, -5.0, -1.0), v3(0.0, 5.0, 5.0)), Op::Difference).unwrap());
+    assert_eq!(counts(&b), (3, 4, 3));
+    assert_eq!(b.edges.iter().filter(|e| e.kind() == "Line3D").count(), 3);
+}
+
+#[test]
 fn a_curve_close_to_a_circle_is_none() {
     // Along its axis a plane cuts a cone in hyperbolas, however straight or short they are.
     for off in [0.003, 0.01, 0.06, 0.3, 0.7, 1.2, 1.45, 1.49] {

@@ -9,7 +9,7 @@ const put = (set, depth = "5 mm") => { const i = holes.createSimpleInput(value("
 const kind = (h) => h.holePositionDefinition.objectType.split("::").at(-1), says = (f) => { try { f(); return true } catch { return false } }
 const one = put((i) => i.setPositionByPlaneAndOffsets(top(), point(1, 1, 1), edgeAt(0, 2), value("12 mm")))
 const two = put((i) => i.setPositionByPlaneAndOffsets(top(), point(4, 3, 1), edgeAt(5, 2), value("9 mm"), edgeAt(2.5, 4), value("7 mm")))
-const mid = put((i) => { i.tipAngle = value("180 deg"); i.setPositionOnEdge(top(), edgeAt(2.5, 0), F.HoleEdgePositions.EdgeMidPointPosition) })
+const mid = put((i) => i.setPositionOnEdge(top(), edgeAt(2.5, 0), F.HoleEdgePositions.EdgeMidPointPosition))
 const at = put((i) => i.setPositionByPoint(top(), point(2.5, 2, 1)))
 const to = put((i) => { i.setPositionByPoint(top(), point(1, 3, 1)); i.setOneSideToExtent(flat(plate, "z", false), false) }, null)
 return [[one, two, mid, at, to].map((h) => [kind(h), own(h)]), says(() => one.holePositionDefinition.edgeTwo.length), says(() => two.holePositionDefinition.edgeTwo.length), measure()]
