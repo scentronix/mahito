@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile, Ways};
+use crate::freeform::{FreeForm, Shape};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::Nurbs;
 use crate::sew::{Cap, Patch};
@@ -103,6 +104,25 @@ keep!(struct Path { pieces, closed });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
+
+/// The rest of it is worked out from what makes it.
+impl Keep for FreeForm {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self.shape() {
+            Shape::Spline(s) => s.put(out),
+        }
+    }
+
+    fn take(from: &mut &[u8]) -> Option<FreeForm> {
+        Some(Nurbs::take(from)?.into())
+    }
+
+    fn is_exactly(&self, other: &FreeForm) -> bool {
+        match (self.shape(), other.shape()) {
+            (Shape::Spline(one), Shape::Spline(other)) => one.is_exactly(other),
+        }
+    }
+}
 
 /// The rest of it is worked out from these.
 impl Keep for Nurbs {
@@ -357,7 +377,7 @@ mod tests {
             Surface::Cone { o, axis, half: 0.5 },
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
-            Surface::Free(Arc::new(bow)),
+            Surface::Free(bow.into()),
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();
             assert!(back.is_exactly(&surface), "{surface:?} became {back:?}");

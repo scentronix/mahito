@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::freeform::{self, FreeForm, SIDES};
 use crate::math::{Frame, V2, V3, WELD, least_step, v2, v3};
-use crate::nurbs::{self, Nurbs, SIDES};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Surface {
@@ -35,7 +35,7 @@ pub enum Surface {
         minor: f64,
     },
     /// Any other shape.
-    Free(Arc<Nurbs>),
+    Free(Arc<FreeForm>),
 }
 
 use Surface::*;
@@ -58,24 +58,24 @@ fn parallel(a: V3, b: V3) -> bool {
 // them, so that they stay small and quick for the other surfaces.
 
 #[inline(never)]
-fn free_dist(s: &Nurbs, p: V3) -> f64 {
+fn free_dist(s: &FreeForm, p: V3) -> f64 {
     s.off(p, &s.foot(p, None)).0
 }
 
 #[inline(never)]
-fn free_normal(s: &Nurbs, p: V3) -> V3 {
+fn free_normal(s: &FreeForm, p: V3) -> V3 {
     let foot = s.foot(p, None);
     s.normal_at(foot.u, foot.v)
 }
 
 #[inline(never)]
-fn free_uv(s: &Nurbs, p: V3) -> (Option<f64>, f64) {
+fn free_uv(s: &FreeForm, p: V3) -> (Option<f64>, f64) {
     let foot = s.foot(p, None);
     (Some(foot.u), foot.v)
 }
 
 #[inline(never)]
-fn free_at(s: &Nurbs, u: f64, v: f64) -> (V3, f64) {
+fn free_at(s: &FreeForm, u: f64, v: f64) -> (V3, f64) {
     let s = s.at(u, v);
     (s.p, s.du.cross(s.dv).len())
 }
@@ -97,7 +97,7 @@ impl Surface {
     }
 
     /// The surface itself if it is a free-form one.
-    pub fn free(&self) -> Option<&Nurbs> {
+    pub fn free(&self) -> Option<&FreeForm> {
         match self {
             Free(s) => Some(s),
             _ => None,
@@ -463,7 +463,7 @@ pub(crate) fn settle_near(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 
 
 /// The places on these surfaces of a point that is on all of them, for what is a short way from it.
 pub(crate) fn places(p: V3, surfaces: &[&Surface]) -> Vec<Place> {
-    let foot = |s: &Nurbs| s.foot(p, None);
+    let foot = |s: &FreeForm| s.foot(p, None);
     surfaces.iter().map(|s| s.free().map(foot).map(|foot| (foot.u, foot.v))).collect()
 }
 
@@ -474,7 +474,7 @@ fn settle_free(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 {
     // How far from a border a point can be that belongs on it, as a part of the surface's size.
     const REACH: f64 = 0.03;
     let mut near: Vec<(f64, f64)> = Vec::with_capacity(surfaces.len());
-    let mut borders: Vec<(&Nurbs, nurbs::Side, f64)> = Vec::new();
+    let mut borders: Vec<(&FreeForm, freeform::Side, f64)> = Vec::new();
     let mut done = vec![false; surfaces.len()];
     for (i, surface) in surfaces.iter().enumerate() {
         let Some(s) = surface.free() else {
@@ -485,10 +485,10 @@ fn settle_free(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 {
         near.push((foot.u, foot.v));
         let reach = REACH * s.size();
         // Where both ways round close, a point on the one seam can be near the other.
-        let mut seams: Vec<(f64, nurbs::Side, f64)> = Vec::new();
+        let mut seams: Vec<(f64, freeform::Side, f64)> = Vec::new();
         // And two halves of a dome have both their borders in common, which meet at its tip.
-        let mut common: Vec<(f64, nurbs::Side, f64, usize)> = Vec::new();
-        let known = |borders: &[(&Nurbs, nurbs::Side, f64)], side: nurbs::Side| {
+        let mut common: Vec<(f64, freeform::Side, f64, usize)> = Vec::new();
+        let known = |borders: &[(&FreeForm, freeform::Side, f64)], side: freeform::Side| {
             borders.iter().any(|(b, k, _)| std::ptr::eq(*b, s) && *k == side)
         };
         for side in SIDES.into_iter().filter(|side| !s.is_pole(*side)) {
@@ -520,7 +520,7 @@ fn settle_free(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 {
             }
         }
         for &(far, side, t, j) in &common {
-            let nearer = |c: &(f64, nurbs::Side, f64, usize)| c.3 == j && c.1.0 == side.0 && c.0.max(WELD) < far;
+            let nearer = |c: &(f64, freeform::Side, f64, usize)| c.3 == j && c.1.0 == side.0 && c.0.max(WELD) < far;
             if !common.iter().any(nearer) && !known(&borders, side) {
                 borders.push((s, side, t));
             }

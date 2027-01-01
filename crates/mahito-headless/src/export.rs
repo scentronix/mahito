@@ -244,12 +244,12 @@ impl Step {
         })
     }
 
-    fn free_form(&mut self, s: &Nurbs) -> usize {
+    fn free_form(&mut self, closed: [bool; 2], s: &Nurbs) -> usize {
         let along_v = s.count()[1];
         let control: Vec<usize> = s.points().iter().map(|p| self.point(*p)).collect();
         let rows: Vec<String> = control.chunks(along_v).map(refs).collect();
         let [du, dv] = s.degree();
-        let [closed_u, closed_v] = s.closed().map(logical);
+        let [closed_u, closed_v] = closed.map(logical);
         let shape = format!("{du},{dv},({}),.UNSPECIFIED.,{closed_u},{closed_v},.F.", rows.join(","));
         let [(times_u, knots_u), (times_v, knots_v)] = s.knots().map(multiplicities);
         let knots = format!("{times_u},{times_v},{knots_u},{knots_v},.UNSPECIFIED.");
@@ -272,7 +272,7 @@ impl Step {
         let surface = brep.surface(f);
         let agrees = surface.normal(face.inside).dot(out) > 0.0;
         match *surface {
-            Surface::Free(ref s) => (self.free_form(s), agrees),
+            Surface::Free(ref s) => (self.free_form(s.closed(), &s.nurbs()), agrees),
             Surface::Plane { .. } => {
                 let at = self.placement(&Frame::from_normal(face.inside, out));
                 (self.add(format!("PLANE('',#{at})")), true)

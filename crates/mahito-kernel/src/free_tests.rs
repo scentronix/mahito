@@ -1,7 +1,6 @@
 //! Bodies with free-form faces. The numbers come from Fusion 2707.1.38 unless something else is said.
 
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
 
 use crate::surface::Flat;
 use crate::*;
@@ -1103,7 +1102,7 @@ fn a_face_that_cannot_be_measured() {
     let mut body = twist();
     let face = body.faces.iter_mut().find(|f| f.surface.free().is_some()).unwrap();
     let line = |z: f64| NurbsCurve { weights: vec![1.0, 1e200], ..NurbsCurve::line(v3(2.0, -2.0, z), v3(2.0, 2.0, z)) };
-    face.surface = Surface::Free(Arc::new(Nurbs::over(&[line(0.0), line(3.0)], 1, clamped(1, &[])).unwrap()));
+    face.surface = Surface::Free(Nurbs::over(&[line(0.0), line(3.0)], 1, clamped(1, &[])).unwrap().into());
     let said = Brep::of(&body).check_measures().unwrap_err();
     assert_eq!(said, KernelError::Unsupported("A face too uneven to be measured".into()));
 }

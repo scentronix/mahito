@@ -6,8 +6,9 @@ use std::sync::OnceLock;
 
 use crate::boolean::ring;
 use crate::clearance::Extent;
+use crate::freeform::{FreeForm, SIDES, Side};
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
-use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
+use crate::nurbs::NurbsCurve;
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, Place, Surface, circles_shared, places, settle, settle_near};
 
@@ -696,7 +697,7 @@ impl Brep {
     }
 
     /// Whether a point of a free-form surface is on the face, which its parameters say best.
-    fn over_free(&self, s: &Nurbs, f: usize, p: &V3, at: V2) -> bool {
+    fn over_free(&self, s: &FreeForm, f: usize, p: &V3, at: V2) -> bool {
         self.faces[f].facets.iter().any(|&i| {
             let facet = &self.solid.facets[i as usize];
             let bounds = self.solid.facet_bounds(facet);
@@ -760,7 +761,7 @@ pub(crate) fn seams(solid: &Solid) -> Seams {
 }
 
 /// Where the middle of a facet is on its surface.
-pub(crate) fn centre(s: &Nurbs, facet: &Facet, points: &[V3]) -> V2 {
+pub(crate) fn centre(s: &FreeForm, facet: &Facet, points: &[V3]) -> V2 {
     let sum = facet.loops[0].iter().fold(V3::ZERO, |sum, &v| sum + points[v as usize]);
     let foot = s.foot(sum * (1.0 / facet.loops[0].len() as f64), None);
     v2(foot.u, foot.v)
@@ -776,7 +777,7 @@ struct SideRun {
 
 /// The sides of a facet in the parameters of its surface, in the order of its edges. Where that
 /// closes, they are on the same side of the seam as the facet is.
-fn sheet(s: &Nurbs, facet: &Facet, points: &[V3]) -> Vec<SideRun> {
+fn sheet(s: &FreeForm, facet: &Facet, points: &[V3]) -> Vec<SideRun> {
     let centre = facet.at;
     let mut out: Vec<SideRun> = Vec::new();
     for ring in &facet.loops {
@@ -831,7 +832,7 @@ fn off(surface: &Surface, place: Place, p: V3) -> f64 {
 /// A piece of a border of a surface. Two surfaces that meet there can be so level with one another that nothing
 /// else says where.
 struct Border<'a> {
-    s: &'a Nurbs,
+    s: &'a FreeForm,
     side: Side,
     from: (V3, f64),
     to: (V3, f64),
@@ -839,7 +840,7 @@ struct Border<'a> {
 
 impl Border<'_> {
     /// The one that both points are on, if there is one.
-    fn through(s: &Nurbs, near: (f64, f64), a: V3, b: V3) -> Option<Border<'_>> {
+    fn through(s: &FreeForm, near: (f64, f64), a: V3, b: V3) -> Option<Border<'_>> {
         let feet = [a, b].map(|p| s.place_of(p, near));
         SIDES.into_iter().filter(|side| !s.is_pole(*side)).find_map(|side| {
             let along = |i: usize| {
@@ -1049,7 +1050,7 @@ impl Path {
 impl SideRun {
     /// What to integrate along for this side. Between facets of one face any line will do that both
     /// go along, and a border of the surface is straight; a cut goes through its nodes.
-    fn paths(&self, s: &Nurbs, cut: Option<&[[V3; NODES]]>) -> Vec<Path> {
+    fn paths(&self, s: &FreeForm, cut: Option<&[[V3; NODES]]>) -> Vec<Path> {
         let mut out = Vec::with_capacity(2);
         if self.corner.dist(self.from) > 0.0 {
             out.push(Path::Straight(self.corner, self.from));
@@ -1086,7 +1087,7 @@ impl SideRun {
 
 /// Adds `∮ G dv` along a path over a free-form surface, where G is the integral along u from
 /// `from`. Between knots everything is smooth, so that is what is integrated over at a time.
-fn path_integral(rule: &Rule, s: &Nurbs, path: &Path, from: f64, base: V3, out: &mut Sums) {
+fn path_integral(rule: &Rule, s: &FreeForm, path: &Path, from: f64, base: V3, out: &mut Sums) {
     let mut stops = vec![0.0, 1.0];
     for dir in 0..2 {
         let of = |t: f64| {
@@ -1201,7 +1202,7 @@ fn bulge(edge: &Edge, on: &[&Surface; 2], axes: &[V3], mut take: impl FnMut(V3))
 
 /// The curve of a surface where one of its parameters stands still, if it runs within 1e-6 cm of the
 /// points and, between them, of both surfaces.
-fn still(s: &Nurbs, points: &[V3], on: &[&Surface; 2]) -> Option<NurbsCurve> {
+fn still(s: &FreeForm, points: &[V3], on: &[&Surface; 2]) -> Option<NurbsCurve> {
     let mut last = s.foot(points[points.len() / 2], None);
     let middle = last;
     let mut feet = vec![v2(0.0, 0.0); points.len()];
@@ -1812,10 +1813,10 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     let n = points.len();
     let (first, last) = (points[0], points[n - 1]);
     let closed = vertices[0] == vertices[1];
-    let within = |s: &Nurbs| {
+    let within = |s: &FreeForm| {
         let at = s.foot(points[n / 2], None);
         let ends = |side: Side| ([at.u, at.v][side.0] - s.end(side)).abs() < 1e-6;
-        !s.degree().contains(&1) && !SIDES.into_iter().any(ends)
+        !s.is_ruled() && !SIDES.into_iter().any(ends)
     };
     let inside = surfaces.iter().filter_map(|s| s.free()).any(within);
     let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length, inside };
@@ -1982,7 +1983,7 @@ fn onward(points: Vec<V3>, surfaces: [&Surface; 2]) -> Vec<V3> {
 }
 
 /// How far points are along a surface where only one of its parameters changes. None if both do.
-fn along_a_line(s: &Nurbs, points: &[V3]) -> Option<Vec<f64>> {
+fn along_a_line(s: &FreeForm, points: &[V3]) -> Option<Vec<f64>> {
     let mut feet = Vec::with_capacity(points.len());
     for p in points {
         let foot = s.foot(*p, None);

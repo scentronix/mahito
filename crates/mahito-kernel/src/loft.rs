@@ -858,6 +858,7 @@ fn aimed(ring: &Ring, row: &Row, angle: f64, long: f64) -> Row {
 mod tests {
     use super::*;
     use crate::brep::Edge;
+    use crate::freeform::FreeForm;
     use crate::{Brep, Registry, Solid, Ways, sew};
 
     fn named(curves: impl IntoIterator<Item = Curve>) -> Loop {
@@ -1303,7 +1304,7 @@ mod tests {
     }
 
     /// The volume between a surface and the origin.
-    fn below(s: &Nurbs) -> f64 {
+    fn below(s: &FreeForm) -> f64 {
         const PLACES: [(f64, f64); 5] = [
             (-0.906179845938664, 0.23692688505618908),
             (-0.5384693101056831, 0.47862867049936647),
@@ -1312,7 +1313,7 @@ mod tests {
             (0.906179845938664, 0.23692688505618908),
         ];
         let along = |dir: usize| -> Vec<(f64, f64)> {
-            let knots = &s.knots()[dir];
+            let knots = &s.nurbs().knots()[dir].to_vec();
             let spans = knots.windows(2).filter(|w| w[1] > w[0]);
             let parts =
                 spans.flat_map(|w| (0..8).map(|i| (w[0] + (w[1] - w[0]) * f64::from(i) / 8.0, (w[1] - w[0]) / 16.0)));

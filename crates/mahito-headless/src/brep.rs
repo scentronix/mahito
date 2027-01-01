@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
-use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
+use mahito_kernel::{Brep, EdgeCurve, Frame, FreeForm, Surface, V2, V3, tangent_chain, v2};
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
 use mahito_model::eval::{edge_ref, face_ref, find_edge, follow_edge, follow_face};
 use mahito_script::{Failure, Value};
@@ -450,7 +450,7 @@ impl State {
     }
 
     /// Between points of a free-form face and their parameters.
-    fn evaluate(&mut self, site: &Site, i: usize, s: &Nurbs, name: &str, args: &Args) -> Got<Option<Value>> {
+    fn evaluate(&mut self, site: &Site, i: usize, s: &FreeForm, name: &str, args: &Args) -> Got<Option<Value>> {
         let list = || match args.get(0) {
             Some(Value::List(items)) => Ok(items),
             _ => Err(args.wrong(0, "an array")),
