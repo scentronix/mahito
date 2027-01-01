@@ -274,6 +274,8 @@ pub(crate) struct State {
     revision: u64,
     profiles: HashMap<String, (u64, Vec<Arc<Found>>)>,
     placed: HashMap<Standing, (Arc<Solid>, Arc<Brep>)>,
+    /// What pairs of bodies have in common, as of a revision.
+    common: (u64, HashMap<measure::Pair, measure::Common>),
 }
 
 /// A solid by its address, and where it stands by the bits of its matrix.
@@ -314,6 +316,7 @@ impl Headless {
             revision: 0,
             profiles: HashMap::new(),
             placed: HashMap::new(),
+            common: Default::default(),
         }))
     }
 
