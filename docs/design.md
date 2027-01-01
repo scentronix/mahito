@@ -317,6 +317,8 @@ of its features. Some of what all that settled:
   where it is, as if the two were tied together.
 - `createPath` follows a single curve until more than one goes on. A collection it takes as it is, also when
   it is told to chain.
+- Round a corner of less than a degree a sweep does not go on: from 1.02 degrees the sides are cut off half
+  way, and at 0.95 both end square and share no more than an edge. So those are refused.
 - With its profile at an end of an open path, a sweep has one distance, and it is `distanceOne` that sets
   it. A `distanceTwo` is ignored without a word. Its parameter is an `AgainstDistance` if the path goes
   against the normal of the profile's plane. A distance above 1 goes on past the end of the path in

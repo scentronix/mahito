@@ -1515,6 +1515,7 @@ fn a_sweep_says_what_it_cannot_do() {
         ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3, 0.4), a.endSketchPoint, 1); return sweep(disc, a)".into(), "MODEL_ERROR", "too tight"),
         ("const a = line(s, P(0, 0), P(3, 0)); line(s, a.endSketchPoint, P(1, 0)); return sweep(disc, a)".into(), "MODEL_ERROR", "folds back"),
         ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3.5, 2), a.endSketchPoint, 1); return sweep(disc, a)".into(), "NEEDS_FUSION", "corner between an arc"),
+        ("const a = line(s, P(0, 0), P(3, 0)); line(s, a.endSketchPoint, P(6, 0.05)); return sweep(disc, a)".into(), "NEEDS_FUSION", "corner of less than 1 degree"),
         ("return sweep(disc, line(s, P(0, 0), P(3, 1)))".into(), "NEEDS_FUSION", "not perpendicular"),
         ("return root.features.createPath(collection([line(s, P(0, 0), P(3, 0)), line(s, P(4, 0), P(5, 0))]), false)".into(), "MODEL_ERROR", "not connected"),
         ("return sweep(disc, turning(s, P(1, 5), P(1, 0), 1))".into(), "NEEDS_FUSION", "begins past a profile"),

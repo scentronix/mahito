@@ -15,6 +15,9 @@ use crate::surface::{Flat, Surface};
 
 /// Directions that differ less than this are the same.
 const SMOOTH: f64 = 1e-6;
+/// Round a corner of 1.02 degrees Fusion cuts both sides off in the plane half way. At 0.95 it lets them end square, in
+/// bodies that share no more than an edge. In between was not measured.
+const CORNER: f64 = PI / 180.0;
 
 /// How a plane cuts a piece of a path.
 #[derive(Clone, Copy, PartialEq)]
@@ -299,6 +302,15 @@ impl Path {
         let straight = self.pieces.iter().all(|(p, _)| matches!(p, Leg::Line { .. }));
         let angular = profile.curves().all(|(c, _)| matches!(c.plain(), Some(Curve::Line { .. })));
         self.pieces.len() == 1 || straight && (angular || self.joints().all(square))
+    }
+
+    /// Whether it has a corner that is too slight for Fusion to go round.
+    pub fn is_nearly_smooth(&self) -> bool {
+        self.joints().any(|(i, j)| {
+            let (from, to) = (self.pieces[i].0.heading(1.0), self.pieces[j].0.heading(0.0));
+            let sine = from.cross(to).len();
+            from.dot(to) > 0.0 && sine >= SMOOTH && sine < CORNER.sin()
+        })
     }
 
     /// The direction it begins in.

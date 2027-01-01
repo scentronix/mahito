@@ -2804,6 +2804,10 @@ impl Work<'_> {
         if s.parallel && !path.is_straight() {
             return Err(ModelError::needs_fusion("A sweep in parallel orientation along more than one straight line"));
         }
+        // What was made up to 0.1.4 stays as it was.
+        if s.forward && path.is_nearly_smooth() {
+            return Err(ModelError::needs_fusion("A sweep round a corner of less than 1 degree"));
+        }
         for (angle, what) in [(&s.twist, "A sweep with a twist"), (&s.taper, "A sweep with a taper")] {
             if self.value(angle) != 0.0 {
                 return Err(ModelError::needs_fusion(what));
