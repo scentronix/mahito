@@ -8,9 +8,9 @@ use mahito_kernel::blend::Pick;
 use mahito_kernel::build::Curve;
 use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
-    self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize, revolve,
-    sew, shell, sweep, tangent_chain, v2, v3,
+    self as kernel, Blend, Blending, Bounds, Brep, Cap, Chain, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave,
+    Leg, Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize,
+    revolve, sew, shell, spin, strip, sweep, tangent_chain, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -24,6 +24,7 @@ use crate::units::{Kind, evaluate};
 mod datum;
 mod pattern;
 mod sheet;
+mod surface;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
@@ -375,9 +376,29 @@ pub(crate) enum Recipe {
         patches: Vec<Patch>,
         caps: Vec<Cap>,
     },
+    /// Surfaces, without the ends. `ends` says what they end at there.
+    Strip {
+        plane: Frame,
+        chains: Vec<Chain>,
+        from: f64,
+        to: f64,
+        taper: f64,
+        ends: Ends,
+    },
+    Spun {
+        axis: Frame,
+        chains: Vec<Chain>,
+        start: f64,
+        sweep: f64,
+        ends: Ends,
+    },
 }
 
 impl Recipe {
+    fn makes_surfaces(&self) -> bool {
+        matches!(self, Recipe::Strip { .. } | Recipe::Spun { .. })
+    }
+
     fn build(&self, registry: &mut Registry) -> Result<Solid> {
         Ok(match self {
             Recipe::Prism { plane, profile, from, to, taper, ends } => {
@@ -393,6 +414,10 @@ impl Recipe {
                 solid
             }
             Recipe::Swept { plane, profile, path, at, ends } => sweep(registry, plane, profile, path, *at, ends)?,
+            Recipe::Strip { plane, chains, from, to, taper, ends } => {
+                strip(registry, plane, chains, [*from, *to], *taper, ends)?
+            }
+            Recipe::Spun { axis, chains, start, sweep, ends } => spin(registry, axis, chains, *start, *sweep, ends)?,
             Recipe::Lofted { patches, caps } => {
                 let mut solid = sew(registry, patches, caps).map_err(|e| match e {
                     // Fusion makes some of these, and of others a part.
@@ -435,6 +460,11 @@ impl Recipe {
         let relabel = |p: Profile| Profile {
             loops: p.loops.into_iter().map(|l| l.into_iter().map(|(c, label)| (c, mark(&label))).collect()).collect(),
         };
+        let named = |c: Chain| Chain {
+            curves: c.curves.into_iter().map(|(curve, label)| (curve, mark(&label))).collect(),
+            ends: c.ends.map(|ends| ends.map(|label| mark(&label))),
+            turned: c.turned,
+        };
         // A reflected frame is left-handed: turn its y round, and the drawing with it.
         let drawn = |plane: &Frame, profile: &Profile| {
             let moved = by.then(plane);
@@ -470,6 +500,19 @@ impl Recipe {
                 let ends = swapped(ends(e));
                 // The names in the path come last in the labels of the sides.
                 Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
+            }
+            Recipe::Strip { plane, chains, from, to, taper, ends: e } => {
+                let moved = by.then(plane);
+                let plane = if mirrored { Frame { y: -moved.y, ..moved } } else { moved };
+                let chain = |c: &Chain| named(if mirrored { c.mapped(|p| v2(p.x, -p.y), true) } else { c.clone() });
+                let (chains, ends) = (chains.iter().map(chain).collect(), swapped(ends(e)));
+                Recipe::Strip { plane, chains, from: *from, to: *to, taper: *taper, ends }
+            }
+            Recipe::Spun { axis, chains, start, sweep, ends: e } => {
+                let moved = by.then(axis);
+                let (axis, sign) = if mirrored { (Frame { y: -moved.y, ..moved }, -1.0) } else { (moved, 1.0) };
+                let chains = chains.iter().cloned().map(named).collect();
+                Recipe::Spun { axis, chains, start: sign * start, sweep: sign * sweep, ends: ends(e) }
             }
             Recipe::Lofted { patches, caps } => {
                 let sign = if mirrored { -1 } else { 1 };
@@ -1337,7 +1380,7 @@ fn at_ends(brep: &Brep, e: usize) -> Vec<String> {
 }
 
 fn edge_names(brep: &Brep, e: usize) -> [String; 2] {
-    brep.edges[e].faces.map(|f| brep.label(f as usize).to_string())
+    brep.sides(e).map(|f| f.label.to_string())
 }
 
 fn reversed([a, b]: &[String; 2]) -> [String; 2] {
@@ -1450,7 +1493,7 @@ impl<'a> Edges<'a> {
         let all: Vec<_> = bodies
             .flat_map(|b| (0..b.brep().edges.len()).map(move |e| (b, e)))
             .filter(|(b, e)| {
-                let [p, q] = b.brep().edges[*e].faces.map(|f| b.brep().label(f as usize));
+                let [p, q] = b.brep().sides(*e).map(|f| &f.label);
                 let [a, b] = names;
                 (alike(p, a) && alike(q, b)) || (alike(p, b) && alike(q, a))
             })
@@ -1466,7 +1509,7 @@ impl<'a> Edges<'a> {
         let turned = r.between[0] != r.between[1]
             && r.heading.is_some_and(|heading| {
                 let way = V3::from(heading).dot(edge.heading());
-                (if alike(brep.label(edge.faces[0] as usize), &r.between[0]) { way } else { -way }) < 0.0
+                (if alike(&brep.sides(e)[0].label, &r.between[0]) { way } else { -way }) < 0.0
             });
         let far = astray(&self.1, edge.middle(), r.among).unwrap_or_else(|| edge.middle().dist(V3::from(r.at)));
         (ends + usize::from(turned), far)
@@ -2462,6 +2505,9 @@ impl Work<'_> {
     }
 
     fn extrude(&mut self, e: &mut Extrude) -> Result<()> {
+        if e.surface {
+            return self.extrude_surfaces(e);
+        }
         let (plane, profiles) = self.profiles(&mut e.profiles)?;
         let tapered = matches!(&e.extent, Extent::Distance { taper, .. } if self.value(taper) != 0.0);
         // Up or down from the sketch. To both sides it has no edges in the plane of that.
@@ -2534,27 +2580,18 @@ impl Work<'_> {
     }
 
     fn revolve(&mut self, r: &mut Revolve) -> Result<()> {
+        if r.surface {
+            return self.revolve_surfaces(r);
+        }
         let (plane, profiles) = self.profiles(&mut r.profiles)?;
         let (o, d) = self.axis(&mut r.axis)?;
-        if d.dot(plane.z).abs() > 1e-7 || (o - plane.o).dot(plane.z).abs() > 1e-6 {
-            return Err(ModelError::model("The axis is not in the profile's plane."));
-        }
         let angle = self.value(&r.angle);
         let full = angle.abs() > std::f64::consts::TAU - 1e-9;
         let (start, sweep) = if r.symmetric && !full { (-angle, 2.0 * angle) } else { (0.0, angle) };
         self.otherwise |= r.forward && !r.symmetric && !full;
         let mut tools = Vec::new();
         for profile in profiles {
-            // The side of the axis the profile is on becomes its outward direction.
-            let out = d.cross(plane.z);
-            let side = profile
-                .curves()
-                .map(|(c, _)| (plane.at(c.at(0.5)) - o).dot(out))
-                .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a })
-                .signum();
-            let x = out * side;
-            // Fusion always turns the profile towards its sketch's normal first.
-            let d = if d.cross(x).dot(plane.z) < 0.0 { -d } else { d };
+            let (d, x) = surface::spindle(&plane, profile.curves(), o, d)?;
             let axis = Frame::new(o, d, x);
             let mirrored = x.cross(d).dot(plane.z) < 0.0;
             let map = |p: V2| {
@@ -2960,6 +2997,7 @@ impl Work<'_> {
         let radius = thread_radius(&t.thread, t.inside)?;
         let mut jobs: Vec<(Arc<Body>, Vec<usize>)> = Vec::new();
         for (body, f) in self.faces(&mut t.faces)? {
+            self.solid(&body, "A thread")?;
             let brep = body.brep();
             let Surface::Cylinder { o, axis, .. } = *brep.surface(f) else {
                 return Err(ModelError::model("A thread goes on a cylinder, and that face is none."));
@@ -3018,6 +3056,7 @@ impl Work<'_> {
                 let listed = only.is_some() && !(tool.own.is_empty() && self.images.is_empty());
                 let alone = tool.first && (operation == Operation::New || listed);
                 let same = tool.copy == tools[at].copy && tool.bodies == tools[at].bodies;
+                let alone = alone || tool.shape.makes_surfaces();
                 tool.operation == operation && !alone && (same || self.keeps_to(tool) == only)
             };
             let end = (at + 1..tools.len()).find(|&i| !joins(&tools[i])).unwrap_or(tools.len());
@@ -3208,13 +3247,21 @@ impl Work<'_> {
                 }
             }
             Operation::Join => {
+                let picked = |b: &Arc<Body>| only.is_some() && mine(b, &self.component) && b.solid.open.is_some();
+                if self.step.bodies.iter().any(picked) {
+                    return Err(ModelError::needs_fusion("Joining something to a surface body"));
+                }
                 let mut rest = tool.clone();
                 let mut pieces = OnceCell::new();
                 let mut into: Option<usize> = None;
                 let mut i = 0;
                 while i < self.step.bodies.len() {
                     let body = self.step.bodies[i].clone();
-                    if mine(&body, &self.component) && body.solid.bounds().touches(&rest.bounds(), 1e-6) {
+                    // Surfaces stay beside what is joined to solids.
+                    if mine(&body, &self.component)
+                        && body.solid.open.is_none()
+                        && body.solid.bounds().touches(&rest.bounds(), 1e-6)
+                    {
                         let whole = self.made(Job::Combined(body.solid.clone(), rest.clone(), Op::Union))?;
                         let before = 1 + pieces.get_or_init(|| lumps(&rest)).len();
                         if whole.lumps().len() < before {
@@ -3242,6 +3289,12 @@ impl Work<'_> {
                 let op = if operation == Operation::Cut { Op::Difference } else { Op::Intersection };
                 for body in self.step.bodies.clone() {
                     if !mine(&body, &self.component) {
+                        continue;
+                    }
+                    if body.solid.open.is_some() {
+                        if body.solid.bounds().touches(&tool.bounds(), 1e-6) {
+                            return Err(ModelError::needs_fusion("Cutting a surface body"));
+                        }
                         continue;
                     }
                     let left = self.made(Job::Combined(body.solid.clone(), tool.clone(), op))?;
@@ -3430,11 +3483,20 @@ impl Work<'_> {
             }
         }
         for (body, picks) in jobs {
+            self.solid(&body, if round { "A fillet" } else { "A chamfer" })?;
             let how = Blending::plan(&mut self.model.registry, body.brep(), &picks)?;
             let left = self.made(Job::Blended(body.solid.clone(), how))?;
             self.replace(&body.id, left.lumps().to_vec());
         }
         Ok(())
+    }
+
+    /// An error if a body is of surfaces, for what is only known of solids.
+    fn solid(&self, body: &Body, what: &str) -> Result<()> {
+        if body.solid.open.is_none() {
+            return Ok(());
+        }
+        Err(ModelError::needs_fusion(&format!("{what} on a surface body")))
     }
 
     fn shell(&mut self, s: &mut Shell) -> Result<()> {
@@ -3455,6 +3517,9 @@ impl Work<'_> {
             return Err(ModelError::model("There is nothing to hollow out."));
         }
         for (body, open) in jobs {
+            if body.solid.open.is_some() {
+                return Err(ModelError::model("A surface body holds nothing, so it cannot be hollowed out."));
+            }
             let left = self.made(Job::Hollowed(body.solid.clone(), open, thickness))?;
             self.replace(&body.id, left.lumps().to_vec());
         }
@@ -3487,6 +3552,15 @@ impl Work<'_> {
             Operation::New => return Err(ModelError::model("Combining needs join, cut or intersect.")),
         };
         let mut solid = target.solid.clone();
+        let tools = c.tools.iter().map(|id| self.body(id)).collect::<Result<Vec<_>>>()?;
+        if target.solid.open.is_some() || tools.iter().any(|body| body.solid.open.is_some()) {
+            return Err(match op {
+                Op::Difference => ModelError::needs_fusion("A cut with or from a surface body"),
+                _ => {
+                    ModelError::model("Only solid bodies can be joined or intersected, and one of these is a surface.")
+                }
+            });
+        }
         for id in &c.tools {
             solid = self.made(Job::Combined(solid, self.body(id)?.solid.clone(), op))?.solid.clone();
         }
@@ -3517,7 +3591,8 @@ impl Work<'_> {
                         let copy = self.body(id)?.solid.moved(by);
                         let k = self.step.bodies.len();
                         let mut copy = copy;
-                        for face in &mut copy.faces {
+                        let beyond = copy.open.iter_mut().flat_map(|rims| &mut rims.beyond);
+                        for face in copy.faces.iter_mut().chain(beyond) {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
                         let on = self.body(id)?;

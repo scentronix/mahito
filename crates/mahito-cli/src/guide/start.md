@@ -41,7 +41,8 @@ ma push                            # the same design in Fusion, timeline and all
   start from. `ma describe <name>` looks up the API: do that instead of guessing.
 - **Mahito's own modeller does part of what Fusion does**: sketches of lines, arcs, circles,
   ellipses and splines, also from a file with `sketch.importSVG("logo.svg", x, y, scale)`, with
-  bodies from profiles of the first three; extrude, revolve, sweep along lines and arcs, loft
+  bodies from profiles of the first three; extrude, revolve (both also as a surface, with
+  `isSolid = false` and `createOpenProfile`), sweep along lines and arcs, loft
   without rails between sections with as many corners (or a circle or point) and no holes, hole,
   tapped hole, thread, fillet, chamfer, shell, combine, mirror, patterns; sheet metal rules, base,
   edge and contour flanges, hems, unfold and refold; construction planes, axes and points;

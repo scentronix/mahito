@@ -4,12 +4,13 @@ use std::sync::Arc;
 
 use mahito_kernel::brep::edges_at;
 use mahito_kernel::{Brep, EdgeCurve, Frame, Nurbs, Surface, V2, V3, tangent_chain, v2};
+use mahito_model::ModelError;
 use mahito_model::doc::{EdgeRef, FaceRef, ROOT, What};
 use mahito_model::eval::{axis_way, edge_ref, face_ref, find_edge, follow_edge, follow_face, ring_way};
 use mahito_script::{Failure, Value};
 
 use crate::geometry::Curve3;
-use crate::{Args, Got, List, Obj, Path, Site, State};
+use crate::{Args, Got, List, Obj, Path, Site, State, failure, needs_fusion};
 
 pub(crate) fn no_path() -> Path {
     Arc::from([])
@@ -178,7 +179,8 @@ impl State {
         self.body(id)?;
         let made = match prop {
             "name" => return Ok(Some(self.model.doc.bodies.get(&**id).cloned().unwrap_or_default().into())),
-            "isSolid" | "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
+            "isSolid" => return Ok(Some(self.body(id)?.solid.open.is_none().into())),
             "isSheetMetal" => return self.is_sheet(id).map(|is| Some(is.into())),
             "material" => self.body_material(id),
             "parentComponent" => Obj::Component(self.home(id)),
@@ -202,7 +204,8 @@ impl State {
             "faces" | "edges" | "vertices" => return Ok(Some(self.borders(&site, prop))),
             "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
             "physicalProperties" => {
-                Obj::Mass { density: self.kg_per_cm3(id), volume: brep.volume, area: brep.area, centre: brep.centre }
+                let density = if brep.solid.open.is_some() { 0.0 } else { self.kg_per_cm3(id) };
+                Obj::Mass { density, volume: brep.volume, area: brep.area, centre: brep.centre }
             }
             _ => return Ok(None),
         };
@@ -375,6 +378,19 @@ impl State {
                 let p = self.point(args, 0)?;
                 let brep = self.site(path, id)?.brep;
                 Some(containment(&brep, p).into())
+            }
+            (Obj::Component(_), "createBRepEdgeProfile") => {
+                let wanted = "an edge, or an ObjectCollection of edges";
+                for edge in self.objs(args, 0, wanted)? {
+                    let Obj::Edge(site, e) = edge else { return Err(args.wrong(0, wanted)) };
+                    if site.brep.edges[e].rim.is_none() {
+                        let why = "An edge between two faces is no profile: it has to be a free edge.";
+                        return Err(failure(ModelError::new("MODEL_ERROR", why)));
+                    }
+                }
+                return Err(needs_fusion("A profile from the edges of a surface").hint(
+                    "Draw the edge in a sketch, for instance with `sketch.project`, and take `component.createOpenProfile`.",
+                ));
             }
             (Obj::Component(component), "createOpenProfile") => Some(self.new_open_profile(component, args)?),
             (Obj::Component(component), "findBRepUsingPoint") => {

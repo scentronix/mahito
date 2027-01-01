@@ -401,6 +401,7 @@ impl Work<'_> {
         let solid = flat.peek().is_some() && flat.all(|f| !f.flip);
         if tapered
             || !solid
+            || brep.solid.open.is_some()
             || !matches!(extrude.operation, Operation::New | Operation::Join)
             || !faces.iter().all(its_own)
         {

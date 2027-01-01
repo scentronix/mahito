@@ -88,6 +88,9 @@ impl State {
         let shared = p.path.iter().zip(q.path.iter()).take_while(|(a, b)| a == b).count();
         let place = self.frame_at(&p.path[..shared]);
         let pair = [p, q].map(|part| (part.path[shared..].to_vec(), part.body.clone()));
+        if p.brep.solid.open.is_some() || q.brep.solid.open.is_some() {
+            return Err(needs_fusion("The interference of a surface body"));
+        }
         if !self.common.1.contains_key(&pair) {
             let found = overlap(p.shape(), q.shape(), [self.solid_of(p)?, self.solid_of(q)?]);
             self.common.1.insert(pair.clone(), (place, found.map_err(|e| e.to_string())));

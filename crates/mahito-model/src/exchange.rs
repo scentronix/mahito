@@ -49,6 +49,10 @@ fn walk(json: &mut Json, change: &mut dyn FnMut(&Json) -> Result<Option<Json>>) 
 }
 
 fn place(body: &Body) -> Json {
+    if body.solid.open.is_some() {
+        // It has no volume, and so no centre of that.
+        return json!({ "component": body.component, "middle": body.brep().middle().array(), "area": body.brep().area });
+    }
     json!({ "component": body.component, "centre": body.brep().centre.array(), "volume": body.brep().volume })
 }
 
@@ -258,6 +262,7 @@ impl Model {
             if let What::Extrude(Extrude { profiles, .. })
             | What::Revolve(Revolve { profiles, .. })
             | What::Sweep(Sweep { profiles, .. }) = &feature.what
+                && !profiles.is_empty()
             {
                 it["profiles"] = self.told(profiles);
             }
@@ -550,7 +555,9 @@ impl Model {
             if let Some(id) = map.get("away") {
                 return Ok(Some(id.clone()));
             }
-            if map.contains_key("centre") && map.contains_key("volume") {
+            if map.contains_key("centre") && map.contains_key("volume")
+                || map.contains_key("middle") && map.contains_key("area")
+            {
                 return self.body_at(&component, json).map(|body| Some(json!(body.id)));
             }
             if let (Some(body), Some(at)) = (map.get("body"), map.get("at")) {
@@ -689,6 +696,9 @@ impl Model {
     /// The body with this middle and volume.
     fn body_at(&self, component: &str, json: &Json) -> Result<&Arc<Body>> {
         let component = json["component"].as_str().unwrap_or(component);
+        if let Some(middle) = json.get("middle") {
+            return self.surface_at(component, vector(middle)?, json["area"].as_f64().unwrap_or(0.0));
+        }
         let (centre, volume) = (vector(&json["centre"])?, json["volume"].as_f64().unwrap_or(0.0));
         let near = |b: &Arc<Body>| b.brep().centre.dist(centre) + (b.brep().volume - volume).abs().cbrt() * 1e-3;
         self.bodies()
@@ -704,6 +714,19 @@ impl Model {
                     "LOST_REFERENCE",
                     format!("There is no body of {:.3} mm³ around ({at}) mm.", volume * 1e3),
                 )
+            })
+    }
+
+    /// The surface body with this middle of its faces and this area.
+    fn surface_at(&self, component: &str, middle: V3, area: f64) -> Result<&Arc<Body>> {
+        let own = self.bodies().iter().filter(|b| b.component == component && b.solid.open.is_some());
+        let near = |b: &&Arc<Body>| b.brep().middle().dist(middle) + (b.brep().area - area).abs().sqrt() * 1e-3;
+        own.filter(|b| (b.brep().area - area).abs() < 1e-2 * area && near(b) < 1e-2 * b.brep().bounds.size())
+            .min_by(|p, q| near(p).total_cmp(&near(q)))
+            .ok_or_else(|| {
+                let at = middle.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
+                let what = format!("There is no surface body of {:.3} mm² around ({at}) mm.", area * 1e2);
+                ModelError::new("LOST_REFERENCE", what)
             })
     }
 

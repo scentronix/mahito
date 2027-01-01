@@ -63,10 +63,14 @@ impl State {
         self.model.doc.density(self.model.doc.material_of(body)).unwrap_or_default() / 1e6
     }
 
-    /// Several bodies as one, with what they weigh.
+    /// Several bodies as one, with what they weigh. Of surfaces only their area counts.
     pub(crate) fn mass(&self, parts: &[(Path, String, Arc<Brep>)]) -> Obj {
         let volume: f64 = parts.iter().map(|(_, _, b)| b.volume).sum();
         let area = parts.iter().map(|(_, _, b)| b.area).sum();
+        let parts: Vec<_> = parts.iter().filter(|(_, _, b)| b.solid.open.is_none()).collect();
+        if parts.is_empty() && area > 0.0 {
+            return Obj::Mass { density: 0.0, volume, area, centre: v3(0.0, 0.0, 0.0) };
+        }
         let first = parts.first().map_or_else(|| STEEL_DENSITY / 1e6, |(_, id, _)| self.kg_per_cm3(id));
         // All of one material, their volumes weigh as much.
         let even = parts.iter().all(|(_, id, _)| self.kg_per_cm3(id) == first);

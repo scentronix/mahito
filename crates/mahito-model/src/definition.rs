@@ -222,11 +222,23 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Plane(Plane { from, offset: _ }) => self::plane(from, visit),
         What::Datum(Datum { by }) => datum(by, visit),
-        What::Extrude(Extrude { profiles, operation: _, extent: _, bodies: _, joined: _, forward: _ }) => {
-            visit(Reference::Profiles(profiles), None)
+        What::Extrude(Extrude {
+            profiles,
+            surface: _,
+            chain,
+            operation: _,
+            extent: _,
+            bodies: _,
+            joined: _,
+            forward: _,
+        }) => {
+            visit(Reference::Profiles(profiles), None);
+            chain.iter_mut().for_each(|leg| self::leg(leg, visit));
         }
         What::Revolve(Revolve {
             profiles,
+            surface: _,
+            chain,
             axis,
             operation: _,
             angle: _,
@@ -237,6 +249,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }) => {
             self::axis(axis, visit);
             visit(Reference::Profiles(profiles), None);
+            chain.iter_mut().for_each(|leg| self::leg(leg, visit));
         }
         What::Sweep(Sweep {
             profiles,

@@ -25,6 +25,8 @@ mod pattern_tests;
 mod render;
 mod sheet;
 mod sketch;
+#[cfg(test)]
+mod surface_tests;
 mod svg;
 #[cfg(test)]
 mod tests;
@@ -213,8 +215,13 @@ pub(crate) enum Obj {
     /// By the name of its parameter.
     Dimension(String, String),
     Profile(String, Arc<Found>),
-    /// Curves of a sketch that a contour flange follows.
-    OpenProfile(String, Arc<[String]>),
+    /// What a surface or a contour flange follows: curves of a sketch in the order they run in, and whether the one that
+    /// was picked first was drawn against that.
+    OpenProfile {
+        sketch: String,
+        curves: Arc<[String]>,
+        against: bool,
+    },
     ProfileLoop(String, Arc<Found>, usize),
     ProfileCurve(String, Arc<Found>, usize, usize),
 
@@ -647,7 +654,7 @@ impl State {
             Obj::SketchCurve(sketch, curve) => self.curve_class(sketch, curve),
             Obj::Constraint(sketch, id) => self.constraint_class(sketch, id),
             Obj::Dimension(sketch, name) => self.dimension_class(sketch, name),
-            Obj::Profile(..) | Obj::OpenProfile(..) => "fusion.Profile",
+            Obj::Profile(..) | Obj::OpenProfile { .. } => "fusion.Profile",
             Obj::ProfileLoop(..) => "fusion.ProfileLoop",
             Obj::ProfileCurve(..) => "fusion.ProfileCurve",
             Obj::Feature(id) => self.feature_class(id),
@@ -765,7 +772,9 @@ impl State {
             | (SketchCurve(p, a), SketchCurve(q, b))
             | (Constraint(p, a), Constraint(q, b))
             | (Dimension(p, a), Dimension(q, b)) => p == q && a == b,
-            (OpenProfile(p, a), OpenProfile(q, b)) => p == q && a == b,
+            (OpenProfile { sketch: p, curves: a, against: v }, OpenProfile { sketch: q, curves: b, against: w }) => {
+                p == q && a == b && v == w
+            }
             (LoftSection(p, a), LoftSection(q, b)) => p == q && a == b,
             (Profile(p, a), Profile(q, b)) => p == q && a.curves == b.curves && a.inside.dist(b.inside) < 1e-6,
             (Face(p, a), Face(q, b)) => self.same_part(p, q, *a, *b, |s, site, i| s.current_face(site, i)),
@@ -866,7 +875,7 @@ impl State {
             | Obj::Constraint(..)
             | Obj::Dimension(..)
             | Obj::Profile(..)
-            | Obj::OpenProfile(..)
+            | Obj::OpenProfile { .. }
             | Obj::ProfileLoop(..)
             | Obj::ProfileCurve(..)
             | Obj::List(List::Curves(..)) => self.get_sketch(&obj, prop),
@@ -1017,7 +1026,7 @@ impl State {
             | Obj::Constraint(..)
             | Obj::Dimension(..)
             | Obj::Profile(..)
-            | Obj::OpenProfile(..)
+            | Obj::OpenProfile { .. }
             | Obj::List(
                 List::Sketches(_) | List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_),
             ) => self.call_sketch(&obj, name, args),

@@ -147,3 +147,48 @@ const SM = {
     return hems.add(input)
   },
 }
+
+// Surfaces. `SF.all` tells of every body also which way its faces look and its edges run.
+const SF = {
+  open: (curves, chain = true) => root.createOpenProfile(Array.isArray(curves) ? collection(curves) : curves, chain),
+  extrude(profile, set) {
+    const list = root.features.extrudeFeatures, input = list.createInput(profile, NEW)
+    input.isSolid = false
+    if (typeof set === "function") set(input); else input.setDistanceExtent(false, value(set))
+    return list.add(input)
+  },
+  revolve(profile, axis, angle, both = false) {
+    const list = root.features.revolveFeatures, input = list.createInput(profile, axis, NEW)
+    input.isSolid = false; input.setAngleExtent(both, value(angle))
+    return list.add(input)
+  },
+  // Lines from point to point of a sketch, each from the end of the one before it. Returns them.
+  lines(s, at, closed = false) {
+    const out = []
+    for (const [i, p] of at.slice(1).entries()) out.push(line(s, i ? out.at(-1).endSketchPoint : point(...at[i], 0), point(...p, 0)))
+    if (closed) out.push(line(s, out.at(-1).endSketchPoint, out[0].startSketchPoint))
+    return out
+  },
+  arc: (s, a, b, c) => s.sketchCurves.sketchArcs.addByThreePoints(point(...a, 0), point(...b, 0), point(...c, 0)),
+  key: (...numbers) => numbers.map((n) => String(Math.round(n * 1e3) + 5e5).padStart(8, "0")).join(),
+  // A flat face by its normal, a round one by whether it looks away from what it goes round, 1 or -1, and its axis.
+  looks(f) {
+    const g = f.geometry, p = f.pointOnFace, n = f.evaluator.getNormalAtPoint(p)[1]
+    if (isPlane(f)) return [n.x, n.y, n.z]
+    const kind = SURFACE[g.surfaceType], o = g.origin, a = kind === "Sphere" ? { x: 0, y: 0, z: 0 } : g.axis
+    const d = [p.x - o.x, p.y - o.y, p.z - o.z], up = d[0] * a.x + d[1] * a.y + d[2] * a.z, r = [d[0] - up * a.x, d[1] - up * a.y, d[2] - up * a.z]
+    const way = kind === "Torus" ? r.map((x, i) => x * (1 - g.majorRadius / Math.hypot(...r)) + up * [a.x, a.y, a.z][i]) : r
+    return [Math.sign(way[0] * n.x + way[1] * n.y + way[2] * n.z), a.x, a.y, a.z]
+  },
+  of(b) {
+    const list = (all, key) => all.toArray().map((x) => [key(x), x]).sort((p, q) => (p[0] < q[0] ? -1 : 1)).map((x) => x[1])
+    const faces = list(b.faces, (f) => SF.key(f.centroid.x, f.centroid.y, f.centroid.z, f.area))
+    const two = b.edges.toArray().filter((e) => e.startVertex && ends(e)[0].distanceTo(ends(e)[1]) > 1e-6), at = (p) => [p.x, p.y, p.z]
+    const edges = list({ toArray: () => two }, (e) => { const [p, q] = ends(e); return SF.key(p.x + q.x, p.y + q.y, p.z + q.z, e.length) })
+    return {
+      ...measureBody(b), solid: b.isSolid, free: b.edges.toArray().filter((e) => e.faces.count === 1).length,
+      looks: faces.map((f) => [f.area, SF.looks(f)].flat()), runs: edges.map((e) => ends(e).flatMap(at)),
+    }
+  },
+  all: () => root.bRepBodies.toArray().map(SF.of),
+}

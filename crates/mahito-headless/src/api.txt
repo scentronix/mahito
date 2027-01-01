@@ -119,6 +119,7 @@ fusion.Component < Base
   originConstructionPoint boundingBox preciseBoundingBox physicalProperties
   activeSheetMetalRule=
   createOpenProfile(curves,chainCurves)
+  createBRepEdgeProfile(edges,chainEdges)
   findBRepUsingPoint(point,entityType,proximityTolerance,visibleEntitiesOnly) getPhysicalProperties(accuracy)
 fusion.Occurrences < Base
   count asList
@@ -410,7 +411,7 @@ fusion.ExtrudeFeatureInput < Base
   setOneSideExtent(extent,direction,taperAngle) setTwoSidesExtent(sideOneExtent,sideTwoExtent,sideOneTaperAngle,sideTwoTaperAngle)
   setTwoSidesDistanceExtent(distanceOne,distanceTwo)
 fusion.ExtrudeFeature < Feature
-  profile operation startFaces endFaces sideFaces extentType hasTwoExtents extentOne extentTwo symmetricExtent
+  profile operation isSolid startFaces endFaces sideFaces extentType hasTwoExtents extentOne extentTwo symmetricExtent
   taperAngleOne taperAngleTwo participantBodies
 fusion.RevolveFeatures < Base
   count item(index) itemByName(name) createInput(profile,axis,operation) add(input)
@@ -418,7 +419,7 @@ fusion.RevolveFeatureInput < Base
   profile= axis= operation= participantBodies= isSolid=
   setAngleExtent(isSymmetric,angle)
 fusion.RevolveFeature < Feature
-  profile axis operation startFaces endFaces sideFaces extentDefinition participantBodies
+  profile axis operation isSolid startFaces endFaces sideFaces extentDefinition participantBodies
 fusion.Path < Base
   count isClosed
   item(index)

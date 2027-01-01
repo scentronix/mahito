@@ -654,7 +654,7 @@ impl State {
     }
 
     /// What is to be exported, as components placed in one another.
-    fn products(&mut self, what: &Obj) -> Got<Vec<Product>> {
+    pub(crate) fn products(&mut self, what: &Obj) -> Got<Vec<Product>> {
         let top = match what {
             Obj::Component(id) => id.clone(),
             Obj::Occurrence(path) => self.component_at(path),
@@ -698,14 +698,13 @@ impl State {
             _ => return Vec::new(),
         };
         let doc = &self.model.doc;
+        let along =
+            |path: &[PathRef], id: &str| path.iter().any(|r| matches!(r, PathRef::Curve([sketch, _]) if sketch == id));
         let used = |id: &str| {
             doc.timeline.iter().any(|f| match &f.what {
-                What::Extrude(e) => e.profiles.iter().any(|p| p.sketch == id),
-                What::Revolve(r) => r.profiles.iter().any(|p| p.sketch == id),
-                What::Sweep(s) => {
-                    s.profiles.iter().any(|p| p.sketch == id)
-                        || s.path.iter().any(|r| matches!(r, PathRef::Curve([sketch, _]) if sketch == id))
-                }
+                What::Extrude(e) => e.profiles.iter().any(|p| p.sketch == id) || along(&e.chain, id),
+                What::Revolve(r) => r.profiles.iter().any(|p| p.sketch == id) || along(&r.chain, id),
+                What::Sweep(s) => s.profiles.iter().any(|p| p.sketch == id) || along(&s.path, id),
                 What::Loft(l) => l.sections.iter().any(|s| match &s.through {
                     Through::Profiles(refs) => refs.iter().any(|p| p.sketch == id),
                     Through::Point([sketch, _]) => sketch == id,

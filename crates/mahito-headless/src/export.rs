@@ -81,8 +81,8 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// 3MF: a ZIP archive with each body as an object of its own.
-pub fn three_mf(name: &str, parts: &[Part]) -> Vec<u8> {
+/// The bodies in a 3MF file, each as an object of its own. What is not closed may not be a `model` there.
+pub(crate) fn three_mf_model(name: &str, parts: &[Part]) -> String {
     let mut model = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" \
          xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n\
@@ -93,8 +93,9 @@ pub fn three_mf(name: &str, parts: &[Part]) -> Vec<u8> {
         let solid = &part.brep.solid;
         let _ = writeln!(
             model,
-            "<object id=\"{}\" type=\"model\" name=\"{}\"><mesh><vertices>",
+            "<object id=\"{}\" type=\"{}\" name=\"{}\"><mesh><vertices>",
             i + 1,
+            if solid.open.is_some() { "surface" } else { "model" },
             escaped(&part.name)
         );
         for p in &solid.points {
@@ -111,6 +112,12 @@ pub fn three_mf(name: &str, parts: &[Part]) -> Vec<u8> {
         let _ = writeln!(model, "<item objectid=\"{i}\"/>");
     }
     model.push_str("</build>\n</model>\n");
+    model
+}
+
+/// 3MF: a ZIP archive.
+pub fn three_mf(name: &str, parts: &[Part]) -> Vec<u8> {
+    let model = three_mf_model(name, parts);
     let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
@@ -299,7 +306,8 @@ impl Step {
         }
     }
 
-    fn body(&mut self, part: &Part) -> Result<usize> {
+    /// A solid, or each of the connected pieces of a body of surfaces.
+    fn body(&mut self, part: &Part) -> Result<Vec<usize>> {
         let brep = &*part.brep;
         let vertices: Vec<usize> = brep
             .vertices
@@ -339,16 +347,23 @@ impl Step {
             }
         }
         found.sort_by(|a, b| b.2.size().total_cmp(&a.2.size()));
+        let name = quoted(&part.name);
+        if brep.solid.open.is_some() {
+            let pieces = found.iter().map(|(_, list, _)| {
+                let shell = self.add(format!("OPEN_SHELL('',{})", refs(list)));
+                self.add(format!("SHELL_BASED_SURFACE_MODEL({name},(#{shell}))"))
+            });
+            return Ok(pieces.collect());
+        }
         let mut closed: Vec<usize> =
             found.iter().map(|(_, list, _)| self.add(format!("CLOSED_SHELL('',{})", refs(list)))).collect();
         let outer = closed.remove(0);
-        let name = quoted(&part.name);
         if closed.is_empty() {
-            return Ok(self.add(format!("MANIFOLD_SOLID_BREP({name},#{outer})")));
+            return Ok(vec![self.add(format!("MANIFOLD_SOLID_BREP({name},#{outer})"))]);
         }
         let hollows: Vec<usize> =
             closed.into_iter().map(|s| self.add(format!("ORIENTED_CLOSED_SHELL('',*,#{s},.T.)"))).collect();
-        Ok(self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows))))
+        Ok(vec![self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows)))])
     }
 
     fn face(&mut self, brep: &Brep, f: usize, edges: &[usize]) -> usize {
@@ -415,10 +430,22 @@ pub fn step(products: &[Product]) -> Result<String> {
         let definition = s.add(format!("PRODUCT_DEFINITION('design','',#{version},#{part_context})"));
         let origin = s.placement(&Frame::WORLD);
         let places: Vec<usize> = product.children.iter().map(|(_, at, _)| s.placement(at)).collect();
-        let bodies: Vec<usize> = product.bodies.iter().map(|b| s.body(b)).collect::<Result<_>>()?;
-        let kind = if bodies.is_empty() { "SHAPE_REPRESENTATION" } else { "ADVANCED_BREP_SHAPE_REPRESENTATION" };
-        let items: Vec<usize> = std::iter::once(origin).chain(places.iter().copied()).chain(bodies).collect();
+        let (sheets, solids): (Vec<&Part>, _) = product.bodies.iter().partition(|b| b.brep.solid.open.is_some());
+        let mut write = |list: &[&Part]| Ok(list.iter().map(|b| s.body(b)).collect::<Result<Vec<_>>>()?.concat());
+        let (solids, sheets): (Vec<usize>, Vec<usize>) = (write(&solids)?, write(&sheets)?);
+        // What holds solids cannot hold surfaces, so next to those they get a representation of their own.
+        let apart = !sheets.is_empty() && !solids.is_empty();
+        let (within, beside) = if sheets.is_empty() { (&solids, &[][..]) } else { (&sheets, &solids[..]) };
+        let advanced = "ADVANCED_BREP_SHAPE_REPRESENTATION";
+        let kind = if sheets.is_empty() && !solids.is_empty() { advanced } else { "SHAPE_REPRESENTATION" };
+        let items: Vec<usize> =
+            std::iter::once(origin).chain(places.iter().copied()).chain(within.iter().copied()).collect();
         let shape = s.add(format!("{kind}({name},{},#{context})", refs(&items)));
+        if apart {
+            let items: Vec<usize> = std::iter::once(origin).chain(beside.iter().copied()).collect();
+            let other = s.add(format!("{advanced}({name},{},#{context})", refs(&items)));
+            s.add(format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{shape},#{other})"));
+        }
         let holder = s.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
         s.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{holder},#{shape})"));
         made.push((definition, shape, origin, places));

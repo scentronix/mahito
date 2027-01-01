@@ -350,6 +350,8 @@ fn faces(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, tint: [f32; 3], over: 
     let solid = &part.brep.solid;
     let seen: Vec<[f32; 3]> = solid.points.iter().map(|p| eye.see(*p)).collect();
     let local = |n: V3| [n.dot(eye.right) as f32, n.dot(eye.up) as f32, n.dot(eye.back) as f32];
+    // A surface shows its back as well.
+    let back = solid.open.is_some();
     for (t, facet) in solid.triangles() {
         let facet = &solid.facets[facet as usize];
         let face = &solid.faces[facet.face as usize];
@@ -357,13 +359,14 @@ fn faces(shapes: &mut Vec<Shape>, eye: &Eye, part: &Part, tint: [f32; 3], over: 
         let [a, b, c] = corners;
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         // The canvas counts downwards, so what faces the eye turns the other way there.
-        if area >= -1e-9 {
+        if area >= -1e-9 && !(back && area > 1e-9) {
             continue;
         }
+        let side = if area > 0.0 { -1.0 } else { 1.0 };
         // Lit by the true surface, so that a round face looks round.
         let normals = t.map(|p| {
             let n = face.normal(solid.points[p as usize]);
-            local(if n.dot(facet.flat.n) > 0.5 { n } else { facet.flat.n })
+            local(if n.dot(facet.flat.n) > 0.5 { n } else { facet.flat.n } * side)
         });
         shapes.push(Shape::Face { corners, normals, area, tint, over });
     }

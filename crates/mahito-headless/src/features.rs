@@ -269,6 +269,44 @@ impl State {
         if out.is_empty() { Err(args.wrong(i, wanted)) } else { Ok(out) }
     }
 
+    /// What an extrusion or a revolve sweeps: profiles, or the curves of an open one.
+    fn swept(&mut self, args: &Args, i: usize, component: &str) -> Got<(Vec<ProfileRef>, Vec<PathRef>)> {
+        match self.obj(args, i, "a Profile, or an ObjectCollection of them") {
+            Ok(Obj::OpenProfile { sketch: s, curves, against }) if self.component_of(&s) == component => {
+                let mut chain: Vec<_> = curves.iter().map(|id| PathRef::Curve([s.clone(), id.clone()])).collect();
+                if against {
+                    chain.reverse();
+                }
+                Ok((Vec::new(), chain))
+            }
+            Ok(Obj::SketchCurve(..)) => Err(args
+                .wrong(i, "a Profile, or an ObjectCollection of them")
+                .hint("For a surface from a curve: `component.createOpenProfile(curve)`, and `isSolid = false`.")),
+            _ => Ok((self.profile_refs(args, i, component)?, Vec::new())),
+        }
+    }
+
+    /// The same of an input, and whether it makes surfaces.
+    fn swept_by(&mut self, input: &Input) -> Got<(Vec<ProfileRef>, Vec<PathRef>, bool)> {
+        let (profiles, chain) = input.read("profile", |a| self.swept(a, 0, &input.component))?;
+        let solid = input.read("isSolid", |a| Ok(a.flag(0, true)))?;
+        if solid && !chain.is_empty() {
+            let what = if input.class == "fusion.RevolveFeatureInput" { "revolve" } else { "extrude" };
+            return Err(Failure::new("FUSION_ERROR", format!("Open profile cannot be the input of a solid {what}."))
+                .hint("Set `isSolid = false` on the input for a surface."));
+        }
+        Ok((profiles, chain, !solid))
+    }
+
+    /// The profile of a feature as Fusion gives it back: the path that the curves are, if it is open.
+    fn swept_obj(&mut self, id: &str, profiles: &[ProfileRef], chain: &[PathRef]) -> Got<Value> {
+        if chain.is_empty() {
+            return self.profile_obj(profiles);
+        }
+        let closed = self.model.path_closes(id, chain).map_err(failure)?;
+        Ok(self.put(Obj::SweepPath(self.component_of(id), chain.into(), closed)))
+    }
+
     fn body_ids(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<String>> {
         let mut out = Vec::new();
         for obj in self.objs(args, i, "BRepBodies")? {
@@ -682,7 +720,8 @@ impl State {
         let or_null = |state: &mut State, obj: Option<Obj>| Some(obj.map_or(Value::Null, |o| state.put(o)));
         Ok(match (&what, prop) {
             (What::Extrude(e), _) => match prop {
-                "profile" => Some(self.profile_obj(&e.profiles)?),
+                "profile" => Some(self.swept_obj(id, &e.profiles, &e.chain)?),
+                "isSolid" => Some((!e.surface).into()),
                 "operation" => operation(e.operation),
                 "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                 "extentType" => Some(
@@ -732,7 +771,8 @@ impl State {
                     }
                 }
             },
-            (What::Revolve(r), "profile") => Some(self.profile_obj(&r.profiles)?),
+            (What::Revolve(r), "profile") => Some(self.swept_obj(id, &r.profiles, &r.chain)?),
+            (What::Revolve(r), "isSolid") => Some((!r.surface).into()),
             (What::Revolve(r), "operation") => operation(r.operation),
             (What::Revolve(_), "participantBodies") => Some(self.bodies_of(&self.model.listed(id))),
             (What::Revolve(r), "axis") => {
@@ -882,7 +922,9 @@ impl State {
             (Obj::Input(input), _) => {
                 // What is wrong is said now, and the value is kept as it was given.
                 let c = input.component.clone();
+                let sweeps = matches!(input.class, "fusion.ExtrudeFeatureInput" | "fusion.RevolveFeatureInput");
                 match prop {
+                    "profile" if sweeps => drop(self.swept(args, 0, &c)?),
                     "profile" => drop(self.profile_refs(args, 0, &c)?),
                     "operation" => drop(self.operation(args, 0)?),
                     "path" => drop(self.path_refs(args, 0, &c)?),
@@ -912,7 +954,7 @@ impl State {
                     "taperAngle" | "tipAngle" | "totalAngle" | "angle" => drop(self.quantity(args, 0, Kind::Angle)?),
                     "insideThickness" | "distanceOne" | "offset" => drop(self.quantity(args, 0, Kind::Length)?),
                     "quantityOne" | "quantity" => drop(self.quantity(args, 0, Kind::Scalar)?),
-                    "isSolid" if !args.flag(0, true) => return Err(needs_fusion("A surface body")),
+                    "isSolid" if !sweeps && !args.flag(0, true) => return Err(needs_fusion("A surface body")),
                     "isModeled" if args.flag(0, false) => return Err(needs_fusion("A modelled thread")),
                     "inputCylindricalFaces" => drop(self.round_faces(args, 0, &c)?),
                     "threadInfo" => drop(self.thread_arg(args, 0)?),
@@ -1017,23 +1059,25 @@ impl State {
         };
         match (kind.3, name) {
             ("Extrude", "createInput") => {
-                self.profile_refs(args, 0, c)?;
+                self.swept(args, 0, c)?;
                 self.operation(args, 1)?;
                 keep("profile", 0);
                 keep("operation", 1);
             }
             ("Extrude", "addSimple") => {
-                let profiles = self.profile_refs(args, 0, c)?;
+                keep("profile", 0);
+                let (profiles, chain, surface) = self.swept_by(&input)?;
                 let distance = self.quantity(args, 1, Kind::Length)?;
                 let operation = self.operation(args, 2)?;
                 let extent = Extent::Distance { distance, taper: plain(ZERO) };
+                let (bodies, joined, forward) = (None, true, true);
                 let what =
-                    What::Extrude(Extrude { profiles, operation, extent, bodies: None, joined: true, forward: true });
+                    What::Extrude(Extrude { profiles, surface, chain, operation, extent, bodies, joined, forward });
                 let id = self.add_feature(c, what)?;
                 return Ok(Some(self.put(Obj::Feature(id))));
             }
             ("Revolve", "createInput") => {
-                self.profile_refs(args, 0, c)?;
+                self.swept(args, 0, c)?;
                 self.axis_ref(args, 1, c)?;
                 self.operation(args, 2)?;
                 keep("profile", 0);
@@ -1321,8 +1365,11 @@ impl State {
                         _ => return Err(needs_fusion("A taper on an extrusion without one set distance")),
                     }
                 }
+                let (profiles, chain, surface) = self.swept_by(input)?;
                 What::Extrude(Extrude {
-                    profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
+                    profiles,
+                    surface,
+                    chain,
                     operation: input.read("operation", |a| self.operation(a, 0))?,
                     extent,
                     bodies: kept(self)?,
@@ -1330,20 +1377,25 @@ impl State {
                     forward: true,
                 })
             }
-            "fusion.RevolveFeatureInput" => What::Revolve(Revolve {
-                profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,
-                axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
-                operation: input.read("operation", |a| self.operation(a, 0))?,
-                angle: if has("angle") {
-                    quantity(self, "angle", Kind::Angle, None)?
-                } else {
-                    return Err(input.missing("angle"));
-                },
-                symmetric: flag("symmetric", false),
-                forward: true,
-                bodies: kept(self)?,
-                joined: true,
-            }),
+            "fusion.RevolveFeatureInput" => {
+                let (profiles, chain, surface) = self.swept_by(input)?;
+                What::Revolve(Revolve {
+                    profiles,
+                    surface,
+                    chain,
+                    axis: input.read("axis", |a| self.revolve_axis(a, 0, &c))?,
+                    operation: input.read("operation", |a| self.operation(a, 0))?,
+                    angle: if has("angle") {
+                        quantity(self, "angle", Kind::Angle, None)?
+                    } else {
+                        return Err(input.missing("angle"));
+                    },
+                    symmetric: flag("symmetric", false),
+                    forward: true,
+                    bodies: kept(self)?,
+                    joined: true,
+                })
+            }
             "fusion.SweepFeatureInput" => {
                 let mut sweep = Sweep {
                     profiles: input.read("profile", |a| self.profile_refs(a, 0, &c))?,

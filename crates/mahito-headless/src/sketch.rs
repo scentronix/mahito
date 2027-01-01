@@ -329,7 +329,7 @@ impl State {
                 Ok(on.map(|id| self.named(s, id)))
             }
             Obj::Dimension(s, name) => self.get_dimension(s, name, prop),
-            Obj::OpenProfile(s, _) => match prop {
+            Obj::OpenProfile { sketch: s, .. } => match prop {
                 "parentSketch" => Ok(Some(self.put(Obj::Sketch(s.clone())))),
                 _ => Err(needs_fusion("Telling the loops or the size of an open profile")),
             },
@@ -690,7 +690,7 @@ impl State {
                 };
                 Ok(Some(line.map_or(Value::Null, |l| self.put(Obj::SketchCurve(s.clone(), l)))))
             }
-            (Obj::OpenProfile(..), _) => Err(needs_fusion("The area of an open profile")),
+            (Obj::OpenProfile { .. }, _) => Err(needs_fusion("The area of an open profile")),
             (Obj::Profile(_, found), "areaProperties") => {
                 let perimeter = (!found.is_free()).then(|| found.profile.curves().map(|(c, _)| c.len()).sum());
                 let (area, c) = (found.area(), found.centroid());

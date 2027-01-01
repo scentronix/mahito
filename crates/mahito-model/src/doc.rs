@@ -21,9 +21,9 @@ use crate::units::{Kind, Units};
 /// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
 /// which they do not know, or with a joint that they have beside the middle of a face, or with a curve from a
 /// file that looks down or an edge that runs as in Fusion, which they would turn round, or with a side of several
-/// curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read. All
-/// others are of the first.
-pub const FORMAT: u32 = 6;
+/// curves that is one face, which they would cut up, the sixth with sheet metal, and the seventh with surfaces, which
+/// they cannot read. All others are of the first.
+pub const FORMAT: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -468,7 +468,16 @@ pub struct Plane {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Extrude {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<ProfileRef>,
+    /// Whether it makes surfaces, without the two ends, and not a solid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub surface: bool,
+    /// Curves that go on in one another, which it then sweeps in place of a profile. They do not have to close. They
+    /// come in the order they run in, with the first that was picked the way it was drawn. Of lines in one line the first
+    /// here says by how it was drawn which side is out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<PathRef>,
     pub operation: Operation,
     pub extent: Extent,
     /// The bodies a join, cut or intersection keeps to: those it was given, or changed when it was made. None
@@ -525,7 +534,14 @@ pub enum Direction {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<ProfileRef>,
+    /// As for an extrusion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub surface: bool,
+    /// As for an extrusion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<PathRef>,
     pub axis: AxisRef,
     pub operation: Operation,
     pub angle: Quantity,
@@ -1021,6 +1037,7 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
+            What::Extrude(Extrude { surface: true, .. }) | What::Revolve(Revolve { surface: true, .. }) => 7,
             What::Sheet(_) => 6,
             what if newest(what)
                 || self.long_sides(what) == Some(true)

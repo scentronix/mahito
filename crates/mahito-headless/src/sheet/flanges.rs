@@ -166,9 +166,11 @@ impl State {
             ("orientation", Sheet::Base(base)) => number(&SIDES, &base.side),
             ("operation", Sheet::Base(_) | Sheet::Contour(_)) if of.is_input() => (NEW_BODY as f64).into(),
             ("orientation", Sheet::Contour(c)) => number(&SIDES, &c.side),
-            ("profiles", Sheet::Contour(c)) => {
-                self.put_all(vec![Obj::OpenProfile(c.sketch.clone(), c.curves.clone().into())])
-            }
+            ("profiles", Sheet::Contour(c)) => self.put_all(vec![Obj::OpenProfile {
+                sketch: c.sketch.clone(),
+                curves: c.curves.clone().into(),
+                against: false,
+            }]),
             ("direction", Sheet::Contour(c)) => direction(&c.reach).into(),
             (
                 "distance",
@@ -451,8 +453,10 @@ impl State {
     fn open_profile(&mut self, args: &Args, i: usize, component: &str) -> Got<(String, Vec<String>)> {
         let wanted = "an array with one open profile of the same component, as component.createOpenProfile makes";
         match &self.objs(args, i, wanted)?[..] {
-            [Obj::OpenProfile(s, curves)] if self.component_of(s) == component => Ok((s.clone(), curves.to_vec())),
-            [Obj::OpenProfile(..), _, ..] => Err(needs_fusion("A contour flange along several profiles")),
+            [Obj::OpenProfile { sketch: s, curves, .. }] if self.component_of(s) == component => {
+                Ok((s.clone(), curves.to_vec()))
+            }
+            [Obj::OpenProfile { .. }, _, ..] => Err(needs_fusion("A contour flange along several profiles")),
             _ => Err(args.wrong(i, wanted)),
         }
     }
@@ -471,16 +475,20 @@ impl State {
         if curves.iter().any(|(s, _)| *s != sketch) {
             return Err(needs_fusion("An open profile from several sketches"));
         }
+        let mut against = false;
         let ids = if curves.len() > 1 {
             let ids: Vec<String> = curves.into_iter().map(|(_, id)| id).collect();
             self.connected(&sketch, &ids)?;
+            let drawing = self.sketch(&sketch)?;
+            let ends = |id: &str| drawing.curve(id)?.shape.ends();
+            against = ends(&ids[0]).zip(ends(&ids[1])).is_some_and(|([_, end], next)| !next.contains(&end));
             ids
         } else if args.flag(1, true) {
             self.chained(&sketch, &first)?
         } else {
             vec![first]
         };
-        Ok(self.put(Obj::OpenProfile(sketch, ids.into())))
+        Ok(self.put(Obj::OpenProfile { sketch, curves: ids.into(), against }))
     }
 
     /// Starts a feature: what the methods that create an input do.

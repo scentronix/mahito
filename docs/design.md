@@ -92,6 +92,10 @@ not.
   touch, or nearly do.
 - **A side with a crease in it is refused**, also if that is where it closes on itself. A corner in a section
   is where one side ends and the next begins.
+- **A surface body is such a shell with something missing.** Every free edge knows the face it ends at, which is not
+  there: the plane of the sketch, the plane at the far end of an extrusion, or one square to the surface. So its curve
+  is where two surfaces meet, as that of any edge, and it has a name that lasts. A body can also be closed and no
+  solid, as Fusion has it until it is stitched.
 - **Fillets and chamfers are solids**: the sliver between the edge and its round, swept along the edge,
   then taken away outside or added inside.
 - **References say where a thing came from** ("the side of extrusion 2 made by line 3"), so that they
@@ -508,11 +512,22 @@ of its features. Some of what all that settled:
 - `push` looks which way each edge that something is on runs in Fusion. If that is the other, as of many in a document
   of up to 0.1.4 and of a few in any other, it turns the angle or distance of a pattern on it round, and flips a joint
   or turns its offset, angle and motion round, for all to come to the same place.
-- What has no rule we know runs by its faces in Mahito, and can differ. Of a feature to both sides or a symmetric
-  one Fusion turns an edge of each outline round. A side of lines that were drawn against each other goes either
-  way. In a sweep the edges across a joint of its path have the later piece on their left in Fusion, but for
-  ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where something is joined
-  below the sketch, and the straight ones inside a shell at the far end.
+- What has no rule we know runs by its faces in Mahito, and can differ. Of a feature to both sides or a symmetric one
+  Fusion turns an edge of each outline round. Of a surface from an open chain it is the one at its first point, with
+  the outside on the right, and others too where its curves were drawn the other way. A side of lines that were drawn
+  against each other goes either way. In a sweep the edges across a joint of its path have the later piece on their
+  left in Fusion, but for ellipses at a slanted corner, and in Mahito some go the other way. A few also differ where
+  something is joined below the sketch, and the straight ones inside a shell at the far end.
+- A surface from an outline, or from a chain that is closed by a line from end to end, looks out of it, whichever way
+  it is swept and however its curves were drawn. That from a single line looks to the right of the line, seen against
+  the sweep, and turns when that goes the other way. Of two lines in line it is the first of the path, as it was drawn.
+  What is round a hole looks out of the hole. A taper leans a surface to the side it looks to. Where the line between
+  the ends crosses the chain, or the two enclose nothing, there is no rule: `NEEDS_FUSION`. Its edges run as those of a
+  solid, but round a hole always clockwise.
+- A surface has no volume, no mass and its centre at the origin. The area of a component has those of its surfaces. A
+  join leaves it beside what it makes. Given it to join with, it makes one body of both that is no solid:
+  `NEEDS_FUSION`.
+- The tip of a cone is an edge without length in Fusion. In Mahito it is only a corner.
 - A plane at an angle contains its line, also when that slants to the plane it is measured from.
 - An angle given as a number is rounded to 0.1 degree, and one given as text is not. `push` sends text.
 - Two planes that cross have two planes halfway. Fusion takes the one between the normal of the first and the
