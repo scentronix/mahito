@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use mahito_kernel::{Bounds, Brep, Frame, V3};
+use mahito_kernel::{Bounds, Brep, EdgeCurve, Frame, V3};
 use mahito_model::doc::{Along, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
 use mahito_model::eval::{Drive, edge_spot, face_spot, find_edge, find_face, joint_frame};
 use mahito_model::units::Kind;
@@ -372,6 +372,9 @@ impl State {
             }
             Obj::Edge(site, e) => {
                 let (site, e) = self.current_edge(site, *e)?;
+                if let EdgeCurve::Ellipse { .. } = site.brep.edges[e].curve {
+                    return Err(needs_fusion("A joint on an elliptical edge"));
+                }
                 (Spot::Edge(self.edge_of(&site, e)), square(edge_spot(&site.brep, e).ok_or_else(anything)?))
             }
             Obj::Vertex(site, v) => {

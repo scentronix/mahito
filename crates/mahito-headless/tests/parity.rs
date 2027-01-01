@@ -19,6 +19,7 @@ const FREE_FORM: f64 = 3e-5;
 fn compare(path: &str, got: &Value, want: &Value, near: f64, out: &mut String) {
     match (got, want) {
         (Value::Object(a), Value::Object(b)) => {
+            let near = if want["edges"]["NurbsCurve3D"].is_null() { near } else { FREE_FORM };
             // A cone's tip is an edge with no curve in Fusion, and a vertex.
             let tip = !want["edges"]["None"].is_null();
             let known = |v: &serde_json::Map<String, Value>| {
@@ -192,11 +193,10 @@ fn shapes_agree_with_fusions() {
     every_case(|name, _, result| {
         let golden = std::fs::read_to_string(golden.join(format!("{name}.json"))).unwrap_or_default();
         let golden: Value = serde_json::from_str(&golden).unwrap_or_default();
-        let free = golden.to_string().contains("NurbsCurve3D");
         let mut wrong = String::new();
         let mut result = in_order(result, &golden);
         without_steps(&mut result);
-        compare(name, &result, &golden, if free { FREE_FORM } else { 1e-6 }, &mut wrong);
+        compare(name, &result, &golden, 1e-6, &mut wrong);
         wrong
     });
 }
@@ -2468,29 +2468,14 @@ const CURVES: &str = r#"
     const steered = c.sketchControlPointSplines.add([p(0, -14), p(1, -12), p(3, -14), p(4, -12), p(4, -10)], F.SplineDegrees.SplineDegreeThree)
     d.addDistanceDimension(steered.controlPoints[0], steered.controlPoints[2], F.DimensionOrientations.HorizontalDimensionOrientation, p(1, -15))
     c.sketchControlPointSplines.add([p(0, -20), p(1, -18), p(3, -20), p(4, -18), p(4, -16), p(6, -17), p(7, -19)], F.SplineDegrees.SplineDegreeFive)
-    circle(s, -9, 0, 1); extrude(s.profiles.toArray().find((q) => Math.abs(q.boundingBox.minPoint.x + 10) < 1e-6), "5 mm")
+    circle(s, -9, 0, 1); const at = (x, y) => s.profiles.toArray().find((q) => { const c = q.areaProperties().centroid; return Math.hypot(c.x - x, c.y - y) < 0.7 })
+    extrude(at(-9, 0), "5 mm"); extrude(at(2, 3), "4 mm"); extrude(at(1.7, -9), "3 mm")
 "#;
 
-/// A pull is refused with a list of what the document cannot hold: here a body from a profile with an ellipse
-/// in it, which Mahito cannot make, so it is one from a circle that says so, and a spline that something else
-/// bends.
+/// A pull is refused with a list of what the document cannot hold: here a spline that something else bends.
 #[test]
-fn a_pull_lists_the_bodies_and_splines_it_cannot_hold() {
-    let host: Arc<dyn Host> = Arc::new(Headless::new(build(CURVES), false));
-    let pull = builtins::find("pull").expect("pull is a built-in script").source;
-    let code = format!(
-        r#"{AS_FUSION}
-        const fusion = asFusion({{}}), items = Array.from({{ length: fusion.timeline.count }}, (_, i) => fusion.timeline.item(i))
-        const {{ objectType, parentComponent, operation, profile: round }} = items[1].entity, sketchEntity = round.parentSketch.sketchCurves.sketchEllipses.item(0)
-        const profile = {{ objectType: round.objectType, parentSketch: round.parentSketch, areaProperties: () => round.areaProperties(), profileLoops: [{{ profileCurves: [{{ sketchEntity }}] }}] }}
-        items[1] = {{ name: "Extrude1", isSuppressed: false, rollTo: items[1].rollTo, entity: {{ objectType, parentComponent, operation, profile }} }}
-        const timeline = {{ count: items.length, item: (i) => items[i], markerPosition: items.length }}
-        return ((design) => ({pull})())({{ ...fusion, timeline }})"#
-    );
-    let mut report = execute(&host, Job::Script(&code), &Options::default());
-    let told = json!(["Extrude1: a body with an ellipse or a spline in its profile"]);
-    assert_eq!(report["result"]["beyond"], told, "{}", report["error"]);
-    let mut outline = report["result"]["outline"].take();
+fn a_pull_lists_the_splines_it_cannot_hold() {
+    let mut outline = build(CURVES).outline();
     assert_eq!(mahito_model::exchange::beyond(&outline), [""; 0]);
     let curves = outline["timeline"][0]["curves"].as_array_mut().expect("curves");
     let control = curves.iter_mut().find_map(|c| c.get_mut("control")).expect("a spline");
@@ -2594,6 +2579,8 @@ fn ellipses_and_splines_go_there_and_back() {
     let (back, notes) = Model::from_outline(&report["result"]["outline"]).expect("what is pulled reads");
     assert_eq!(notes, [""; 0]);
     compare("pull", &run_of_curves(back.clone()), &wanted, 1e-9, &mut wrong);
+    let bodies = |model: &Model| facts(Headless::new(model.clone(), false));
+    compare("pull", &bodies(&back), &bodies(&model), 1e-9, &mut wrong);
     // And they go on in the same way.
     let changed = |model: &Model| {
         let headless = Arc::new(Headless::new(model.clone(), false));

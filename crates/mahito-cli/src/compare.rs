@@ -224,6 +224,10 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
                 "Cone" => Surface::Cone { o, axis, half: size(0)? },
                 "Sphere" => Surface::Sphere { o, r: size(0)? },
                 "Torus" => Surface::Torus { o, axis, major: size(0)?, minor: size(1)? },
+                "EllipticalCylinder" => {
+                    let (across, long, minor) = (point(&told["across"])?, size(0)?, size(1)?);
+                    Surface::EllipticalCylinder { o, axis, major: across * long, minor }
+                }
                 _ => return None,
             })
         });
@@ -665,6 +669,20 @@ mod tests {
         assert_eq!(bodies(&ours, &cone(0.0)), [""; 0]);
         assert_eq!(bodies(&ours, &cone(0.01)).len(), 2);
         assert_eq!(bodies(&cone(0.0), &cone(0.0)).len(), 2, "points alone say nothing");
+    }
+
+    #[test]
+    fn an_elliptical_face_is_held_to_both_axes() {
+        let part = |across: [f64; 3], sizes: [f64; 2]| {
+            let surface = json!({ "at": [1, 2, 0], "along": [0, 0, 1], "across": across, "sizes": sizes });
+            let face = json!({ "kind": "EllipticalCylinder", "surface": surface, "area": 12.5, "centre": [1, 2, 1], "free": false });
+            json!([body("a", 2.0, &[face])])
+        };
+        let ours = part([1.0, 0.0, 0.0], [3.0, 1.5]);
+        assert_eq!(bodies(&ours, &part([-1.0, 0.0, 0.0], [3.0, 1.5])), [""; 0]);
+        for theirs in [part([0.0, 1.0, 0.0], [3.0, 1.5]), part([1.0, 0.0, 0.0], [3.0, 1.501])] {
+            assert_eq!(bodies(&ours, &theirs).len(), 2);
+        }
     }
 
     /// Taking the first or the nearest that fits would leave one of these over.

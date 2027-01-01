@@ -33,8 +33,6 @@
   const profile = (p) => {
     if (kind(p) !== "Profile") cannot(`a profile that is a ${words(kind(p))}`);
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
-    const free = (loop) => list(loop.profileCurves).some((c) => FREE[kind(c.sketchEntity)] !== undefined);
-    if (drawn.get(idOf(from))?.free && list(p.profileLoops).some(free)) cannot("a body with an ellipse or a spline in its profile");
     return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
   };
   const profiles = (feature) => { const p = feature.profile; return (kind(p) === "ObjectCollection" || Array.isArray(p) ? list(p) : [p]).map(profile); };
@@ -211,8 +209,8 @@
         if (axes.some((l) => kind(l) !== "SketchLine")) cannot("an ellipse without its axes in a sketch");
         const [[a, b], [l, r]] = axes.map((l) => [l.startSketchPoint, l.endSketchPoint]);
         const [back, ahead] = far(flat(b), middle.map((v, i) => v + [x, y][i])) < far(flat(a), middle.map((v, i) => v + [x, y][i])) ? [a, b] : [b, a];
-        it.major = less(flat(ahead), middle); it.minor = c.minorAxisRadius;
-        it.ends = [back, ahead, ...(cross(it.major, less(flat(l), middle)) > 0 ? [l, r] : [r, l])].map(point);
+        it.major = less(flat(ahead), middle); it.minor = c.geometry.normal.z > 0 ? -c.minorAxisRadius : c.minorAxisRadius;
+        it.ends = [back, ahead, ...(cross(it.major, less(flat(l), middle)) * it.minor > 0 ? [l, r] : [r, l])].map(point);
         own.push([[it.id, ...axes.map(line)], [it.centre, ...it.ends]]);
       } else if (it.shape === "ellipsearc") {
         const { normal, majorAxis: { x, y }, majorRadius: long, minorRadius, startAngle: from } = c.geometry, size = Math.hypot(x, y);
@@ -321,7 +319,7 @@
       if (told) dimensions.push({ value: quantity(d.parameter), measure, on, text });
       else left(`a ${words(what)} (${d.parameter.name})`);
     }
-    drawn.set(idOf(s), { point, curve, sketch: s, free: curves.some((c) => bent(c.id)) });
+    drawn.set(idOf(s), { point, curve, sketch: s });
     const { origin: o, xDirection: xs, yDirection: ys } = s;
     return { type: "sketch", plane, points, curves, constraints, dimensions, next, frame: { o: xyz(o), x: xyz(xs), y: xyz(ys) } };
   }

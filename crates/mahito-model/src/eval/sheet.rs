@@ -50,6 +50,9 @@ impl Work<'_> {
         let rule = self.rule()?;
         let (from, to) = b.side.of(self.measure(&rule, Length::Thickness));
         let (plane, profiles) = self.profiles(&mut b.profiles)?;
+        if self.model.meant(&b.profiles)?.iter().any(|(found, _)| found.iter().any(Found::is_free)) {
+            return Err(ModelError::needs_fusion("A base flange from a profile with an ellipse or a spline round it"));
+        }
         let [profile] = <[_; 1]>::try_from(profiles)
             .map_err(|_| ModelError::needs_fusion("One base flange from profiles that do not touch each other"))?;
         let profile = self.owned(profile, true);

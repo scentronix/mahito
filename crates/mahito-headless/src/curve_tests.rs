@@ -1,8 +1,9 @@
-//! Ellipses and splines in sketches. Where a number has many digits, Fusion 2707.1.38 measured it.
+//! Ellipses and splines in sketches, and bodies from them. Where a number has many digits, Fusion 2707.1.38 measured it.
 
 use mahito_model::Model;
 use serde_json::{Value as Json, json};
 
+use crate::export::{Part, Product, step};
 use crate::tests::{built, open};
 
 const SHORT: &str = r#"
@@ -307,7 +308,7 @@ fn what_is_not_known_is_refused() {
           twice: () => fitted(s, [[0, 0], [1, 0], [0, 0]]), inner: () => f.activateTangentHandle(f.fitPoints.item(1)), many: () => f.activateTangentHandle(f.startSketchPoint),
           steered: () => g.addTangent(line(s, p.endSketchPoint, point(9, 5, 0)), p), axis: () => e.majorAxisLine.endSketchPoint.move(vector(0, 1, 0)), arc: () => a.startSketchPoint.move(vector(0, 1, 0)),
           line: () => e.minorAxisLine.deleteMe(), frame: () => p.controlFrameLines[0].deleteMe(), fit: () => f.fitPoints.item(1).deleteMe(), perimeter: () => free.areaProperties().perimeter, loops: () => free.profileLoops,
-          extrude: () => extrude(free, "5 mm"), path: () => root.features.sweepFeatures.createInput(plain, root.features.createPath(f, false), NEW), two: () => g.addTangent(e, a),
+          path: () => root.features.sweepFeatures.createInput(plain, root.features.createPath(f, false), NEW), two: () => g.addTangent(e, a),
           across: () => g.addPerpendicular(l, e), across2: () => g.addPerpendicular2(l, e), centre: () => a.centerSketchPoint.move(vector(1, 0, 0)),
           tangent: () => { far.startSketchPoint.isFixed = far.endSketchPoint.isFixed = true; g.addTangent(far, e) },
           turned: () => { const b = ellipse(s, [70, 0], [72, 1], [69.5, 1]), t = line(s, point(60, 3, 0), point(80, 3.4, 0)); for (const q of [b.centerSketchPoint, t.startSketchPoint, t.endSketchPoint]) q.isFixed = true; g.addTangent(t, b) },
@@ -574,4 +575,128 @@ fn an_imported_circle_looks_down_and_so_does_its_edge() {
     is(&got["revolved"], json!([[-1, -1], [-1, -1]]));
     is(&got["path"], json!([[-1, 1], [-1, -1]]));
     is(&got["drawn"], json!([-1, [0, 1], [1, 0], [-1, 1]]));
+}
+
+const SOLID: &str = r#"
+const up = (s, h = 2, op = NEW) => extrude(prof(s), h, op)
+const wave = (s) => { const c = fitted(s, [[0, 2], [1, 3], [4, 2], [6, 3.5]]), a = line(s, c.startSketchPoint, point(0, 0, 0)), b = line(s, a.endSketchPoint, point(6, 0, 0)); line(s, b.endSketchPoint, c.endSketchPoint) }
+const curved = (b) => b.faces.toArray().find((f) => !isPlane(f))
+const name = (o) => o.objectType.split("::").pop()
+"#;
+
+fn solid(text: &str) -> Json {
+    script(&format!("{SOLID}\n{text}"))
+}
+
+/// Of an ellipse the sides are where Fusion says, also where the axis drawn first is the shorter one.
+#[test]
+fn an_elliptical_face_tells_its_axes() {
+    let got = solid(
+        r#"
+        const s = sketch(); ellipse(s, [1, 2], [1, 3], [4, 2]); const b = up(s).bodies.item(0), g = curved(b).geometry, e = b.edges.toArray().map((e) => e.geometry)
+        return [name(g), g.surfaceType === C.SurfaceTypes.EllipticalCylinderSurfaceType, P(g.origin), Math.abs(g.axis.z), Math.abs(g.majorAxis.x), g.majorRadius, g.minorRadius,
+          e.map((e) => [name(e), P(e.center), Math.abs(e.majorAxis.x), e.majorRadius, e.minorRadius]), b.volume]"#,
+    );
+    let edge = json!(["Ellipse3D", [1, 2], 1, 3, 1]);
+    is(&got, json!(["EllipticalCylinder", true, [1, 2], 1, 1, 3, 1, [edge, edge], 18.84955592153876]));
+}
+
+/// The numbers are Fusion's for this one: it has the points of the sketch for its own.
+#[test]
+fn a_face_from_a_spline_is_made_of_its_points() {
+    let got = solid(
+        r#"
+        const s = sketch(); wave(s); const b = up(s).bodies.item(0), g = curved(b).geometry, drawn = cps(s.sketchCurves.sketchFittedSplines.item(0))
+        const near = (p) => Math.min(...drawn.map(([x, y]) => Math.hypot(x - p.x, y - p.y))), m = measureBody(b)
+        return [name(g), [g.degreeU, g.degreeV].sort(), [g.controlPointCountU, g.controlPointCountV].sort(), Math.max(...g.controlPoints.map(near)) < 1e-9, m.faces, m.edges]"#,
+    );
+    let kinds = [json!({ "Nurbs": 1, "Plane": 5 }), json!({ "Line3D": 10, "NurbsCurve3D": 2 })];
+    is(&got, json!(["NurbsSurface", [1, 5], [2, 20], true, kinds[0], kinds[1]]));
+}
+
+/// Parameters, and what was built on it, go on as with any other body.
+#[test]
+fn a_body_from_an_ellipse_follows_its_dimensions() {
+    let got = solid(
+        r#"
+        const s = sketch(), e = ellipse(s, [0, 0], [3, 0], [0, 1.5]), wide = s.sketchDimensions.addEllipseMinorRadiusDimension(e, point(0, 4, 0)).parameter
+        const b = up(s).bodies.item(0), t = root.sketches.add(flat(b, "z", true)); circle(t, 0, 0, 0.5); extrude(smallest(t), 1, JOIN)
+        const all = () => { const m = measureBody(body()); return [m.volume / Math.PI, m.faces, t.profiles.count] }
+        const was = all(); wide.value = 2; const wider = all(); wide.value = 3; return [was, wider, all()]"#,
+    );
+    let kinds = |curved: Json| [curved, json!(2)];
+    let oval = kinds(json!({ "Cylinder": 1, "EllipticalCylinder": 1, "Plane": 3 }));
+    let round = kinds(json!({ "Cylinder": 2, "Plane": 3 }));
+    is(&got, json!([[9.25, oval[0], oval[1]], [12.25, oval[0], oval[1]], [18.25, round[0], round[1]]]));
+}
+
+/// To the left or to the right, seen from above: in the sketch, at the edge in its plane and at the other end. Then the
+/// same of what is made of that body's upper end, whose curves all go to the left.
+#[test]
+fn ellipses_and_their_edges_run_as_in_fusion() {
+    let got = solid(
+        r#"
+        const way = (c) => (c.geometry.normal.z > 0 ? "L" : "R"), high = (e) => e.pointOnEdge.z
+        const made = (s) => [way(s.sketchCurves.toArray().find((c) => !c.objectType.endsWith("Line"))), ...up(s, 1).bodies.item(0).edges.toArray().filter((e) => !isLine(e)).sort((a, b) => high(a) - high(b)).map(way)].join("")
+        const both = (draw) => { const s = sketch(); draw(s); const first = made(s), t = sketch(); t.project(flat(body(root.bRepBodies.count - 1), "z", true)); return `${first} ${made(t)}` }
+        const whole = (m, p) => both((s) => ellipse(s, [0, 0], m, p))
+        const part = (u, v, from, sweep) => both((s) => { const c = oval(s, [0, 0], u, v, from, sweep); line(s, c.startSketchPoint, c.endSketchPoint) })
+        return [
+          [whole([2, 0], [0, 1]), whole([2, 0], [0, -1]), whole([1, 0], [0, 2]), whole([1, 0], [0, -2]), whole([1, 0], [0, 1]), whole([1, 0], [0, -1])],
+          [part([2, 0], [0, 1], 0.3, 2.2), part([2, 0], [0, 1], 2.5, -2.2), part([2, 0], [0, -1], 0.3, 2.2), part([1, 0], [0, 2], 0.3, 2.2), part([1, 0], [0, -2], 0.3, 2.2), part([1, 0], [0, -1], 0.3, 2.2)]]"#,
+    );
+    is(
+        &got,
+        json!([
+            ["RRL LLL", "LLL LLL", "RLL LLL", "LRL LLL", "RRL LLL", "LLL LLL"],
+            ["LLL LLL", "LLL LLL", "RRL LLL", "LRL LLL", "RLL LLL", "RRL LLL"]
+        ]),
+    );
+}
+
+/// Where Fusion makes something that Mahito has no exact way to, or nobody has looked what it is.
+#[test]
+fn what_cannot_be_made_of_them_is_refused() {
+    for (what, text) in [
+        (
+            "Tapering a profile with an ellipse or a spline round it",
+            "const i = root.features.extrudeFeatures.createInput(prof(s), NEW); i.setOneSideExtent(F.DistanceExtentDefinition.create(value(2)), F.ExtentDirections.PositiveExtentDirection, value('5 deg')); root.features.extrudeFeatures.add(i)",
+        ),
+        (
+            "Sweeping a profile with an ellipse or a spline round it",
+            "const t = sketch(XZ); sweep(prof(s), line(t, point(0, 0, 0), point(0, -4, 0)))",
+        ),
+        (
+            "Hollowing out a solid with ",
+            "up(s); const i = root.features.shellFeatures.createInput(collection([flat(body(), 'z', true)]), false); i.insideThickness = value('1 mm'); root.features.shellFeatures.add(i)",
+        ),
+        (
+            "A construction plane or axis on an elliptical or a free-form face",
+            "up(s); const i = root.constructionAxes.createInput(); i.setByCircularFace(curved(body())); root.constructionAxes.add(i)",
+        ),
+    ] {
+        for draw in ["ellipse(s)", "fitted(s, [[0, 0], [3, 1], [4, 4], [1, 3]]).isClosed = true"] {
+            let got = solid(&format!("const s = sketch(); {draw}; return says(() => {{ {text} }})"));
+            let said = got.as_str().unwrap();
+            assert!(said.starts_with("NEEDS_FUSION: ") && said.contains(what), "{draw}: {said}");
+        }
+    }
+}
+
+/// STEP has a kind of its own for each of these but the elliptical cylinder, which is told as what it is swept from.
+#[test]
+fn step_files_have_ellipses_and_splines() {
+    let host = open();
+    built(&host, &format!("{SHORT}\n{SOLID}\nup(ellipse(sketch()).parentSketch); const s = sketch(); wave(s); up(s)"));
+    let model = host.model();
+    let bodies = model.bodies().iter().map(|b| Part { name: b.id.clone(), brep: b.brep().clone() }).collect();
+    let text = step(&[Product { name: "test".into(), bodies, children: Vec::new() }]).unwrap();
+    let count = |what: &str| text.lines().filter(|l| l.contains(what)).count();
+    assert_eq!(
+        ["=ELLIPSE(", "=SURFACE_OF_LINEAR_EXTRUSION(", "=B_SPLINE_SURFACE_WITH_KNOTS(", "=B_SPLINE_CURVE_WITH_KNOTS("]
+            .map(count),
+        [3, 1, 1, 2]
+    );
+    // The first curve of the elliptical side is one round its own axis, with the longer half axis first.
+    assert!(text.lines().any(|l| l.contains("=ELLIPSE(") && l.ends_with(",30.,15.);")), "{text}");
 }

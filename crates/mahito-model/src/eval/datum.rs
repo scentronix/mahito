@@ -390,8 +390,10 @@ impl Work<'_> {
         // Where it was taken away from another body its faces look the other way, and edges can too.
         let mut flat = faces.iter().filter(|f| f.surface.is_plane()).peekable();
         let solid = flat.peek().is_some() && flat.all(|f| !f.flip);
+        let bent = |f: &&Face| f.surface.is_free_or_oval();
         if tapered
             || !solid
+            || faces.iter().any(bent)
             || !matches!(extrude.operation, Operation::New | Operation::Join)
             || !faces.iter().all(its_own)
         {
@@ -439,8 +441,8 @@ impl Work<'_> {
         let (body, f) = self.face(r)?;
         let brep = body.brep();
         let surface = brep.surface(f).clone();
-        if surface.free().is_some() {
-            return Err(ModelError::needs_fusion("A construction plane or axis on a free-form face"));
+        if surface.is_free_or_oval() {
+            return Err(ModelError::needs_fusion("A construction plane or axis on an elliptical or a free-form face"));
         }
         let (Surface::Cylinder { o, axis, .. } | Surface::Cone { o, axis, .. }) = surface else {
             return Err(ModelError::model("That face is no cylinder, nor a cone."));

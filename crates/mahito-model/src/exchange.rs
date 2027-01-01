@@ -822,14 +822,7 @@ fn turn(sketch: &mut Sketch, from: &Frame, to: &Frame, name: &str, notes: &mut V
     for curve in &mut sketch.curves {
         match &mut curve.shape {
             Shape::Arc { start, end, .. } if flipped => std::mem::swap(start, end),
-            Shape::Ellipse { major, ends: [_, _, left, right], .. } => {
-                let to = map(*major);
-                *major = [to[0] - zero[0], to[1] - zero[1]];
-                if flipped {
-                    std::mem::swap(left, right);
-                }
-            }
-            Shape::EllipseArc { major, minor, .. } => {
+            Shape::Ellipse { major, minor, .. } | Shape::EllipseArc { major, minor, .. } => {
                 let to = map(*major);
                 *major = [to[0] - zero[0], to[1] - zero[1]];
                 if flipped {

@@ -432,6 +432,7 @@
       if (kind === "Cylinder") return { at, along, sizes: [g.radius] };
       if (kind === "Sphere") return { at, along: [0, 0, 1], sizes: [g.radius] };
       if (kind === "Torus") return { at, along, sizes: [g.majorRadius, g.minorRadius] };
+      if (kind === "EllipticalCylinder") return { at, along, across: xyz(g.majorAxis), sizes: [g.majorRadius, g.minorRadius] };
       if (kind !== "Cone") return shape(f, kind, g);
       const off = add(xyz(f.pointOnFace), at, -1), out = add(off, along, -dot(off, along)), half = Math.abs(g.halfAngle);
       const normal = xyz(f.evaluator.getNormalAtPoint(f.pointOnFace)[1]); // leans away from the way it opens

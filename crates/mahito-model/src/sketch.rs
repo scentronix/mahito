@@ -108,7 +108,8 @@ pub enum Shape {
     },
     /// Its axes have lines of their own, the first from `ends[0]` to `ends[1]` and the other from
     /// `ends[2]` to `ends[3]`. `major` goes from the centre to `ends[1]`, and need not be the longest;
-    /// `ends[2]` is on its left. One that is held can be without such lines, and does not show the ends.
+    /// `ends[2]` is on its left, or with `minor` below zero on its right. One that is held can be without such lines,
+    /// and does not show the ends.
     Ellipse {
         centre: String,
         ends: [String; 4],
@@ -856,6 +857,8 @@ enum Size {
     Reach(usize, usize),
     /// The length of an ellipse's axis.
     Long(usize),
+    /// The other radius of an ellipse, which is below zero with its axis on the right.
+    Across(usize),
 }
 
 /// Why a sketch cannot be solved.
@@ -893,6 +896,7 @@ impl System {
     fn size(&self, s: Size) -> f64 {
         match s {
             Size::Value(i) => self.x[i],
+            Size::Across(i) => self.x[i].abs(),
             Size::Reach(c, p) => self.p(c).dist(self.p(p)),
             Size::Long(v) => self.p(v).len(),
         }
@@ -981,7 +985,7 @@ impl System {
         let mut out = Vec::with_capacity(8);
         let mut point = |i: usize| out.extend([i, i + 1]);
         let mut sizes = Vec::new();
-        let mut oval = |o: &Round| sizes.extend([Size::Long(o.v), Size::Value(o.v + 2), Size::Long(o.c)]);
+        let mut oval = |o: &Round| sizes.extend([Size::Long(o.v), Size::Across(o.v + 2), Size::Long(o.c)]);
         match row {
             Row::Same(i, j) | Row::Gap(i, j, _) => return vec![*i, *j],
             Row::At(i, _) => return vec![*i],
@@ -1036,7 +1040,7 @@ impl System {
         }
         for size in sizes {
             match size {
-                Size::Value(i) => out.push(i),
+                Size::Value(i) | Size::Across(i) => out.push(i),
                 Size::Reach(c, p) => out.extend([c, c + 1, p, p + 1]),
                 Size::Long(v) => out.extend([v, v + 1]),
             }
@@ -1171,7 +1175,7 @@ impl System {
     /// Whether an ellipse can still move or turn with the radii it has.
     fn drifts(&mut self, o: Round) -> bool {
         let (own, free) = (self.rows.len(), self.free.clone());
-        self.rows.extend([Row::Size(Size::Long(o.v), 0.0), Row::Size(Size::Value(o.v + 2), 0.0)]);
+        self.rows.extend([Row::Size(Size::Long(o.v), 0.0), Row::Size(Size::Across(o.v + 2), 0.0)]);
         let left = |s: &mut System| s.free.iter().filter(|f| **f).count() - s.rank();
         let all = left(self);
         for i in [o.c, o.c + 1, o.v, o.v + 1] {
@@ -1453,7 +1457,7 @@ impl Sketch {
                 for p in from.filter_map(|d| point(&d.on[0])) {
                     s.stay.extend([p, p + 1].map(|i| Row::At(i, s.x[i])));
                 }
-                let sizes = [(Size::Long(o.v), Measure::MajorRadius), (Size::Value(o.v + 2), Measure::MinorRadius)];
+                let sizes = [(Size::Long(o.v), Measure::MajorRadius), (Size::Across(o.v + 2), Measure::MinorRadius)];
                 let kept = sizes.into_iter().filter(|(_, m)| !measured(*m)).map(|(r, _)| Row::Size(r, s.size(r)));
                 s.kept.extend(kept.collect::<Vec<_>>());
             }
@@ -1620,7 +1624,7 @@ impl Sketch {
                             mirror(o.c, q.c);
                             rows.push(Row::OvalMirror(o, q, a, b));
                             rows.push(Row::SameSize(Size::Long(o.v), Size::Long(q.v)));
-                            rows.push(Row::SameSize(Size::Value(o.v + 2), Size::Value(q.v + 2)));
+                            rows.push(Row::SameSize(Size::Across(o.v + 2), Size::Across(q.v + 2)));
                         }
                         _ if is_spline(p) && is_spline(q) => {
                             let ends = |id: &str| -> Result<Vec<usize>, String> {
@@ -1716,7 +1720,7 @@ impl Sketch {
                 (Measure::MajorRadius | Measure::MinorRadius, [c]) => {
                     let o = oval(c).ok_or_else(|| format!("'{c}' is not an ellipse of the sketch."))?;
                     let major = d.measure == Measure::MajorRadius;
-                    rows.push(Row::Size(if major { Size::Long(o.v) } else { Size::Value(o.v + 2) }, value));
+                    rows.push(Row::Size(if major { Size::Long(o.v) } else { Size::Across(o.v + 2) }, value));
                 }
                 (Measure::Angle, [k, l]) => {
                     let ((a, b), (c, d)) = (line(k)?, line(l)?);
