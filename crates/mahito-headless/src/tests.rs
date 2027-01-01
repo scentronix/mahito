@@ -426,7 +426,7 @@ fn what_cannot_be_right_is_refused() {
 }
 
 #[track_caller]
-fn refused(script: &str, code: &str, says: &str) {
+pub(crate) fn refused(script: &str, code: &str, says: &str) {
     let host: Arc<dyn Host> = open();
     let script = format!("{}\n{script}", include_str!("../../../parity/lib.js"));
     let report = execute(&host, Job::Script(&script), &Options::default());

@@ -277,7 +277,13 @@ impl Brep {
     pub fn check_measures(&self) -> Result<()> {
         let off = (self.volume - self.solid.facet_volume()).abs();
         let room = 2.0 * self.beside_facets() + WELD * self.area;
-        if self.area.is_finite() && self.volume > 0.0 && off <= room {
+        // One face can be wrong by what is much for it and little for the whole.
+        let even = |face: &BrepFace| {
+            let area: f64 = face.facets.iter().map(|&i| self.solid.facet_area(i)).sum();
+            self.solid.faces[face.source as usize].surface.free().is_none()
+                || (face.area - area).abs() <= 0.5 * area + 1e-4 * self.area
+        };
+        if self.area.is_finite() && self.volume > 0.0 && off <= room && self.faces.iter().all(even) {
             return Ok(());
         }
         Err(KernelError::Unsupported("A face too uneven to be measured".into()))
@@ -286,7 +292,8 @@ impl Brep {
     /// How much there is between the facets and the surfaces they are on, and up to a third more.
     fn beside_facets(&self) -> f64 {
         let points = &self.solid.points;
-        let one = |facet: &Facet| {
+        let one = |i: u32| {
+            let facet = &self.solid.facets[i as usize];
             let surface = &self.solid.faces[facet.face as usize].surface;
             let ring = &facet.loops[0];
             let middle = ring.iter().fold(V3::ZERO, |sum, &v| sum + points[v as usize]) * (1.0 / ring.len() as f64);
@@ -294,12 +301,9 @@ impl Brep {
                 Some(s) => facet.flat.dist(s.at(facet.at.x, facet.at.y).p),
                 None => surface.dist(middle),
             };
-            let base = points[ring[0] as usize];
-            let across = edges_of(&facet.loops)
-                .fold(V3::ZERO, |sum, (a, b)| sum + (points[a as usize] - base).cross(points[b as usize] - base));
-            across.len() * 0.5 * gap.abs()
+            self.solid.facet_area(i) * gap.abs()
         };
-        self.solid.facets.iter().map(one).sum()
+        (0..self.solid.facets.len() as u32).map(one).sum()
     }
 
     /// The boundary without what it measures, which takes most of the time. With the face of every facet.
@@ -745,7 +749,7 @@ impl Brep {
                 let on = edge.faces.map(|f| self.surface(f as usize));
                 on.iter().find_map(|s| {
                     let (s, Still { dir, at, from, to }) = (s.free()?, still(s.free()?, &edge.points, &on)?);
-                    Some(s.iso(dir, at, from, to))
+                    s.iso(dir, at, from, to).ok()
                 })
             }
         }
@@ -1960,9 +1964,12 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
         let q = p - first;
         (q - d * d.dot(q)).len()
     };
-    if !closed && points.iter().all(|&p| off_line(p) < 1e-8) && {
+    // A helix that hardly turns is a line to Fusion: over 2 cm it is one 3e-7 cm beside that, and none at 7e-6.
+    let axes: Vec<V3> = surfaces.iter().filter_map(|s| s.free()?.axis()).collect();
+    let straight = if axes.len() == 2 { 1e-6 } else { 1e-8 };
+    if !closed && points.iter().all(|&p| off_line(p) < straight) && {
         let mid = settled_between(points[0], points[1], 0.5, &surfaces);
-        off_line(mid) < 1e-8
+        off_line(mid) < straight
     } {
         return done(EdgeCurve::Line, first.dist(last), points);
     }
@@ -1978,8 +1985,9 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     let across = (q - p).cross(r - p);
     let normal = (across.len() > 1e-14).then(|| across.unit());
 
-    // Another circle, such as one that lies slantwise on a torus.
-    if let Some(z) = normal {
+    // Another circle, such as one that lies slantwise on a torus. On a surface that winds it is square to its axis:
+    // what else comes near is a stretch of a helix.
+    if let Some(z) = normal.filter(|z| axes.iter().all(|axis| axis.cross(*z).len() < 1e-6)) {
         let (u, v) = (q - p, r - p);
         let c = p + (across.cross(u) * v.dot(v) + v.cross(across) * u.dot(u)) * (0.5 / across.dot(across));
         let r = c.dist(p);
@@ -2076,12 +2084,14 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
 /// The ellipse an edge runs on where one of the surface's parameters stands still: its centre and two half
 /// axes that go with each other. None if that is another curve.
 fn conic(s: &FreeForm, points: &[V3], on: &[&Surface; 2]) -> Option<(V3, V3, V3)> {
-    let Shape::Spline(own) = s.shape();
+    let Shape::Spline(own) = s.shape() else { return None };
     if !own.is_rational() || !own.degree().contains(&2) {
         return None;
     }
     let Still { dir, at, from, to } = still(s, points, on)?;
-    let NurbsCurve { degree: 2, points: p, weights: w, .. } = s.iso(dir, at, from, to).in_pieces() else { return None };
+    let NurbsCurve { degree: 2, points: p, weights: w, .. } = own.iso(dir, at, from, to).in_pieces() else {
+        return None;
+    };
     let square = w[1] * w[1] / (w[0] * w[2]);
     if square > 1.0 - 1e-12 {
         return None;

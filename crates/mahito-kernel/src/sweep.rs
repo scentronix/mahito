@@ -9,7 +9,11 @@ use crate::boolean::{Op, combine};
 use crate::build::{Curve, Dial, Ends, Profile, Registry, Ways, check_profile, crosses_axis, outline, push_facet};
 use crate::build::{note_back, side, turned};
 use crate::curves::Stretch;
-use crate::math::{Frame, V2, V3, WELD, v2};
+use crate::freeform::FreeForm;
+use crate::helical::Helical;
+use crate::math::{Frame, V2, V3, WELD, v2, v3};
+use crate::nurbs::NurbsCurve;
+use crate::sew::{Cap, Patch, sew_halved};
 use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
 
@@ -693,6 +697,89 @@ pub fn sweep(
         tube.united(&spans, &cuts, ends).or_else(|_| tube.united(&spans, &(0..=n).collect::<Vec<_>>(), ends))?
     };
     solid.check()?;
+    Ok(solid)
+}
+
+/// How a profile turns about a straight path while it goes along it.
+#[derive(Clone, Debug)]
+pub struct Twist {
+    /// By the right hand about the way it goes, and all of it on each side of the profile, evenly.
+    pub angle: f64,
+    /// Where one line of the path ends and the next goes on. The sides are parted there, and at the profile.
+    pub joints: Vec<V3>,
+}
+
+/// The solid a profile makes that turns while it goes along a straight path. The rest is as for [`sweep`], which
+/// makes it where the profile is round the path, as in Fusion.
+pub fn twisted(
+    registry: &mut Registry,
+    plane: &Frame,
+    profile: &Profile,
+    (path, at): (&Path, f64),
+    twist: &Twist,
+    ends: &Ends,
+) -> Result<Solid> {
+    check_profile(profile)?;
+    let oval = || KernelError::Unsupported("Sweeping a profile with an ellipse or a spline round it".into());
+    let [(Leg::Line { a, b }, name)] = &path.pieces[..] else {
+        return Err(KernelError::Unsupported("A sweep with a twist along a path with a bend".into()));
+    };
+    let (z, len) = ((*b - *a).unit(), a.dist(*b));
+    let middle = plane.flat(*a + z * z.dot(plane.o - *a));
+    let round =
+        |c: &Curve| matches!(c, Curve::Arc { c, sweep, .. } if c.dist(middle) < WELD && sweep.abs() > TAU - 1e-9);
+    if profile.plain().ok_or_else(oval)?.iter().flatten().all(|(curve, _)| round(curve)) {
+        return sweep(registry, plane, profile, path, at, ends);
+    }
+    // On the path, in the plane of the profile.
+    let home = Frame::new(*a + z * z.dot(plane.o - *a), z, plane.x);
+    let mirrored = home.z.dot(plane.z) < 0.0;
+    let loops = profile.mapped(|p| home.flat(plane.at(p)), mirrored).plain().ok_or_else(oval)?;
+    let [back, on] = [at, len - at].map(|long| if long > WELD { long } else { 0.0 });
+
+    let mut stops: Vec<f64> = twist.joints.iter().map(|p| z.dot(*p - home.o)).chain([-back, 0.0, on]).collect();
+    stops.retain(|s| (-back..=on).contains(s));
+    stops.sort_by(f64::total_cmp);
+    stops.dedup_by(|a, b| *a - *b < WELD);
+    let middle = stops.partition_point(|s| *s < -WELD);
+    let (mut patches, mut sides, mut halves) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, w) in stops.windows(2).enumerate() {
+        let (long, part) = match (i < middle, i + 1 == middle, i == middle) {
+            (true, true, _) => (back, "back:".to_owned()),
+            (true, ..) => (back, format!("back.{}:", middle - 1 - i)),
+            (_, _, true) => (on, String::new()),
+            _ => (on, format!("{}:", i - middle)),
+        };
+        for (curve, label) in loops.iter().flatten() {
+            let settled = ends.ways.settled().iter().find(|(side, _)| side == label).filter(|_| i == 0 && back == 0.0);
+            sides.push(settled.map(|(_, left)| (Flat::through(home.o, -z), *left)));
+            let curve = match *curve {
+                Curve::Line { a, b } => NurbsCurve::line(v3(a.x, a.y, 0.0), v3(b.x, b.y, 0.0)),
+                Curve::Arc { c, r, start, sweep } => {
+                    NurbsCurve::arc(&Frame::translation(v3(c.x, c.y, 0.0)), r, start, sweep)
+                }
+            };
+            // Where it turns faster on one side than on the other, the edge between the two is a hollow one on one
+            // side of such a point and a ridge on the other.
+            if i == middle && i > 0 && (back - on).abs() > WELD {
+                halves.extend(Helical::new(home, curve.clone(), twist.angle / long, w[0], w[1])?.level());
+            }
+            let surface = FreeForm::helical(home, curve, twist.angle / long, w[0], w[1])?;
+            patches.push(Patch { surface: surface.into(), label: format!("{label}:{part}{name}").into() });
+        }
+    }
+    let up = if back == 0.0 { ends.up } else { V3::ZERO };
+    let cap = |s: f64, out: V3, label: &Label, rank: i32, up: V3| Cap {
+        plane: Flat::through(home.o + z * s, out),
+        label: label.clone(),
+        rank,
+        up,
+    };
+    let caps = [cap(-back, -z, &ends.start, ends.ranks[0], up), cap(on, z, &ends.end, ends.ranks[1], V3::ZERO)];
+    let mut solid = sew_halved(registry, &patches, &caps, &halves)?;
+    for (face, settled) in solid.faces.iter_mut().zip(sides) {
+        (face.run, face.settled) = (z, settled);
+    }
     Ok(solid)
 }
 

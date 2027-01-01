@@ -44,6 +44,17 @@ const sweep = (profile, along, op = NEW, set = () => {}) => {
   set(input)
   return list.add(input)
 }
+// Lines straight up at this x, from height to height, as a path, and a profile that turns along it.
+const spindle = (x, ...heights) => {
+  const s = sketch(XZ), at = heights.map((z) => s.modelToSketchSpace(point(x, 0, z))), lines = []
+  for (const p of at.slice(1)) lines.push(line(s, lines.at(-1)?.endSketchPoint ?? at[0], p))
+  return root.features.createPath(collection(lines), false)
+}
+const twist = (profile, path, angle, op = NEW, set = () => {}) => {
+  const list = root.features.sweepFeatures, input = list.createInput(profile, path, op)
+  input.twistAngle = value(`${angle} deg`); set(input)
+  return list.add(input)
+}
 // Through sections in order. `set` gets the input and its sections.
 const loft = (sections, op = NEW, set = () => {}) => {
   const list = root.features.loftFeatures, input = list.createInput(op), made = sections.map((s) => input.loftSections.add(s))

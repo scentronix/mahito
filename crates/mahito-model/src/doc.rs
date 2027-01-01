@@ -26,9 +26,10 @@ use crate::units::{Kind, Units};
 /// none in a row, a circle whose angle none can have, or a mirror that joins, which they do not know, or with a joint
 /// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
 /// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
-/// elsewhere, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet
-/// metal, which they cannot read. All others are of the first.
-pub const FORMAT: u32 = 6;
+/// elsewhere, or with a side of several curves that is one face, which they would cut up, the sixth with sheet
+/// metal, which they cannot read, and the seventh with a sweep whose twist is not a plain 0, which they do not make.
+/// All others are of the first.
+pub const FORMAT: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -118,6 +119,13 @@ impl From<Kind> for ParameterKind {
 pub struct Quantity {
     pub name: String,
     pub expression: String,
+}
+
+impl Quantity {
+    /// Whether it is a plain 0, whatever its unit. What only works out to that is not.
+    pub fn is_zero(&self) -> bool {
+        self.expression.trim_end_matches(char::is_alphabetic).trim().parse() == Ok(0.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1151,6 +1159,7 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
+            What::Sweep(s) if !s.twist.is_zero() => 7,
             What::Sheet(_) => 6,
             what if newest(what)
                 || f.elsewhere

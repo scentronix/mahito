@@ -35,8 +35,13 @@ fn driven_to(prop: &str, to: f64) -> f64 {
     if prop != "rotationValue" {
         return to;
     }
-    let tenths = to.to_degrees() * 10.0;
-    ((tenths + 1e-7_f64.copysign(tenths)).round() / 10.0).to_radians()
+    to_tenths(to).to_radians()
+}
+
+/// The degrees of an angle to one decimal, half of one away from zero.
+pub(crate) fn to_tenths(angle: f64) -> f64 {
+    let tenths = angle.to_degrees() * 10.0;
+    (tenths + 1e-7_f64.copysign(tenths)).round() / 10.0
 }
 
 /// Whether an occurrence is one that a pattern made.

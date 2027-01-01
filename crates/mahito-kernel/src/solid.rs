@@ -364,6 +364,14 @@ impl Solid {
         six / 6.0
     }
 
+    /// How large a facet is.
+    pub(crate) fn facet_area(&self, facet: u32) -> f64 {
+        let facet = &self.facets[facet as usize];
+        let base = self.points[facet.loops[0][0] as usize];
+        let at = |v: u32| self.points[v as usize] - base;
+        edges_of(&facet.loops).fold(V3::ZERO, |sum, (a, b)| sum + at(a).cross(at(b))).len() * 0.5
+    }
+
     /// Moved by a frame read as a transform; a reflection turns the facets to stay outside out.
     pub fn moved(&self, by: &Frame) -> Solid {
         let mirrored = by.is_mirrored();

@@ -2555,6 +2555,27 @@ fn a_point_on_a_spline_stays_there_when_it_is_pushed() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// A new sweep gets its twist to one decimal of a degree, in Fusion as here, so it is set again after that.
+#[test]
+fn a_twist_arrives_as_it_is() {
+    let model = build(
+        "design.userParameters.add('lean', value('20.27 deg'), 'deg', '')
+        const all = ['12.34 deg', 'lean', '0.03 deg'].map((angle, i) => [twist(rectAt(0, 0.5, 0.5, 4 * i + 1), spindle(4 * i, 0, 2), 9), angle])
+        for (const [made, angle] of all) made.twistAngle.expression = angle",
+    );
+    let angles = |model: &Model| {
+        let twist = |f: &Feature| if let What::Sweep(s) = &f.what { Some(s.twist.expression.clone()) } else { None };
+        model.doc.timeline.iter().filter_map(twist).collect::<Vec<_>>()
+    };
+    assert_eq!(angles(&model), ["12.34 deg", "lean", "0.03 deg"]);
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    assert_eq!(angles(&there.model()), angles(&model));
+    let read = pulled(&there.model());
+    let (back, _) = Model::from_outline(&read["result"]["outline"]).expect("an outline");
+    assert_eq!(angles(&back), angles(&model), "{}", read["error"]);
+}
+
 /// The strengths of tangents are not in a design of Fusion, but its curves tell them.
 #[test]
 fn ellipses_and_splines_go_there_and_back() {

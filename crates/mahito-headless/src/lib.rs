@@ -29,6 +29,8 @@ mod svg;
 #[cfg(test)]
 mod tests;
 mod threads;
+#[cfg(test)]
+mod twist_tests;
 mod xml;
 
 use std::collections::HashMap;

@@ -16,7 +16,7 @@ use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::sew::{Cap, Patch};
 use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
-use crate::sweep::{Leg, Path};
+use crate::sweep::{Leg, Path, Twist};
 
 pub trait Keep: Sized {
     fn put(&self, out: &mut Vec<u8>);
@@ -106,6 +106,7 @@ keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, ways, up });
 keep!(enum Ways { 0 Old {}, 1 Settled(sides) });
 keep!(struct Path { pieces, closed });
+keep!(struct Twist { angle, joints });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
@@ -135,18 +136,36 @@ impl Keep for NurbsCurve {
 impl Keep for FreeForm {
     fn put(&self, out: &mut Vec<u8>) {
         match self.shape() {
-            Shape::Spline(s) => s.put(out),
+            Shape::Spline(s) => {
+                out.push(0);
+                s.put(out);
+            }
+            Shape::Helical(s) => {
+                out.push(1);
+                s.frame.put(out);
+                s.curve.put(out);
+                [s.turn, s.from, s.to].iter().for_each(|n| n.put(out));
+            }
         }
     }
 
     fn take(from: &mut &[u8]) -> Option<FreeForm> {
-        Some(Nurbs::take(from)?.into())
+        let (number, rest) = from.split_first()?;
+        *from = rest;
+        if *number == 0 {
+            return Some(Nurbs::take(from)?.into());
+        }
+        let (frame, curve) = (Keep::take(from)?, Keep::take(from)?);
+        FreeForm::helical(frame, curve, Keep::take(from)?, Keep::take(from)?, Keep::take(from)?).ok()
     }
 
     fn is_exactly(&self, other: &FreeForm) -> bool {
-        match (self.shape(), other.shape()) {
-            (Shape::Spline(one), Shape::Spline(other)) => one.is_exactly(other),
-        }
+        let bytes = |s: &FreeForm| {
+            let mut out = Vec::new();
+            s.put(&mut out);
+            out
+        };
+        bytes(self) == bytes(other)
     }
 }
 
@@ -397,6 +416,7 @@ mod tests {
         let (o, axis) = (v3(-0.0, 1.0 / 3.0, 1e-300), v3(0.6, 0.0, -0.8));
         let arcs = [1.0, 1.0 / 3.0].map(|r| NurbsCurve::arc(&Frame::WORLD, r, 0.1, 1.0));
         let bow = Nurbs::over(&arcs, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let screw = FreeForm::helical(Frame::WORLD, arcs[0].clone(), 1.0 / 3.0, -0.1, 7.0).unwrap();
         for surface in [
             Surface::Plane { o, n: axis },
             Surface::Cylinder { o, axis, r: 0.1 },
@@ -404,6 +424,7 @@ mod tests {
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
             Surface::Free(bow.into()),
+            Surface::Free(screw.into()),
             Surface::EllipticalCylinder { o, axis, major: axis, minor: 0.7 },
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();
