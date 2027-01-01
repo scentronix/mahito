@@ -53,20 +53,22 @@
     known.add(p.name);
   }
 
-  // The distance or angle of a pattern that goes the other way there. What else uses its name still means the same:
-  // then a parameter has the name, and this is less that.
-  const reversed = (told, q, units) => {
+  // A distance or angle that cannot be what it is here. What else uses its name still means the same: then a parameter
+  // has the name. Answers whether.
+  const apart = (told, q, units) => {
     if (![...(outline.parameters ?? []), ...quantities].some((other) => words(other.expression).includes(q.name))) {
       notes.push(told);
-      return { ...q, expression: `-(${q.expression})`, value: -q.value };
+      return false;
     }
     notes.push(`${told}. '${q.name}' is a parameter there, as more is made with it`);
     vacate(q.name);
     const made = design.userParameters.add(q.name, amount(q), units, "");
     if (!ready(q.expression)) later.push([made, q.expression]);
     known.add(q.name);
-    return { expression: `-${q.name}`, value: -q.value };
+    return true;
   };
+  // That of a pattern that goes the other way there.
+  const reversed = (told, q, units) => ({ ...(apart(told, q, units) ? { expression: `-${q.name}` } : { ...q, expression: `-(${q.expression})` }), value: -q.value });
 
   const isZero = (q) => Number(q.expression.replace(/ \w+$/, "")) === 0;
 
@@ -559,10 +561,21 @@
       return made;
     },
     sweep(component, f) {
+      // Round a closed path Fusion can go the other way than an older Mahito: by the first curve, or the last of two.
+      const tells = f.path[f.path.length === 2 ? 1 : 0].edge, unseen = f.course?.against === null;
+      const against = f.course && !unseen && f.course.against !== (tells !== undefined && otherwise(edgeAt(tells), tells));
+      let { one: first, two: second } = f;
+      if (unseen && Math.min(first.value, second?.value ?? 1) < 1) notes.push(`${f.name}: its path or profile is not there while it is suppressed, so nobody looked which way Fusion goes round that. Once it is not, look where its body is if the path is closed.`);
+      if (against) {
+        // Where the two would overlap, the second does not count, and then it has to be nothing as the first.
+        const over = first.value + (second?.value ?? 1) > 1;
+        if (over && second) apart(`${f.name}: round the same path Fusion goes the other way, so its second distance, which did not count, is 0 there and comes first`, second, "");
+        [first, second] = [over ? { expression: "0", value: 0 } : second, first];
+      }
       const path = pathOf(component, f.path), { operation, bodies } = doing(f);
       const made = feature(component, "sweep", [profiles(f), path, operation], (input) => {
-        if (f.one.value !== 1) input.distanceOne = amount(f.one);
-        if (f.two && f.two.value !== 1) input.distanceTwo = amount(f.two);
+        if (first.value !== 1) input.distanceOne = amount(first);
+        if (second && second.value !== 1) input.distanceTwo = amount(second);
         if (f.parallel) input.orientation = F.SweepOrientationTypes.ParallelOrientationType;
         if (bodies.length > 0) input.participantBodies = bodies;
       });
@@ -570,8 +583,8 @@
       made.timelineObject.rollTo(true);
       const { distanceOne: one, distanceTwo: two, twistAngle: twist, taperAngle: taper } = made;
       forward();
-      christen(one ?? two, f.one, f.one.value !== 1);
-      if (f.two && one && two) christen(two, f.two, f.two.value !== 1);
+      christen(one ?? two, first, first.value !== 1);
+      if (second && one && two) christen(two, second, second.value !== 1);
       christen(twist, f.twist, f.twist.value !== 0);
       christen(taper, f.taper, f.taper.value !== 0);
       return made;

@@ -66,8 +66,30 @@ impl Work<'_> {
         self.repeat(&p.what, moves)
     }
 
+    /// A curve of a path in the direction that it has in Fusion, if that is known. Arcs are drawn counterclockwise
+    /// there, but for those of a file.
+    pub(super) fn leg_as_drawn(&self, r: &mut PathRef, leg: Leg) -> Result<Option<Leg>> {
+        Ok(match (r, leg) {
+            (PathRef::Edge(edge), _) => {
+                let ((body, e), [a, b]) = (self.edge(edge)?, leg.ends());
+                let maker = self.model.doc.feature(made_in(&edge_names(body.brep(), e)[0]));
+                // Those of what an older Mahito made can run the other way there.
+                let known = maker.is_some_and(|f| f.what.is_forward())
+                    && !self.model.was_unfolded(&body.solid)
+                    && self.edge_way(body.brep(), e, (b - a).unit()).is_some();
+                known.then_some(leg)
+            }
+            (PathRef::Curve([sketch, id]), Leg::Arc { z, .. }) => {
+                let drawn = self.model.doc.sketch(sketch).and_then(|s| s.curve(id));
+                let right = drawn.is_some_and(|curve| curve.turned);
+                Some(if (z.dot(self.feature_frame(sketch)?.z) < 0.0) == right { leg } else { leg.reversed() })
+            }
+            _ => Some(leg),
+        })
+    }
+
     /// The path in the direction that it has in Fusion. That is how its curves are drawn, if each goes on from where
-    /// another ends. Arcs are drawn counterclockwise there, but for those of a file.
+    /// another ends.
     fn path_as_drawn(&self, refs: &mut [PathRef]) -> Result<Path> {
         let (mut legs, alone) = (Vec::new(), refs.len() == 1);
         for r in refs {
@@ -75,31 +97,18 @@ impl Work<'_> {
             legs.push(match (r, leg) {
                 (PathRef::Edge(_), Leg::Arc { .. }) => return Err(unknown("that is a round edge")),
                 (PathRef::Edge(_), _) if !alone => return Err(unknown("of several edges")),
-                (PathRef::Edge(edge), _) => {
-                    let ((body, e), [a, b]) = (self.edge(edge)?, leg.ends());
-                    let maker = self.model.doc.feature(made_in(&edge_names(body.brep(), e)[0]));
-                    // Those of what an older Mahito made can run the other way there.
-                    let known = maker.is_some_and(|f| f.what.is_forward())
-                        && !self.model.was_unfolded(&body.solid)
-                        && self.edge_way(body.brep(), e, (b - a).unit()).is_some();
-                    if !known {
-                        return Err(ModelError::new(
-                            "NEEDS_FUSION",
-                            "Mahito does not know which way this edge runs in Fusion. Have the path be a line of a sketch.",
-                        ));
-                    }
-                    leg
-                }
-                (PathRef::Curve([sketch, id]), Leg::Arc { z, .. }) => {
-                    let drawn = self.model.doc.sketch(sketch).and_then(|s| s.curve(id));
-                    let right = drawn.is_some_and(|curve| curve.turned);
-                    if (z.dot(self.feature_frame(sketch)?.z) < 0.0) == right { leg } else { leg.reversed() }
-                }
-                _ => leg,
+                (r, leg) => self.leg_as_drawn(r, leg)?.ok_or_else(|| {
+                    ModelError::new(
+                        "NEEDS_FUSION",
+                        "Mahito does not know which way this edge runs in Fusion. Have the path be a line of a sketch.",
+                    )
+                })?,
             });
         }
         let after = |a: &Leg, b: &Leg| a.ends()[1].dist(b.ends()[0]) < NEAR;
-        let first = legs.iter().position(|leg| !legs.iter().any(|other| after(other, leg))).unwrap_or(0);
+        // Round a closed path the curve it was given comes last, and it begins with that.
+        let first = legs.iter().position(|leg| !legs.iter().any(|other| after(other, leg)));
+        let first = first.unwrap_or(legs.len() - 1);
         let mut order = vec![legs.swap_remove(first)];
         while !legs.is_empty() {
             let next = legs.iter().position(|leg| after(&order[order.len() - 1], leg));
@@ -107,6 +116,28 @@ impl Work<'_> {
             order.push(legs.swap_remove(next));
         }
         Ok(Path::new(order.into_iter().map(|leg| (leg, "path".into())).collect())?)
+    }
+
+    /// A closed path in the direction that a sweep goes round it in Fusion: that of its first curve, or of two curves
+    /// of which one goes on from the other the other way. A curve of which that is not known runs as it does here,
+    /// unless it has to be `known`.
+    pub(super) fn path_onward(&self, refs: &mut [PathRef], known: bool) -> Result<Path> {
+        let mut curves = self.legs(refs)?;
+        let telling = if curves.len() == 2 { 2 } else { 1 };
+        for (r, (leg, _)) in refs.iter_mut().zip(&mut curves).take(telling) {
+            *leg = self.leg_as_drawn(r, *leg)?.or((!known).then_some(*leg)).ok_or_else(|| {
+                ModelError::new(
+                    "NEEDS_FUSION",
+                    "Mahito does not know which way Fusion goes round this path. Have its first curve be one of a sketch.",
+                )
+            })?;
+        }
+        if let [(one, _), (two, _)] = &curves[..]
+            && one.ends()[1].dist(two.ends()[0]) < NEAR
+        {
+            curves = curves.into_iter().rev().map(|(leg, name)| (leg.reversed(), name)).collect();
+        }
+        Ok(Path::new(curves)?)
     }
 
     /// Where the middle can be of the box round all that is repeated.

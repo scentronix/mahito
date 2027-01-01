@@ -25,8 +25,9 @@ a face, or on a plane that can tilt and is not across a curve, which depends on 
 and which way a row goes along an edge: all the rest is worked out from it. Only what comes out otherwise
 than up to 0.1.4 is marked as well, for the format to follow from the document alone: an edge that runs or
 a pattern that turns the other way, a joint that is driven and takes other parts along (all `otherwise`), and
-a joint that sits elsewhere on a face (`elsewhere`). So it is small, it can be read and compared as text, and
-it can be built again somewhere else, which is what `push` does.
+a joint that sits elsewhere on a face or a sweep that goes round its path the other way (both `elsewhere`).
+So it is small, it can be read and compared as text, and it can be built again somewhere else, which is what
+`push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -315,8 +316,15 @@ of its features. Some of what all that settled:
 - With its profile in the middle of the path, the first distance of a sweep is for the side the profile's
   plane looks to, whichever way the path was drawn. A path that begins past the profile moves it from
   where it is, as if the two were tied together.
+- Round a closed path the first distance is for the way the path itself goes, whatever the profile looks to. That is the
+  way the first curve runs that it was given, but of two curves of which one goes on from the other it is the other
+  way. A circle runs counterclockwise in its sketch, and an edge as that runs, which Mahito does not know of every
+  one: see below. Up to 0.1.4 Mahito went the way the profile looks. Such a sweep stays as it was. A push looks which
+  way the edges run in Fusion, and changes the two distances round where that is the other way. Where the two together
+  are more than the path, the second does not count.
 - `createPath` follows a single curve until more than one goes on. A collection it takes as it is, also when
-  it is told to chain.
+  it is told to chain. Round a closed path the curve it was given is the last of them and the one after it the
+  first. Of edges that go on smoothly the one before it is the first.
 - Round a corner of less than a degree a sweep does not go on: from 1.02 degrees the sides are cut off half
   way, and at 0.95 both end square and share no more than an edge. So those are refused.
 - With its profile at an end of an open path, a sweep has one distance, and it is `distanceOne` that sets

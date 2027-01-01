@@ -163,7 +163,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves the document alone; it never gives an approximation instead. Then `ma fusion run` does the work in Fusion itself. Not in Mahito's own modeller:
 
 - lofts along rails and centre lines or tangent to a face, of slots and other outlines that go round without a corner, of profiles with a hole, or between sections with different numbers of edges, other than a circle and a regular polygon of four to eight;
-- sweeps along other curves than lines and arcs, or round a corner of less than a degree;
+- sweeps along other curves than lines and arcs, round a corner of less than a degree, or a part of the way round edges of which Mahito does not know how they run in Fusion;
 - ribs, modelled and tapered threads, drafts, forms and surfaces;
 - moving, splitting, scaling and offsetting bodies or faces, and STEP import;
 - a taper, sweep or loft of a profile with an ellipse or a spline in it, construction planes, axes and sheet metal on the sides those make, and text and offsets in sketches;

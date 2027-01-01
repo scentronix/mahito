@@ -328,8 +328,8 @@ impl Path {
 
     /// Brings the path to the plane of a profile: how far along the path the profile is, and the
     /// path, going away from the profile, or along the plane's normal where the profile is in the
-    /// middle. A path can also begin past the plane.
-    pub fn from_profile(&self, plane: &Frame, near: V3) -> Result<(Path, f64)> {
+    /// middle. A closed one that is to go `onward` stays as it is. A path can also begin past the plane.
+    pub fn from_profile(&self, plane: &Frame, near: V3, onward: bool) -> Result<(Path, f64)> {
         let (mut best, mut run, mut slant, mut beside) = (None::<(f64, f64, bool)>, 0.0, f64::MAX, f64::MAX);
         for (piece, _) in &self.pieces {
             let (found, how) = piece.crossings(plane, near);
@@ -351,7 +351,11 @@ impl Path {
             return Err(slanted());
         }
         if let Some((_, at, along)) = best {
-            let back = if self.closed || (at > WELD && at < run - WELD) { !along } else { at > WELD };
+            let back = match (self.closed, at > WELD && at < run - WELD) {
+                (true, _) => !onward && !along,
+                (_, true) => !along,
+                _ => at > WELD,
+            };
             return Ok(if back { (self.reversed(), run - at) } else { (self.clone(), at) });
         }
         if slant.min(beside) < f64::MAX || self.closed {

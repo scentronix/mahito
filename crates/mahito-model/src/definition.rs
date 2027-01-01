@@ -252,6 +252,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             bodies: _,
             joined: _,
             forward: _,
+            onward: _,
         }) => {
             visit(Reference::Profiles(profiles), None);
             for leg in path {

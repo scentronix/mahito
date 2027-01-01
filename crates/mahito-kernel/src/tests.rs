@@ -593,7 +593,7 @@ fn path(pieces: &[Leg]) -> Result<Path> {
 /// A profile in the plane at `o` that looks along `z`, swept along a path.
 fn along(registry: &mut Registry, o: V3, z: V3, loops: Vec<Loop<Curve>>, pieces: &[Leg]) -> Result<Brep> {
     let plane = Frame::new(o, z, z.any_perpendicular());
-    let (path, at) = path(pieces)?.from_profile(&plane, o)?;
+    let (path, at) = path(pieces)?.from_profile(&plane, o, false)?;
     sweep(registry, &plane, &Profile::new(loops), &path, at, &ends()).map(|s| Brep::of(&s))
 }
 
@@ -736,7 +736,7 @@ fn a_part_of_a_closed_path_starts_at_the_profile() {
     let start = v3(2.0, 0.0, 0.0);
     let part = |pieces: &[Leg], way: V3, from: f64, to: f64| {
         let plane = Frame::new(start, way, V3::Z);
-        let (path, at) = path(pieces)?.from_profile(&plane, start)?;
+        let (path, at) = path(pieces)?.from_profile(&plane, start, false)?;
         let (part, profile) = (path.part(at - from, at + to), Profile::new(vec![disc(0.0, 0.0, 0.3)]));
         sweep(&mut Registry::default(), &plane, &profile, &part, from, &ends()).map(|s| Brep::of(&s))
     };
@@ -788,7 +788,7 @@ fn a_path_that_begins_past_the_profile_moves_it_from_where_it_is() {
     // A part of such a path is taken first, and then is a path like any other.
     let corner = [line(v3(1.0, 0.0, 0.0), v3(4.0, 0.0, 0.0)), line(v3(4.0, 0.0, 0.0), v3(4.0, 3.0, 0.0))];
     let plane = Frame::new(V3::ZERO, V3::X, V3::Y);
-    let (whole, at) = path(&corner).unwrap().from_profile(&plane, V3::ZERO).unwrap();
+    let (whole, at) = path(&corner).unwrap().from_profile(&plane, V3::ZERO, false).unwrap();
     for (one, long) in [(0.8, 5.8), (0.5, 3.0), (0.2, 1.2)] {
         let (part, profile) = (whole.part(at, at + whole.len() * one), Profile::new(vec![disc(0.0, 0.0, 0.2)]));
         let b = Brep::of(&sweep(&mut Registry::default(), &plane, &profile, &part, at, &ends()).unwrap());
@@ -881,7 +881,7 @@ fn a_joint_on_a_line_or_a_circle_is_none() {
     assert_eq!(counts(&round(&started).unwrap()), (4, 8, 8));
     // A part of it that ends past where the joint was.
     let plane = Frame::new(V3::ZERO, V3::X, V3::Y);
-    let (whole, at) = path(&arcs).unwrap().from_profile(&plane, V3::ZERO).unwrap();
+    let (whole, at) = path(&arcs).unwrap().from_profile(&plane, V3::ZERO, false).unwrap();
     let (part, profile) = (whole.part(at, at + 0.5 * whole.len()), Profile::new(vec![disc(0.0, 0.0, 0.3)]));
     let b = Brep::of(&sweep(&mut Registry::default(), &plane, &profile, &part, at, &ends()).unwrap());
     assert_eq!(b.faces.len(), 3);

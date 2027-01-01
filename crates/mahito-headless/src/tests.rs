@@ -1718,6 +1718,39 @@ fn a_sweep_goes_round_a_closed_path_either_way() {
     assert!(volumes[4].as_str().unwrap().contains("not both 0"), "{volumes}");
 }
 
+/// Fusion goes the way the first curve of a closed path runs, which is not known of every edge.
+#[test]
+fn a_path_whose_way_is_not_known_is_refused() {
+    let rim = |one: &str| {
+        format!(
+            r#"box(-3, 0, 3, 4, "10 mm"); fillet(body().edges.toArray().filter(along("z")), "10 mm")
+            const edge = body().edges.toArray().find((e) => !isLine(e) && e.pointOnEdge.z > 0.9)
+            return sweep(prof(facing((s, at) => circle(s, ...at(0, 1), 0.2))), edge, NEW, (i) => {{ i.distanceOne = value("{one}") }}).bodies.item(0).faces.count"#
+        )
+    };
+    assert_eq!(built(&open(), &rim("1")), json!(8));
+    refused(&rim("0.2"), "NEEDS_FUSION", "goes round this path");
+
+    // One that comes to that later needs the fifth format, as an older Mahito would make it.
+    let host = open();
+    let part = r#"design.userParameters.add("part", value("1"), "", "");"#;
+    built(
+        &host,
+        &format!("{part}{}", rim("part").replace("value(\"part\")", "value(\"part\"); i.distanceTwo = value(\"0\")")),
+    );
+    let format = || serde_json::from_str::<Json>(&host.model().doc.to_json()).unwrap()["mahito"].clone();
+    assert_eq!(format(), 1);
+    let sweep = "root.features.sweepFeatures.item(0)";
+    run(&host, r#"design.userParameters.itemByName("part").expression = "0.2""#);
+    assert_eq!((host.model().first_issue().map(|why| why.code), format()), (Some("NEEDS_FUSION"), json!(5)));
+    run(&host, &format!("{sweep}.isSuppressed = true"));
+    assert_eq!((host.model().first_issue().is_none(), format()), (true, json!(5)));
+    run(&host, "root.features.filletFeatures.item(0).isSuppressed = true");
+    assert_eq!(format(), 5);
+    run(&host, r#"design.userParameters.itemByName("part").expression = "1""#);
+    assert_eq!(format(), 1);
+}
+
 /// The profile counts from its middle, here to the start of the path and to its last side, which lies
 /// in the plane of the profile. Fusion changes over at the same place.
 #[test]

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::{EdgeCurve, tangent_chain};
+use mahito_kernel::{Brep, EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular,
@@ -177,6 +177,19 @@ fn negated(q: Quantity) -> Quantity {
         _ if bare => format!("-{text}"),
         _ => format!("-({text})"),
     })
+}
+
+/// The edges that an edge leads to without a corner, one after the other if they go all round.
+fn smooth_path(brep: &Brep, edge: u32) -> Vec<u32> {
+    let edges = tangent_chain(brep, &[edge]);
+    let ends = |e: u32| brep.edges[e as usize].vertices;
+    let (mut round, mut at) = (vec![edge], ends(edge)[1]);
+    while let Some(next) = edges.iter().find(|e| !round.contains(e) && ends(**e).contains(&at)) {
+        let [a, b] = ends(*next);
+        at = if a == at { b } else { a };
+        round.push(*next);
+    }
+    if round.len() == edges.len() && at == ends(edge)[0] { round } else { edges }
 }
 
 impl State {
@@ -389,12 +402,27 @@ impl State {
             let more = match obj {
                 Obj::SketchCurve(s, id) if self.component_of(&s) == component => {
                     let ids = if chain { self.chained(&s, &id)? } else { vec![id] };
-                    ids.into_iter().map(|id| PathRef::Curve([s.clone(), id])).collect()
+                    let mut curves: Vec<_> = ids.into_iter().map(|id| PathRef::Curve([s.clone(), id])).collect();
+                    // Round a closed path Fusion has the one after this first, and this one last.
+                    if curves.len() > 1 && self.model.closes(component, &curves).map_err(failure)? {
+                        curves.rotate_left(1);
+                    }
+                    curves
                 }
                 Obj::Edge(site, e) if self.home(&site.body) == component => {
                     let (site, e) = self.current_edge(&site, e)?;
-                    let edges = if chain { tangent_chain(&site.brep, &[e as u32]) } else { vec![e as u32] };
-                    edges.into_iter().map(|e| PathRef::Edge(self.edge_of(&site, e as usize))).collect::<Vec<_>>()
+                    let edges = if chain { smooth_path(&site.brep, e as u32) } else { vec![e as u32] };
+                    let mut edges: Vec<_> =
+                        edges.into_iter().map(|e| PathRef::Edge(self.edge_of(&site, e as usize))).collect();
+                    // Of edges it has the one before this first. Which one that is can be unknown, and then so is the way
+                    // round, which this one says as the first.
+                    if edges.len() > 1
+                        && self.model.closes(component, &edges).map_err(failure)?
+                        && self.model.knows_way(component, &edges[0])
+                    {
+                        edges.rotate_right(1);
+                    }
+                    edges
                 }
                 Obj::SketchCurve(..) | Obj::Edge(..) => {
                     return Err(needs_fusion("A path along a curve of another component"));
@@ -1491,6 +1519,7 @@ impl State {
                     bodies: kept(self)?,
                     joined: true,
                     forward: true,
+                    onward: true,
                 };
                 let [along, against] = self.model.sweep_sides(&c, &sweep).map_err(failure)?;
                 if !(along && against) {
