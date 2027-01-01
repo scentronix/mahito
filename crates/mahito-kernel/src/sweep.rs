@@ -651,7 +651,7 @@ pub fn sweep(
     }
 
     if !path.closed {
-        note_back(&mut faces, &outline, [&rings[0].points, &rings[rings.len() - 1].points]);
+        note_back(&mut faces, &outline, [&rings[0].points, &rings[rings.len() - 1].points], ends.ranks[1]);
     }
 
     // Flat sides that go on in the same plane are one face.

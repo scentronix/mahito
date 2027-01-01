@@ -482,7 +482,11 @@ impl Recipe {
             }
             Recipe::Swept { plane, profile, path, at, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
-                let ends = swapped(ends(e));
+                let mut ends = swapped(ends(e));
+                // What is told of a side is told by its name in the profile, which stays.
+                if let (Ways::Settled(told), Ways::Settled(own)) = (&mut ends.ways, &e.ways) {
+                    told.iter_mut().zip(own).for_each(|((name, _), (own, _))| *name = own.clone());
+                }
                 // The names in the path come last in the labels of the sides.
                 Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
             }
