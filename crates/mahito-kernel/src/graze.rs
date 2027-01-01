@@ -477,6 +477,7 @@ fn in_triangles(solid: &mut Solid, marked: &[bool]) -> Vec<bool> {
         points: solid.points.clone(),
         facets: solid.facets.iter().zip(&cut).filter(|(_, c)| **c).map(|(f, _)| f.clone()).collect(),
         faces: Vec::new(),
+        open: None,
     };
     for (t, i) in few.triangles() {
         facets.push(piece(solid, &few.facets[i as usize], t));

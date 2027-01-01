@@ -512,7 +512,7 @@ pub fn sweep(
                 let why = "A sweep along an arc that begins past a profile with round or slanting sides";
                 return Err(KernelError::Unsupported(why.into()));
             }
-            if crosses_axis(&half) {
+            if crosses_axis(half.curves().map(|(c, _)| c)) {
                 return Err(KernelError::Impossible(
                     "A bend of the path is too tight for the profile: it reaches over the centre of the bend.".into(),
                 ));
@@ -767,7 +767,7 @@ impl Tube<'_> {
                 faces.push(Face { rank, up, ..Face::new(surface, false, label.clone()) });
             }
         }
-        let solid = Solid { points: pool.points, facets, faces };
+        let solid = Solid { points: pool.points, facets, faces, open: None };
         solid.check().map_err(|_| into_itself())?;
         Ok(solid)
     }

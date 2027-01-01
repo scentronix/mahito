@@ -349,7 +349,7 @@ fn even_gap(a: &Surface, b: &Surface) -> f64 {
 pub(crate) fn curve(brep: &Brep, e: u32) -> Track<'_> {
     let edge = &brep.edges[e as usize];
     let ends = [edge.points[0], edge.points[edge.points.len() - 1]];
-    Track::Curve(&edge.curve, ends, edge.faces.map(|f| brep.surface(f as usize)))
+    Track::Curve(&edge.curve, ends, brep.sides(e as usize).map(|f| &f.surface))
 }
 
 /// Two nodes or two pieces to look at, the nearest first.
@@ -779,9 +779,10 @@ pub(crate) fn meeting(a: &Shape, b: &Shape) -> Option<(Nearest, bool)> {
     );
     let (distance, on_a, on_b, p, q) = found?;
     // Nothing of either boundary is between the two points, so one of a boundary that is in the other
-    // solid is on the inner side of what is nearest to it.
+    // solid is on the inner side of what is nearest to it. A surface has nothing in it.
     let inside = |shape: &Shape, on: On, own: V3, other: V3| {
-        shape.extent == Extent::Whole && distance > WELD && (other - own).dot(shape.outward(on, own)) < 0.0
+        let solid = shape.extent == Extent::Whole && shape.brep.solid.open.is_none();
+        solid && distance > WELD && (other - own).dot(shape.outward(on, own)) < 0.0
     };
     let common = if inside(b, on_b, q, p) {
         Some(p)

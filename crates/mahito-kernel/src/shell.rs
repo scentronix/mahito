@@ -85,7 +85,7 @@ fn moved_to(
     if !near || !points.iter().zip(&at).all(on) || slides && !follows(brep, moved, &points) {
         return Err(KernelError::Unsupported(format!("{doing} a solid with a corner this complex")));
     }
-    let mut out = Solid { points: Vec::new(), facets: Vec::new(), faces: Vec::new() };
+    let mut out = Solid::default();
     let mut pool = Pool::default();
     let mut bent = Vec::new();
     for (f, face) in brep.faces.iter().enumerate() {
@@ -124,7 +124,7 @@ fn moved_to(
         }
     }
     // Facets that are no longer flat go on as triangles.
-    let bent = Solid { points: pool.points, facets: bent, faces: Vec::new() };
+    let bent = Solid { points: pool.points, facets: bent, faces: Vec::new(), open: None };
     for (corners, i) in bent.triangles() {
         let [a, b, c] = corners.map(|v| bent.points[v as usize]);
         let flat = Flat::through(a, (b - a).cross(c - a));

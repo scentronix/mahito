@@ -92,7 +92,7 @@ pub fn loop_area(curves: &Loop) -> f64 {
     curves.iter().map(|(c, _)| c.swept_area()).sum()
 }
 
-fn reversed(curves: &Loop) -> Loop {
+pub(crate) fn reversed(curves: &Loop) -> Loop {
     curves.iter().rev().map(|(c, l)| (c.reversed(), l.clone())).collect()
 }
 
@@ -125,16 +125,16 @@ fn whole(pieces: &[(Curve, Label)]) -> Option<Curve> {
     })
 }
 
-/// The loop with what is one curve in one piece. It gets the names of all of them, `c3+c5`, in the order they were
-/// drawn in, so that it is the same wherever the loop begins.
-fn joined(mut curves: Loop) -> Loop {
+/// The loop, or the chain that does not close, with what is one curve in one piece. It gets the names of all of them,
+/// `c3+c5`, in the order they were drawn in, so that it is the same wherever the loop begins.
+pub(crate) fn joined(mut curves: Loop, closed: bool) -> Loop {
     let n = curves.len();
     let goes_on = |i: usize| goes_on(&curves[i].0, &curves[(i + 1) % n].0);
-    if n < 2 || !(0..n).any(goes_on) {
+    if n < 2 || !(0..n - usize::from(!closed)).any(goes_on) {
         return curves;
     }
     // What goes on across the end of the loop is where it begins.
-    let tail = (1..n).take_while(|k| goes_on(n - k)).count();
+    let tail = if closed { (1..n).take_while(|k| goes_on(n - k)).count() } else { 0 };
     curves.rotate_right(tail);
     let mut out = Loop::new();
     let mut rest = &curves[..];
@@ -149,12 +149,14 @@ fn joined(mut curves: Loop) -> Loop {
         out.push((side, if count == 1 { first.1.clone() } else { names.join("+").into() }));
         rest = after;
     }
-    if let [(Curve::Arc { sweep, .. }, _)] = &mut out[..] {
+    if let [(Curve::Arc { sweep, .. }, _)] = &mut out[..]
+        && closed
+    {
         *sweep = TAU.copysign(*sweep);
     }
     // The whole arc ends a hair from where the last piece did, and the line after it has to begin there: from
     // 2e-8 on its edges would be no lines any more.
-    for i in 0..out.len() {
+    for i in 0..out.len() - usize::from(!closed) {
         let next = (i + 1) % out.len();
         match [out[i].0, out[next].0] {
             [arc @ Curve::Arc { .. }, Curve::Line { b, .. }] => out[next].0 = Curve::Line { a: arc.at(1.0), b },
@@ -187,7 +189,7 @@ impl Profile {
 
     /// With arcs of one circle, and lines in one line, that follow each other as one curve.
     pub fn joined(self) -> Profile {
-        Profile { loops: self.loops.into_iter().map(joined).collect() }
+        Profile { loops: self.loops.into_iter().map(|l| joined(l, true)).collect() }
     }
 
     /// The profile seen in other coordinates of its plane.
@@ -308,7 +310,7 @@ impl Registry {
 
     /// The angles that divide the turn from `start` by `sweep` about a line, both ends included,
     /// in the coordinates of [`Registry::frame`].
-    fn divide(&mut self, o: V3, d: V3, tag: [f64; 3], start: f64, sweep: f64) -> Vec<f64> {
+    pub(crate) fn divide(&mut self, o: V3, d: V3, tag: [f64; 3], start: f64, sweep: f64) -> Vec<f64> {
         let full = sweep.abs() > TAU - 1e-9;
         let ends = [start, start + sweep];
         let turn = self.turn();
@@ -368,7 +370,7 @@ impl Registry {
 
     /// The same for a curve of a revolved profile, whose plane turns: circles are told apart by
     /// where they are along the axis.
-    fn tube_stops(&mut self, axis: &Frame, curve: &Curve) -> Vec<f64> {
+    pub(crate) fn tube_stops(&mut self, axis: &Frame, curve: &Curve) -> Vec<f64> {
         match *curve {
             Curve::Line { .. } => vec![0.0, 1.0],
             Curve::Arc { c, r, start, sweep } => self.divided(&Dial::tube(axis, c, r), start, sweep),
@@ -590,7 +592,7 @@ pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings:
 
 /// Ranks the faces of a sweep and tells its sides where they were swept to. The two ends, if it
 /// has any, come last.
-fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face> {
+pub(crate) fn ranked(mut faces: Vec<Face>, sides: usize, ends: &Ends, run: V3) -> Vec<Face> {
     faces[..sides].iter_mut().for_each(|f| f.run = run);
     for (face, rank) in faces[sides..].iter_mut().zip(ends.ranks) {
         face.rank = rank;
@@ -670,7 +672,8 @@ pub fn swept(
     let cap = |flat: &Flat, out: f64| if flat.n.dot(plane.z) * out > 0.0 { *flat } else { flat.flipped() };
     facets.push(Facet::new(cap(base, -1.0), low_loops, caps));
     facets.push(Facet::new(cap(top, 1.0), high_loops, caps + 1));
-    let solid = Solid { points: pool.points, facets, faces: ranked(faces, caps as usize, ends, plane.z) };
+    let faces = ranked(faces, caps as usize, ends, plane.z);
+    let solid = Solid { points: pool.points, facets, faces, open: None };
     solid.check()?;
     Ok(solid)
 }
@@ -693,6 +696,25 @@ pub(crate) fn side(plane: &Frame, curve: &Curve, label: &Label) -> Face {
     Face { up, ..Face::new(surface, flip, label.clone()) }
 }
 
+/// The same where it leans to the right of the curve by an angle as it rises from a height.
+pub(crate) fn leaning(plane: &Frame, curve: &Curve, label: &Label, from: f64, taper: f64) -> Face {
+    let (surface, flip) = match *curve {
+        Curve::Line { a, b } => {
+            let d = (b - a).unit();
+            let n = plane.dir(v3(d.y, -d.x, -taper.tan())).unit();
+            (Surface::Plane { o: plane.at(a) + plane.z * from, n }, false)
+        }
+        Curve::Arc { c, r, sweep, .. } => {
+            // The radius grows with height by the taper, or shrinks for a hole's wall.
+            let slope = taper.tan() * sweep.signum();
+            let apex = plane.at(c) + plane.z * (from - r / slope);
+            let axis = if slope > 0.0 { plane.z } else { -plane.z };
+            (Surface::Cone { o: apex, axis, half: slope.abs().atan() }, sweep < 0.0)
+        }
+    };
+    Face { up: plane.z, ..Face::new(surface, flip, label.clone()) }
+}
+
 fn tapered(
     registry: &mut Registry,
     plane: &Frame,
@@ -705,7 +727,7 @@ fn tapered(
     let grow = height * taper.tan();
     let mut far = Vec::new();
     for curves in &profile.loops {
-        far.push(offset_loop(curves, grow)?);
+        far.push(offset_loop(curves, grow, true)?);
     }
     let near_outline = outline(&profile.loops, |c| registry.stops(plane, c));
     // The far end's points: the same fractions of the matching far curve.
@@ -720,23 +742,7 @@ fn tapered(
     }
     let faces: Vec<Face> = profile
         .curves()
-        .map(|(curve, label)| {
-            let (surface, flip) = match *curve {
-                Curve::Line { a, b } => {
-                    let d = (b - a).unit();
-                    let n = plane.dir(v3(d.y, -d.x, -taper.tan())).unit();
-                    (Surface::Plane { o: plane.at(a) + plane.z * from, n }, false)
-                }
-                Curve::Arc { c, r, sweep, .. } => {
-                    // The radius grows with height by the taper, or shrinks for a hole's wall.
-                    let slope = taper.tan() * sweep.signum();
-                    let apex = plane.at(c) + plane.z * (from - r / slope);
-                    let axis = if slope > 0.0 { plane.z } else { -plane.z };
-                    (Surface::Cone { o: apex, axis, half: slope.abs().atan() }, sweep < 0.0)
-                }
-            };
-            Face { up: plane.z, ..Face::new(surface, flip, label.clone()) }
-        })
+        .map(|(curve, label)| leaning(plane, curve, label, from, taper))
         .chain([(from, -plane.z, &ends.start), (to, plane.z, &ends.end)].map(|(height, n, label)| {
             let up = if height.abs() < WELD { ends.up } else { V3::ZERO };
             Face { up, ..Face::new(Surface::Plane { o: plane.o + plane.z * height, n }, false, label.clone()) }
@@ -764,13 +770,14 @@ fn tapered(
         let outside = profile.loops.first().map_or(0, Vec::len);
         faces[outside..caps as usize].iter_mut().for_each(|f| (f.rank, f.settled) = (2 * ends.ranks[0], None));
     }
-    let solid = Solid { points: pool.points, facets, faces };
+    let solid = Solid { points: pool.points, facets, faces, open: None };
     solid.check()?;
     Ok(solid)
 }
 
-/// A loop moved `d` away from its material, corners kept sharp.
-fn offset_loop(curves: &Loop, d: f64) -> Result<Loop> {
+/// Curves moved `d` to their right, which is away from the material of a loop, with corners kept sharp. The ends of a
+/// chain that does not close stay square to where they were.
+pub(crate) fn offset_loop(curves: &Loop, d: f64, closed: bool) -> Result<Loop> {
     let fold = || KernelError::Impossible("The taper is too steep: the profile closes up before the end.".to_owned());
     let mut moved = Vec::new();
     for (curve, label) in curves {
@@ -798,6 +805,9 @@ fn offset_loop(curves: &Loop, d: f64) -> Result<Loop> {
     let corners: Vec<V2> = (0..n)
         .map(|i| {
             let (before, after) = (&moved[(i + n - 1) % n].0, &moved[i].0);
+            if i == 0 && !closed {
+                return Ok(after.at(0.0));
+            }
             match (before, after) {
                 (Curve::Line { a, b }, Curve::Line { a: c, b: e }) => {
                     let (p, q) = (*b - *a, *e - *c);
@@ -818,7 +828,8 @@ fn offset_loop(curves: &Loop, d: f64) -> Result<Loop> {
     for i in 0..n {
         if let Curve::Line { a, b } = &mut moved[i].0 {
             let before = *b - *a;
-            (*a, *b) = (corners[i], corners[(i + 1) % n]);
+            let end = if i + 1 == n && !closed { *b } else { corners[(i + 1) % n] };
+            (*a, *b) = (corners[i], end);
             if (*b - *a).dot(before) <= 0.0 {
                 return Err(fold());
             }
@@ -852,9 +863,9 @@ pub fn push_facet(facets: &mut Vec<Facet>, pool: &Pool, mut points: Vec<u32>, fa
     }
 }
 
-/// Whether a profile in the half plane of an axis reaches over it.
-pub(crate) fn crosses_axis(profile: &Profile) -> bool {
-    let low = profile.curves().map(|(c, _)| match *c {
+/// Whether curves in the half plane of an axis reach over it.
+pub(crate) fn crosses_axis<'a>(curves: impl Iterator<Item = &'a Curve>) -> bool {
+    let low = curves.map(|c| match *c {
         Curve::Line { a, b } => a.x.min(b.x),
         Curve::Arc { c: centre, r, .. } => {
             let steps = (0..=64).map(|i| c.at(f64::from(i) / 64.0).x).fold(f64::MAX, f64::min);
@@ -878,7 +889,7 @@ pub fn revolve(
     if sweep.abs() < 1e-9 {
         return Err(KernelError::Impossible("The revolution has no angle.".into()));
     }
-    if crosses_axis(profile) {
+    if crosses_axis(profile.curves().map(|(c, _)| c)) {
         return Err(KernelError::Impossible("The profile crosses the axis it turns about.".into()));
     }
     let turning = axis.z * sweep.signum();
@@ -954,7 +965,7 @@ pub fn revolve(
         let (low, high) = (ring(0), ring(steps));
         note_back(&mut faces, &outline, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] });
     }
-    let solid = Solid { points: pool.points, facets, faces }.dissolve();
+    let solid = Solid { points: pool.points, facets, faces, open: None }.dissolve();
     solid.check()?;
     Ok(solid)
 }

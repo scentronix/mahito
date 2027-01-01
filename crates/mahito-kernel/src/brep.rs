@@ -35,8 +35,11 @@ pub enum EdgeCurve {
 
 #[derive(Clone, Debug)]
 pub struct Edge {
-    /// The faces on the left and the right of the edge, seen from outside.
+    /// The faces on the left and the right of the edge, seen from outside. Where a surface body ends it is the same
+    /// one twice.
     pub faces: [u32; 2],
+    /// Where a surface body ends: what the face ends at.
+    pub rim: Option<Rim>,
     pub curve: EdgeCurve,
     /// Points along it, exact: a closed edge ends with its first point again.
     pub points: Vec<V3>,
@@ -46,6 +49,15 @@ pub struct Edge {
     /// Whether it was cut inside a free-form face. Fusion calls that a free-form curve, also where it is
     /// as good as a circle.
     pub inside: bool,
+}
+
+/// What is on the other side of an edge that one face has for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rim {
+    /// Which of the [`Rims::beyond`] it is.
+    pub beyond: u32,
+    /// Whether that is on the left of the edge.
+    pub left: bool,
 }
 
 impl Edge {
@@ -66,6 +78,7 @@ impl Edge {
         let back = |frame: Frame| Frame { y: -frame.y, z: -frame.z, ..frame };
         Edge {
             faces: [self.faces[1], self.faces[0]],
+            rim: self.rim.map(|rim| Rim { left: !rim.left, ..rim }),
             vertices: [self.vertices[1], self.vertices[0]],
             points: self.points.into_iter().rev().collect(),
             curve: match self.curve {
@@ -275,7 +288,8 @@ impl Brep {
     pub fn check_measures(&self) -> Result<()> {
         let off = (self.volume - self.solid.facet_volume()).abs();
         let room = 2.0 * self.beside_facets() + WELD * self.area;
-        if self.area.is_finite() && self.volume > 0.0 && off <= room {
+        let holds = self.solid.open.is_some() || self.volume > 0.0 && off <= room;
+        if self.area.is_finite() && holds {
             return Ok(());
         }
         Err(KernelError::Unsupported("A face too uneven to be measured".into()))
@@ -336,9 +350,24 @@ impl Brep {
         &self.solid.faces[self.faces[face].source as usize].label
     }
 
+    /// The faces on the left and the right of an edge, of which one is not there if a surface body ends at it.
+    pub fn sides(&self, edge: usize) -> [&Face; 2] {
+        let edge = &self.edges[edge];
+        let mut sides = edge.faces.map(|f| &self.solid.faces[self.faces[f as usize].source as usize]);
+        if let (Some(rim), Some(rims)) = (edge.rim, &self.solid.open) {
+            sides[usize::from(!rim.left)] = &rims.beyond[rim.beyond as usize];
+        }
+        sides
+    }
+
     /// Out of the solid at `p` on this face.
     pub fn normal(&self, face: usize, p: V3) -> V3 {
         self.solid.faces[self.faces[face].source as usize].normal(p)
+    }
+
+    /// The middle of all its faces, by how large they are.
+    pub fn middle(&self) -> V3 {
+        self.faces.iter().fold(V3::ZERO, |sum, f| sum + f.centroid * f.area) * (1.0 / self.area)
     }
 
     fn measure(&mut self, face_of: &[u32]) {
@@ -351,6 +380,10 @@ impl Brep {
                 other.insert((b, a), i as u32);
             }
         }
+        let beyond = |a: u32, b: u32| {
+            let rims = solid.open.as_ref()?;
+            Some(&rims.beyond[*rims.sides.get(&edge_key(a, b))? as usize].surface)
+        };
         // Volumes are measured from a corner of the solid, so a far-off part loses no digits.
         let base = solid.points.first().copied().unwrap_or(V3::ZERO);
         let mut whole = Sums::default();
@@ -378,6 +411,9 @@ impl Brep {
                         && g != f as u32
                     {
                         on[1] = &solid.faces[source as usize].surface;
+                        surfaces = 2;
+                    } else if let Some(surface) = beyond(a, b) {
+                        on[1] = surface;
                         surfaces = 2;
                     }
                     let mut nodes = None;
@@ -447,14 +483,21 @@ impl Brep {
         self.area = whole.0[0];
         self.volume = whole.0[4];
         self.centre = v3(whole.0[5], whole.0[6], whole.0[7]) * (1.0 / whole.0[4]) + base;
+        if solid.open.is_some() {
+            // As Fusion has it, wherever the body is.
+            (self.volume, self.centre) = (0.0, V3::ZERO);
+        }
     }
 
     /// Orders each face's edges into loops, the one enclosing the most first.
     fn trace_loops(&mut self) {
         let mut around: Vec<Vec<(u32, bool)>> = vec![Vec::new(); self.faces.len()];
         for (e, edge) in self.edges.iter().enumerate() {
-            around[edge.faces[0] as usize].push((e as u32, true));
-            around[edge.faces[1] as usize].push((e as u32, false));
+            for (side, forward) in [true, false].into_iter().enumerate() {
+                if edge.rim.is_none_or(|rim| rim.left != forward) {
+                    around[edge.faces[side] as usize].push((e as u32, forward));
+                }
+            }
         }
         let base = self.solid.points.first().copied().unwrap_or(V3::ZERO);
         for (f, mut rest) in around.into_iter().enumerate() {
@@ -491,7 +534,7 @@ impl Brep {
     /// begins and ends on it, so what comes next is asked of the facets round the vertex.
     fn trace_seamed(&mut self, face_of: &[u32], parts: &Parts) {
         let mut seamed = vec![false; self.faces.len()];
-        for edge in self.edges.iter().filter(|e| e.faces[0] == e.faces[1]) {
+        for edge in self.edges.iter().filter(|e| e.faces[0] == e.faces[1] && e.rim.is_none()) {
             seamed[edge.faces[0] as usize] = true;
         }
         if !seamed.contains(&true) {
@@ -607,7 +650,7 @@ impl Brep {
             if !its {
                 continue;
             }
-            let on = edge.faces.map(|f| self.surface(f as usize));
+            let on = self.sides(e).map(|f| &f.surface);
             let free_form = edge.curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some());
             if free_form {
                 bulge(edge, &on, &axes, &mut take);
@@ -714,20 +757,20 @@ impl Brep {
     /// An edge as a B-spline: exactly where it can be, and else within 1e-6 cm of both surfaces. Where a
     /// free-form one is not met like that there is an error, and on others the nearest there is.
     pub fn spline(&self, edge: usize) -> Result<NurbsCurve> {
-        let edge = &self.edges[edge];
-        let on = edge.faces.map(|f| self.surface(f as usize));
-        self.formula(edge).map_or_else(|| fitted(&edge.points, &on), Ok)
+        let on = self.sides(edge).map(|f| &f.surface);
+        self.formula(edge).map_or_else(|| fitted(&self.edges[edge].points, &on), Ok)
     }
 
     /// An edge as the B-spline that Fusion has for it, with its control points: a line, a part of a circle or an
     /// ellipse, or a curve of one of its surfaces where a parameter stands still. None for any other, and for one
     /// that was cut inside a free-form face, which Fusion has points of its own for.
     pub fn exact(&self, edge: usize) -> Option<NurbsCurve> {
-        let edge = &self.edges[edge];
-        if edge.inside && edge.curve != EdgeCurve::Line { None } else { self.formula(edge) }
+        let Edge { inside, curve, .. } = &self.edges[edge];
+        if *inside && *curve != EdgeCurve::Line { None } else { self.formula(edge) }
     }
 
-    fn formula(&self, edge: &Edge) -> Option<NurbsCurve> {
+    fn formula(&self, e: usize) -> Option<NurbsCurve> {
+        let edge = &self.edges[e];
         match &edge.curve {
             EdgeCurve::Line => Some(NurbsCurve::line(edge.points[0], edge.points[edge.points.len() - 1])),
             EdgeCurve::Circle { frame, r, start, sweep } => Some(NurbsCurve::arc(frame, *r, *start, *sweep)),
@@ -737,7 +780,7 @@ impl Brep {
                 Some(NurbsCurve { points, ..round })
             }
             EdgeCurve::Free => {
-                let on = edge.faces.map(|f| self.surface(f as usize));
+                let on = self.sides(e).map(|f| &f.surface);
                 on.iter().find_map(|s| still(s.free()?, &edge.points, &on))
             }
         }
@@ -937,7 +980,7 @@ fn faces_have_sizes((mut brep, face_of): (Brep, Vec<u32>)) -> bool {
 /// belong. A facet can be so narrow that the way there takes one side of it past another, and as much as
 /// that hides nothing.
 fn triangles_lie_true(solid: &Solid, points: Vec<V3>) -> bool {
-    let settled = Solid { points, facets: solid.facets.clone(), faces: Vec::new() };
+    let settled = Solid { points, facets: solid.facets.clone(), faces: Vec::new(), open: None };
     let triangles = settled.triangles();
     let mut normals: Vec<Option<V3>> = vec![None; solid.facets.len()];
     let mut narrow = 0.0;
@@ -1452,7 +1495,8 @@ fn settled(solid: &Solid) -> Solid {
             // Not all surfaces that would meet in the one point then have a point in common.
             // Or a body is all sliver, and nothing would be left of it.
             let placed = Solid { points: places.clone(), ..next.clone() };
-            if strayed > off.max(1e-9) || placed.facet_volume() <= 0.0 || next.lumps().len() != out.lumps().len() {
+            let gone = solid.open.is_none() && placed.facet_volume() <= 0.0;
+            if strayed > off.max(1e-9) || gone || next.lumps().len() != out.lumps().len() {
                 return false;
             }
             // Two facets that come to have the same corners can be cut into triangles along the same line.
@@ -1481,6 +1525,10 @@ fn settled(solid: &Solid) -> Solid {
             *v = *id;
         }
         out.points = points;
+        if let Some(rims) = &mut out.open {
+            let sides = std::mem::take(&mut rims.sides).into_iter();
+            rims.sides = sides.map(|((a, b), at)| (edge_key(ids[a as usize], ids[b as usize]), at)).collect();
+        }
     }
     out
 }
@@ -1560,7 +1608,12 @@ fn on_free_form(solid: &Solid) -> Vec<bool> {
 fn closed_up(solid: &Solid, edges: &[(u32, u32)]) -> Option<Solid> {
     let mut sets = Sets::new(solid.points.len());
     edges.iter().for_each(|&(a, b)| sets.join(a, b));
-    let mut out = Solid { points: solid.points.clone(), facets: Vec::new(), faces: solid.faces.clone() };
+    let mut out = Solid { facets: Vec::new(), ..solid.clone() };
+    if let Some(rims) = &mut out.open {
+        let sides = std::mem::take(&mut rims.sides).into_iter();
+        let merged = sides.map(|((a, b), at)| (edge_key(sets.find(a), sets.find(b)), at));
+        rims.sides = merged.filter(|((a, b), _)| a != b).collect();
+    }
     let mut seen: Vec<u32> = Vec::new();
     for facet in &solid.facets {
         let loops = facet.loops.iter().map(|l| ring(l.iter().map(|&v| sets.find(v)))).filter(|l| l.len() > 2);
@@ -1577,7 +1630,7 @@ fn closed_up(solid: &Solid, edges: &[(u32, u32)]) -> Option<Solid> {
             out.facets.push(Facet { loops, ..facet.clone() });
         }
     }
-    (out.facets.len() > 3 && out.check().is_ok()).then_some(out)
+    ((out.facets.len() > 3 || out.open.is_some()) && out.check().is_ok()).then_some(out)
 }
 
 /// How far a point is from the surfaces it should be on, at most.
@@ -1603,6 +1656,18 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
             }
         }
     }
+    // Where a surface body ends, a point is also on what it ends at. Those have the numbers after the faces.
+    let count = solid.faces.len() as u32;
+    let beyond = solid.open.as_ref().map_or(&[][..], |rims| &rims.beyond);
+    for (&(a, b), f) in solid.open.iter().flat_map(|rims| &rims.sides) {
+        for v in [a, b] {
+            let list = &mut at[v as usize];
+            if !list.iter().any(|(face, _)| *face == f + count) {
+                list.push((f + count, v2(0.0, 0.0)));
+            }
+        }
+    }
+    let surface = |f: u32| solid.faces.get(f as usize).unwrap_or_else(|| &beyond[(f - count) as usize]);
     // On a seam a point is on both ends of its surface.
     let mut seamed: FxMap<u32, (u32, V2)> = FxMap::default();
     let seams = seams(solid);
@@ -1617,7 +1682,7 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
         surfaces.clear();
         near.clear();
         for (f, at) in faces.iter().chain(seamed.get(&(v as u32))) {
-            surfaces.push(&solid.faces[*f as usize].surface);
+            surfaces.push(&surface(*f).surface);
             near.push(Some((at.x, at.y)));
         }
         if surfaces.iter().zip(&near).any(|(s, near)| off(s, *near, *p) > 1e-12) {
@@ -1696,11 +1761,20 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
             left.insert(edge, face_of[i]);
         }
     }
+    // What a surface body ends at has a number after those of the faces.
+    let rims = solid.open.as_deref();
+    let count = faces.len() as u32;
+    let face = |f: u32| match rims {
+        Some(rims) if f >= count => &rims.beyond[(f - count) as usize],
+        _ => &solid.faces[faces[f as usize].source as usize],
+    };
     let mut border: Vec<(u32, u32, [u32; 2])> = left
         .iter()
         .filter_map(|(&(a, b), &f)| {
-            let g = *left.get(&(b, a))?;
-            let [one, two] = [f, g].map(|f| &solid.faces[faces[f as usize].source as usize]);
+            let end = || rims?.sides.get(&edge_key(a, b)).map(|rim| rim + count);
+            let (g, rim) = left.get(&(b, a)).map_or_else(|| (end(), true), |g| (Some(*g), false));
+            let g = g?;
+            let [one, two] = [f, g].map(face);
             // The way it is settled for, or else by the ranks.
             let at = (solid.points[a as usize] + solid.points[b as usize]) * 0.5;
             let runs = match (turns_left(one, two, at), turns_left(two, one, at)) {
@@ -1708,6 +1782,9 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
                 (_, Some(left)) => left,
                 _ => (two.rank, f) < (one.rank, g),
             };
+            if rim && !runs {
+                return Some((b, a, [g, f]));
+            }
             (f != g && runs && !seams.contains_key(&edge_key(a, b))).then_some((a, b, [f, g]))
         })
         .collect();
@@ -1729,12 +1806,12 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
     let corner = |v: u32| {
         let list = &around[&v];
         let halved = |f: &u32| {
-            let halves = &solid.faces[faces[*f as usize].source as usize].halves;
+            let halves = &face(*f).halves;
             halves.iter().any(|p| p.dist(solid.points[v as usize]) < 1e-6)
         };
         // Where a border is a point, an edge ends on both sides of it.
         let tip = |f: &u32| {
-            solid.faces[faces[*f as usize].source as usize].surface.free().is_some_and(|s| {
+            face(*f).surface.free().is_some_and(|s| {
                 let mut poles = SIDES.into_iter().filter(|side| s.is_pole(*side));
                 poles.any(|side| s.on_side(side, s.range(1 - side.0).0).p.dist(solid.points[v as usize]) < 1e-6)
             })
@@ -1742,7 +1819,7 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         // Two surfaces that are level in a point can cross along two lines there, and an edge goes from one
         // to the other.
         let bent = |pair: [u32; 2]| {
-            let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize].surface);
+            let [one, two] = pair.map(|f| &face(f).surface);
             let at = solid.points[v as usize];
             let [d, e] = [list[0], list[1]].map(|i| {
                 let (a, b, _) = border[i as usize];
@@ -1785,10 +1862,20 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
             chain.push(if p == at { q } else { p });
         }
         let ends = [vertex(a, vertices), vertex(chain[chain.len() - 1], vertices)];
-        let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize]);
+        let [one, two] = pair.map(face);
         let points = chain.iter().map(|&v| solid.points[v as usize]).collect();
-        let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
-        let run = if one.run == V3::ZERO { two.run } else { one.run };
+        let (pair, rim) = match pair {
+            [f, g] if g >= count => ([f, f], Some(Rim { beyond: g - count, left: false })),
+            [f, g] if f >= count => ([g, g], Some(Rim { beyond: f - count, left: true })),
+            pair => (pair, None),
+        };
+        let edge = Edge { rim, ..describe(points, pair, ends, [&one.surface, &two.surface]) };
+        // A free edge runs as what it ends at says.
+        let run = match rim {
+            Some(rim) => face(count + rim.beyond).run,
+            None if one.run == V3::ZERO => two.run,
+            None => one.run,
+        };
         let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
         if !seams.is_empty() {
             for w in chain.windows(2) {
@@ -1825,7 +1912,15 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
         !s.degree().contains(&1) && !SIDES.into_iter().any(ends)
     };
     let inside = surfaces.iter().filter_map(|s| s.free()).any(within);
-    let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge { faces, curve, points, vertices, length, inside };
+    let done = |curve: EdgeCurve, length: f64, points: Vec<V3>| Edge {
+        faces,
+        rim: None,
+        curve,
+        points,
+        vertices,
+        length,
+        inside,
+    };
     // All the way round: a short piece of many another curve is as close to a circle or an ellipse.
     // A free-form surface ends somewhere, so there it is asked closely along the edge itself.
     let whole = |frame: &Frame, major: f64, minor: f64, (start, sweep): (f64, f64)| {

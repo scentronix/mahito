@@ -30,6 +30,9 @@ const HOPELESS: usize = 20_000;
 
 /// Combines two solids. The result may be empty, or several lumps in one `Solid`.
 pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
+    if a.open.is_some() || b.open.is_some() {
+        return Err(KernelError::Unsupported("Joining or cutting a surface body".into()));
+    }
     if !has_free_form(a) && !has_free_form(b) {
         return combine_facets(a, b, op);
     }
@@ -97,7 +100,7 @@ fn scaled(solid: &Solid, by: f64) -> Solid {
     let points = solid.points.iter().map(|&p| p * by).collect();
     let flat = |f: &Facet| Flat { d: f.flat.d * by, ..f.flat };
     let facets = solid.facets.iter().map(|f| Facet { flat: flat(f), ..f.clone() }).collect();
-    Solid { points, facets, faces: solid.faces.clone() }
+    Solid { points, facets, faces: solid.faces.clone(), open: None }
 }
 
 /// Whether two solids have something that is lost where points this much further apart than `weld` are one:
@@ -146,7 +149,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
         return Err(KernelError::Broken("One solid goes through the other where no cut was found.".into()));
     }
 
-    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: a.faces.clone() };
+    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: a.faces.clone(), open: None };
     out.faces.extend_from_slice(&b.faces);
     for (piece, kind) in pieces_a.iter().zip(&kinds_a) {
         let keep = match op {
@@ -297,7 +300,7 @@ fn gone_over(solid: &Solid) -> Option<Solid> {
         let works = load(&mut pool, solid);
         let facets =
             works.into_iter().map(|w| Facet { flat: w.flat, loops: w.loops, face: w.face, at: w.at }).collect();
-        let out = Solid { points: pool.points, facets, faces: solid.faces.clone() };
+        let out = Solid { points: pool.points, facets, faces: solid.faces.clone(), open: None };
         // Facets that become one begin at a point that depends on how all points are numbered.
         if out.check().is_err() || out.level_neighbours().is_some() {
             return None;
@@ -350,7 +353,8 @@ fn collapse(solid: &Solid) -> Option<Solid> {
     if one.iter().enumerate().all(|(i, &to)| i == to as usize) {
         return None;
     }
-    let mut out = Solid { points, facets: Vec::with_capacity(solid.facets.len()), faces: solid.faces.clone() };
+    let (facets, faces) = (Vec::with_capacity(solid.facets.len()), solid.faces.clone());
+    let mut out = Solid { points, facets, faces, open: None };
     for facet in &solid.facets {
         let mut loops = facet.loops.iter().map(|l| ring(l.iter().map(|&v| one[v as usize]))).filter(|l| l.len() > 2);
         if let Some(outer) = loops.next() {
@@ -434,7 +438,7 @@ pub fn untangle(solid: &Solid) -> Result<Option<Solid>> {
             (root, edge)
         })
         .collect();
-    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: solid.faces.clone() };
+    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: solid.faces.clone(), open: None };
     let mut taken: FxMap<Vec<u32>, ()> = FxMap::default();
     for (i, piece) in pieces.iter().enumerate() {
         // Where two faces came to lie on one another, one of them is enough.

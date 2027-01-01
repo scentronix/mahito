@@ -11,8 +11,9 @@ use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile, Ways};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::Nurbs;
+use crate::open::Chain;
 use crate::sew::{Cap, Patch};
-use crate::solid::{Back, Face, Facet, Solid};
+use crate::solid::{Back, Face, Facet, Rims, Solid};
 use crate::surface::{Flat, Surface};
 use crate::sweep::{Leg, Path};
 
@@ -97,6 +98,7 @@ keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, up }
 keep!(struct Back { start, end, left });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });
+keep!(struct Chain { curves, ends, turned });
 keep!(struct Ends { start, end, ranks, ways, up });
 keep!(enum Ways { 0 Old {}, 1 Settled(sides) });
 keep!(struct Path { pieces, closed });
@@ -130,26 +132,43 @@ impl Keep for Nurbs {
 
 impl Keep for Solid {
     fn put(&self, out: &mut Vec<u8>) {
-        let Solid { points, facets, faces } = self;
+        let Solid { points, facets, faces, open } = self;
         points.put(out);
         facets.put(out);
         faces.put(out);
+        open.is_some().put(out);
+        if let Some(rims) = open {
+            rims.beyond.put(out);
+            rims.sides.iter().map(|(side, at)| (*side, *at)).collect::<Vec<_>>().put(out);
+        }
     }
 
     fn take(from: &mut &[u8]) -> Option<Solid> {
-        let solid = Solid { points: Keep::take(from)?, facets: Keep::take(from)?, faces: Keep::take(from)? };
+        let (points, facets, faces) = (Keep::take(from)?, Keep::take(from)?, Keep::take(from)?);
+        let open = if bool::take(from)? {
+            let (beyond, sides): (Vec<Face>, Vec<_>) = (Keep::take(from)?, Keep::take(from)?);
+            Some(Box::new(Rims { beyond, sides: sides.into_iter().collect() }))
+        } else {
+            None
+        };
+        let solid = Solid { points, facets, faces, open };
         // Everything that works on solids goes by these without asking.
         let fits = |f: &Facet| {
             let ring = |l: &Vec<u32>| l.len() > 2 && l.iter().all(|&v| (v as usize) < solid.points.len());
             (f.face as usize) < solid.faces.len() && !f.loops.is_empty() && f.loops.iter().all(ring)
         };
-        solid.facets.iter().all(fits).then_some(solid)
+        let ends = solid.open.iter().all(|rims| rims.sides.values().all(|&at| (at as usize) < rims.beyond.len()));
+        (ends && solid.facets.iter().all(fits)).then_some(solid)
     }
 
     fn is_exactly(&self, other: &Solid) -> bool {
         self.points.is_exactly(&other.points)
             && self.facets.is_exactly(&other.facets)
             && self.faces.is_exactly(&other.faces)
+            && match (&self.open, &other.open) {
+                (Some(a), Some(b)) => a.beyond.is_exactly(&b.beyond) && a.sides == b.sides,
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 }
 

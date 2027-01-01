@@ -1,6 +1,7 @@
-//! Solids: closed shells of flat facets, each belonging to a face that knows its exact surface.
+//! Solids and surface bodies: shells of flat facets, closed or open, each facet belonging to a face that knows its
+//! exact surface.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -114,6 +115,36 @@ impl Face {
         if self.flip { -n } else { n }
     }
 
+    /// As [`Solid::moved`] moves it.
+    fn moved(&self, by: &Frame) -> Face {
+        let mirrored = by.is_mirrored();
+        let halves = self.halves.iter().map(|&p| by.point(p)).collect();
+        let settled = self
+            .settled
+            .map(|(flat, left)| (Flat::through(by.point(flat.n * flat.d), by.dir(flat.n)), left != mirrored));
+        let points = |edge: &[V3]| edge.iter().map(|&p| by.point(p)).collect();
+        let back = self.back.as_ref().map(|back| Back {
+            start: points(&back.start),
+            end: points(&back.end),
+            left: back.left != mirrored,
+        });
+        // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
+        let up = match self.surface {
+            Surface::Plane { n, .. } => by.dir(self.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
+            _ => by.dir(self.up),
+        };
+        Face {
+            surface: self.surface.moved(by),
+            rank: if mirrored { -self.rank } else { self.rank },
+            run: by.dir(self.run),
+            settled,
+            back,
+            halves,
+            up,
+            ..self.clone()
+        }
+    }
+
     /// The way y points in a sketch on it, leaned into its plane.
     pub fn sketch_y(&self, n: V3) -> V3 {
         if self.up.cross(n).len() > 1e-9 { self.up } else { Face::usual_y(n) }
@@ -148,6 +179,18 @@ pub struct Solid {
     pub points: Vec<V3>,
     pub facets: Vec<Facet>,
     pub faces: Vec<Face>,
+    /// What a body of surfaces has besides: its faces hold nothing, whether they close or not.
+    pub open: Option<Box<Rims>>,
+}
+
+/// Where the faces of a surface body end with nothing on the other side.
+#[derive(Clone, Debug, Default)]
+pub struct Rims {
+    /// What they end at: the plane they were swept from, say, or the face that was taken away there. The edge is
+    /// where the two meet and has its name, its curve and its direction from both, as one between two faces has.
+    pub beyond: Vec<Face>,
+    /// Which of those a side of a facet ends at, by its points, the lower number first.
+    pub sides: BTreeMap<(u32, u32), u32>,
 }
 
 /// What a modelling operation could not do.
@@ -383,38 +426,11 @@ impl Solid {
                     Facet { flat: Flat { n, d: n.dot(on) }, loops, face: f.face, at }
                 })
                 .collect(),
-            faces: self
-                .faces
-                .iter()
-                .map(|f| {
-                    let rank = if mirrored { -f.rank } else { f.rank };
-                    let halves = f.halves.iter().map(|&p| by.point(p)).collect();
-                    let settled = f.settled.map(|(flat, left)| {
-                        (Flat::through(by.point(flat.n * flat.d), by.dir(flat.n)), left != mirrored)
-                    });
-                    let points = |edge: &[V3]| edge.iter().map(|&p| by.point(p)).collect();
-                    let back = f.back.as_ref().map(|back| Back {
-                        start: points(&back.start),
-                        end: points(&back.end),
-                        left: back.left != mirrored,
-                    });
-                    // Fusion turns or reflects the x axis of a sketch on it, and y follows from that.
-                    let up = match f.surface {
-                        Surface::Plane { n, .. } => by.dir(f.sketch_y(n)) * if mirrored { -1.0 } else { 1.0 },
-                        _ => by.dir(f.up),
-                    };
-                    Face {
-                        surface: f.surface.moved(by),
-                        rank,
-                        run: by.dir(f.run),
-                        settled,
-                        back,
-                        halves,
-                        up,
-                        ..f.clone()
-                    }
-                })
-                .collect(),
+            faces: self.faces.iter().map(|f| f.moved(by)).collect(),
+            open: self.open.as_ref().map(|rims| {
+                let beyond = rims.beyond.iter().map(|f| f.moved(by)).collect();
+                Box::new(Rims { beyond, sides: rims.sides.clone() })
+            }),
         }
     }
 
@@ -446,12 +462,18 @@ impl Solid {
     }
 
     pub fn contains(&self, p: V3) -> bool {
-        self.winding(p) > 0.5
+        self.open.is_none() && self.winding(p) > 0.5
     }
 
     /// Puts two solids that do not touch into one.
     pub fn beside(mut self, other: &Solid) -> Solid {
         let (points, faces) = (self.points.len() as u32, self.faces.len() as u32);
+        if let Some(theirs) = &other.open {
+            let own = self.open.get_or_insert_default();
+            let beyond = own.beyond.len() as u32;
+            own.beyond.extend_from_slice(&theirs.beyond);
+            own.sides.extend(theirs.sides.iter().map(|(&(a, b), at)| ((a + points, b + points), at + beyond)));
+        }
         self.points.extend_from_slice(&other.points);
         self.faces.extend_from_slice(&other.faces);
         self.facets.extend(other.facets.iter().map(|f| Facet {
@@ -463,7 +485,7 @@ impl Solid {
         self
     }
 
-    /// Checks that every edge has exactly one facet on each side.
+    /// Checks that every edge has exactly one facet on each side, or ends where that is known of a surface body.
     pub fn check(&self) -> Result<()> {
         let mut sides: FxMap<(u32, u32), (i32, u32)> = FxMap::default();
         for facet in &self.facets {
@@ -472,6 +494,17 @@ impl Solid {
                 entry.0 += if a < b { 1 } else { -1 };
                 entry.1 += 1;
             }
+        }
+        if let Some(rims) = &self.open {
+            let ends = sides.iter().filter(|(_, (_, count))| *count == 1);
+            let known = ends.clone().all(|(side, _)| rims.sides.contains_key(side));
+            if !known || ends.count() != rims.sides.len() {
+                return Err(KernelError::Broken("A surface ends where nothing says so.".into()));
+            }
+            if sides.values().any(|side| *side != (0, 2) && side.1 != 1) {
+                return Err(KernelError::Unsupported("A surface body with more than two faces at an edge".into()));
+            }
+            return Ok(());
         }
         let open = sides.values().filter(|(sum, _)| *sum != 0).count();
         if open > 0 {
@@ -521,6 +554,9 @@ impl Solid {
             .into_iter()
             .map(|members| self.with_only(members.into_iter().map(|i| self.facets[i].clone()), &mut ids))
             .collect();
+        if self.open.is_some() {
+            return Some(shells);
+        }
         // Two or three flat facets lie on one another, left where faces nearly met. They hold something
         // only if one of the faces is round.
         shells.retain(|shell| shell.facets.len() > 3 || Brep::of(shell).volume > 1e-12);
@@ -566,13 +602,28 @@ impl Solid {
             *old = *id;
         };
         let mut out = Solid::default();
+        let (mut beyond, mut sides) = (Vec::new(), BTreeMap::new());
+        let mut beyond_ids = vec![u32::MAX; self.open.as_ref().map_or(0, |rims| rims.beyond.len())];
         for mut facet in facets {
+            let rims: Vec<Option<u32>> = match &self.open {
+                Some(rims) => edges_of(&facet.loops).map(|(a, b)| rims.sides.get(&edge_key(a, b)).copied()).collect(),
+                None => Vec::new(),
+            };
             facet.loops.iter_mut().flatten().for_each(|v| number(point_ids, &mut points, v));
             number(face_ids, &mut faces, &mut facet.face);
+            for ((a, b), rim) in edges_of(&facet.loops).zip(rims) {
+                if let Some(mut rim) = rim {
+                    number(&mut beyond_ids, &mut beyond, &mut rim);
+                    sides.insert(edge_key(a, b), rim);
+                }
+            }
             out.facets.push(facet);
         }
         out.points = points.iter().map(|&v| self.points[v as usize]).collect();
         out.faces = faces.iter().map(|&f| self.faces[f as usize].clone()).collect();
+        out.open = self.open.as_ref().map(|rims| {
+            Box::new(Rims { beyond: beyond.iter().map(|&f| rims.beyond[f as usize].clone()).collect(), sides })
+        });
         points.iter().for_each(|&v| point_ids[v as usize] = u32::MAX);
         faces.iter().for_each(|&f| face_ids[f as usize] = u32::MAX);
         out
@@ -690,7 +741,8 @@ impl Solid {
             .iter()
             .enumerate()
             .map(|(p, list)| {
-                list[1] != u32::MAX && list[2] == u32::MAX && {
+                let rim = |q: u32| self.open.as_ref().and_then(|rims| rims.sides.get(&edge_key(p as u32, q)));
+                list[1] != u32::MAX && list[2] == u32::MAX && rim(list[0]) == rim(list[1]) && {
                     let (p, a, b) = (self.points[p], self.points[list[0] as usize], self.points[list[1] as usize]);
                     let d = (b - a).unit();
                     let off = p - a;
@@ -699,6 +751,18 @@ impl Solid {
             })
             .collect();
         if drop.iter().any(|d| *d) {
+            if let Some(rims) = &mut self.open {
+                let was = std::mem::take(&mut rims.sides);
+                for points in self.facets.iter().flat_map(|f| &f.loops) {
+                    let kept: Vec<usize> = (0..points.len()).filter(|&i| !drop[points[i] as usize]).collect();
+                    for (k, &i) in kept.iter().enumerate() {
+                        let (a, next) = (points[i], points[(i + 1) % points.len()]);
+                        if let Some(&rim) = was.get(&edge_key(a, next)) {
+                            rims.sides.insert(edge_key(a, points[kept[(k + 1) % kept.len()]]), rim);
+                        }
+                    }
+                }
+            }
             for points in self.facets.iter_mut().flat_map(|f| &mut f.loops) {
                 points.retain(|&v| !drop[v as usize]);
             }

@@ -4,6 +4,8 @@
 //! face knows the exact surface it lies on (a plane, cylinder, cone, sphere or torus). Booleans
 //! work on the facets, where the topology is simple enough to get right; everything that is
 //! measured, reported or exported is computed from the surfaces.
+//!
+//! A body of surfaces is one that may end. Where it does, it knows at what: see [`Rims`].
 
 pub mod arrange;
 pub mod blend;
@@ -18,6 +20,7 @@ pub mod keep;
 pub mod loft;
 pub mod math;
 pub mod nurbs;
+pub mod open;
 pub mod overlap;
 pub mod sew;
 pub mod shell;
@@ -28,7 +31,7 @@ mod tree;
 
 pub use blend::{Blend, Blending, blend, tangent_chain};
 pub use boolean::{Op, United, combine};
-pub use brep::{Brep, BrepFace, Edge, EdgeCurve};
+pub use brep::{Brep, BrepFace, Edge, EdgeCurve, Rim};
 pub use build::{Curve, Ends, Loop, Profile, Registry, Ways, goes_on, prism, revolve};
 pub use clearance::{Extent, Nearest, Shape, nearest};
 pub use fitted::{Fitted, Pull};
@@ -36,10 +39,11 @@ pub use keep::Keep;
 pub use loft::{Leave, Section, loft};
 pub use math::{Frame, V2, V3, v2, v3};
 pub use nurbs::{Nurbs, NurbsCurve};
+pub use open::{Chain, spin, strip};
 pub use overlap::{Overlap, overlap};
 pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
-pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
+pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Rims, Solid};
 pub use surface::Surface;
 pub use sweep::{Leg, Path, sweep};
 
