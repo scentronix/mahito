@@ -74,6 +74,7 @@ const way = root.sketches.add(root.xYConstructionPlane), W = way.sketchCurves, s
 W.sketchArcs.addByCenterStartSweep(P(3, 62, 0), straight.endSketchPoint, 1)
 const across = root.sketches.add(root.yZConstructionPlane), mid = across.modelToSketchSpace(P(0, 60, 0)); across.sketchCurves.sketchCircles.addByCenterRadius(mid, 0.5)
 make("sweepFeatures", across.profiles.item(0), features.createPath(straight, true), NEW, (i) => { i.distanceOne = V("0.8") })
+make("pathPatternFeatures", all(rod.bodies.item(0)), features.createPath(straight, false), V("2"), V("5 mm"), F.PatternDistanceType.SpacingPatternDistanceType, () => {})
 
 // a thread on a shaft, and a tapped hole
 const bolt = root.sketches.add(root.xYConstructionPlane); bolt.sketchCurves.sketchCircles.addByCenterRadius(P(80, 0, 0), 0.5)

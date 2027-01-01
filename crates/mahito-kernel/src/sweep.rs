@@ -48,21 +48,26 @@ impl Leg {
     }
 
     /// The point at a fraction of the piece.
-    fn at(&self, t: f64) -> V3 {
+    pub(crate) fn at(&self, t: f64) -> V3 {
         match *self {
             Leg::Line { a, b } => a.lerp(b, t),
             Leg::Arc { c, z, a, sweep } => Frame::rotation(c, z, sweep * t).point(a),
         }
     }
 
-    fn heading(&self, t: f64) -> V3 {
+    /// Where it begins and where it ends.
+    pub fn ends(&self) -> [V3; 2] {
+        [self.at(0.0), self.at(1.0)]
+    }
+
+    pub(crate) fn heading(&self, t: f64) -> V3 {
         match *self {
             Leg::Line { a, b } => (b - a).unit(),
             Leg::Arc { c, z, .. } => z.cross(self.at(t) - c).unit(),
         }
     }
 
-    fn reversed(&self) -> Leg {
+    pub fn reversed(&self) -> Leg {
         match *self {
             Leg::Line { a, b } => Leg::Line { a: b, b: a },
             Leg::Arc { c, z, sweep, .. } => Leg::Arc { c, z: -z, a: self.at(1.0), sweep },

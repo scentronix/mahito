@@ -1,7 +1,7 @@
 //! Sheet metal: its rules, and the components that have one.
 
 use mahito_model::Way;
-use mahito_model::doc::{Circular, Component, Document, Mirror, ROOT, Rectangular, Repeated, What};
+use mahito_model::doc::{Circular, Component, Document, Mirror, PathPattern, ROOT, Rectangular, Repeated, What};
 use mahito_model::sheet::{Length, Placement, ReliefShape, Rule, Sheet, ThreeBendShape, TwoBendShape};
 use mahito_model::units::{Kind, Units};
 use mahito_script::{Failure, Value};
@@ -215,7 +215,8 @@ impl State {
             Some(
                 What::Mirror(Mirror { what, .. })
                 | What::Rectangular(Rectangular { what, .. })
-                | What::Circular(Circular { what, .. }),
+                | What::Circular(Circular { what, .. })
+                | What::Along(PathPattern { what, .. }),
             ) => match what {
                 Repeated::Bodies(of) => {
                     let first = self.known_sheet(of.first()?)?;

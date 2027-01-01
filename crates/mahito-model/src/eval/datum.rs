@@ -378,7 +378,7 @@ impl Work<'_> {
     /// Where an edge begins in Fusion and the way it goes, if that is known: of the edges of a straight
     /// extrusion, whatever was cut from it or joined to it since. `d` is the way it goes here. On the profile
     /// Fusion's go the way they were drawn, and all others go as they do here.
-    fn edge_way(&self, brep: &Brep, e: usize, d: V3) -> Option<(V3, V3)> {
+    pub(super) fn edge_way(&self, brep: &Brep, e: usize, d: V3) -> Option<(V3, V3)> {
         let edge = &brep.edges[e];
         let faces = edge.faces.map(|f| &brep.solid.faces[brep.faces[f as usize].source as usize]);
         let (maker, _) = faces[0].label.split_once(':')?;

@@ -636,6 +636,25 @@ of its features. Some of what all that settled:
   It can only be set from just before the pattern, and for a row that throws "not yet implemented" and works.
 - A copy of a feature is that feature made anew where it comes. Fusion can also move what the original made
   (`Identical`, `Optimized`): that differs wherever the material does, and Mahito refuses it.
+- Along a path a copy moves as the path does from where it begins, and past an end straight on. A closed path begins
+  at its point nearest to the middle of what is repeated. An open one begins where its curves were drawn from, also
+  for what is nearer to its end. Arcs were drawn counterclockwise, but for those of an SVG file, and an edge goes
+  from its start to its end. Where that is not known it is `NEEDS_FUSION`, as are curves drawn against each other,
+  several edges and round edges.
+- What `patternElements[].transform` says of a copy along an open path is not where its body is, once the original
+  is nearer to the end of the path: that has the copies go the other way. Nothing in Mahito goes by it.
+- The distance that such a pattern is made with Fusion rounds, to 6.667 mm for `20 mm / 3`, and it keeps no
+  expression. Set afterwards it stays as it is, which `push` does.
+- Turned with the path, a copy first turns about the point of the path that is nearest to that middle, from the way
+  the path goes there and not from the way it sets out. Just on a corner it has not turned yet, nor when it goes
+  back to where a closed path begins. After going all the way round to a corner there only the last digit tells in
+  Fusion whether it has turned, so that is `NEEDS_FUSION`. Past an end of an arc it turns as the arc does at its
+  nearest point. That middle is that of one box round all of what is repeated, and of a feature its whole tool
+  counts, also beside the material. Of a part it is another point, which is not known.
+- To both sides, the first copy goes back. A `startPoint` but 0 lays the copies out backwards in Fusion, and Mahito
+  refuses it. On a closed path it reads where that begins, with what it was given on top, so a pull looks where the
+  copies are. A flipped one Fusion refuses itself, as it does a distance below zero and fewer than two, though the
+  number can become 1 or 0 afterwards, which leaves the original alone.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion
