@@ -1,5 +1,76 @@
 # Changelog
 
+## [0.1.5](https://github.com/scentronix/mahito/compare/v0.1.4...v0.1.5) (2027-01-01)
+
+
+### Features
+
+* `ma interference` lists a screw in its own thread under `threads` and not as an overlap ([468eff2](https://github.com/scentronix/mahito/commit/468eff2f55d3e7ede5bebca7e7632d98da984751))
+* a mirror can join a body to its image ([5edae53](https://github.com/scentronix/mahito/commit/5edae53ff5e2819dd56eb22a968e05a054252e38))
+* a sketch on the flat end of a body with spline sides has its splines ([3e6e749](https://github.com/scentronix/mahito/commit/3e6e749828fa51bd87c0618033f027fc9009c8be))
+* construction planes at an angle, tangent, halfway or through points, and construction axes and points ([b4aaae6](https://github.com/scentronix/mahito/commit/b4aaae6c0029df76c47c9e6524c484095d1363ed))
+* draw an SVG file into a sketch with importSVG ([718f91b](https://github.com/scentronix/mahito/commit/718f91b699440c871b1c7bf076cb6a955930f94c))
+* draw sketches on the faces of base flanges, walls, bends and hems ([c1cf03a](https://github.com/scentronix/mahito/commit/c1cf03ad09abdf841ead7704c32e502da5bf9261))
+* draw, push and pull ellipses and splines in sketches, though no bodies can be made of them yet ([06241b3](https://github.com/scentronix/mahito/commit/06241b321b1a273d3e3821b0596ee967c9d7ab14))
+* export a flat face or a sketch as DXF, for cutting ([955bd25](https://github.com/scentronix/mahito/commit/955bd2596f7fedc58862a48d0df85f81d673616c))
+* export the flat pattern of sheet metal, with its bend lines ([0ac4adf](https://github.com/scentronix/mahito/commit/0ac4adfc7e0cfc0420d9dc9a92af255614e40fc1))
+* extrude and revolve profiles with ellipses and splines ([58d6aad](https://github.com/scentronix/mahito/commit/58d6aad63e8dea3c582a28eb78f1a32fa4d9384e))
+* joints go on corners, construction points and the origin of a part ([5712dd1](https://github.com/scentronix/mahito/commit/5712dd1b85cf4eb353847c17816dfa82e6c46ae4))
+* keep materials in push and pull, and compare densities in verify ([fbb7ef7](https://github.com/scentronix/mahito/commit/fbb7ef78453b3208c5d73f87538700923cd8a268))
+* loft through profiles, faces and points ([ca039e2](https://github.com/scentronix/mahito/commit/ca039e244f2967b6bb1ec4f090f7998fbfbb660d))
+* make bodies of a material, so that their mass is right ([8774f0c](https://github.com/scentronix/mahito/commit/8774f0c18b6cfddc9b2b58f223ad38adf06cf4d9))
+* make sheet metal parts with rules, base, edge and contour flanges, and hems ([460cd18](https://github.com/scentronix/mahito/commit/460cd187b0bab42fcbae8c86fa75279a33ac81c9))
+* patterns along a path ([097204b](https://github.com/scentronix/mahito/commit/097204bdb9cb390a4d8d850ca3258f46fc086c66))
+* patterns and mirrors repeat fillets, chamfers, shells and combines ([ac36540](https://github.com/scentronix/mahito/commit/ac365406645f52f68849986b8084dd922a21f4f1))
+* patterns in rows and circles leave copies out, and rows go to both sides ([a21a7ca](https://github.com/scentronix/mahito/commit/a21a7ca4d743a56c3965865590f22203213de1d1))
+* patterns of components ([93214e2](https://github.com/scentronix/mahito/commit/93214e2ab76e520a5286c19277758b39bfa88398))
+* read sheet metal back from Fusion with ma pull ([cd4855b](https://github.com/scentronix/mahito/commit/cd4855b9352d7f25ee26b964bd2d11cbff63cdb4))
+* read the degree, knots and control points of a free-form edge ([bcac8b6](https://github.com/scentronix/mahito/commit/bcac8b6465e05a14fc7c4d9d4f130f8bec1121eb))
+* rebuild sheet metal in Fusion with ma push --sheet-metal ([71f2109](https://github.com/scentronix/mahito/commit/71f2109179fa13d8dd59ec7b6bd7e9615eaed457))
+* show materials and masses in inspect, measure and diff ([852cf63](https://github.com/scentronix/mahito/commit/852cf63311fee751be53751a0fa9c11b5e53737e))
+* unfold sheet metal, cut it while it is flat, and refold it ([82283f3](https://github.com/scentronix/mahito/commit/82283f304f771ea48779d21c23716f5023358008))
+
+
+### Bug Fixes
+
+* a circular pattern about a tapered or mirrored round face turns the way it does in Fusion ([738590c](https://github.com/scentronix/mahito/commit/738590cf0a4b7a4f0b842007ad6c24538c427646))
+* a corner of a part in an assembly can still be used after the part has changed ([f796a17](https://github.com/scentronix/mahito/commit/f796a17b9d62abf85ad7b2f1d79fdae11609f34c))
+* a joint on a flat face with an arc round it, or on one that slants, sits where Fusion has it ([ecdb8d9](https://github.com/scentronix/mahito/commit/ecdb8d986096dcb2e7f0c84561d6e47de67f94d6))
+* a joint on a round edge of a mirrored extrusion looks the way it does in Fusion, also in existing documents ([22c33cb](https://github.com/scentronix/mahito/commit/22c33cb7ecec4cf467cdeb1b8667c99e9e8cd907))
+* a point held on an ellipse or a spline keeps its exact place when its sketch is solved again ([12cbcd8](https://github.com/scentronix/mahito/commit/12cbcd87527a50c8864b1813d05da65056f831cb))
+* a point put on a circle from its centre goes to the circle and no longer shrinks it to nothing ([83b3e76](https://github.com/scentronix/mahito/commit/83b3e764c51bbc5997b25a66209cb6c91c637bc4))
+* a rectangular pattern goes the way it goes in Fusion ([7442cdc](https://github.com/scentronix/mahito/commit/7442cdcda943773fb4ba93046cc1f7a3d4fe26ad))
+* a revolve about a round edge is refused, as in Fusion ([bd4b24f](https://github.com/scentronix/mahito/commit/bd4b24fe0223ca436e43a3c045cd13236327a8e3))
+* a sketch on a face also has the ellipses in its outline, as left by a hole at a slant ([91e3c31](https://github.com/scentronix/mahito/commit/91e3c3142b5cffd07b1ae7e73707b0d73ffcf11f))
+* a sketch on a face has a circle where a slanted cut that left an ellipse was made level, and the reverse ([1828539](https://github.com/scentronix/mahito/commit/18285399e523490f07f7d7b782148d790401804d))
+* arcs of one circle and lines in one line make one face, as in Fusion ([93c3c48](https://github.com/scentronix/mahito/commit/93c3c48a09dd28eab7aa47cf81354e8f3537b556))
+* driving a joint in a chain that nothing grounds moves the same parts as in Fusion ([5e5477a](https://github.com/scentronix/mahito/commit/5e5477a56c7879f28719177dd8a5d267c896cc5f))
+* fillet the edge of a flat on a bar ([4ddbb0c](https://github.com/scentronix/mahito/commit/4ddbb0c68b1bce35d440cdee5f4ffc73d64a4b36))
+* joints and patterns on edges of an older document stay in place when it is pushed ([89829a5](https://github.com/scentronix/mahito/commit/89829a583d14e3ad21490e82e0574821cd13709f))
+* joints and patterns on the edges of new features go the same way as in Fusion ([d2303dd](https://github.com/scentronix/mahito/commit/d2303dd530ffc00a9748ab85cc9c6cc4f991a936))
+* keep joints where they were driven to when a push makes a sweep after them ([b17ef2d](https://github.com/scentronix/mahito/commit/b17ef2d27be499b98ec055b41fdec2dca0bee296))
+* keep the way an edge runs where two bodies are joined end to end ([c5d2c68](https://github.com/scentronix/mahito/commit/c5d2c68fea9f9e11fd3b2e9ea17d931153687355))
+* number and name the dimensions of mirrors and patterns as Fusion does ([edbdf68](https://github.com/scentronix/mahito/commit/edbdf68b3ac369a3dac01dc240c464e4cdbf649d))
+* number the dimensions after an offset plane as Fusion does ([d12a7af](https://github.com/scentronix/mahito/commit/d12a7af8a4cddc48b4d4491a171b2210b1d0417a))
+* points of a sketch on a plane across a curve keep their exact numbers ([13f9af7](https://github.com/scentronix/mahito/commit/13f9af7c8de92aa65c07e4216f767599b7b75b49))
+* pull a design in full when a group in its timeline is closed ([36d5e3d](https://github.com/scentronix/mahito/commit/36d5e3d0908d05920e147697a5614cd3a617e5e1))
+* push cuts in components that are not at the origin or stand in an older one ([6e8c1a4](https://github.com/scentronix/mahito/commit/6e8c1a45d5ff69aaa28da05eeed970199eb0c37c))
+* say which suppressed feature a push cannot make, before it opens a design ([78e9f8c](https://github.com/scentronix/mahito/commit/78e9f8cda5305f938d138965784e02d13a28af2b))
+* sketches on faces have the axes and the origin Fusion gives them ([8bd830a](https://github.com/scentronix/mahito/commit/8bd830a769d9033041b52b7f654ca18381647061))
+* the axis of a chamfer round an end of a rod or a hole points the way it does in Fusion ([03376f3](https://github.com/scentronix/mahito/commit/03376f31bcd2e2da28a5a95dee1e4488b56584c4))
+* the bounding box of a turned ball or ring is no longer slightly too small ([dfdd052](https://github.com/scentronix/mahito/commit/dfdd0521d367a6185d976491478c0960f04341f5))
+* the edges at the start of a new partial revolve run the way they do in Fusion ([a3d3167](https://github.com/scentronix/mahito/commit/a3d3167ba94a46c4f5dcd99232c0b2b315411c1b))
+* the lines of a sketch on a face run round it the way they do in Fusion ([a9a536a](https://github.com/scentronix/mahito/commit/a9a536a2d7410441bff8a4ebb71ca0dc0972a4ea))
+* what is built over an edge that a sketch cannot show is refused, instead of made without it ([835c9fd](https://github.com/scentronix/mahito/commit/835c9fd3487e76ed8797bfb2ad34b2a32255d4d2))
+* write the free-form edges of STEP files closer to their faces ([c828c37](https://github.com/scentronix/mahito/commit/c828c372bf3b5cb7e164dcfd16def19909b93988))
+
+
+### Performance Improvements
+
+* `ma interference` works out what is in a component once, and not again for every copy ([e05361d](https://github.com/scentronix/mahito/commit/e05361d2e22da308181e9c529c1ba853d15fd453))
+* find the profiles of a sketch with many splines sooner ([aeae72a](https://github.com/scentronix/mahito/commit/aeae72a6ce1000cc73a1138b73cdaa8f917f8701))
+* work out a design with lofts or other free-form shapes in half the time ([afe6f69](https://github.com/scentronix/mahito/commit/afe6f6956a72c80a7df3ca49e96b7d278d2997b7))
+
 ## [0.1.4](https://github.com/scentronix/mahito/compare/v0.1.3...v0.1.4) (2026-12-31)
 
 
