@@ -6,15 +6,15 @@ use std::sync::Arc;
 use crate::arrange;
 use crate::boolean::crosses_itself;
 use crate::build::{Curve, Dial, Registry};
+use crate::freeform::{FreeForm, SIDES, Side};
 use crate::math::{Frame, V2, V3, WELD, v2};
-use crate::nurbs::{Nurbs, SIDES, Side};
 use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid, bounded};
 use crate::surface::{Flat, Surface, flatten};
 
 /// One side of the solid. Which way its normal points means nothing.
 #[derive(Clone, Debug)]
 pub struct Patch {
-    pub surface: Arc<Nurbs>,
+    pub surface: Arc<FreeForm>,
     pub label: Label,
 }
 
@@ -207,7 +207,7 @@ fn forward(side: Side) -> bool {
     side == (1, false) || side == (0, true)
 }
 
-fn on_cap(s: &Nurbs, side: Side, cap: &Cap) -> bool {
+fn on_cap(s: &FreeForm, side: Side, cap: &Cap) -> bool {
     let (low, high) = s.range(1 - side.0);
     (0..=16).all(|i| cap.plane.dist(s.on_side(side, low + (high - low) * f64::from(i) / 16.0).p).abs() < NEAR)
 }
@@ -268,7 +268,7 @@ fn rails(patches: &[Patch]) -> Result<Vec<Rail>> {
 
 /// The circle a border is an arc of: a frame at its centre with the start on the x axis, the radius
 /// and how far it turns.
-fn arc(s: &Nurbs, side: Side) -> Option<(Frame, f64, f64)> {
+fn arc(s: &FreeForm, side: Side) -> Option<(Frame, f64, f64)> {
     const STEPS: usize = 48;
     let (low, high) = s.range(1 - side.0);
     let points: Vec<V3> =
@@ -303,7 +303,7 @@ fn arc(s: &Nurbs, side: Side) -> Option<(Frame, f64, f64)> {
 
 /// The parameters of the lines a patch is divided along, ends included, so that its facets turn as
 /// little from one to the next as those of a round face, and stay as close to it.
-fn divisions(s: &Nurbs, plain: Option<&Surface>, turn: f64) -> Result<[Vec<f64>; 2]> {
+fn divisions(s: &FreeForm, plain: Option<&Surface>, turn: f64) -> Result<[Vec<f64>; 2]> {
     const ALONG: usize = 12;
     let place = |(a, b): (f64, f64), k: usize, n: usize| a + (b - a) * k as f64 / n as f64;
     let folded = || KernelError::Impossible("A side of the solid folds over itself.".to_owned());
@@ -402,7 +402,7 @@ fn outline(stops: &[Stops; 4]) -> Vec<u32> {
 }
 
 /// A patch as triangles: a grid with a strip round it to the points of the borders.
-fn mesh(s: &Nurbs, lines: &[Vec<f64>; 2], stops: &[Stops; 4], pool: &mut Pool) -> Result<(Vec<Vec<u32>>, Vec<V2>)> {
+fn mesh(s: &FreeForm, lines: &[Vec<f64>; 2], stops: &[Stops; 4], pool: &mut Pool) -> Result<(Vec<Vec<u32>>, Vec<V2>)> {
     let [left, right, low, high] = stops;
     let mut out = Triangles::default();
     let mut inner = [0, 1].map(|dir| lines[dir][1..lines[dir].len() - 1].to_vec());

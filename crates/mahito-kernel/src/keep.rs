@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile, Ways};
 use crate::curves::{Drawn, Oval, Stretch};
+use crate::freeform::{FreeForm, Shape};
 use crate::math::{Frame, V2, V3};
 use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::sew::{Cap, Patch};
@@ -127,6 +128,25 @@ impl Keep for NurbsCurve {
             && self.knots.is_exactly(&other.knots)
             && self.points.is_exactly(&other.points)
             && self.weights.is_exactly(&other.weights)
+    }
+}
+
+/// The rest of it is worked out from what makes it.
+impl Keep for FreeForm {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self.shape() {
+            Shape::Spline(s) => s.put(out),
+        }
+    }
+
+    fn take(from: &mut &[u8]) -> Option<FreeForm> {
+        Some(Nurbs::take(from)?.into())
+    }
+
+    fn is_exactly(&self, other: &FreeForm) -> bool {
+        match (self.shape(), other.shape()) {
+            (Shape::Spline(one), Shape::Spline(other)) => one.is_exactly(other),
+        }
     }
 }
 
@@ -383,7 +403,7 @@ mod tests {
             Surface::Cone { o, axis, half: 0.5 },
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
-            Surface::Free(Arc::new(bow)),
+            Surface::Free(bow.into()),
             Surface::EllipticalCylinder { o, axis, major: axis, minor: 0.7 },
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();

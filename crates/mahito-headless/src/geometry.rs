@@ -304,7 +304,7 @@ impl State {
                 let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "EllipticalCylinder", "", "NurbsSurface"];
                 return kinds.iter().position(|k| *k == surface.kind()).map(|i| (i as f64).into());
             }
-            (Surface::Free(s), _) => return self.get_free_form(s, prop),
+            (Surface::Free(s), _) => return self.get_free_form(s.closed(), &s.nurbs(), prop),
             (_, "origin") => Obj::Point(frame.o),
             (Surface::Plane { .. }, "normal") | (_, "axis") => Obj::Vector(frame.z),
             (Surface::Plane { .. }, "uDirection") => Obj::Vector(frame.x),
@@ -326,9 +326,9 @@ impl State {
         self.put_all(points.iter().map(|p| Obj::Point(*p)).collect())
     }
 
-    fn get_free_form(&mut self, s: &Nurbs, prop: &str) -> Option<Value> {
+    fn get_free_form(&mut self, closed: [bool; 2], s: &Nurbs, prop: &str) -> Option<Value> {
         // Fusion's `NurbsSurfaceProperties`: open or closed, and rational.
-        let about = |dir: usize| (if s.closed()[dir] { 2.0 } else { 1.0 }) + if s.is_rational() { 8.0 } else { 0.0 };
+        let about = |dir: usize| (if closed[dir] { 2.0 } else { 1.0 }) + if s.is_rational() { 8.0 } else { 0.0 };
         Some(match prop {
             "degreeU" => (s.degree()[0] as f64).into(),
             "degreeV" => (s.degree()[1] as f64).into(),
@@ -347,9 +347,9 @@ impl State {
 
     /// Everything about a B-spline at once, and that this went well: the way Python has it.
     fn data(&mut self, obj: &Obj) -> Option<Value> {
-        let (props, weights): (&[&str], _) = match obj {
+        let (props, weights): (&[&str], Vec<f64>) = match obj {
             Obj::Curve(Curve3::Spline { curve, .. }) => {
-                (&["controlPoints", "degree", "knots", "isRational", "weights", "isPeriodic"], &curve.weights[..])
+                (&["controlPoints", "degree", "knots", "isRational", "weights", "isPeriodic"], curve.weights.clone())
             }
             Obj::Surface { surface: Surface::Free(s), .. } => (
                 &[
@@ -364,13 +364,13 @@ impl State {
                     "propertiesU",
                     "propertiesV",
                 ],
-                s.weights(),
+                s.nurbs().weights().to_vec(),
             ),
             _ => return None,
         };
         let mut out = vec![true.into()];
         for prop in props {
-            out.push(if *prop == "weights" { list(weights) } else { self.get_geometry(obj, prop)? });
+            out.push(if *prop == "weights" { list(&weights) } else { self.get_geometry(obj, prop)? });
         }
         Some(Value::List(out))
     }

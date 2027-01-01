@@ -2,8 +2,6 @@
 
 use std::f64::consts::TAU;
 
-use std::sync::Arc;
-
 use crate::arrange;
 use crate::curves::{Drawn, Oval, Stretch};
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
@@ -864,7 +862,7 @@ fn free_side(plane: &Frame, curve: &Stretch, label: &Label, ends: [(f64, f64); 2
                 NurbsCurve { points, ..line.clone() }
             };
             let s = Nurbs::over(&[at(low), at(high)], 1, vec![low, low, high, high])?;
-            (Surface::Free(Arc::new(s)), turned)
+            (Surface::Free(s.into()), turned)
         }
     };
     Ok(Face { part: part(curve), ..Face::new(surface, flip, label.clone()) })
@@ -1245,7 +1243,7 @@ fn free_turned(axis: &Frame, curve: &Stretch, label: &Label, start: f64, sweep: 
         NurbsCurve { points: line.points.iter().map(place).collect(), weights, ..line.clone() }
     });
     let s = Nurbs::over(&rows.collect::<Vec<_>>(), 2, round.knots.clone())?;
-    Ok(Face { part: part(curve), ..Face::new(Surface::Free(Arc::new(s)), !back, label.clone()) })
+    Ok(Face { part: part(curve), ..Face::new(Surface::Free(s.into()), !back, label.clone()) })
 }
 
 /// The face a curve of a half-plane profile sweeps round the axis.

@@ -1,7 +1,5 @@
 //! Whether two programs came to the same shapes, threads and densities.
 
-use std::sync::Arc;
-
 use mahito_kernel::{Bounds, Nurbs, Surface, V3};
 use serde_json::Value as Json;
 
@@ -248,7 +246,7 @@ fn free_form(told: &Json) -> Option<Surface> {
     let degree = serde_json::from_value(told["degree"].clone()).ok()?;
     let knots = [read(&told["knots"][0])?, read(&told["knots"][1])?];
     let surface = Nurbs::new(degree, knots, control.into_iter().map(V3::from).collect(), weights);
-    Some(Surface::Free(Arc::new(surface.ok()?)))
+    Some(Surface::Free(surface.ok()?.into()))
 }
 
 /// Whether two faces are on the same surface. Free-form ones have other control points and end in
