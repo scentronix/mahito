@@ -366,6 +366,7 @@ impl State {
             // However accurate it is asked to be, it is exact.
             (Obj::Body(path, id), "getPhysicalProperties") => self.get_body(path, id, "physicalProperties")?,
             (Obj::Component(id), "getPhysicalProperties") => self.whole(id, &no_path(), "physicalProperties")?,
+            (Obj::Body(_, id), "deleteMe") => self.delete_body(id)?,
             (Obj::Body(path, id), "getBendFaces") => {
                 let site = self.site(path, id)?;
                 Some(self.bend_faces(&site)?)

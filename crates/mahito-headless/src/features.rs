@@ -20,7 +20,7 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 18] = [
+const KINDS: [(&str, &str, &str, &str); 24] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
@@ -49,9 +49,15 @@ const KINDS: [(&str, &str, &str, &str); 18] = [
     ("fusion.HemFeatures", "fusion.HemFeature", "", "Hem"),
     ("fusion.UnfoldFeatures", "fusion.UnfoldFeature", "", "Unfold"),
     ("fusion.RefoldFeatures", "fusion.RefoldFeature", "", "Refold"),
+    ("fusion.MoveFeatures", "fusion.MoveFeature", "", "Move"),
+    ("fusion.CopyPasteBodies", "fusion.CopyPasteBody", "", "CopyPasteBodies"),
+    ("fusion.RemoveFeatures", "fusion.RemoveFeature", "", "RemoveBody"),
+    ("fusion.SplitBodyFeatures", "fusion.SplitBodyFeature", "", "Split"),
+    ("fusion.SplitFaceFeatures", "fusion.SplitFaceFeature", "", "SplitFace"),
+    ("fusion.ScaleFeatures", "fusion.ScaleFeature", "", "Scale"),
 ];
 
-const ALL_WORDS: [&str; 18] = [
+const ALL_WORDS: [&str; 24] = [
     "Extrude",
     "Revolve",
     "Sweep",
@@ -70,7 +76,16 @@ const ALL_WORDS: [&str; 18] = [
     "Hem",
     "Unfold",
     "Refold",
+    "Move",
+    "CopyPasteBodies",
+    "RemoveBody",
+    "Split",
+    "SplitFace",
+    "Scale",
 ];
+
+/// Those that are done to whole bodies.
+const WHOLE: [&str; 6] = ["Move", "CopyPasteBodies", "RemoveBody", "Split", "SplitFace", "Scale"];
 
 /// The words of the features a collection holds.
 pub(crate) fn words(class: Option<&'static str>) -> &'static [&'static str] {
@@ -648,6 +663,7 @@ impl State {
                 _ => None,
             }),
             Obj::HolePlace(id) => self.get_hole_place(id, prop),
+            Obj::MoveBy(id) => self.get_move(id, prop),
             Obj::SweepPath(_, path, closed) => Ok(match prop {
                 "count" => Some((path.len() as f64).into()),
                 "isClosed" => Some((*closed).into()),
@@ -935,6 +951,7 @@ impl State {
                 "isOrientationAlongPath" => Some(p.turned.into()),
                 _ => None,
             },
+            (What::Whole(w), _) => self.get_whole(id, w, prop)?,
             _ => None,
         })
     }
@@ -1145,13 +1162,16 @@ impl State {
 
     fn call_kind(
         &mut self,
-        kind: &(&str, &str, &'static str, &str),
+        kind: &(&'static str, &str, &'static str, &str),
         c: &str,
         name: &str,
         args: &Args,
     ) -> Got<Option<Value>> {
         if name == "createThreadInfo" {
             return self.new_thread(args, 0).map(Some);
+        }
+        if WHOLE.contains(&kind.3) {
+            return self.call_whole(kind.0, name, args);
         }
         if name == "add" {
             let input = self.input(args, kind.2)?;
@@ -1423,6 +1443,7 @@ impl State {
                 }
                 _ => return Ok(false),
             },
+            ("fusion.MoveFeatureInput", _) => return self.define_move(input, name, args),
             ("fusion.FilletFeatureInput", "addConstantRadiusEdgeSet") => {
                 let edges = self.edge_refs(args, 0, &c)?;
                 let size = self.quantity(args, 1, Kind::Length)?;

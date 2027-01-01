@@ -19,6 +19,7 @@ pub mod sheet;
 pub mod sketch;
 pub mod thread;
 pub mod units;
+pub mod whole;
 
 pub use definition::Definition;
 pub use doc::Document;

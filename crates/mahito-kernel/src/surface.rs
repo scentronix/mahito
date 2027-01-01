@@ -275,6 +275,22 @@ impl Surface {
         }
     }
 
+    /// The surface `k` times as large, seen from a point.
+    pub fn scaled(&self, about: V3, k: f64) -> Surface {
+        let at = |p: V3| about + (p - about) * k;
+        match *self {
+            Free(ref s) => Free(Arc::new(s.scaled(about, k))),
+            Plane { o, n } => Plane { o: at(o), n },
+            Cylinder { o, axis, r } => Cylinder { o: at(o), axis, r: r * k },
+            Cone { o, axis, half } => Cone { o: at(o), axis, half },
+            Sphere { o, r } => Sphere { o: at(o), r: r * k },
+            Torus { o, axis, major, minor } => Torus { o: at(o), axis, major: major * k, minor: minor * k },
+            EllipticalCylinder { o, axis, major, minor } => {
+                EllipticalCylinder { o: at(o), axis, major: major * k, minor: minor * k }
+            }
+        }
+    }
+
     /// The surface `d` away along its normal, unless it shrinks to nothing or is one of an ellipse or a
     /// free-form one, which have none of a kind that is known here.
     pub fn offset(&self, d: f64) -> Option<Surface> {

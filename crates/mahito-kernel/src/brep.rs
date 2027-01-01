@@ -379,7 +379,8 @@ impl Brep {
                     if let Some((g, source)) = neighbour
                         && g != f as u32
                     {
-                        on[1] = &solid.faces[source as usize].surface;
+                        let middle = (solid.points[a as usize] + solid.points[b as usize]) * 0.5;
+                        on = record.meets(&solid.faces[source as usize], middle);
                         surfaces = 2;
                     }
                     let mut nodes = None;
@@ -611,7 +612,7 @@ impl Brep {
             if !its {
                 continue;
             }
-            let on = edge.faces.map(|f| self.surface(f as usize));
+            let on = self.along(edge);
             let free_form = edge.curve != EdgeCurve::Line && on.iter().any(|s| s.free().is_some());
             if free_form {
                 bulge(edge, &on, &axes, &mut take);
@@ -715,11 +716,17 @@ impl Brep {
         })
     }
 
+    /// The two surfaces that an edge runs along.
+    pub(crate) fn along(&self, edge: &Edge) -> [&Surface; 2] {
+        let [one, two] = edge.faces.map(|f| &self.solid.faces[self.faces[f as usize].source as usize]);
+        one.meets(two, edge.points[edge.points.len() / 2])
+    }
+
     /// An edge as a B-spline: exactly where it can be, and else within 1e-6 cm of both surfaces. Where a
     /// free-form one is not met like that there is an error, and on others the nearest there is.
     pub fn spline(&self, edge: usize) -> Result<NurbsCurve> {
         let edge = &self.edges[edge];
-        let on = edge.faces.map(|f| self.surface(f as usize));
+        let on = self.along(edge);
         self.formula(edge).map_or_else(|| fitted(&edge.points, &on), Ok)
     }
 
@@ -741,7 +748,7 @@ impl Brep {
                 Some(NurbsCurve { points, ..round })
             }
             EdgeCurve::Free => {
-                let on = edge.faces.map(|f| self.surface(f as usize));
+                let on = self.along(edge);
                 on.iter().find_map(|s| {
                     let (s, Still { dir, at, from, to }) = (s.free()?, still(s.free()?, &edge.points, &on)?);
                     Some(s.iso(dir, at, from, to))
@@ -1694,6 +1701,17 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
             surfaces.push(&solid.faces[*f as usize].surface);
             near.push(Some((at.x, at.y)));
         }
+        // Where a face was divided its parts do not say where the border is.
+        for (i, (f, _)) in faces.iter().enumerate().filter(|(_, (f, _))| !solid.faces[*f as usize].cuts.is_empty()) {
+            for (g, _) in &faces[i + 1..] {
+                let (one, two) = (&solid.faces[*f as usize], &solid.faces[*g as usize]);
+                let cut = one.meets(two, *p)[1];
+                if !std::ptr::eq(cut, &two.surface) {
+                    surfaces.push(cut);
+                    near.push(None);
+                }
+            }
+        }
         if surfaces.iter().zip(&near).any(|(s, near)| off(s, *near, *p) > 1e-12) {
             let q = settle_near(*p, &surfaces, &near);
             if q.dist(*p) < far {
@@ -1862,12 +1880,14 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         }
         let ends = [vertex(a, vertices), vertex(chain[chain.len() - 1], vertices)];
         let [one, two] = pair.map(|f| &solid.faces[faces[f as usize].source as usize]);
-        let points = chain.iter().map(|&v| solid.points[v as usize]).collect();
-        let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
+        let points: Vec<V3> = chain.iter().map(|&v| solid.points[v as usize]).collect();
+        let on = one.meets(two, points[points.len() / 2]);
+        let divides = !std::ptr::eq(on[1], &two.surface);
+        let edge = describe(points, pair, ends, on);
         // A free-form side goes before a flat one, which can go on from another part of the solid.
         let second = one.run == V3::ZERO || two.run != V3::ZERO && two.surface.free().is_some();
         let run = if second { two.run } else { one.run };
-        let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
+        let against = one.rank == two.rank && !divides && edge.heads().dot(run) < -1e-9;
         if !seams.is_empty() {
             for w in chain.windows(2) {
                 let e = edges.len() as u32;

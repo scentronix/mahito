@@ -30,6 +30,7 @@ mod parts;
 mod pattern;
 mod placed;
 mod sheet;
+mod whole;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
 
@@ -801,6 +802,10 @@ impl Model {
                     doc.free_name(&name, &id, component, &what)
                 }
                 What::Sheet(_) => format!("{}{}", what.called(), doc.count(&counter)),
+                // Fusion counts no others of these by their kind.
+                What::Whole(Whole::Remove { ref body }) => {
+                    format!("{word}-{}", doc.bodies.get(body).map_or("", String::as_str))
+                }
                 _ => format!("{word}{}", doc.count(&counter)),
             };
             doc.timeline.push(Feature {
@@ -2101,6 +2106,7 @@ impl Work<'_> {
                 self.repeat(&p.what, moves)
             }
             What::Sheet(s) => self.sheet(s),
+            What::Whole(w) => self.whole(w),
             What::Occurrence(o) => {
                 if self.model.doc.component(&o.places).is_none() {
                     return Err(ModelError::model(format!("There is no component '{}'.", o.places)));
@@ -3704,7 +3710,7 @@ impl Work<'_> {
                     ids.sort_by_key(|id| doc.position(id));
                 }
                 let mut tools = Vec::new();
-                for id in ids {
+                for &id in &ids {
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
                     self.stops_alike(id, moves)?;
@@ -3722,6 +3728,7 @@ impl Work<'_> {
                         }));
                     }
                 }
+                self.stays_as_made(&ids)?;
                 self.apply(tools)
             }
         }

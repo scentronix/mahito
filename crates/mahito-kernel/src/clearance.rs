@@ -355,7 +355,7 @@ fn even_gap(a: &Surface, b: &Surface) -> f64 {
 pub(crate) fn curve(brep: &Brep, e: u32) -> Track<'_> {
     let edge = &brep.edges[e as usize];
     let ends = [edge.points[0], edge.points[edge.points.len() - 1]];
-    Track::Curve(&edge.curve, ends, edge.faces.map(|f| brep.surface(f as usize)))
+    Track::Curve(&edge.curve, ends, brep.along(edge))
 }
 
 /// Two nodes or two pieces to look at, the nearest first.

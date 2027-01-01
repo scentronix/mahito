@@ -137,7 +137,7 @@ fusion.BRepBodies < Base
 fusion.BRepBody < Base
   name= volume area isSolid isSheetMetal isLightBulbOn isVisible faces edges vertices boundingBox preciseBoundingBox physicalProperties
   material= parentComponent assemblyContext nativeObject
-  pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy) getBendFaces()
+  pointContainment(point) createForAssemblyContext(occurrence) getPhysicalProperties(accuracy) getBendFaces() deleteMe()
 core.Material < Base
   name= id materialProperties isUsed
   deleteMe()
@@ -391,7 +391,7 @@ fusion.ProfileCurve < Base
 fusion.Features < Base
   count extrudeFeatures revolveFeatures sweepFeatures loftFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
   rectangularPatternFeatures circularPatternFeatures pathPatternFeatures threadFeatures flangeFeatures hemFeatures
-  unfoldFeatures refoldFeatures
+  unfoldFeatures refoldFeatures moveFeatures copyPasteBodies removeFeatures splitBodyFeatures splitFaceFeatures scaleFeatures
   item(index) itemByName(name) createPath(curve,isChain)
 fusion.Feature < Base
   name= bodies faces isSuppressed= healthState errorOrWarningMessage parentComponent timelineObject
@@ -546,6 +546,53 @@ fusion.CombineFeatureInput < Base
   targetBody= toolBodies= operation= isKeepToolBodies=
 fusion.CombineFeature < Feature
   targetBody toolBodies operation isKeepToolBodies
+fusion.MoveFeatures < Base
+  count item(index) itemByName(name) createInput2(inputEntities) add(input)
+fusion.MoveFeatureInput < Base
+  inputEntities=
+  defineAsFreeMove(transform) defineAsTranslateXYZ(xDistance,yDistance,zDistance,isDesignSpace)
+  defineAsTranslateAlongEntity(linearEntity,distance) defineAsRotate(axisEntity,angle)
+  defineAsPointToPoint(originPoint,targetPoint) defineAsPointToPosition(point,xDistance,yDistance,zDistance,isDesignSpace)
+fusion.MoveFeature < Feature
+  inputEntities definition
+fusion.MoveFeatureFreeMoveDefinition < Base
+  transform
+fusion.MoveFeatureTranslateXYZDefinition < Base
+  xDistance yDistance zDistance isDesignSpace
+fusion.MoveFeatureTranslateAlongEntityDefinition < Base
+  linearEntity distance
+fusion.MoveFeatureRotateDefinition < Base
+  axisEntity angle
+fusion.MoveFeaturePointToPointDefinition < Base
+  originPoint targetPoint
+fusion.MoveFeaturePointToPositionDefinition < Base
+  point xDistance yDistance zDistance isDesignSpace
+fusion.CopyPasteBodies < Base
+  count item(index) itemByName(name) add(sourceBody)
+fusion.CopyPasteBody < Feature
+  sourceBody
+fusion.RemoveFeatures < Base
+  count item(index) itemByName(name) add(itemToRemove)
+fusion.RemoveFeature < Feature
+  itemToRemove
+fusion.SplitBodyFeatures < Base
+  count item(index) itemByName(name) createInput(splitBodies,splittingTool,isSplittingToolExtended) add(input)
+fusion.SplitBodyFeatureInput < Base
+  splitBodies= splittingTool= isSplittingToolExtended=
+fusion.SplitBodyFeature < Feature
+  splitBodies splittingTool isSplittingToolExtended
+fusion.SplitFaceFeatures < Base
+  count item(index) itemByName(name) createInput(facesToSplit,splittingTool,isSplittingToolExtended) add(input)
+fusion.SplitFaceFeatureInput < Base
+  facesToSplit= splittingTool= isSplittingToolExtended=
+fusion.SplitFaceFeature < Feature
+  facesToSplit splittingTool isSplittingToolExtended splitType
+fusion.ScaleFeatures < Base
+  count item(index) itemByName(name) createInput(inputEntities,point,scaleFactor) add(input)
+fusion.ScaleFeatureInput < Base
+  inputEntities= point= scaleFactor=
+fusion.ScaleFeature < Feature
+  inputEntities point isUniform scaleFactor
 fusion.MirrorFeatures < Base
   count item(index) itemByName(name) createInput(inputEntities,mirrorPlane) add(input)
 fusion.MirrorFeatureInput < Base

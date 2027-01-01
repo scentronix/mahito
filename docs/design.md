@@ -411,6 +411,28 @@ of its features. Some of what all that settled:
   without an end, also where it is not under the hole or its copy. It has no number for a depth. At one that slants it
   ends slanted and without a tip, and a copy at another height finds its own depth: Mahito refuses both.
 - An edge that starts or ends a hole is one whose way in Fusion we know. Of any other Mahito refuses the two ends.
+- A matrix that bodies are moved by is in the space of the root, but `definition.transform` reads back in that of their
+  component. A move has `isDesignSpace` for the axes of the root, which Mahito takes only where the two are the same.
+- Of a body that is split the piece behind the tool stays the body it was, whatever its size: a flat face looks out
+  of its body, a line has its front on the right as it was drawn, and a circle or a cylinder outside. The other piece
+  is a new body, and a changed dimension leaves both names on their sides. Of several pieces on one side no rule
+  for the order was found, so Mahito refuses them.
+- Two parts of a divided face stay apart, also after later cuts and joins. Each keeps the surface that divided it, as
+  the edge between two parts of one plane follows from nothing else. A circle that is divided on the way also
+  ends where it began, so a cylinder whose side is divided along its axis has eight edges. A body that is split there
+  has no such corner. A circle from a sketch that was extruded begins at -x of that, and that of a hole
+  without a head at x of a sketch on its face. Mahito refuses to divide others, such as an ellipse. What is joined to
+  both parts at once becomes one face with them, in which Fusion still has the line between them: also refused.
+- The factor a scale is made with is rounded to five places, and it takes no parameter. What it is given
+  afterwards is exact, so `push` gives it the factor twice.
+- Copies come in the order the bodies were given in, and their edges run as those of the original. A copy of a body with
+  a name of its own is `plate (1)`, and a copy of that `plate (1) (1)`.
+- `deleteMe()` of a body deletes the feature that made it and what was done to it, also a cut through others as well.
+  What only goes by it stays as it was, with a warning. Mahito refuses that, as it has no shape without its source.
+- A pattern or mirror of a body that was moved repeats it where it is. One of the features that made it repeats them as
+  if it had never been moved, split or scaled. Mahito refuses to repeat a cut, join, fillet or the like without what made
+  its body then, or with something of that between them, as nobody measured those, and a move or a copy by itself.
+  Which way the edges of a profile run on a body that was moved is not known either.
 - The bodies of a join, cut or intersection (`participantBodies`) are those it was given, or chosen when it is
   added: those it changes then. A join takes a body it only touches too, a cut or intersection does not, and a
   body that is suppressed is on no list. The list then stands, for a depth that grows and for bodies put in

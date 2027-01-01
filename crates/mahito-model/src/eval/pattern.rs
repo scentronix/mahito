@@ -248,7 +248,7 @@ impl Work<'_> {
         else {
             return None;
         };
-        if self.value(taper) != 0.0 {
+        if self.value(taper) != 0.0 || self.was_moved_since(id, brep) {
             return None;
         }
         let up = self.value(distance) >= 0.0;

@@ -144,7 +144,7 @@ fn a_free_form_face_is_evaluated() {
 const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
 /// Lofts with every end there is, one of which gives a free-form face, a body from an ellipse and a sketch
-/// on one from a spline, and holes in every place without a sketch.
+/// on one from a spline, holes in every place without a sketch, and whole bodies with everything done to them.
 const MORE: &str = r#"
     const at = (x) => [circleAt(200, 2, x), circleAt(204, 1, x)], held = []
     const f = loft(at(200), NEW, (input, [a, b]) => { a.setDirectionEndCondition(value("60 deg"), value("1")); held.push(a.endCondition, b.endCondition, input.centerLineOrRails) })
@@ -160,6 +160,14 @@ const MORE: &str = r#"
     drill((i) => i.setPositionByPlaneAndOffsets(top(), point(233, 1, 1), edge(234, 2), value("10 mm"), edge(232, 0), value("10 mm")))
     drill((i) => i.setPositionAtCenter(top(), first.sideFaces.item(0).edges.toArray().find((e) => Math.abs(e.pointOnEdge.z - 1) < 1e-6)), undefined, "6 mm")
     drill((i) => i.setPositionOnEdge(top(), edge(232, 4), F.HoleEdgePositions.EdgeMidPointPosition))
+    const T = root.features, brick = (x) => box(x, 0, x + 2, 1, "10 mm").bodies.item(0), mm = (x) => value(`${x} mm`), corner = (b) => b.vertices.item(0), free = C.Matrix3D.create(); free.translation = vector(0, 9, 0)
+    for (const way of [(i) => i.defineAsFreeMove(free), (i) => i.defineAsTranslateXYZ(mm(5), mm(0), mm(0), true), (i) => i.defineAsTranslateAlongEntity(root.xConstructionAxis, mm(5)), (i) => i.defineAsRotate(root.zConstructionAxis, value("9 deg")),
+      (i, b) => i.defineAsPointToPoint(corner(b), root.originConstructionPoint), (i, b) => i.defineAsPointToPosition(corner(b), mm(0), mm(0), mm(0), true)]) {
+      const b = brick(240), i = T.moveFeatures.createInput2(collection([b])); way(i, b); const f = T.moveFeatures.add(i); held.push(i, f, f.definition)
+    }
+    const b = brick(244), split = T.splitBodyFeatures.createInput(b, YZ, true), divide = T.splitFaceFeatures.createInput(collection([flat(b, "z", true)]), circle(sketch(), 245, 0.5, 0.2), true), scale = T.scaleFeatures.createInput(collection([b]), corner(b), value("2"))
+    held.push(divide, T.splitFaceFeatures.add(divide), scale, T.scaleFeatures.add(scale), split, T.copyPasteBodies.add(b), T.removeFeatures.add(brick(250)))
+    split.splittingTool = line(sketch(), point(245, -9, 0), point(245, 9, 0)); held.push(T.splitBodyFeatures.add(split))
     return [f.loftSections, f.sideFaces.item(0).geometry, extrude(prof(s), 1).sideFaces.item(0).geometry, sketchFixedSplines]"#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.

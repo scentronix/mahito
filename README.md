@@ -143,7 +143,7 @@ return plate.bodies.item(0).volume   // cm³, as in Fusion
 **On its own:**
 
 - **Sketches** of lines, arcs, circles, ellipses and splines, also from an SVG file, with constraints and dimensions, and parameters with expressions and units.
-- **Features**: extrude and revolve (also of ellipses and splines), sweep along lines and arcs, loft between simple sections, hole at a sketch point or placed on a face, also up to another one, tapped hole, thread, fillet, chamfer, shell, combine, mirror, and patterns in rows, in a circle and along a path, of bodies, features and components.
+- **Features**: extrude and revolve (also of ellipses and splines), sweep along lines and arcs, loft between simple sections, hole at a sketch point or placed on a face, also up to another one, tapped hole, thread, fillet, chamfer, shell, combine, mirror, and patterns in rows, in a circle and along a path, of bodies, features and components. Bodies can be moved, copied, removed, scaled, and split by a plane, a flat face, a line, a circle or a cylinder, as can faces.
 - **Sheet metal**: rules for the thickness, the bends and their reliefs; base and contour flanges, edge flanges with mitred corners, and hems. Bends unfold, and refold with what was cut in the flat.
 - **Construction**: planes that are moved, tilted, tangent, halfway or through points, and axes and points where edges, faces and planes meet. Sketches and features built on them follow.
 - **Assemblies**: components, and joints that are rigid, revolute or slide. `ma interference` lists the parts that overlap, `ma clearance` measures the room between two.
@@ -164,7 +164,7 @@ Mahito's modeller is a subset of Fusion's. Asked for more, it says so and leaves
 
 - lofts along rails and centre lines or tangent to a face, of slots and other outlines that go round without a corner, of profiles with a hole, or between sections with different numbers of edges, other than a circle and a regular polygon of four to eight;
 - sweeps along other curves than lines and arcs, ribs, modelled and tapered threads, drafts, forms and surfaces;
-- moving, splitting, scaling and offsetting bodies or faces, and STEP import;
+- moving and offsetting faces, scaling more in one direction than in another, splitting by a curved line, a body or a free-form face, and STEP import;
 - a taper, sweep or loft of a profile with an ellipse or a spline in it, construction planes, axes and sheet metal on the sides those make, and text and offsets in sketches;
 - cylindrical, pin-slot, planar and ball joints, and as-built joints;
 - rows and paths of a pattern along some edges, where a line or an axis does;

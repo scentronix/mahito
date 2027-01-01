@@ -655,7 +655,7 @@ impl State {
     }
 
     /// A placement: turned and moved, and nothing else.
-    fn rigid(&self, args: &Args, i: usize) -> Got<Frame> {
+    pub(crate) fn rigid(&self, args: &Args, i: usize) -> Got<Frame> {
         let m = self.matrix(args, i)?;
         let frame = Frame::from_matrix(&m);
         let unit = |v: V3| (v.len() - 1.0).abs() < 1e-6;
@@ -673,6 +673,13 @@ impl State {
         };
         let there = first.iter().all(|id| self.model.doc.feature(id).is_none_or(|f| !f.suppressed));
         there.then(|| self.frame_at(first))
+    }
+
+    /// Every way a component that is not the root stands, seen from there.
+    pub(crate) fn stances(&self, component: &str) -> Vec<Frame> {
+        let mut all = Vec::new();
+        self.descendants(ROOT, &no_path(), &mut all);
+        all.iter().filter(|path| self.component_at(path) == component).map(|path| self.frame_at(path)).collect()
     }
 
     fn motion_named(&self, name: &str, args: &Args) -> Got<Option<Motion>> {

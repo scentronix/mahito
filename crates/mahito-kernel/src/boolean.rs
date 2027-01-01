@@ -86,7 +86,7 @@ fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     }
     let mut out = out?;
     if op != Op::Attach {
-        merge_faces(&mut out, a.faces.len() as u32);
+        merge_faces(&mut out, a.faces.len() as u32)?;
     }
     let out = out.dissolve();
     out.check()?;
@@ -1076,7 +1076,7 @@ fn mend(solid: &mut Solid) {
 }
 
 /// Where a face of each solid now continues the other on the same surface, makes them one face.
-fn merge_faces(solid: &mut Solid, first_of_b: u32) {
+fn merge_faces(solid: &mut Solid, first_of_b: u32) -> Result<()> {
     let mut side: FxMap<(u32, u32), u32> = FxMap::default();
     for facet in &solid.facets {
         for edge in edges_of(&facet.loops) {
@@ -1114,6 +1114,18 @@ fn merge_faces(solid: &mut Solid, first_of_b: u32) {
             solid.faces[f as usize].surface = Surface::Free(Arc::new(both));
         }
     }
+    // Fusion keeps the line between two parts of a divided face inside the one they are then, where it has no sides.
+    let parts = |f: u32| !solid.faces[f as usize].cuts.is_empty();
+    let divided = |(&(a, b), &f): (&(u32, u32), &u32)| parts(f) && side.get(&(b, a)).is_some_and(|&g| g != f);
+    let borders: Vec<(u32, u32)> =
+        side.iter().filter(|side| divided(*side)).map(|(&(a, b), &f)| (f, side[&(b, a)])).collect();
+    for (f, g) in borders {
+        if (f < first_of_b) == (g < first_of_b) && sets.find(f) == sets.find(g) {
+            return Err(KernelError::Unsupported(
+                "Joining something that goes on in both parts of a divided face".into(),
+            ));
+        }
+    }
     for facet in &mut solid.facets {
         let face = sets.find(facet.face);
         if let [Some(old), Some(new)] = [facet.face, face].map(|f| solid.faces[f as usize].surface.free())
@@ -1125,6 +1137,7 @@ fn merge_faces(solid: &mut Solid, first_of_b: u32) {
         }
         facet.face = face;
     }
+    Ok(())
 }
 
 #[cfg(test)]

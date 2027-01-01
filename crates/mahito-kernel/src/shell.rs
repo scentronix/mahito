@@ -230,6 +230,7 @@ fn slide(brep: &Brep, moved: &[Surface], points: &mut [V3]) -> bool {
 /// for a round that goes over into the cylinder and a cone that is `made` for its end, a chamfer: those keep
 /// their size and move along.
 pub fn resize(brep: &Brep, cylinders: &[usize], radius: f64, made: impl Fn(&Label) -> bool) -> Result<Solid> {
+    is_undivided(brep)?;
     let mut moved: Vec<Surface> = (0..brep.faces.len()).map(|f| brep.surface(f).clone()).collect();
     let mut start = brep.solid.points.clone();
     // The faces next to one, each with a point of the edge between them.
@@ -370,6 +371,14 @@ fn comes_out(brep: &Brep, side: &Surface, along: &[Surface], [low, high]: [f64; 
     edges.into_iter().any(near) || (0..brep.faces.len()).any(bulges)
 }
 
+/// Nobody measured where the border between two parts of a face goes when they move apart.
+fn is_undivided(brep: &Brep) -> Result<()> {
+    if brep.solid.faces.iter().any(|f| !f.cuts.is_empty()) {
+        return Err(KernelError::Unsupported("Moving the faces of a body with a divided face".into()));
+    }
+    Ok(())
+}
+
 /// Hollows a solid to walls `thickness` thick, open where the `open` faces were.
 pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
     if thickness <= 0.0 {
@@ -383,6 +392,7 @@ pub fn shell(brep: &Brep, open: &[usize], thickness: f64) -> Result<Solid> {
         };
         return Err(KernelError::Unsupported(format!("Hollowing out a solid with {what}")));
     }
+    is_undivided(brep)?;
     // Where the corners do not need the points along the edges to make room, those stay.
     let mut failed = None;
     for slides in [false, true] {

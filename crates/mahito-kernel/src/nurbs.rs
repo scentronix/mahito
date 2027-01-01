@@ -1009,6 +1009,12 @@ impl Nurbs {
         Nurbs::new(self.degree, knots, points, weights).unwrap_or_else(|_| self.clone())
     }
 
+    /// `k` times as large, seen from a point.
+    pub(crate) fn scaled(&self, about: V3, k: f64) -> Nurbs {
+        let points = self.points.iter().map(|p| about + (*p - about) * k).collect();
+        Nurbs::new(self.degree, self.knots.clone(), points, self.weights.clone()).unwrap_or_else(|_| self.clone())
+    }
+
     /// Whether two surfaces are the same where one lies over the other, and if so whether their
     /// normals agree. They can end in other places and have other parameters.
     pub fn same(&self, other: &Nurbs, near: f64) -> Option<bool> {

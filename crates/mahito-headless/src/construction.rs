@@ -76,7 +76,7 @@ impl State {
     // --- reading arguments -----------------------------------------------------------------
 
     /// An angle, as Fusion takes it here: a number is rounded to a tenth of a degree, a text is not.
-    fn turn(&self, args: &Args, i: usize) -> Got<mahito_model::doc::Quantity> {
+    pub(crate) fn turn(&self, args: &Args, i: usize) -> Got<mahito_model::doc::Quantity> {
         let exact = self.quantity(args, i, Kind::Angle)?;
         Ok(match self.obj(args, i, "a ValueInput")? {
             Obj::Value(ValueIn::Real(v)) => plain(&format!("{} deg", (v.to_degrees() * 10.0).round() / 10.0 + 0.0)),
@@ -107,7 +107,7 @@ impl State {
         }
     }
 
-    fn point_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PointRef> {
+    pub(crate) fn point_arg(&mut self, args: &Args, i: usize, component: &str) -> Got<PointRef> {
         let wanted = "a vertex, a sketch point or a construction point";
         let obj = self.obj(args, i, wanted)?;
         let home = match &obj {

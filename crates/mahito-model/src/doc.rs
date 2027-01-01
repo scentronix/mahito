@@ -14,6 +14,7 @@ pub use crate::placed::{Away, Held, Part, Placed, Position, Spots};
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
+pub use crate::whole::{Cutter, Moving, Whole};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it: the second
 /// with a tapped hole, which the first Mahitos read as a plain one, or with where a part was before it was moved or
@@ -28,9 +29,9 @@ use crate::units::{Kind, Units};
 /// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
 /// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
 /// elsewhere, or with a side of several curves that is one face, which they would cut up, the sixth with sheet metal,
-/// which they cannot read, and the seventh with a hole that has no point of a sketch or that stops at something, which
-/// they cannot read either, or with one that goes the other way, which they would turn round. All others are of the
-/// first.
+/// which they cannot read, and the seventh with a hole that has no point of a sketch or that stops at something, or with
+/// bodies that are moved, copied, removed, split or scaled, which they cannot read either, or with a hole that goes the
+/// other way, which they would turn round. All others are of the first.
 pub const FORMAT: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,6 +193,8 @@ pub enum What {
     Circular(Circular),
     Along(PathPattern),
     Sheet(Sheet),
+    /// Moves, copies, removes, splits or scales bodies.
+    Whole(Whole),
     /// A component placed in another.
     Occurrence(Occurrence),
     Joint(Joint),
@@ -299,6 +302,7 @@ impl What {
         match self {
             What::Shell(s) => s.bodies.iter_mut().collect(),
             What::Combine(c) => std::iter::once(&mut c.target).chain(&mut c.tools).collect(),
+            What::Whole(w) => w.bodies_mut().iter_mut().collect(),
             What::Mirror(Mirror { what: Repeated::Bodies(ids), .. })
             | What::Rectangular(Rectangular { what: Repeated::Bodies(ids), .. })
             | What::Circular(Circular { what: Repeated::Bodies(ids), .. })
@@ -336,6 +340,7 @@ impl What {
             What::Circular(_) => "C-Pattern",
             What::Along(_) => "PathPattern",
             What::Sheet(s) => s.word(),
+            What::Whole(w) => w.word(),
             What::Occurrence(_) => "Component",
             What::Joint(j) => match j.motion {
                 Motion::Rigid => "Rigid",
@@ -345,14 +350,14 @@ impl What {
         }
     }
 
-    /// What the number in that name counts. Fusion counts every kind in each component on its own. Here only
-    /// axes, points and sheet metal are, since a document of before they were there has to give its next feature the
-    /// name it always did. Joints of every kind are numbered together, and so are flanges and hems.
+    /// What the number in that name counts. Fusion counts every kind in each component on its own. Here only axes,
+    /// points, sheet metal and what is done to whole bodies are, since a document of before they were there has to give
+    /// its next feature the name it always did. Joints of every kind are numbered together, and so are flanges and hems.
     pub fn counter(&self, component: &str) -> String {
         match (self, self.word()) {
             (What::Joint(_), _) => "Joint".into(),
             (What::Sheet(s), _) if s.is_flange() => format!("Flange:{component}"),
-            (What::Sheet(_), word) | (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
+            (What::Sheet(_) | What::Whole(_), word) | (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
             (_, word) => word.into(),
         }
     }
@@ -1163,6 +1168,7 @@ impl Document {
             What::Hole(Hole { spots: Spots::Placed(_), .. } | Hole { turned: true, .. } | Hole { to: Some(_), .. }) => {
                 7
             }
+            What::Whole(_) => 7,
             What::Sheet(_) => 6,
             what if newest(what)
                 || f.elsewhere
@@ -1673,6 +1679,25 @@ macro_rules! walk_quantities {
                 visit("Angle", Kind::Angle, & $($m)? j.angle);
             }
             What::Sheet(s) => s.$iter(visit),
+            What::Whole(w) => match w {
+                Whole::Move { by, .. } => match by {
+                    Moving::Steps { x, y, z } => {
+                        visit("TranslateX", Kind::Length, x);
+                        visit("TranslateY", Kind::Length, y);
+                        visit("TranslateZ", Kind::Length, z);
+                    }
+                    Moving::Along { distance, .. } => visit("TranslateDistance", Kind::Length, distance),
+                    Moving::Turn { angle, .. } => visit("RotateAngle", Kind::Angle, angle),
+                    Moving::Place { x, y, z, .. } => {
+                        visit("PositionX", Kind::Length, x);
+                        visit("PositionY", Kind::Length, y);
+                        visit("PositionZ", Kind::Length, z);
+                    }
+                    Moving::Free(_) | Moving::Onto { .. } => {}
+                },
+                Whole::Scale { factor, .. } => visit("ScaleFactor", Kind::Scalar, factor),
+                Whole::Copy { .. } | Whole::Remove { .. } | Whole::Split { .. } | Whole::Divide { .. } => {}
+            },
             What::Combine(_) | What::Mirror(_) | What::Occurrence(_) => {}
         }
     }};

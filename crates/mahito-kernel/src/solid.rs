@@ -61,6 +61,9 @@ pub struct Face {
     /// Points where an edge of it ends though no other face meets there: round a sharp corner of a
     /// sweep Fusion has two halves of an ellipse.
     pub halves: Vec<V3>,
+    /// What divided it from other parts of one face. Between two of those an edge runs along it, as their surface says
+    /// nothing about that.
+    pub cuts: Vec<Surface>,
     /// The way y points in a sketch on it, as near as that can be in its plane, if it is flat. Zero
     /// where only the normal decides, see [`Face::sketch_y`]. A cut that turns the face round leaves it.
     /// Of a cylinder it is where Fusion begins to count angles, seen from the axis, or zero if that is
@@ -107,6 +110,7 @@ impl Face {
             settled: None,
             back: None,
             halves: Vec::new(),
+            cuts: Vec::new(),
             up: V3::ZERO,
             part: [0.0, 1.0],
         }
@@ -116,6 +120,15 @@ impl Face {
     pub fn normal(&self, p: V3) -> V3 {
         let n = self.surface.normal(p);
         if self.flip { -n } else { n }
+    }
+
+    /// The two surfaces that an edge through `at` between this face and another one runs along.
+    pub(crate) fn meets<'a>(&'a self, other: &'a Face, at: V3) -> [&'a Surface; 2] {
+        let shared = |cut: &&Surface| other.cuts.iter().any(|c| c.same(cut).is_some());
+        let far = |cut: &Surface| cut.project(at).dist(at);
+        let cut = self.cuts.iter().filter(shared).min_by(|a, b| far(a).total_cmp(&far(b)));
+        let cut = cut.filter(|_| self.surface.same(&other.surface).is_some());
+        [&self.surface, cut.unwrap_or(&other.surface)]
     }
 
     /// The way y points in a sketch on it, leaned into its plane.
@@ -414,12 +427,36 @@ impl Solid {
                         settled,
                         back,
                         halves,
+                        cuts: f.cuts.iter().map(|cut| cut.moved(by)).collect(),
                         up,
                         ..f.clone()
                     }
                 })
                 .collect(),
         }
+    }
+
+    /// `k` times as large, seen from a point. An error if that leaves points too near to each other to tell apart.
+    pub fn scaled(&self, about: V3, k: f64) -> Result<Solid> {
+        let at = |p: V3| about + (p - about) * k;
+        let size = |flat: &Flat| Flat::through(at(flat.n * flat.d), flat.n);
+        let mut out = self.clone();
+        out.points.iter_mut().for_each(|p| *p = at(*p));
+        out.facets.iter_mut().for_each(|f| f.flat = size(&f.flat));
+        for face in &mut out.faces {
+            face.surface = face.surface.scaled(about, k);
+            face.halves.iter_mut().for_each(|p| *p = at(*p));
+            face.cuts.iter_mut().for_each(|cut| *cut = cut.scaled(about, k));
+            face.settled = face.settled.map(|(flat, left)| (size(&flat), left));
+            if let Some(back) = &mut face.back {
+                back.start.iter_mut().chain(&mut back.end).for_each(|p| *p = at(*p));
+            }
+        }
+        let short = |(a, b): (u32, u32)| out.points[a as usize].dist(out.points[b as usize]) < 2.0 * WELD;
+        if out.facets.iter().any(|f| edges_of(&f.loops).any(short)) {
+            return Err(KernelError::Unsupported("A scale that makes a body this small".into()));
+        }
+        Ok(out)
     }
 
     /// How many turns the shell makes round `p`: 1 inside, 0 outside.

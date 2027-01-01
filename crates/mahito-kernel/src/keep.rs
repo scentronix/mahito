@@ -98,7 +98,7 @@ keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
 keep!(struct Flat { n, d });
-keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, up, part });
+keep!(struct Face { surface, flip, label, rank, run, settled, back, halves, cuts, up, part });
 keep!(struct Back { start, end, left });
 keep!(struct Facet { flat, loops, face, at });
 keep!(struct Profile { loops });

@@ -364,7 +364,7 @@ impl Work<'_> {
     }
 
     /// The same where it matters which way the line goes.
-    fn heading(&self, r: &mut AxisRef) -> Result<(V3, V3)> {
+    pub(super) fn heading(&self, r: &mut AxisRef) -> Result<(V3, V3)> {
         let line = self.straight(r)?;
         let AxisRef::Edge(edge) = r else { return Ok(line) };
         let (body, e) = self.edge(edge)?;
@@ -418,6 +418,9 @@ impl Work<'_> {
         let Some(at) = faces.iter().position(|f| *f.label == *start).filter(|_| on_profile) else {
             return Some(from(d));
         };
+        if self.was_moved_since(maker, brep) {
+            return None;
+        }
         let side = faces[1 - at].label.rsplit(':').next()?;
         let mut lines = Vec::new();
         for name in side.split('+') {
@@ -499,7 +502,7 @@ impl Work<'_> {
         }
     }
 
-    fn point(&self, r: &mut PointRef) -> Result<V3> {
+    pub(super) fn point(&self, r: &mut PointRef) -> Result<V3> {
         match r {
             PointRef::Origin(_) => Ok(V3::ZERO),
             PointRef::Sketch([sketch, point]) => {

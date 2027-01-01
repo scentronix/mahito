@@ -1,7 +1,7 @@
 //! The document itself: the application round it, its parameters, timeline, view and exports.
 
 use mahito_kernel::{Frame, V3};
-use mahito_model::doc::{Parameter, PathRef, ROOT, Spots, Through, What};
+use mahito_model::doc::{Cutter, Parameter, PathRef, ROOT, Spots, Through, What, Whole};
 use mahito_model::units::{self, Kind, Units};
 use mahito_model::{Model, ModelError};
 use mahito_script::{Failure, Value};
@@ -713,6 +713,9 @@ impl State {
                 }),
                 What::Hole(h) => matches!(&h.spots, Spots::Sketch { sketch, .. } if sketch == id),
                 What::Sheet(s) => s.is_from(id),
+                What::Whole(Whole::Split { by, .. } | Whole::Divide { by, .. }) => {
+                    matches!(by, Cutter::Curve([sketch, _]) if sketch == id)
+                }
                 _ => false,
             })
         };

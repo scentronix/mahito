@@ -32,6 +32,9 @@ mod svg;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod whole;
+#[cfg(test)]
+mod whole_tests;
 mod xml;
 
 use std::collections::HashMap;
@@ -231,6 +234,8 @@ pub(crate) enum Obj {
     Extent(ExtentIn),
     /// How a hole is placed, by the hole.
     HolePlace(String),
+    /// How a move goes.
+    MoveBy(String),
     /// Curves of a component to sweep along, and whether they close.
     SweepPath(String, Arc<[PathRef]>, bool),
     PathEntity(String, PathRef),
@@ -666,6 +671,7 @@ impl State {
             Obj::EdgeSet(feature, i) => self.edge_set_class(feature, *i),
             Obj::Extent(extent) => extent.class(),
             Obj::HolePlace(id) => self.hole_place_class(id),
+            Obj::MoveBy(id) => self.move_class(id),
             Obj::SweepPath(..) => "fusion.Path",
             Obj::PathEntity(..) => "fusion.PathEntity",
             Obj::LoftSections(_) => "fusion.LoftSections",
@@ -895,6 +901,7 @@ impl State {
             | Obj::EdgeSet(..)
             | Obj::Extent(_)
             | Obj::HolePlace(_)
+            | Obj::MoveBy(_)
             | Obj::SweepPath(..)
             | Obj::PathEntity(..) => self.get_feature(handle, &obj, prop),
             Obj::LoftSections(_) | Obj::LoftSection(..) | Obj::LoftEnd(..) | Obj::LoftRails => {

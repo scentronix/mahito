@@ -4,9 +4,10 @@ use serde_json::Value as Json;
 
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
-    Away, AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Held, Hole, Joint,
-    JointEnd, Loft, Mirror, Occurrence, PathPattern, PathRef, Placed, Plane, PlaneRef, Position, ProfileRef,
-    Rectangular, Revolve, Row, Section, Shell, Spot, Spots, Sweep, Thread, Threaded, Through, Way, What,
+    Away, AxisRef, Chamfer, Circular, Combine, Cutter, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Held, Hole,
+    Joint, JointEnd, Loft, Mirror, Moving, Occurrence, PathPattern, PathRef, Placed, Plane, PlaneRef, Position,
+    ProfileRef, Rectangular, Revolve, Row, Section, Shell, Spot, Spots, Sweep, Thread, Threaded, Through, Way, What,
+    Whole,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
@@ -338,6 +339,21 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 }
             }
         },
+        What::Whole(whole) => match whole {
+            Whole::Copy { bodies: _ } | Whole::Remove { body: _ } => {}
+            Whole::Move { bodies: _, by } => match by {
+                Moving::Free(_) | Moving::Steps { x: _, y: _, z: _ } => {}
+                Moving::Along { line: r, distance: _ } | Moving::Turn { axis: r, angle: _ } => axis(r, visit),
+                Moving::Onto { from, to } => [from, to].into_iter().for_each(|r| point(r, visit)),
+                Moving::Place { point, x: _, y: _, z: _ } => self::point(point, visit),
+            },
+            Whole::Split { bodies: _, by } => cutter(by, visit),
+            Whole::Divide { faces, by } => {
+                cutter(by, visit);
+                faces.iter_mut().for_each(|face| visit(Reference::Face(face), None));
+            }
+            Whole::Scale { bodies: _, about, factor: _ } => point(about, visit),
+        },
         What::Occurrence(Occurrence { places: _, number: _, transform: _, placed: _, grounded: _, pins }) => {
             // Which joints a pin counts for takes both documents to say.
             pins.clear();
@@ -402,6 +418,14 @@ fn point(r: &mut PointRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {
     match r {
         PointRef::Origin(_) | PointRef::Sketch(_) | PointRef::Feature(_) => {}
         PointRef::Vertex(vertex) => visit(Reference::Vertex(vertex), None),
+    }
+}
+
+fn cutter(by: &mut Cutter, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    match by {
+        Cutter::Plane(r) => plane(r, visit),
+        Cutter::Curve(_) => {}
+        Cutter::Round(face) => visit(Reference::Face(face), None),
     }
 }
 
