@@ -127,8 +127,21 @@ impl State {
             .hint("Start the design in millimetres: what rule Fusion begins with in inches is not known to Mahito."))
     }
 
-    pub(crate) fn sheet_rules(&self) -> Vec<Obj> {
-        self.model.doc.rules.iter().map(|rule| Obj::Sheet(Thing::Rule(Some(rule.id.clone())))).collect()
+    /// Without any rule, Fusion has the list of them as well, and all that it is asked fails.
+    fn has_rules(&self) -> Got<()> {
+        if self.model.doc.rules.is_empty() {
+            return Err(Failure::new(
+                "FUSION_ERROR",
+                "The design has no sheet metal rules, because it has no sheet metal.",
+            )
+            .hint("`occurrences.addNewSheetMetalComponent(transform)` and a base flange each bring one."));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sheet_rules(&self) -> Got<Vec<Obj>> {
+        self.has_rules()?;
+        Ok(self.model.doc.rules.iter().map(|rule| Obj::Sheet(Thing::Rule(Some(rule.id.clone())))).collect())
     }
 
     pub(crate) fn sheet_name(&self, thing: &Thing) -> Option<String> {
@@ -177,10 +190,6 @@ impl State {
                 Ok(rule.map_or(Value::Null, |rule| self.put(rule)))
             }
             (None, "librarySheetMetalRules") => Ok(self.put(Obj::Sheet(Thing::Library))),
-            (None, _) if self.model.doc.rules.is_empty() => {
-                Err(Failure::new("FUSION_ERROR", "The design has no sheet metal rules, because it has no sheet metal.")
-                    .hint("`occurrences.addNewSheetMetalComponent(transform)` and a base flange each bring one."))
-            }
             (None, _) => Ok(self.put(Obj::List(List::Rules))),
         }
     }
@@ -328,6 +337,7 @@ impl State {
                     .hint("Add it to this one: `design.designSheetMetalRules.addByCopy(rule, name)`."))
             }
             (Obj::List(List::Rules), "addByCopy") => {
+                self.has_rules()?;
                 let wanted = "a SheetMetalRule";
                 let Obj::Sheet(Thing::Rule(from)) = self.obj(args, 0, wanted)? else {
                     return Err(args.wrong(0, wanted));
