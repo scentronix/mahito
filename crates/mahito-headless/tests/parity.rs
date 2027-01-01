@@ -536,6 +536,113 @@ fn what_is_on_an_older_edge_comes_to_the_same_place_when_pushed() {
     }
 }
 
+/// A document with a sweep as Mahito had it up to 0.1.4.
+fn with_old_sweeps(model: &Model, set: impl Fn(&mut Feature)) -> Model {
+    let mut doc = model.doc.clone();
+    for feature in &mut doc.timeline {
+        (feature.elsewhere, feature.otherwise) = (false, false);
+        match &mut feature.what {
+            What::Sweep(sweep) => (sweep.onward, sweep.forward) = (false, false),
+            What::Extrude(extrude) => extrude.forward = false,
+            _ => {}
+        }
+        set(feature);
+    }
+    Model::new(doc).unwrap()
+}
+
+fn unsuppressed(model: &Model) -> Headless {
+    let mut doc = model.doc.clone();
+    doc.timeline.iter_mut().for_each(|feature| feature.suppressed = false);
+    Headless::new(Model::new(doc).unwrap(), false)
+}
+
+/// Up to 0.1.4 a part of a closed path went the way the profile looks. Where Fusion goes the other way, such a sweep
+/// still comes to the same there, and a new one needs the fifth format.
+#[test]
+fn a_sweep_round_a_closed_path_of_an_older_document_is_pushed_as_it_is() {
+    let round = |x: f64, one: &str, two: &str| {
+        let second = if two.is_empty() { String::new() } else { format!("i.distanceTwo = value(\"{two}\")") };
+        format!(
+            r#"const s = sketch(), P = [[-3, 0], [3, 0], [3, 4], [-3, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))), sides = P.map((p, i) => line(s, p, P[(i + 1) % 4]))
+            const i = root.constructionPlanes.createInput(); i.setByOffset(XZ, value(2)); const t = root.sketches.add(root.constructionPlanes.add(i)), m = t.modelToSketchSpace(point({x}, 2, 0)); circle(t, m.x, m.y, 0.3)
+            const f = sweep(prof(t), sides[0], NEW, (i) => {{ i.distanceOne = value("{one}"); {second} }}); f.distanceOne.name = "long""#
+        )
+    };
+    for (x, one, two, format, was) in [
+        (3.0, "0.2", "0", 1, 3.0),
+        (-3.0, "0.2", "0", 5, 3.0),
+        (-3.0, "0.3", "0.1", 5, 2.7),
+        (-3.0, "0.3", "", 5, 3.6),
+        (-3.0, "0.7", "0.6", 5, 2.3),
+    ] {
+        let new = build(&round(x, one, two));
+        assert_eq!(new.doc.to_json().lines().nth(1), Some(&*format!("  \"mahito\": {format},")), "{x} {one} {two}");
+        let older = with_old_sweeps(&new, |_| ());
+        assert_eq!(older.doc.to_json().lines().nth(1), Some("  \"mahito\": 1,"));
+        let middle = |model: &Model| model.bodies()[0].brep().centre;
+        assert!(middle(&older).y > was, "{:?}", middle(&older));
+        assert_eq!(middle(&older).dist(middle(&new)) < 1e-9, format == 1);
+        let (report, there) = pushed(&older);
+        assert!(there.model().doc.to_json().contains("\"long\""));
+        assert_eq!(differs(there, &older), "", "{x} {one} {two}");
+        // Its second distance did not count, and is not there any more.
+        assert_eq!(notes(&report).len(), usize::from(format == 5 && matches!(two, "" | "0.6")), "{report:#}");
+        // While it is suppressed too.
+        let asleep = with_old_sweeps(&new, |f| f.suppressed = matches!(f.what, What::Sweep(_)));
+        assert_eq!(differs(unsuppressed(&pushed(&asleep).1.model()), &older), "", "{x} {one} {two}");
+    }
+
+    // With its path suppressed as well nobody can tell.
+    let older = with_old_sweeps(&build(&round(-3.0, "0.2", "0")), |f| f.suppressed = matches!(f.what, What::Sweep(_)));
+    let (mut outline, mut doc) = (older.outline(), older.doc);
+    doc.timeline[0].suppressed = true;
+    let told = Model::new(doc).unwrap().outline()["timeline"][3]["course"].take();
+    assert_eq!(told, json!({ "against": null }));
+    outline["timeline"][3]["course"] = told;
+    let (report, _) = push(&outline);
+    assert!(notes(&report)[0].contains("nobody looked which way Fusion goes round"), "{report:#}");
+}
+
+/// The second distance that does not count is 0 there, and what goes by it stays.
+#[test]
+fn what_goes_by_a_distance_that_is_left_out_stays_when_pushed() {
+    let new = build(
+        r#"const sides = rect(sketch(), -3, 0, 3, 4).toArray(), i = root.constructionPlanes.createInput(); i.setByOffset(XZ, value(2))
+        const s = root.sketches.add(root.constructionPlanes.add(i)), draw = (x) => { const m = s.modelToSketchSpace(point(x, 2, 0)); circle(s, m.x, m.y, 0.3) }; draw(-3); draw(3)
+        for (const p of s.profiles.toArray()) sweep(p, sides[0], NEW, (i) => { i.distanceOne = value("0.7"); i.distanceTwo = value("0.6") }).distanceTwo.name = p.areaProperties().centroid.x < 0 ? "left" : "right"
+        design.userParameters.add("more", value("left + right"), "", "")"#,
+    );
+    let older = with_old_sweeps(&new, |_| ());
+    let (report, there) = pushed(&older);
+    assert_eq!(there.model().value("more").map(|(value, _)| value), Some(1.2), "{report:#}");
+    assert_eq!(notes(&report).iter().filter(|note| note.contains("is a parameter there")).count(), 1, "{report:#}");
+}
+
+/// A push looks at the edges there, which in an older document can run the other way.
+#[test]
+fn a_sweep_round_the_edges_of_an_older_document_is_pushed_as_it_is() {
+    let mut turned = 0;
+    for first in 0..4 {
+        for z in [0, 1] {
+            let new = build(&format!(
+                r#"const s = sketch(), P = [[-3, 0], [3, 0], [3, 4], [-3, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0)))
+                P.forEach((p, i) => line(s, P[(i + 1) % 4], p)); extrude(prof(s), 1)
+                const on = (e) => {{ const a = Math.atan2(e.pointOnEdge.y - 2, e.pointOnEdge.x); return (Math.round(a / (Math.PI / 2)) + 4) % 4 }}
+                const rim = body().edges.toArray().filter((e) => ends(e).every((p) => Math.abs(p.z - {z}) < 1e-6)).sort((a, b) => (on(a) - on(b)))
+                const way = collection([...rim.slice({first}), ...rim.slice(0, {first})]), list = root.features.sweepFeatures
+                const i = list.createInput(prof(facing((s, at) => circle(s, ...at(4, {z}), 0.2))), root.features.createPath(way, false), NEW)
+                i.distanceOne = value("0.2"); i.distanceTwo = value("0"); list.add(i)"#
+            ));
+            let older = with_old_sweeps(&new, |_| ());
+            assert!(older.bodies()[1].brep().centre.x > 1.0);
+            turned += usize::from(new.bodies()[1].brep().centre.x < 0.0);
+            assert_eq!(differs(pushed(&older).1, &older), "", "{first} {z}");
+        }
+    }
+    assert!(turned > 0);
+}
+
 /// No rule says which way Fusion turns about a chamfer of a rod that goes both ways, so what it says itself counts.
 #[test]
 fn a_part_of_a_turn_about_a_chamfer_goes_only_as_it_was_read() {

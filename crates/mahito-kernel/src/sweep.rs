@@ -15,6 +15,9 @@ use crate::surface::{Flat, Surface};
 
 /// Directions that differ less than this are the same.
 const SMOOTH: f64 = 1e-6;
+/// Round a corner of 1.02 degrees Fusion cuts both sides off in the plane half way. At 0.95 it lets them end square, in
+/// bodies that share no more than an edge. In between was not measured.
+const CORNER: f64 = PI / 180.0;
 
 /// How a plane cuts a piece of a path.
 #[derive(Clone, Copy, PartialEq)]
@@ -235,6 +238,17 @@ impl Path {
         Ok(path)
     }
 
+    /// Whether each of the curves goes on from one end or the other of those before it. Fusion leaves out one that does
+    /// not.
+    pub fn in_turn(curves: &[(Leg, Label)]) -> bool {
+        let mut ends = curves.iter().map(|(piece, _)| piece.ends());
+        let Some(mut free) = ends.next() else { return true };
+        ends.all(|next| {
+            let meet = [0, 1].into_iter().find_map(|i| Some((i, free.iter().position(|p| p.dist(next[i]) < WELD)?)));
+            meet.map(|(i, end)| free[end] = next[1 - i]).is_some()
+        })
+    }
+
     /// The pieces that follow on each other, by number.
     fn joints(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         let (n, round) = (self.pieces.len(), self.closed && self.pieces.len() > 1);
@@ -301,6 +315,26 @@ impl Path {
         self.pieces.len() == 1 || straight && (angular || self.joints().all(square))
     }
 
+    /// Whether it has a corner that is too slight for Fusion to go round.
+    pub fn is_nearly_smooth(&self) -> bool {
+        self.joints().any(|(i, j)| {
+            let (from, to) = (self.pieces[i].0.heading(1.0), self.pieces[j].0.heading(0.0));
+            let sine = from.cross(to).len();
+            from.dot(to) > 0.0 && sine >= SMOOTH && sine < CORNER.sin()
+        })
+    }
+
+    /// Whether it lies in a plane just before or after this far along it.
+    pub fn keeps_to(&self, plane: &Frame, at: f64) -> bool {
+        let mut run = at;
+        self.pieces.iter().any(|(piece, _)| {
+            let (len, here) = (piece.len(), run);
+            run -= len;
+            (-2.0 * WELD..=len + 2.0 * WELD).contains(&here)
+                && piece.heading((here / len).clamp(0.0, 1.0)).dot(plane.z).abs() < SMOOTH
+        })
+    }
+
     /// The direction it begins in.
     pub fn sets_off(&self) -> V3 {
         self.pieces[0].0.heading(0.0)
@@ -316,8 +350,8 @@ impl Path {
 
     /// Brings the path to the plane of a profile: how far along the path the profile is, and the
     /// path, going away from the profile, or along the plane's normal where the profile is in the
-    /// middle. A path can also begin past the plane.
-    pub fn from_profile(&self, plane: &Frame, near: V3) -> Result<(Path, f64)> {
+    /// middle. A closed one that is to go `onward` stays as it is. A path can also begin past the plane.
+    pub fn from_profile(&self, plane: &Frame, near: V3, onward: bool) -> Result<(Path, f64)> {
         let (mut best, mut run, mut slant, mut beside) = (None::<(f64, f64, bool)>, 0.0, f64::MAX, f64::MAX);
         for (piece, _) in &self.pieces {
             let (found, how) = piece.crossings(plane, near);
@@ -339,7 +373,11 @@ impl Path {
             return Err(slanted());
         }
         if let Some((_, at, along)) = best {
-            let back = if self.closed || (at > WELD && at < run - WELD) { !along } else { at > WELD };
+            let back = match (self.closed, at > WELD && at < run - WELD) {
+                (true, _) => !onward && !along,
+                (_, true) => !along,
+                _ => at > WELD,
+            };
             return Ok(if back { (self.reversed(), run - at) } else { (self.clone(), at) });
         }
         if slant.min(beside) < f64::MAX || self.closed {

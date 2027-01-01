@@ -476,7 +476,7 @@ impl State {
             self.connected(&sketch, &ids)?;
             ids
         } else if args.flag(1, true) {
-            self.chained(&sketch, &first)?
+            self.chained(&sketch, &first, false)?
         } else {
             vec![first]
         };

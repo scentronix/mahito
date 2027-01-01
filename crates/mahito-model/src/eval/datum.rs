@@ -407,19 +407,24 @@ impl Work<'_> {
             Extent::Distance { .. } | Extent::All { direction: Direction::Positive | Direction::Negative }
         );
         let Some(at) = faces.iter().position(|f| *f.label == *start).filter(|_| on_profile) else {
-            return Some(from(d));
+            return (on_profile || edge.curve == EdgeCurve::Line).then(|| from(d));
         };
         let side = faces[1 - at].label.rsplit(':').next()?;
+        // A round edge runs as in Fusion if those of the extrusion do.
+        let round = edge.curve != EdgeCurve::Line;
         let mut lines = Vec::new();
         for name in side.split('+') {
             let (sketch, curve) = name.split_once('.')?;
             let drawn = self.leg(&mut PathRef::Curve([sketch.to_owned(), curve.to_owned()])).ok()?;
-            let Leg::Line { a, b } = drawn else { return None };
-            lines.push([a, b]);
+            match drawn {
+                Leg::Line { a, b } => lines.push([a, b]),
+                _ if round && extrude.forward => {}
+                _ => return None,
+            }
         }
-        let way = lines[0][1] - lines[0][0];
+        let way = lines.first().map_or(d, |[a, b]| *b - *a);
         let on_it = |p: V3| lines.iter().any(|[a, b]| (p.dist(*a) + p.dist(*b) - a.dist(*b)).abs() < NEAR);
-        if !on_it(one) || !on_it(two) || lines.iter().any(|[a, b]| (*b - *a).dot(way) < 0.0) {
+        if !round && (!on_it(one) || !on_it(two)) || lines.iter().any(|[a, b]| (*b - *a).dot(way) < 0.0) {
             return None;
         }
         let (_, profiles) = self.profiles(&mut extrude.profiles.clone()).ok()?;

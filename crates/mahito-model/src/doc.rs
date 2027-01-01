@@ -24,7 +24,7 @@ use crate::units::{Kind, Units};
 /// a face, and what is built on it, a joint on a corner or on the origin of a part, a pattern or mirror of components,
 /// or of a fillet, chamfer, shell or combine, a pattern that leaves copies out, goes to both sides, along a path or has
 /// none in a row, a circle whose angle none can have, or a mirror that joins, which they do not know, or with a joint
-/// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
+/// that they have beside the middle of a face, or a sweep that they take round its path the other way, or with a curve from a file that looks down or an edge that runs as in
 /// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
 /// elsewhere, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet
 /// metal, which they cannot read. All others are of the first.
@@ -146,7 +146,8 @@ pub struct Feature {
     /// be so. What other changes since then turned round does not count, as where a join makes two ends one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otherwise: bool,
-    /// Whether a joint sits elsewhere on a face than up to 0.1.4, or may do so.
+    /// Whether a joint sits elsewhere on a face than up to 0.1.4, or a sweep goes round its path the other way, or may
+    /// do so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub elsewhere: bool,
     #[serde(flatten)]
@@ -576,11 +577,12 @@ pub struct Revolve {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sweep {
     pub profiles: Vec<ProfileRef>,
-    /// Lines and arcs that connect, in any order.
+    /// Lines and arcs that connect, in the order Fusion takes them, which can be any up to 0.1.4. Round a closed path the
+    /// first says the way: see `onward`.
     pub path: Vec<PathRef>,
     pub operation: Operation,
     /// How much of the path it takes: 1 for everything. With the profile in the middle of the path
-    /// that is of the side its plane looks to.
+    /// that is of the side its plane looks to, but see `onward`.
     pub one: Quantity,
     /// Whether the path only goes the other way. Fusion then calls its distance the one against.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -601,6 +603,10 @@ pub struct Sweep {
     /// As for an extrusion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forward: bool,
+    /// Whether the first distance round a closed path is the way the path itself goes, as in Fusion. Of a sweep that was
+    /// made up to 0.1.4 it is the way the profile's plane looks, for what stands on it to stay as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub onward: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

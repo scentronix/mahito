@@ -319,6 +319,10 @@ impl Model {
             {
                 it["beside"] = json!(true);
             }
+            // An older sweep that Fusion can take round its path the other way.
+            if let Some(against) = self.output(&feature.id).and_then(|output| output.turned) {
+                it["course"] = json!({ "against": against });
+            }
             if let What::Datum(_) = feature.what {
                 it["makes"] = json!(feature.what.word());
             }

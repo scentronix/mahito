@@ -220,6 +220,9 @@ pub struct Output {
     pub(crate) tools: Vec<Tool>,
     /// The way each row of a rectangular pattern goes, also of one that is suppressed.
     pub(crate) courses: Vec<Course>,
+    /// Whether an older sweep of a part of a closed path, also one that is suppressed, goes round that the other way
+    /// than in Fusion, if the edges in it run there as they do here. Nobody knows while its path is not there.
+    pub(crate) turned: Option<Option<bool>>,
     /// The threads it made, and the copies of threads.
     pub(crate) threads: Vec<ThreadPlace>,
     /// What it rolled out flat.
@@ -1119,9 +1122,23 @@ impl Model {
         Ok(if both_ways(&path, at) { [true; 2] } else { [along, !along] })
     }
 
-    /// Whether curves make a path that ends where it began. An error if they make none.
+    /// Whether curves make a path that ends where it began. An error if they make none, or are not in its order.
     pub fn closes(&mut self, component: &str, path: &[PathRef]) -> Result<bool> {
-        Ok(self.work(component).path(&mut path.to_vec())?.closed)
+        let curves = self.work(component).legs(&mut path.to_vec())?;
+        let in_turn = Path::in_turn(&curves);
+        let closed = Path::new(curves)?.closed;
+        if !in_turn {
+            return Err(ModelError::model(
+                "The curves of the path are not in its order. Fusion leaves out one that does not go on from those before it.",
+            ));
+        }
+        Ok(closed)
+    }
+
+    /// Whether it is known which way a curve of a path runs in Fusion.
+    pub fn knows_way(&mut self, component: &str, curve: &PathRef) -> bool {
+        let (work, mut curve) = (self.work(component), curve.clone());
+        work.leg(&mut curve).and_then(|leg| work.leg_as_drawn(&mut curve, leg)).is_ok_and(|leg| leg.is_some())
     }
 
     /// The same of the path of a sweep, by the bodies there were before it. It or a later feature can
@@ -1152,6 +1169,13 @@ impl Model {
                 let (otherwise, elsewhere) = (work.otherwise || work.unsure || turned, work.elsewhere);
                 let feature = &mut self.doc.timeline[i];
                 (feature.otherwise, feature.elsewhere) = (otherwise, elsewhere);
+            }
+            if matches!(&feature.what, What::Sweep(s) if !s.onward) {
+                let id = feature.id.clone();
+                let mut work =
+                    Work { step: before.clone(), feature: id, asleep: true, ..self.work(&feature.component) };
+                let made = work.run(&mut feature.what);
+                step.output.turned = work.step.output.turned.or(made.is_err().then_some(None));
             }
             if let What::Rectangular(p) = &mut feature.what {
                 let work = Work { step: before, feature: feature.id.clone(), ..self.work(&feature.component) };
@@ -1212,6 +1236,15 @@ fn enters(edge: &[V2], profile: &Profile) -> bool {
             profile_contains(profile, (w[0] + w[1]) * 0.5)
                 || border.iter().any(|c| crosses([w[0], w[1]], [c.at(0.0), c.at(1.0)]))
         })
+}
+
+/// What the path of a sweep counts from: the middle of its profiles, with the point half way each curve, so that a
+/// circle counts from its own.
+fn middle_of(plane: &Frame, profiles: &[Profile]) -> V3 {
+    let curves = profiles.iter().flat_map(Profile::curves);
+    let places: Vec<V3> =
+        curves.flat_map(|(c, _)| [c.start(), c.at((c.from + c.to) * 0.5)]).map(|p| plane.at(p)).collect();
+    centre(&places)
 }
 
 /// Whether a path goes on at both sides of a profile that is this far along it.
@@ -1766,7 +1799,8 @@ pub(crate) struct Work<'a> {
     copied: BTreeMap<String, (String, usize)>,
     /// Whether edges run another way than up to 0.1.4 because their faces rank otherwise.
     otherwise: bool,
-    /// Whether a joint sits elsewhere on a face than up to 0.1.4.
+    /// Whether a joint sits elsewhere on a face than up to 0.1.4, or a sweep goes round its path the other way,
+    /// or may do so.
     elsewhere: bool,
     /// Whether that may be so by what the feature sweeps, for one that is not made.
     unsure: bool,
@@ -2742,6 +2776,10 @@ impl Work<'_> {
 
     /// The curves of a path, one after the other.
     fn path(&self, refs: &mut [PathRef]) -> Result<Path> {
+        Ok(Path::new(self.legs(refs)?)?)
+    }
+
+    fn legs(&self, refs: &mut [PathRef]) -> Result<Vec<(Leg, mahito_kernel::Label)>> {
         let mut curves = Vec::new();
         for (i, r) in refs.iter_mut().enumerate() {
             let name = match &r {
@@ -2750,7 +2788,7 @@ impl Work<'_> {
             };
             curves.push((self.leg(r)?, name.into()));
         }
-        Ok(Path::new(curves)?)
+        Ok(curves)
     }
 
     /// A curve of a sketch as it was drawn, or an edge.
@@ -2791,18 +2829,23 @@ impl Work<'_> {
     /// Where the profiles of a sweep are, and the path from there with how far along it they are.
     fn way(&mut self, s: &mut Sweep) -> Result<(Frame, Vec<Profile>, Path, f64)> {
         let (plane, profiles) = self.profiles(&mut s.profiles)?;
-        // With the point half way each curve, so that a circle counts from its middle.
-        let curves = profiles.iter().flat_map(Profile::curves);
-        let places: Vec<V3> =
-            curves.flat_map(|(c, _)| [c.start(), c.at((c.from + c.to) * 0.5)]).map(|p| plane.at(p)).collect();
-        let (path, at) = self.path(&mut s.path)?.from_profile(&plane, centre(&places))?;
+        let (path, at) = self.path(&mut s.path)?.from_profile(&plane, middle_of(&plane, &profiles), false)?;
         Ok((plane, profiles, path, at))
     }
 
     fn sweep(&mut self, s: &mut Sweep) -> Result<()> {
+        // An older Mahito would make one that is not made here, so until the way is known that counts as the other way.
+        let all = |part: f64| part > 1.0 - 1e-9;
+        let all_round = |one: f64, two: f64| all(one) || (one + two - 1.0).abs() < 1e-6;
+        let one = self.value(&s.one);
+        self.elsewhere = s.onward && !all_round(one, s.two.as_ref().map_or(1.0, |two| self.value(two)));
         let (plane, profiles, path, at) = self.way(s)?;
         if s.parallel && !path.is_straight() {
             return Err(ModelError::needs_fusion("A sweep in parallel orientation along more than one straight line"));
+        }
+        // What was made up to 0.1.4 stays as it was.
+        if s.forward && path.is_nearly_smooth() {
+            return Err(ModelError::needs_fusion("A sweep round a corner of less than 1 degree"));
         }
         for (angle, what) in [(&s.twist, "A sweep with a twist"), (&s.taper, "A sweep with a taper")] {
             if self.value(angle) != 0.0 {
@@ -2810,9 +2853,7 @@ impl Work<'_> {
             }
         }
 
-        let one = self.value(&s.one);
         let two = if both_ways(&path, at) { s.two.as_ref().map_or(1.0, |two| self.value(two)) } else { 1.0 };
-        let all = |part: f64| part > 1.0 - 1e-9;
         let within = |part: f64| (0.0..=1.0 + 1e-9).contains(&part) && (part > 0.0 || path.closed);
         if !within(one) || !within(two) || one + two == 0.0 {
             return Err(ModelError::model(if path.closed {
@@ -2822,13 +2863,32 @@ impl Work<'_> {
             }));
         }
         let len = path.len();
-        let whole = if path.closed { all(one) || (one + two - 1.0).abs() < 1e-6 } else { all(one) && all(two) };
+        let (mut path, mut at) = (path, at);
+        let whole = if path.closed { all_round(one, two) } else { all(one) && all(two) };
+        self.elsewhere &= path.closed && !whole;
+        if path.closed && !whole {
+            let (onward, from) =
+                self.path_onward(&mut s.path, s.onward)?.from_profile(&plane, middle_of(&plane, &profiles), true)?;
+            // At a corner only one of its two sides is square to the plane.
+            let near = [from - 1e-5, from + 1e-5].map(|t| onward.spot(t).heading.dot(plane.z));
+            let against = near[0] + near[1] < 0.0;
+            if s.onward {
+                self.elsewhere = against;
+                (path, at) = (onward, from);
+            } else {
+                self.step.output.turned = Some(Some(against));
+            }
+        }
         let (path, at) = if whole {
             (path, at)
         } else if path.closed {
             // Fusion leaves out the other side where the two would overlap.
             let two = if one + two > 1.0 { 0.0 } else { two };
-            (path.part(at - two * len, at + one * len), two * len)
+            let (part, at) = (path.part(at - two * len, at + one * len), two * len);
+            if s.onward && part.keeps_to(&plane, at) {
+                return Err(ModelError::model("The path of a sweep cannot set off along the plane of its profile."));
+            }
+            (part, at)
         } else {
             (path.part(at * (1.0 - two), at + (len - at) * one), at * two)
         };

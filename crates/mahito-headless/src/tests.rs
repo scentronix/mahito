@@ -1515,6 +1515,7 @@ fn a_sweep_says_what_it_cannot_do() {
         ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3, 0.4), a.endSketchPoint, 1); return sweep(disc, a)".into(), "MODEL_ERROR", "too tight"),
         ("const a = line(s, P(0, 0), P(3, 0)); line(s, a.endSketchPoint, P(1, 0)); return sweep(disc, a)".into(), "MODEL_ERROR", "folds back"),
         ("const a = line(s, P(0, 0), P(3, 0)); turning(s, P(3.5, 2), a.endSketchPoint, 1); return sweep(disc, a)".into(), "NEEDS_FUSION", "corner between an arc"),
+        ("const a = line(s, P(0, 0), P(3, 0)); line(s, a.endSketchPoint, P(6, 0.05)); return sweep(disc, a)".into(), "NEEDS_FUSION", "corner of less than 1 degree"),
         ("return sweep(disc, line(s, P(0, 0), P(3, 1)))".into(), "NEEDS_FUSION", "not perpendicular"),
         ("return root.features.createPath(collection([line(s, P(0, 0), P(3, 0)), line(s, P(4, 0), P(5, 0))]), false)".into(), "MODEL_ERROR", "not connected"),
         ("return sweep(disc, turning(s, P(1, 5), P(1, 0), 1))".into(), "NEEDS_FUSION", "begins past a profile"),
@@ -1585,10 +1586,12 @@ fn a_chain_stops_where_it_branches() {
         const both = (curve) => { const p = root.features.createPath(curve, true); return [p.count, p.isClosed] }
         const tail = line(u, corner, P(at.x + 2, at.y + 2)), loops = [sides.map(both), both(tail)]
         const next = line(u, tail.endSketchPoint, P(at.x + 3, at.y + 1)); line(u, next.endSketchPoint, corner); loops.push(both(sides[2]), both(next))
-        return [[...out, long(c)], given, loops]"#,
+        // Construction lines count as well.
+        const w = sketch(), e = line(w, P(0, 0), P(3, 0)), f = line(w, e.endSketchPoint, P(3, 3)); f.isConstruction = true
+        return [[...out, long(c), long(e)], given, loops]"#,
     );
     let four = json!([4, true]);
-    assert_eq!(counts, json!([[3, 1, 2, 1], [2, 2, 2, 1], [[four, four, four, four], [1, false], four, [3, true]]]));
+    assert_eq!(counts, json!([[3, 1, 2, 1, 2], [2, 2, 2, 1], [[four, four, four, four], [1, false], four, [3, true]]]));
 }
 
 /// Fusion uses up six numbers for a sweep, and not all of them have a parameter.
@@ -1715,6 +1718,63 @@ fn a_sweep_goes_round_a_closed_path_either_way() {
         assert_eq!(volumes[i][1], right, "{volumes}");
     }
     assert!(volumes[4].as_str().unwrap().contains("not both 0"), "{volumes}");
+}
+
+/// Fusion goes the way the first curve of a closed path runs, which is not known of every edge.
+#[test]
+fn a_path_whose_way_is_not_known_is_refused() {
+    let rim = |one: &str| {
+        format!(
+            r#"box(-3, 0, 3, 4, "10 mm"); fillet(body().edges.toArray().filter(along("z")), "10 mm")
+            const edge = body().edges.toArray().find((e) => !isLine(e) && e.pointOnEdge.z > 0.9)
+            return sweep(prof(facing((s, at) => circle(s, ...at(0, 1), 0.2))), edge, NEW, (i) => {{ i.distanceOne = value("{one}") }}).bodies.item(0).faces.count"#
+        )
+    };
+    assert_eq!(built(&open(), &rim("1")), json!(8));
+    refused(&rim("0.2"), "NEEDS_FUSION", "goes round this path");
+
+    // One that comes to that later needs the fifth format, as an older Mahito would make it.
+    let host = open();
+    let part = r#"design.userParameters.add("part", value("1"), "", "");"#;
+    built(
+        &host,
+        &format!("{part}{}", rim("part").replace("value(\"part\")", "value(\"part\"); i.distanceTwo = value(\"0\")")),
+    );
+    let format = || serde_json::from_str::<Json>(&host.model().doc.to_json()).unwrap()["mahito"].clone();
+    assert_eq!(format(), 1);
+    let sweep = "root.features.sweepFeatures.item(0)";
+    run(&host, r#"design.userParameters.itemByName("part").expression = "0.2""#);
+    assert_eq!((host.model().first_issue().map(|why| why.code), format()), (Some("NEEDS_FUSION"), json!(5)));
+    run(&host, &format!("{sweep}.isSuppressed = true"));
+    assert_eq!((host.model().first_issue().is_none(), format()), (true, json!(5)));
+    run(&host, "root.features.filletFeatures.item(0).isSuppressed = true");
+    assert_eq!(format(), 5);
+    run(&host, r#"design.userParameters.itemByName("part").expression = "1""#);
+    assert_eq!(format(), 1);
+}
+
+/// As Fusion does, where the whole path is none the worse for it.
+#[test]
+fn a_part_of_a_closed_path_cannot_set_off_along_its_profile() {
+    let corner = |y: f64, one: &str, two: &str| {
+        format!(
+            r#"const s = sketch(), P = [[0, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))), sides = P.map((p, i) => line(s, p, P[(i + 1) % 4]))
+            const list = root.features.sweepFeatures, i = list.createInput(prof(facing((s, at) => circle(s, ...at({y}, 0), 0.15))), root.features.createPath(collection(sides), false), NEW)
+            i.distanceOne = value("{one}"); i.distanceTwo = value("{two}"); return list.add(i).bodies.item(0).boundingBox.maxPoint.x"#
+        )
+    };
+    for (y, one, two, x) in [(4.0, "0", "0.2", 4.0), (0.0, "0.2", "0", 4.0), (4.0, "1", "0", 6.15)] {
+        assert!((built(&open(), &corner(y, one, two)).as_f64().unwrap() - x).abs() < 1e-9, "{y} {one} {two}");
+    }
+    for (y, one, two) in [(4.0, "0.2", "0"), (0.0, "0", "0.2"), (4.0, "0.1", "0.1")] {
+        refused(&corner(y, one, two), "MODEL_ERROR", "set off along the plane");
+    }
+}
+
+#[test]
+fn a_path_of_curves_that_are_not_in_its_order_is_refused() {
+    let order = "const sides = rect(sketch(), 0, 0, 4, 3).toArray(); return root.features.createPath(collection([sides[0], sides[2], sides[1]]), false)";
+    refused(order, "MODEL_ERROR", "not in its order");
 }
 
 /// The profile counts from its middle, here to the start of the path and to its last side, which lies
