@@ -333,6 +333,28 @@ fn what_goes_on_from_the_same_part_of_a_spline_is_one_face() {
     is(&both, one.volume + less.volume, area, 1e-9, "16 Line3D, 4 NurbsCurve3D, 2 NurbsSurface, 7 Plane");
 }
 
+/// A face that closes both ways has an edge along each, from one vertex and back to it. Turned a little, the numbers
+/// end in other digits, as they do on another computer.
+#[test]
+fn a_face_that_closes_both_ways_has_one_vertex() {
+    let blob = [(55.0, 2.0), (58.0, 3.0), (59.0, 5.0), (56.0, 4.0)];
+    let solids = [
+        fitted(&blob, true),
+        Drawn::Oval(Oval { c: v2(25.0, 4.0), major: v2(3.0, 0.0), minor: 1.5, start: 0.0, sweep: TAU }),
+    ]
+    .map(|curve| about_x(&round(vec![whole(curve)], &[]), TAU).unwrap());
+    let mut wrong = 0;
+    for solid in &solids {
+        for i in 1..=10 {
+            let by =
+                Frame::rotation(v3(0.1 * i as f64, 0.0, 0.0), v3(1.0, 0.3, 0.2 * i as f64).unit(), 0.37 * i as f64);
+            let brep = Brep::of(&std::sync::Arc::new(solid.moved(&by)));
+            wrong += usize::from((brep.vertices.len(), brep.edges.len()) != (1, 2));
+        }
+    }
+    assert_eq!(wrong, 0);
+}
+
 /// Arcs of one ellipse in a row make one face, also where one is told by its other axis. Those of two that are
 /// 3e-7 cm apart do not, and neither do the halves of a spline.
 #[test]

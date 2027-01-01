@@ -1790,8 +1790,10 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         let (f, g) = (*left.get(&(a, b))?, *left.get(&(b, a))?);
         let s = solid.faces[faces[f as usize].source as usize].surface.free()?;
         let [p, q] = [a, b].map(|v| s.foot(solid.points[v as usize], None));
-        let on = usize::from(s.closed()[0] && (!s.closed()[1] || (p.v - q.v).abs() > (p.u - q.u).abs()));
-        let rises = [q.u - p.u, q.v - p.v][on] > 0.0;
+        // Where it closes, a point can come out at either end of the parameter.
+        let by = [s.unwound(0, q.u, p.u) - p.u, s.unwound(1, q.v, p.v) - p.v];
+        let on = usize::from(s.closed()[0] && (!s.closed()[1] || by[1].abs() > by[0].abs()));
+        let rises = by[on] > 0.0;
         Some(if rises { (a, b, [f, g]) } else { (b, a, [g, f]) })
     }));
     border.sort_unstable();
