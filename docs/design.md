@@ -380,6 +380,10 @@ of its features. Some of what all that settled:
   such a cut loses its list, a fillet is left out, and `pull` says so.
 - The copies of a pattern or mirror keep to the list of the original, and take no body that was added after it.
   A listed body that is copied along has its copy in its place.
+- A fillet, chamfer, shell or combine has nothing of its own to repeat: it is done again on the copy of what it
+  works on, so that has to be repeated too. Fusion lets a combine alone do nothing, and Mahito refuses it. A fillet
+  or chamfer takes the edge that goes through the middle of where the original's would be, and all of it, also if it
+  is longer. Of a pattern or mirror a copy has what that added, and not its original.
 - Copies of new bodies that touch each other stay bodies of their own. Up to 0.1.3 they were one, so a document
   says which patterns have such copies (`touching`). In one that does not, what names a body of that pattern has
   lost it, and is listed in `issues`: it could mean another now.

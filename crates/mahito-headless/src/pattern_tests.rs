@@ -1,4 +1,4 @@
-//! Where patterns put their copies, as measured in Fusion 2707.1.38.
+//! What patterns and mirrors come to, measured in Fusion 2707.1.38.
 
 use mahito_model::doc::{AxisRef, Extent, Rectangular, Row, Way, What};
 use mahito_model::{Document, Model};
@@ -25,6 +25,8 @@ const ROWS: &str = r#"
         const ways = root.bRepBodies.toArray().slice(n).map((b) => at(b).map((v, i) => r3(v - from[i])))
         made.deleteMe(); mark.deleteMe(); return ways
     }
+    const mirrored = (what, plane) => { const all = root.features.mirrorFeatures; return all.add(all.createInput(collection(what), plane)) }
+    const total = () => root.bRepBodies.toArray().map((b) => Math.round(b.volume * 1e6) / 1e6)
     const edge = (b, x, y, z) => b.edges.toArray().find((e) => e.pointOnEdge.distanceTo(point(x, y, z)) < 1e-6)
 "#;
 
@@ -431,4 +433,159 @@ fn a_row_along_a_side_that_comes_apart_waits_for_it() {
     let old = Model::new(as_in_0_1_4(&text.replace(&*side, one))).unwrap();
     assert_eq!((old.first_issue(), old.bodies()[0].brep().faces.len()), (None, 7));
     assert!((place(&old) - 4.5).abs() < 1e-9, "{}", place(&old));
+}
+
+/// Plates of 10 x 4 x 1 cm with something on them, and what is done to that.
+const PLATES: &str = r#"
+    const level = (z) => { const i = root.constructionPlanes.createInput(); i.setByOffset(XY, value(z)); return sketch(root.constructionPlanes.add(i)) }
+    const plate = () => box(0, 0, 10, 4, "10 mm").bodies.item(0)
+    const block = (x, y, size, op = JOIN) => { const s = level("10 mm"); rect(s, x, y, x + size, y + size); return extrude(prof(s), value(`${size} cm`).stringValue, op) }
+    const boss = () => block(1, 1.5, 1)
+    const X = root.xConstructionAxis, Y = root.yConstructionAxis
+    const three = (...what) => row(what, X, "3", "30 mm")
+    const half = (x) => { const i = root.constructionPlanes.createInput(); i.setByOffset(YZ, value(x)); return root.constructionPlanes.add(i) }
+    const hollow = (b, thickness) => { const all = root.features.shellFeatures, i = all.createInput(collection([flat(b, "z", true)]), false); i.insideThickness = value(thickness); return all.add(i) }
+    const tool = () => { const s = level("-10 mm"); rect(s, 1, 1, 2, 2); return extrude(prof(s), "30 mm") }
+    const joined = (target, t, op) => { const all = root.features.combineFeatures, i = all.createInput(target, collection([t.bodies.item(0)])); i.operation = op; return all.add(i) }
+"#;
+
+/// Volumes measured in Fusion.
+#[test]
+fn copies_have_what_was_done_to_the_original() {
+    for (script, volumes) in [
+        ("const p = plate(), b = boss(); three(b, fillet([edge(p, 1, 1.5, 1.5)], '2 mm'))", json!([42.974248])),
+        // Whatever order they are picked in.
+        ("const p = plate(), b = boss(); three(fillet([edge(p, 1, 1.5, 1.5)], '2 mm'), b)", json!([42.974248])),
+        // The edge at its foot, which is one of the plate as well.
+        ("const p = plate(), b = boss(); three(b, fillet([edge(p, 1.5, 1.5, 1)], '2 mm'))", json!([43.025752])),
+        ("const p = plate(), b = boss(); three(b, chamfer([edge(p, 1.5, 1.5, 2)], '2 mm'))", json!([42.94])),
+        (
+            "const p = plate(), b = boss(); mirrored([b, fillet([edge(p, 1, 1.5, 1.5)], '2 mm')], half('50 mm'))",
+            json!([41.982832]),
+        ),
+        (
+            "const b = box(0, 0, 2, 2, '20 mm'); three(b, hollow(b.bodies.item(0), '2 mm'))",
+            json!([3.392, 3.392, 3.392]),
+        ),
+        ("const p = plate(), t = tool(); three(t, joined(p, t, CUT))", json!([37])),
+        ("const p = plate(), t = tool(); three(t, joined(p, t, JOIN))", json!([46])),
+    ] {
+        let host = open();
+        assert_eq!(told(&host, &format!("{PLATES}{script}; return total()")), volumes, "{script}");
+        assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 5,"));
+    }
+}
+
+/// What a pattern added is repeated, and only that.
+#[test]
+fn patterns_of_patterns_have_what_the_first_one_added() {
+    for (script, volume) in [
+        ("const b = block(0.2, 1.5, 1), r = row([b], X, '2', '20 mm'); row([r], X, '2', '50 mm')", 43.0),
+        ("const b = block(0.2, 1.5, 1), r = row([b], X, '2', '20 mm'); row([b, r], X, '2', '50 mm')", 44.0),
+        ("const b = block(0.2, 0.2, 0.5), r = row([b], X, '3', '30 mm'); row([r], Y, '3', '12 mm')", 40.875),
+        ("const b = block(0.2, 0.2, 0.5), r = row([b], X, '3', '30 mm'); row([b, r], Y, '3', '12 mm')", 41.125),
+        ("const b = block(1, 1.5, 0.5), m = mirrored([b], half('30 mm')); mirrored([m], half('50 mm'))", 40.375),
+        ("const b = block(1, 1.5, 0.5), m = mirrored([b], half('30 mm')); mirrored([b, m], half('50 mm'))", 40.5),
+        // The fillets of the copies are repeated with them.
+        (
+            "const b = boss(), f = fillet([edge(p, 1, 1.5, 1.5)], '2 mm'), r = row([b, f], X, '2', '20 mm'); row([b, f, r], X, '2', '40 mm')",
+            40.0 + 4.0 * (1.0 - (1.0 - std::f64::consts::FRAC_PI_4) * 0.04),
+        ),
+        // So is what was done to the walls that a shell made.
+        (
+            "const b = block(1, 1, 2, NEW), s = hollow(b.bodies.item(0), '5 mm'), f = fillet([edge(b.bodies.item(0), 1.5, 1.5, 2.25)], '2 mm'); \
+             const r = row([b, s, f], X, '2', '30 mm'); mirrored([b, s, f, r], half('100 mm'))",
+            40.0 + 4.0 * (8.0 - 1.5 + (1.0 - std::f64::consts::FRAC_PI_4) * 0.04 * 1.5),
+        ),
+    ] {
+        let said =
+            told(&open(), &format!("{PLATES}const p = plate(); {script}; return total().reduce((a, b) => a + b)"));
+        assert!((said.as_f64().unwrap() - volume).abs() < 5e-6, "{script}: {said}, wanted {volume}");
+    }
+}
+
+/// Fusion warns of these alone, or does nothing. Here they say what else to repeat.
+#[test]
+fn what_works_on_something_else_is_not_repeated_alone() {
+    for (script, wants) in [
+        ("boss(); three(fillet([edge(p, 1, 1.5, 1.5)], '2 mm'))", "'Extrude2'"),
+        ("boss(); three(chamfer([edge(p, 1.5, 1.5, 2)], '2 mm'))", "'Extrude2'"),
+        // The foot is made by the boss and not by the plate.
+        ("boss(); three(fillet([edge(p, 1.5, 1.5, 1)], '2 mm'))", "'Extrude2'"),
+        ("three(hollow(p, '2 mm'))", "'Extrude1'"),
+        ("const t = tool(); three(joined(p, t, CUT))", "'Extrude2'"),
+        // On a copy it is the pattern that made it.
+        (
+            "const b = boss(); row([b], X, '2', '30 mm'); row([b, fillet([edge(p, 4, 1.5, 1.5)], '2 mm')], X, '2', '50 mm')",
+            "'R-Pattern1'",
+        ),
+    ] {
+        let said = told(
+            &open(),
+            &format!(
+                "{PLATES}const p = plate(), n = p.volume; try {{ {script}; return 'made' }} catch (x) {{ return x.message }}"
+            ),
+        );
+        assert!(
+            said.as_str().is_some_and(|said| said.contains(wants) && said.contains("is done to something")),
+            "{script}: {said}"
+        );
+    }
+}
+
+/// Where something else covers an edge, nothing is done to what is left beside it.
+#[test]
+fn copies_are_not_worked_on_elsewhere() {
+    let groove = "const s = level('15 mm'); rect(s, 1.4, 1, 1.6, 3); const c = extrude(prof(s), '10 mm', CUT)";
+    for (script, wanted) in [
+        // The left half of the edge is rounded, and in the copy only the right one is free.
+        (
+            format!(
+                "{groove}; const f = fillet([edge(p, 1.2, 1.5, 2)], '1 mm'); post(5.5, 6.5); row([b, c, f], X, '2', '50 mm')"
+            ),
+            "does not reach the middle of the original's",
+        ),
+        (
+            "const f = fillet([edge(p, 1.5, 1.5, 2)], '1 mm'); post(5.5, 7.5); row([b, f], X, '2', '50 mm')".into(),
+            "where a copy has no such edge as the original",
+        ),
+        // Without the other boss there is no edge between the two, and off the plate none at its foot.
+        (
+            "const d = block(2, 1.7, 1); const f = fillet([edge(p, 2, 1.7, 1.5)], '1 mm'); row([b, f], X, '2', '50 mm')".into(),
+            "Repeat 'Extrude3' too",
+        ),
+        (
+            "const f = fillet([edge(p, 1.5, 1.5, 1)], '1 mm'); row([b, f], X, '2', '200 mm')".into(),
+            "Repeat 'Extrude1' too",
+        ),
+    ] {
+        let script = format!(
+            "{PLATES}const p = plate(), b = boss(), post = (x0, x1) => {{ const s = level('10 mm'); rect(s, x0, 1, x1, 3); extrude(prof(s), '20 mm', JOIN) }}
+             try {{ {script}; return 'done' }} catch (x) {{ return x.message }}"
+        );
+        let said = told(&open(), &script);
+        assert!(said.as_str().is_some_and(|said| said.contains(wanted)), "{script}: {said}");
+    }
+}
+
+/// A corner of a hole through 10 mm, repeated where the plate is thicker and thinner: what the two take away.
+#[test]
+fn a_copied_edge_is_rounded_over_its_whole_length() {
+    let pocket = |thick: f64| {
+        told(
+            &open(),
+            &format!(
+                r#"const plate = box(0, 0, 5, 4, "10 mm").bodies.item(0); box(5, 0, 10, 4, "{thick} mm", JOIN)
+                const s = sketch(); rect(s, 1, 1, 2, 2); const i = root.features.extrudeFeatures.createInput(prof(s), CUT)
+                i.setAllExtent(F.ExtentDirections.PositiveExtentDirection); const cut = root.features.extrudeFeatures.add(i)
+                const round = fillet([edge(plate, 1, 1, 0.5)], "2 mm")
+                try {{ row([cut, round], root.xConstructionAxis, "2", "60 mm", second(root.yConstructionAxis)) }} catch (e) {{ return e.message }}
+                return Math.round((20 + 2 * {thick} - plate.volume) * 1e5) / 1e5"#
+            ),
+        )
+    };
+    assert_eq!([pocket(20.0), pocket(15.0)], [json!(2.97425), json!(2.47854)]);
+    // Fusion finds no edge there either.
+    let thin = pocket(5.0);
+    assert!(thin.as_str().is_some_and(|why| why.contains("does not reach the middle")), "{thin}");
 }

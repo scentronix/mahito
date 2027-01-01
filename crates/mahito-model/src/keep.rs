@@ -20,6 +20,7 @@ keep!(enum Recipe {
     1 Turned { axis, profile, start, sweep, ends, up },
     2 Swept { plane, profile, path, at, ends },
     3 Lofted { patches, caps },
+    4 Again { what },
 });
 keep!(enum Operation { 0 New {}, 1 Join {}, 2 Cut {}, 3 Intersect {} });
 

@@ -21,10 +21,12 @@ use crate::sketch::{Entity, Found, Shape, Sketch};
 use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
+mod again;
 mod datum;
 mod pattern;
 mod sheet;
 
+pub(crate) use again::Again;
 pub use datum::{find_vertex, origin_seat, vertex_ref};
 pub(crate) use pattern::Course;
 
@@ -275,6 +277,10 @@ pub(crate) enum Recipe {
         patches: Vec<Patch>,
         caps: Vec<Cap>,
     },
+    /// No solid, but something to do to those that are there.
+    Again {
+        what: Again,
+    },
 }
 
 impl Recipe {
@@ -313,6 +319,7 @@ impl Recipe {
                 }
                 solid
             }
+            Recipe::Again { .. } => Solid::default(),
         };
         if let Recipe::Prism { ends, .. } | Recipe::Turned { ends, .. } | Recipe::Swept { ends, .. } = self {
             ends.note(&mut solid);
@@ -378,6 +385,7 @@ impl Recipe {
                 let cap = |c: &Cap| Cap { label: mark(&c.label), rank: sign * c.rank, ..c.moved(by) };
                 Recipe::Lofted { patches: patches.iter().map(patch).collect(), caps: caps.iter().map(cap).collect() }
             }
+            Recipe::Again { what } => Recipe::Again { what: what.moved(by) },
         }
     }
 }
@@ -1028,6 +1036,11 @@ fn both_ways(path: &Path, at: f64) -> bool {
 /// Whether a body got its id from this feature.
 pub(crate) fn made_by(feature: &str, body: &str) -> bool {
     body.strip_prefix(feature).is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// The feature that made what has this id or label: the `f2` of `f2:0` and `f2:side:f1.c3`.
+fn made_in(name: &str) -> &str {
+    name.split(':').next().unwrap_or_default()
 }
 
 /// A feature as the document has it, but for its name, on which nothing depends.
@@ -2467,6 +2480,10 @@ impl Work<'_> {
         let mut hit = false;
         let mut copies: Vec<Arc<Solid>> = Vec::new();
         while at < tools.len() {
+            if tools[at].is_again() {
+                at += self.again(&mut tools[at..])?;
+                continue;
+            }
             let (operation, only) = (tools[at].operation, self.keeps_to(&tools[at]));
             // Tools with the same job go together: one boolean instead of one each. But what is a body of its
             // own in the original is one in every copy, and of a body that is copied along, the pieces that the
@@ -2475,7 +2492,7 @@ impl Work<'_> {
                 let listed = only.is_some() && !(tool.own.is_empty() && self.images.is_empty());
                 let alone = tool.first && (operation == Operation::New || listed);
                 let same = tool.copy == tools[at].copy && tool.bodies == tools[at].bodies;
-                tool.operation == operation && !alone && (same || self.keeps_to(tool) == only)
+                tool.operation == operation && !tool.is_again() && !alone && (same || self.keeps_to(tool) == only)
             };
             let end = (at + 1..tools.len()).find(|&i| !joins(&tools[i])).unwrap_or(tools.len());
             let solid = self.united(&tools[at..end])?;
@@ -2498,7 +2515,7 @@ impl Work<'_> {
             (tools[at].first, tools[at].own) = (true, own);
             // Some copies may miss, but not all.
             hit |= met;
-            if tools.get(end).is_none_or(|next| next.operation != operation) {
+            if tools.get(end).is_none_or(|next| next.operation != operation || next.is_again()) {
                 if !hit && matches!(operation, Operation::Cut | Operation::Intersect) {
                     return Err(ModelError::model(if only.is_none() {
                         "There is no body there to cut or intersect."
@@ -2889,6 +2906,7 @@ impl Work<'_> {
         for (body, picks) in jobs {
             let how = Blending::plan(&mut self.model.registry, body.brep(), &picks)?;
             let left = self.made(Job::Blended(body.solid.clone(), how))?;
+            self.step.output.tools.push(Tool::again(Again::blended(body.brep(), &picks)));
             self.replace(&body.id, left.lumps().to_vec());
         }
         Ok(())
@@ -2912,6 +2930,7 @@ impl Work<'_> {
             return Err(ModelError::model("There is nothing to hollow out."));
         }
         for (body, open) in jobs {
+            self.step.output.tools.push(Tool::again(Again::hollowed(&body, &open, thickness)));
             let left = self.made(Job::Hollowed(body.solid.clone(), open, thickness))?;
             self.replace(&body.id, left.lumps().to_vec());
         }
@@ -2936,24 +2955,30 @@ impl Work<'_> {
     }
 
     fn combine(&mut self, c: &Combine) -> Result<()> {
-        let target = self.body(&c.target)?;
-        let op = match c.operation {
+        self.combined(&c.target, &c.tools, c.operation, c.keep)?;
+        let Combine { target, tools, operation, keep } = c.clone();
+        self.step.output.tools.push(Tool::again(Again::Combined { target, tools, operation, keep }));
+        Ok(())
+    }
+
+    fn combined(&mut self, target: &str, tools: &[String], operation: Operation, keep: bool) -> Result<()> {
+        let mut solid = self.body(target)?.solid.clone();
+        let op = match operation {
             Operation::Join => Op::Union,
             Operation::Cut => Op::Difference,
             Operation::Intersect => Op::Intersection,
             Operation::New => return Err(ModelError::model("Combining needs join, cut or intersect.")),
         };
-        let mut solid = target.solid.clone();
-        for id in &c.tools {
+        for id in tools {
             solid = self.made(Job::Combined(solid, self.body(id)?.solid.clone(), op))?.solid.clone();
         }
         if solid.is_empty() {
             return Err(ModelError::model("Combining those bodies leaves nothing."));
         }
-        if !c.keep {
-            self.step.bodies.retain(|b| !c.tools.contains(&b.id));
+        if !keep {
+            self.step.bodies.retain(|b| !tools.contains(&b.id));
         }
-        self.replace(&c.target, lumps(&solid));
+        self.replace(target, lumps(&solid));
         Ok(())
     }
 
@@ -2989,7 +3014,8 @@ impl Work<'_> {
                 // In the order they were made in, for a copy to find the copy of the body it keeps to, whatever
                 // order they were picked in. That of an older document stays.
                 let doc = &self.model.doc;
-                if ids.iter().any(|id| doc.feature(id).is_some_and(|f| f.what.participants().is_some())) {
+                let matters = |f: &Feature| f.what.participants().is_some() || f.what.is_done_again();
+                if ids.iter().any(|id| doc.feature(id).is_some_and(matters)) {
                     ids.sort_by_key(|id| doc.position(id));
                 }
                 let mut tools = Vec::new();
@@ -3023,10 +3049,12 @@ impl Work<'_> {
             lost(format!("'{name}' could not be worked out itself, so there is nothing of it to repeat."))
         } else if self.model.output(id).is_none() {
             lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
-        } else {
+        } else if matches!(&feature.what, What::Mirror(_) | What::Rectangular(_) | What::Circular(_)) {
             ModelError::needs_fusion(&format!(
-                "Repeating '{name}', which is not an extrusion, revolution, sweep, loft or hole,"
+                "Repeating '{name}', which repeats bodies and no features, does not add to them: repeat its bodies. It"
             ))
+        } else {
+            ModelError::needs_fusion(&format!("Repeating '{name}', which adds and takes nothing by itself,"))
         }
     }
 

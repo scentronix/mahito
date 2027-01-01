@@ -220,8 +220,3 @@ fn unsure(why: &str) -> ModelError {
         ),
     )
 }
-
-/// The feature that made what has this id or label: the `f2` of `f2:0` and `f2:side:f1.c3`.
-fn made_in(name: &str) -> &str {
-    name.split(':').next().unwrap_or_default()
-}
