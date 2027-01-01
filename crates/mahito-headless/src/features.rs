@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
-    Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
-    Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
+    Hole, Loft, Mirror, Motion, Operation, PathPattern, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular,
+    Repeated, Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -20,7 +20,7 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 17] = [
+const KINDS: [(&str, &str, &str, &str); 18] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
@@ -44,13 +44,14 @@ const KINDS: [(&str, &str, &str, &str); 17] = [
         "fusion.CircularPatternFeatureInput",
         "C-Pattern",
     ),
+    ("fusion.PathPatternFeatures", "fusion.PathPatternFeature", "fusion.PathPatternFeatureInput", "PathPattern"),
     ("fusion.FlangeFeatures", "fusion.FlangeFeature", "", "Flange"),
     ("fusion.HemFeatures", "fusion.HemFeature", "", "Hem"),
     ("fusion.UnfoldFeatures", "fusion.UnfoldFeature", "", "Unfold"),
     ("fusion.RefoldFeatures", "fusion.RefoldFeature", "", "Refold"),
 ];
 
-const ALL_WORDS: [&str; 17] = [
+const ALL_WORDS: [&str; 18] = [
     "Extrude",
     "Revolve",
     "Sweep",
@@ -64,6 +65,7 @@ const ALL_WORDS: [&str; 17] = [
     "Mirror",
     "R-Pattern",
     "C-Pattern",
+    "PathPattern",
     "Flange",
     "Hem",
     "Unfold",
@@ -845,7 +847,8 @@ impl State {
             (What::Combine(c), "isKeepToolBodies") => Some(c.keep.into()),
             (What::Mirror(Mirror { what, .. }), "inputEntities")
             | (What::Rectangular(Rectangular { what, .. }), "inputEntities")
-            | (What::Circular(Circular { what, .. }), "inputEntities") => {
+            | (What::Circular(Circular { what, .. }), "inputEntities")
+            | (What::Along(PathPattern { what, .. }), "inputEntities") => {
                 let list = match what {
                     Repeated::Bodies(ids) => ids.iter().map(|b| Obj::Body(no_path(), b.as_str().into())).collect(),
                     Repeated::Features(ids) => ids.iter().map(|f| Obj::Feature(f.clone())).collect(),
@@ -889,6 +892,18 @@ impl State {
             (What::Circular(p), "totalAngle") => Some(self.parameter(&p.angle)),
             (What::Circular(p), "isSymmetric") => Some(p.symmetric.into()),
             (What::Sheet(s), _) => self.get_sheet_feature(id, s, prop)?,
+            (What::Along(p), _) => match prop {
+                "path" => {
+                    let closed = self.model.path_closes(id, &p.path).map_err(failure)?;
+                    Some(self.put(Obj::SweepPath(component, p.path.clone().into(), closed)))
+                }
+                "quantity" => Some(self.parameter(&p.count)),
+                "distance" => Some(self.parameter(&p.distance)),
+                "patternDistanceType" => Some(if p.whole { 0.0 } else { 1.0 }.into()),
+                "isSymmetric" => Some(p.symmetric.into()),
+                "isOrientationAlongPath" => Some(p.turned.into()),
+                _ => None,
+            },
             _ => None,
         })
     }
@@ -1207,6 +1222,17 @@ impl State {
                 keep("directionOneEntity", 1);
                 keep("quantityOne", 2);
                 keep("distanceOne", 3);
+                keep("patternDistanceType", 4);
+            }
+            ("PathPattern", "createInput") => {
+                self.repeated(args, 0, c)?;
+                self.path_refs(args, 1, c)?;
+                self.quantity(args, 2, Kind::Scalar)?;
+                self.quantity(args, 3, Kind::Length)?;
+                keep("inputEntities", 0);
+                keep("path", 1);
+                keep("quantity", 2);
+                keep("distance", 3);
                 keep("patternDistanceType", 4);
             }
             ("C-Pattern", "createInput") => {
@@ -1638,6 +1664,30 @@ impl State {
                     without: Vec::new(),
                     impossible: false,
                     axis,
+                })
+            }
+            "fusion.PathPatternFeatureInput" => {
+                if flag("isFlipDirection", false) {
+                    return Err(Failure::new("MODEL_ERROR", "Fusion cannot make a pattern along a path flipped."));
+                }
+                if input.given.get("startPoint").is_some_and(|at| !matches!(at, Value::Num(0.0))) {
+                    return Err(needs_fusion("A pattern that begins further along its path").hint(
+                        "Fusion lays the copies out wrongly then: draw the path from where the pattern begins.",
+                    ));
+                }
+                let count = quantity(self, "quantity", Kind::Scalar, None)?;
+                if self.model.evaluate(&count.expression, Kind::Scalar).map_err(failure)? < 1.5 {
+                    let why = "Fusion makes a pattern along a path with two or more.";
+                    return Err(Failure::new("MODEL_ERROR", why).hint("Its `quantity` can become 1 afterwards."));
+                }
+                What::Along(PathPattern {
+                    what: repeated(self)?,
+                    path: input.read("path", |a| self.path_refs(a, 0, &c))?,
+                    count,
+                    distance: quantity(self, "distance", Kind::Length, None)?,
+                    whole: !flag("patternDistanceType", false),
+                    symmetric: flag("isSymmetric", false),
+                    turned: flag("isOrientationAlongPath", false),
                 })
             }
             _ => return Err(Failure::new("INTERNAL", format!("{} makes nothing.", input.class))),

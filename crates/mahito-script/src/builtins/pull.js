@@ -528,6 +528,18 @@
       it.whole = f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType;
       return it;
     },
+    PathPatternFeature(component, f) {
+      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
+      const path = list(f.path).map(({ entity }) => curveOf(entity)), what = repeated(f), begins = read(f, "startPoint") ?? 0;
+      const it = { type: "along", what, path, count: quantity(f.quantity), distance: quantity(f.distance), whole: f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType, symmetric: read(f, "isSymmetric") === true, turned: read(f, "isOrientationAlongPath") === true };
+      if (begins === 0) return it;
+      if (!f.path.isClosed || what.occurrences) cannot("a pattern that begins further along its path");
+      // Of a closed one Fusion finds where it begins by itself, and only its copies tell whether it was given another.
+      f.timelineObject.rollTo(false);
+      const makes = list(f.bodies).map(body);
+      f.timelineObject.rollTo(true);
+      return { ...it, copies: makes };
+    },
     CircularPatternFeature(component, f) {
       const it = { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
       const out = list(read(f, "suppressedElementsIds")), before = f.isSymmetric ? Math.floor(Math.round(f.quantity.value) / 2) : 0;

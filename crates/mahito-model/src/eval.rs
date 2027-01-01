@@ -22,6 +22,7 @@ use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
 mod again;
+mod along;
 mod chain;
 pub use chain::Drive;
 mod datum;
@@ -2026,6 +2027,7 @@ impl Work<'_> {
                 self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
             }
             What::Rectangular(p) => self.rectangular(p),
+            What::Along(p) => self.path_pattern(p),
             What::Circular(p) => {
                 // As long as nobody knows better.
                 self.otherwise = p.forward;
@@ -3639,7 +3641,7 @@ impl Work<'_> {
             lost(format!("'{name}' could not be worked out itself, so there is nothing of it to repeat."))
         } else if self.model.output(id).is_none() {
             lost(format!("'{name}' comes later, so there is nothing of it to repeat yet."))
-        } else if matches!(&feature.what, What::Mirror(_) | What::Rectangular(_) | What::Circular(_)) {
+        } else if matches!(&feature.what, What::Mirror(_) | What::Rectangular(_) | What::Circular(_) | What::Along(_)) {
             let own = if feature.what.repeated_parts().is_empty() { "bodies" } else { "components" };
             ModelError::needs_fusion(&format!(
                 "Repeating '{name}', which repeats {own} and no features, does not add to them: repeat its {own}. It"

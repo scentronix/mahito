@@ -467,6 +467,7 @@ impl Model {
             let ends = given.as_object_mut().and_then(|map| map.remove("ends"));
             let name = given["name"].as_str().unwrap_or_default().to_owned();
             let named = |e: ModelError| ModelError { feature: e.feature.or_else(|| Some(name.clone())), ..e };
+            let copies = given.as_object_mut().and_then(|it| it.remove("copies")).unwrap_or_default();
             let along = given["along"].as_str();
             let settled = match left.iter().find(|gone| gone.is_in(given)) {
                 Some(gone) if along.is_none() => return Err(gone.needed_by(given)),
@@ -497,6 +498,14 @@ impl Model {
                 Ok(())
             })?;
             model.keep_to_rules(&id, &name, &mut notes)?;
+            let component = given["component"].as_str().unwrap_or(ROOT);
+            if given["suppressed"] == true && !copies.is_null() {
+                notes.push(format!("{name}: once it is not suppressed, look where on its closed path it begins"));
+            } else if copies.as_array().into_iter().flatten().any(|body| model.body_at(component, body).is_err()) {
+                let why =
+                    "A pattern that begins elsewhere on a closed path than where that is nearest to what it repeats";
+                return Err(named(ModelError::needs_fusion(why)));
+            }
         }
         for p in read("parameters").as_array().into_iter().flatten() {
             if let Some(gone) = left.iter().find(|gone| gone.is_in(p)) {
