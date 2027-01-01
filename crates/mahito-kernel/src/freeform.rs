@@ -1,5 +1,6 @@
-//! Surfaces that end somewhere and are known by two parameters: B-splines. What the rest of the kernel asks of
-//! them is the same for all, and worked out from where a point is and how it moves with the parameters.
+//! Surfaces that end somewhere and are known by two parameters: B-splines and helical ones. What the rest of the
+//! kernel asks of them is the same for all, and worked out from where a point is and how it moves with the
+//! parameters.
 //!
 //! The first and the last stretch of each parameter go on a little past the border, so that where two surfaces
 //! meet at one, both cross it and Newton's method finds it.
@@ -7,9 +8,10 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::helical::Helical;
 use crate::math::{Frame, V2, V3, v2};
 use crate::nurbs::{Nurbs, NurbsCurve};
-use crate::solid::Bounds;
+use crate::solid::{Bounds, Result};
 use crate::surface::Surface;
 
 /// How far past its border a surface goes on, as a part of the span there.
@@ -81,6 +83,7 @@ struct Seed {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shape {
     Spline(Nurbs),
+    Helical(Helical),
 }
 
 /// A surface of two parameters. Its normal is `du × dv`.
@@ -126,6 +129,13 @@ impl FreeForm {
                 let size = Bounds::of(s.points().iter().copied()).size();
                 (s.spans().clone(), size, (0..cells).map(|i| s.bounds(i)).collect())
             }
+            Shape::Helical(s) => {
+                let spans = s.spans();
+                let along = || spans.0[1].iter();
+                let bounds: Vec<Bounds> = spans.0[0].iter().flat_map(|u| along().map(|v| s.bounds(*u, *v))).collect();
+                let size = bounds.iter().fold(Bounds::EMPTY, |all, b| all.join(b)).size();
+                (spans, size, bounds)
+            }
         };
         let cells = bounds.into_iter().map(|bounds| Cell { bounds, grid: [0; 2], seeds: Vec::new() }).collect();
         let mut out = FreeForm {
@@ -158,27 +168,36 @@ impl FreeForm {
         out
     }
 
+    /// What a curve makes that goes along z of a frame, from one height to another, and turns about it by so much on
+    /// every centimetre. The curve is as the frame has it.
+    pub fn helical(frame: Frame, curve: NurbsCurve, turn: f64, from: f64, to: f64) -> Result<FreeForm> {
+        Ok(FreeForm::new(Shape::Helical(Helical::new(frame, curve, turn, from, to)?)))
+    }
+
     pub(crate) fn shape(&self) -> &Shape {
         &self.shape
     }
 
-    /// It as a B-spline.
-    pub fn nurbs(&self) -> Cow<'_, Nurbs> {
-        match &self.shape {
+    /// It as a B-spline: itself, or one within 1e-7 cm of it.
+    pub fn nurbs(&self) -> Result<Cow<'_, Nurbs>> {
+        Ok(match &self.shape {
             Shape::Spline(s) => Cow::Borrowed(s),
-        }
+            Shape::Helical(s) => Cow::Owned(s.nurbs()?),
+        })
     }
 
     fn is_rational(&self) -> bool {
         match &self.shape {
             Shape::Spline(s) => s.is_rational(),
+            Shape::Helical(s) => s.curve.is_rational(),
         }
     }
 
-    /// Whether it is made of straight lines.
+    /// Whether it is made of straight lines, and known for that in Fusion.
     pub(crate) fn is_ruled(&self) -> bool {
         match &self.shape {
             Shape::Spline(s) => s.degree().contains(&1),
+            Shape::Helical(_) => false,
         }
     }
 
@@ -312,12 +331,14 @@ impl FreeForm {
     fn weight_at(&self, u: f64, v: f64) -> f64 {
         match &self.shape {
             Shape::Spline(s) => s.heavy_at(u, v)[3],
+            Shape::Helical(s) => s.weight(u),
         }
     }
 
     fn jet<const SECOND: bool>(&self, u: f64, v: f64) -> (Spot, Bend) {
         match &self.shape {
             Shape::Spline(s) => s.jet::<SECOND>(u, v),
+            Shape::Helical(s) => s.jet(u, v),
         }
     }
 
@@ -396,7 +417,10 @@ impl FreeForm {
         let gap = |b: &Bounds| (b.min - p).max(p - b.max).max(V3::ZERO).len();
         // Every place that can have a nearer point beside it than the nearest place itself.
         let (mut left, mut nearest) = (Vec::new(), f64::INFINITY);
-        for (cell, Cell { bounds, seeds, .. }) in self.cells.iter().enumerate() {
+        let (first, last) = self.around(p);
+        let along = self.spans.0[1].len();
+        for cell in (0..self.spans.0[0].len()).flat_map(|i| i * along + first..=i * along + last) {
+            let Cell { bounds, seeds, .. } = &self.cells[cell];
             if gap(bounds) > nearest {
                 continue;
             }
@@ -449,6 +473,18 @@ impl FreeForm {
             }
         }
         best
+    }
+
+    /// The first and the last stretch along v that can have the nearest point to one.
+    fn around(&self, p: V3) -> (usize, usize) {
+        let n = self.spans.0[1].len();
+        match &self.shape {
+            Shape::Helical(s) if n > 4 => {
+                let (low, high) = s.around(p);
+                (self.spans.of(1, low), self.spans.of(1, high))
+            }
+            _ => (0, n - 1),
+        }
     }
 
     /// The parameters of a place, if looking from there can find another point than the best one so far.
@@ -691,7 +727,8 @@ impl FreeForm {
         let n = 8 * self.spans.0[1 - side.0].len();
         let at = |i: usize| low + (high - low) * i as f64 / n as f64;
         let far = |i: &usize| self.on_side(side, at(*i)).p.dist(p);
-        let first = (0..=n).min_by(|i, j| far(i).total_cmp(&far(j))).unwrap_or(0);
+        let (first, last) = if side.0 == 0 { self.around(p) } else { (0, n / 8 - 1) };
+        let first = (8 * first..=8 * last + 8).min_by(|i, j| far(i).total_cmp(&far(j))).unwrap_or(0);
         self.foot_on(side, p, at(first))
     }
 
@@ -730,6 +767,7 @@ impl FreeForm {
     pub fn moved(&self, by: &Frame) -> FreeForm {
         match &self.shape {
             Shape::Spline(s) => s.moved(by).into(),
+            Shape::Helical(s) => FreeForm::new(Shape::Helical(s.moved(by))),
         }
     }
 
@@ -762,6 +800,18 @@ impl FreeForm {
         agree
     }
 
+    /// What it winds about, if it does.
+    pub(crate) fn axis(&self) -> Option<V3> {
+        let Shape::Helical(s) = &self.shape else { return None };
+        Some(s.frame.z)
+    }
+
+    /// What it turns about and how far it is from that, if it is round its axis.
+    pub(crate) fn round(&self) -> Option<(&Helical, f64)> {
+        let Shape::Helical(s) = &self.shape else { return None };
+        Some((s, s.radius()?))
+    }
+
     /// Whether all of another surface lies on this one.
     pub fn covers(&self, other: &FreeForm, near: f64) -> bool {
         (0..121).all(|i| {
@@ -774,13 +824,17 @@ impl FreeForm {
     /// One surface that is this one as far as the other reaches too, and whether the normal of that agrees,
     /// where both are swept straight from the same curve and go on in each other.
     pub fn joined(&self, other: &FreeForm, near: f64) -> Option<(FreeForm, bool)> {
-        let (Shape::Spline(one), Shape::Spline(two)) = (&self.shape, &other.shape);
+        let (Shape::Spline(one), Shape::Spline(two)) = (&self.shape, &other.shape) else { return None };
         one.joined(two, near).map(|(both, agree)| (both.into(), agree))
     }
 
     /// The plane, cylinder or cone it is a piece of, if it is one of those.
     pub fn plain(&self) -> Option<Surface> {
-        let Shape::Spline(own) = &self.shape;
+        let own = match &self.shape {
+            Shape::Spline(s) => s,
+            // Also where it is round its axis, as in Fusion.
+            Shape::Helical(_) => return None,
+        };
         let near = 1e-7 * self.size.max(1.0);
         let spot = |i: usize, j: usize| {
             let at = |dir: usize, k: usize| {
@@ -849,9 +903,10 @@ impl FreeForm {
 
     /// The part of the curve where a parameter stands still, from one value of the other to another,
     /// which may be the smaller.
-    pub fn iso(&self, dir: usize, at: f64, from: f64, to: f64) -> NurbsCurve {
+    pub fn iso(&self, dir: usize, at: f64, from: f64, to: f64) -> Result<NurbsCurve> {
         match &self.shape {
-            Shape::Spline(s) => s.iso(dir, at, from, to),
+            Shape::Spline(s) => Ok(s.iso(dir, at, from, to)),
+            Shape::Helical(s) => s.iso(dir, at, from, to),
         }
     }
 }
@@ -935,7 +990,7 @@ mod tests {
     fn an_iso_curve_is_on_its_surface() {
         let s = wavy();
         for (dir, at, from, to) in [(0, 0.45, 0.1, 0.8), (1, 0.0, 1.0, 0.0), (1, 1.0, 0.25, 0.9), (0, 1.0, 0.5, 0.2)] {
-            let c = s.iso(dir, at, from, to);
+            let c = s.iso(dir, at, from, to).unwrap();
             let c = NurbsCurve::new(c.degree, c.knots, c.points, c.weights).unwrap();
             for i in 0..=20 {
                 let t = f64::from(i) / 20.0;

@@ -1313,7 +1313,7 @@ mod tests {
             (0.906179845938664, 0.23692688505618908),
         ];
         let along = |dir: usize| -> Vec<(f64, f64)> {
-            let knots = &s.nurbs().knots()[dir].to_vec();
+            let knots = &s.nurbs().unwrap().knots()[dir].to_vec();
             let spans = knots.windows(2).filter(|w| w[1] > w[0]);
             let parts =
                 spans.flat_map(|w| (0..8).map(|i| (w[0] + (w[1] - w[0]) * f64::from(i) / 8.0, (w[1] - w[0]) / 16.0)));

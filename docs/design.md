@@ -58,8 +58,9 @@ not at all.
 ## The modeller
 
 A solid is a closed shell of flat facets, and each facet belongs to a face that knows its exact
-surface: a plane, cylinder, elliptical cylinder, cone, sphere or torus, or a free-form one, which is a
-B-spline, rational or not.
+surface: a plane, cylinder, elliptical cylinder, cone, sphere or torus, or a free-form one. That is a
+B-spline, rational or not, or the surface of a line or an arc that turns while it goes along: the side of
+a twisted sweep.
 
 - **Booleans work on facets.** Cutting triangles by triangles has few cases, and all of them can be
   got right. Which side a piece is on is decided per connected patch, by winding number, so a near miss
@@ -73,7 +74,7 @@ B-spline, rational or not.
   distance between two bodies is as exact. What they have in common is a boolean, on facets that are made
   finer where the two surfaces are close. Where it is thinner than those can hold, it is reported without a
   volume.
-- **Free-form is as exact as numbers get, not by formula.** Where a B-spline surface meets another surface
+- **Free-form is as exact as numbers get, not by formula.** Where a free-form surface meets another surface
   there is no curve to write down. So points of such an edge are moved onto both surfaces, and what is
   between them is worked out from both surfaces again, in smaller steps until that changes nothing past
   1e-9 cm. Where two surfaces barely cross that is not always reached, and up to 1e-6 cm is let pass.
@@ -98,6 +99,10 @@ B-spline, rational or not.
   which has a formula and no seam, and goes through a boolean like the round ones. The curves of one sketch
   plane are cut into facets at places that go by the curve alone, and a spline also where any part of it
   ends. So sides from the same curve fit each other, whichever features they are of.
+- **A twisted side is its formula, and becomes a B-spline only for who asks for one**: scripts and STEP
+  files. Volumes, areas and edges come from the formula, as does everything that is cut from it. A side that is
+  round about the axis is a cylinder in all but its name. It gets its corners at the angles that the cylinders
+  about that axis have theirs, so that the two can lie on each other, as a tooth does on its wheel.
 - **A side with a crease in it is refused**, also if that is where it closes on itself. A corner in a section
   is where one side ends and the next begins.
 - **Fillets and chamfers are solids**: the sliver between the edge and its round, swept along the edge,
@@ -123,7 +128,8 @@ B-spline, rational or not.
   kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
   (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
 
-What this cannot do is refused: sweeps along curves other than lines and arcs, and lofts along rails or
+What this cannot do is refused: sweeps along curves other than lines and arcs, with a taper, or with a twist
+along a path with a bend or along several lines that begin past the profile, and lofts along rails or
 along a centre line or tangent to a face, to which Fusion fits its faces in a way nobody has found; fillets,
 chamfers and shells on free-form and elliptical faces; tapers, sweeps and lofts of a profile with a spline or
 an ellipse; construction planes and axes on the sides those make, joints on elliptical edges, and sheet metal
@@ -212,7 +218,9 @@ of its features. Some of what all that settled:
   by 1 in 5000 for some random parts. `push`, `pull` and `verify` therefore call a difference below 1 in
   2000 the same. Free-form faces are no better: beside an integral that needs no modeller, a loft from a
   square to a circle with a round hole came out 1 in 12 500 too large. Mahito agrees with that integral to
-  1e-9 of the volume, and the tests hold it to that.
+  1e-9 of the volume, and the tests hold it to that. A twisted bar with a flat cut along it came out between
+  11.28709 and 11.28823 cm³, depending on the accuracy asked for, where the integral gives 11.28756. So that body
+  is in no case.
 - The curve in which Fusion cuts a torus with a plane is only near the real one: a flat face of 1.8755 cm²
   came out 3.2e-4 cm² too large, and the volume off by 1.7e-4 cm³. So `parity cycle <from>..<to>` can
   fail on a random part that Mahito makes right.
@@ -315,6 +323,15 @@ of its features. Some of what all that settled:
 - With its profile in the middle of the path, the first distance of a sweep is for the side the profile's
   plane looks to, whichever way the path was drawn. A path that begins past the profile moves it from
   where it is, as if the two were tied together.
+- A twisted sweep turns about the line of its path, wherever the profile is, evenly along it and right-handed
+  about the way it goes. With the profile in the middle each side gets the whole angle. A distance below 1 does
+  not take any off it. Where the two sides turn at different rates, an edge between them is divided at its points
+  nearest to and furthest from that line. A path of two lines in line divides every side where they join.
+  An edge along the path is a `Line3D` at a twist of 0.1°, 3e-7 cm beside a line, and not at 0.5°, 7e-6 beside one.
+  Mahito sets the limit between these two measurements, at 1e-6.
+  A side round about the line is still a `NurbsSurface`, unless the whole profile is round about it: then the
+  sweep is a plain one. `ParallelOrientationType` ignores the twist. A new sweep has its twist and taper
+  rounded to 0.1°, as a number and no longer an expression. What is set later stays as it is.
 - `createPath` follows a single curve until more than one goes on. A collection it takes as it is, also when
   it is told to chain.
 - With its profile at an end of an open path, a sweep has one distance, and it is `distanceOne` that sets

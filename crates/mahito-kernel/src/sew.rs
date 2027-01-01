@@ -1,12 +1,14 @@
 //! Makes a solid from patches of surfaces that meet at their borders, and flat caps where they are
 //! open: a loft, or a sweep along any path.
 
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use crate::arrange;
 use crate::boolean::crosses_itself;
 use crate::build::{Curve, Dial, Registry};
 use crate::freeform::{FreeForm, SIDES, Side};
+use crate::helical::Helical;
 use crate::math::{Frame, V2, V3, WELD, v2};
 use crate::solid::{Face, Facet, KernelError, Label, Pool, Result, Solid, bounded};
 use crate::surface::{Flat, Surface, flatten};
@@ -57,24 +59,43 @@ struct Rail {
 /// The points of the solid on a border, each with the parameter that runs along it, which rises.
 type Stops = Vec<(f64, u32)>;
 
+/// The points at an angle with their parameters, and which of them divide what is there.
+type Divided = (Vec<(u32, V2)>, Vec<Option<u32>>);
+
 /// The solid that patches and caps enclose. A patch that is a piece of a plane, a cylinder or a cone
 /// becomes a face of that kind.
 pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<Solid> {
+    sew_halved(registry, patches, caps, &[])
+}
+
+/// The same, with points where the edge between two patches ends and another begins, see `Face::halves`.
+pub(crate) fn sew_halved(registry: &mut Registry, patches: &[Patch], caps: &[Cap], halves: &[V3]) -> Result<Solid> {
     let plain: Vec<Option<Surface>> = patches.iter().map(|p| p.surface.plain()).collect();
     let turn = registry.step();
     let mut lines = Vec::with_capacity(patches.len());
     for (patch, plain) in patches.iter().zip(&plain) {
         lines.push(divisions(&patch.surface, plain.as_ref(), turn)?);
     }
-    let rails = rails(patches)?;
+    let mut rails = rails(patches)?;
+    // A round one says where the points on its borders are.
+    let cuts = cuts(registry, patches);
+    for rail in &mut rails {
+        if let Some((other, side, back)) =
+            rail.twin.filter(|(other, ..)| cuts[rail.patch].is_none() && cuts[*other].is_some())
+        {
+            *rail = Rail { patch: other, side, twin: Some((rail.patch, rail.side, back)) };
+        }
+    }
 
     let mut pool = Pool::default();
     let mut stops: Vec<[Stops; 4]> = patches.iter().map(|_| Default::default()).collect();
+    let mut halved: Vec<Vec<V3>> = vec![Vec::new(); patches.len()];
     for rail in &rails {
         let s = &patches[rail.patch].surface;
         let dir = 1 - rail.side.0;
-        let mut at = match arc(s, rail.side) {
-            Some((frame, r, sweep)) => {
+        let mut at = match (&cuts[rail.patch], arc(s, rail.side)) {
+            (Some(cuts), _) => stops_at(s, rail.side, cuts),
+            (None, Some((frame, r, sweep))) => {
                 // Where another solid has the same circle, both have the same points on it.
                 let dials = [Dial::flat(&frame, v2(0.0, 0.0))];
                 let points = registry.agreed(&dials, 0.0, sweep, &[0.0]).into_iter().map(|t| {
@@ -83,7 +104,7 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
                 });
                 points.collect()
             }
-            None => {
+            (None, None) => {
                 let mine = &lines[rail.patch][dir];
                 match rail.twin {
                     Some((other, side, _)) if lines[other][1 - side.0].len() > mine.len() => {
@@ -95,13 +116,27 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
                 }
             }
         };
+        for &p in rail.twin.iter().flat_map(|_| halves) {
+            let (t, foot) = s.find_on(rail.side, p);
+            if foot.p.dist(p) < WELD {
+                at.push(t);
+                halved[rail.patch].push(p);
+                rail.twin.iter().for_each(|(other, ..)| halved[*other].push(p));
+            }
+        }
         at.sort_by(f64::total_cmp);
         let (low, high) = s.range(dir);
-        let (from, to) = (at[0].min(low), high);
         at.retain(|t| t - low > 1e-9 * (high - low) && high - t > 1e-9 * (high - low));
-        debug_assert!(from <= to);
         let at: Vec<f64> = std::iter::once(low).chain(at).chain([high]).collect();
-        let ids: Stops = at.iter().map(|&t| (t, pool.add(s.on_side(rail.side, t).p))).collect();
+        let mut ids: Stops = at.iter().map(|&t| (t, pool.add(s.on_side(rail.side, t).p))).collect();
+        // Points so near to each other that they are one.
+        let (n, last) = (ids.len() - 1, ids[ids.len() - 1].1);
+        let all: Vec<u32> = ids.iter().map(|(_, id)| *id).collect();
+        let mut i = 0;
+        ids.retain(|(_, id)| {
+            i += 1;
+            i == 1 || i == n + 1 || (*id != all[i - 2] && (i < n || *id != last))
+        });
         if let Some((other, side, back)) = rail.twin {
             let o = &patches[other].surface;
             let (first, last) = o.range(1 - side.0);
@@ -136,6 +171,7 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
             stops[i][k] = vec![(low, tip), (high, tip)];
         }
         meshes.push(match plain[i] {
+            _ if cuts[i].is_some() => strips(s, &stops[i], &mut pool),
             Some(Surface::Plane { .. }) => (vec![outline(&stops[i])], vec![v2(0.0, 0.0)]),
             _ => mesh(s, &lines[i], &stops[i], &mut pool)?,
         });
@@ -150,6 +186,7 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
             turned[i],
             patch.label.clone(),
         );
+        face.halves = std::mem::take(&mut halved[i]);
         if plain[i].is_some() {
             // Its normal need not go the way of the patch.
             let middle = |dir: usize| (patch.surface.range(dir).0 + patch.surface.range(dir).1) * 0.5;
@@ -200,6 +237,138 @@ pub fn sew(registry: &mut Registry, patches: &[Patch], caps: &[Cap]) -> Result<S
         return Err(KernelError::Impossible("The sides of the solid run through each other.".into()));
     }
     Ok(solid)
+}
+
+/// The angles about its axis that each round patch is cut at, from 0 to a whole turn and beyond: those of all other
+/// cylinders about that axis, so that the facets of the two lie on each other.
+fn cuts(registry: &mut Registry, patches: &[Patch]) -> Vec<Option<Vec<f64>>> {
+    let ends = |s: &FreeForm, round: &Helical| {
+        let [(u0, u1), (v0, v1)] = [s.range(0), s.range(1)];
+        [(u0, v0), (u1, v0), (u0, v1), (u1, v1)].map(|(u, v)| round.angle(u, v))
+    };
+    let mut out = Vec::with_capacity(patches.len());
+    // Each has to know first where the others end.
+    for last in [false, true] {
+        for s in patches.iter().map(|p| &p.surface) {
+            let Some((round, r)) = s.round() else {
+                out.extend(last.then_some(None));
+                continue;
+            };
+            let dials = [Dial::flat(&round.frame, v2(0.0, 0.0))];
+            let mut cuts = registry.agreed(&dials, 0.0, TAU, &ends(s, round));
+            cuts.iter_mut().for_each(|t| *t *= TAU);
+            cuts.pop();
+            // An even division goes when another angle is next to it, also if this one ends there.
+            cuts.extend(ends(s, round).map(|a| a.rem_euclid(TAU)));
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup_by(|a, b| *a - *b < alike(r));
+            if cuts.len() > 1 && cuts[0] + TAU - cuts[cuts.len() - 1] < alike(r) {
+                cuts.pop();
+            }
+            out.extend(last.then_some(Some(cuts)));
+        }
+    }
+    out
+}
+
+/// Angles nearer than this are one at a radius, as points there are.
+fn alike(r: f64) -> f64 {
+    (WELD / r).max(1e-7)
+}
+
+/// The parameters on a border of a round patch where it passes the angles it is cut at.
+fn stops_at(s: &FreeForm, side: Side, cuts: &[f64]) -> Vec<f64> {
+    let Some((round, r)) = s.round() else { return Vec::new() };
+    let (low, high) = s.range(1 - side.0);
+    let angle = |t: f64| if side.0 == 0 { round.angle(s.end(side), t) } else { round.angle(t, s.end(side)) };
+    let (from, to) = (angle(low), angle(high));
+    let (start, end) = (from.min(to) + alike(r), from.max(to) - alike(r));
+    let mut out = Vec::new();
+    for turn in (start / TAU).floor() as i64 - 1..=(end / TAU).floor() as i64 {
+        for a in cuts.iter().map(|a| a + TAU * turn as f64).filter(|a| (start..=end).contains(a)) {
+            out.push(if side.0 == 0 {
+                low + (high - low) * (a - from) / (to - from)
+            } else {
+                let p = s.on_side(side, low).p;
+                s.find_on(side, round.about(p, a - from)).0
+            });
+        }
+    }
+    out
+}
+
+/// A round patch as strips along its axis, each between two of the angles it is cut at, and a place in each.
+fn strips(s: &FreeForm, stops: &[Stops; 4], pool: &mut Pool) -> (Vec<Vec<u32>>, Vec<V2>) {
+    let Some((round, r)) = s.round() else { return Default::default() };
+    let [left, right, low, high] = stops;
+    let [(u0, u1), (v0, v1)] = [s.range(0), s.range(1)];
+    let mut border: Vec<(f64, u32, V2)> = Vec::new();
+    let mut add = |at: V2, id: u32| border.push((round.angle(at.x, at.y), id, at));
+    low.iter().for_each(|(t, id)| add(v2(*t, v0), *id));
+    right.iter().skip(1).for_each(|(t, id)| add(v2(u1, *t), *id));
+    high.iter().rev().skip(1).for_each(|(t, id)| add(v2(*t, v1), *id));
+    left.iter().rev().skip(1).for_each(|(t, id)| add(v2(u0, *t), *id));
+    border.pop();
+    let mut angles: Vec<f64> = border.iter().map(|(a, ..)| *a).collect();
+    angles.sort_by(f64::total_cmp);
+    angles.dedup_by(|a, b| *a - *b < alike(r));
+    let (mut facets, mut places) = (Vec::new(), Vec::new());
+    let mut add = |ring: &[(u32, V2)]| {
+        let sum = ring.iter().fold(v2(0.0, 0.0), |sum, (_, at)| sum + *at);
+        facets.push(ring.iter().map(|(id, _)| *id).collect());
+        places.push(sum * (1.0 / ring.len() as f64));
+    };
+    // Along a strip of a surface that closes, its parameter goes round as often as the surface turns. Nothing can be
+    // further from the middle of its facet than half way round, so those are divided.
+    let n = if s.closed()[0] { ((v1 - v0) * round.turn.abs() / (TAU / 6.0)).ceil().max(1.0) as usize } else { 1 };
+    let on =
+        |angle: f64| border.iter().filter(move |(a, ..)| (a - angle).abs() < alike(r)).map(|(_, id, at)| (*id, *at));
+    if n == 1 {
+        for w in angles.windows(2) {
+            let within = |a: &f64| (w[0] - alike(r)..w[1] + alike(r)).contains(a);
+            add(&border.iter().filter(|(a, ..)| within(a)).map(|(_, id, at)| (*id, *at)).collect::<Vec<_>>());
+        }
+        return (facets, places);
+    }
+    // What is at each angle from low to high, and where in that it is divided.
+    let mut lines: Vec<Divided> = Vec::with_capacity(angles.len());
+    for a in &angles {
+        let mut points: Vec<(u32, V2)> = on(*a).collect();
+        points.sort_by(|(_, p), (_, q)| p.y.total_cmp(&q.y));
+        let [(low, p), (high, q)] = [points[0], points[points.len() - 1]];
+        let [low, high] = [low, high].map(|id| pool.points[id as usize]);
+        let mut divided = vec![None; n + 1];
+        for (i, divided) in divided.iter_mut().enumerate().take(n).skip(1) {
+            let t = (v0 + (v1 - v0) * i as f64 / n as f64 - p.y) / (q.y - p.y);
+            if (1e-3..1.0 - 1e-3).contains(&t) {
+                let (place, guess) = (low.lerp(high, t), p + (q - p) * t);
+                let foot = s.place_of(place, (guess.x, guess.y));
+                let id = pool.add(place);
+                points.push((id, v2(s.unwound(0, foot.u, guess.x), foot.v)));
+                *divided = Some(id);
+            }
+        }
+        points.sort_by(|(_, p), (_, q)| p.y.total_cmp(&q.y));
+        lines.push((points, divided));
+    }
+    let ahead = round.angle(u1, v0) > round.angle(u0, v0);
+    for w in lines.windows(2) {
+        let (one, two) = if ahead { (&w[1], &w[0]) } else { (&w[0], &w[1]) };
+        let mut from = [0, 0];
+        for i in 1..=n {
+            let places = [one, two].map(|(points, divided)| points.iter().position(|(id, _)| Some(*id) == divided[i]));
+            let to = match places {
+                [Some(a), Some(b)] => [a, b],
+                _ if i == n => [one.0.len() - 1, two.0.len() - 1],
+                _ => continue,
+            };
+            let ring: Vec<(u32, V2)> =
+                one.0[from[0]..=to[0]].iter().chain(two.0[from[1]..=to[1]].iter().rev()).copied().collect();
+            add(&ring);
+            from = to;
+        }
+    }
+    (facets, places)
 }
 
 /// Whether the inside of a patch is on the left of a border that is gone along with its parameter.

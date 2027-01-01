@@ -16,6 +16,7 @@ pub mod curves;
 pub mod fitted;
 pub mod freeform;
 mod graze;
+mod helical;
 pub mod keep;
 pub mod loft;
 pub mod math;
@@ -44,7 +45,7 @@ pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Solid};
 pub use surface::Surface;
-pub use sweep::{Leg, Path, sweep};
+pub use sweep::{Leg, Path, Twist, sweep, twisted};
 
 #[cfg(test)]
 mod drawn_tests;
