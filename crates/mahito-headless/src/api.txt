@@ -533,15 +533,17 @@ fusion.RectangularPatternFeatures < Base
   count item(index) itemByName(name) createInput(inputEntities,directionOneEntity,quantityOne,distanceOne,patternDistanceType) add(input)
 fusion.RectangularPatternFeatureInput < Base
   inputEntities= quantityOne= distanceOne= patternDistanceType= patternComputeOption=
+  isSymmetricInDirectionOne= isSymmetricInDirectionTwo=
   setDirectionTwo(directionTwoEntity,quantityTwo,distanceTwo)
 fusion.RectangularPatternFeature < Feature
   inputEntities directionOneEntity quantityOne distanceOne directionTwoEntity quantityTwo distanceTwo patternDistanceType
+  isSymmetricInDirectionOne isSymmetricInDirectionTwo suppressedElementsIds=
 fusion.CircularPatternFeatures < Base
   count item(index) itemByName(name) createInput(inputEntities,axis) add(input)
 fusion.CircularPatternFeatureInput < Base
   inputEntities= axis= quantity= totalAngle= isSymmetric= patternComputeOption=
 fusion.CircularPatternFeature < Feature
-  inputEntities axis quantity totalAngle isSymmetric
+  inputEntities axis quantity totalAngle isSymmetric suppressedElementsIds=
 
 fusion.SheetMetalRules < Base
   count item(index) itemByName(name) addByCopy(existingSheetMetalRule,name)

@@ -267,13 +267,18 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         }
         What::Combine(Combine { target: _, tools: _, operation: _, keep: _ }) => {}
         What::Mirror(Mirror { what: _, plane }) => self::plane(plane, visit),
-        What::Rectangular(Rectangular { what: _, one, two, whole: _ }) => {
-            for Row { axis, count: _, distance: _, way } in [Some(one), two.as_mut()].into_iter().flatten() {
+        What::Rectangular(Rectangular { what: _, one, two, whole: _, without: _ }) => {
+            for Row { axis, count: _, distance: _, way, symmetric: _ } in
+                [Some(one), two.as_mut()].into_iter().flatten()
+            {
                 *way = Way::Drawn;
                 self::axis(axis, visit);
             }
         }
-        What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _ }) => self::axis(axis, visit),
+        What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _, without: _, impossible }) => {
+            *impossible = false; // It follows from the angle.
+            self::axis(axis, visit);
+        }
         What::Sheet(sheet) => match sheet {
             Sheet::Base(Base { profiles, side: _ }) => visit(Reference::Profiles(profiles), None),
             Sheet::Contour(Contour { sketch: _, curves: _, side: _, reach: _, radius: _ }) => {}

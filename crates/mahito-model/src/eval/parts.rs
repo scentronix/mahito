@@ -43,7 +43,10 @@ impl Work<'_> {
             originals.push((id, place, o.places.clone()));
         }
         // Fusion numbers them place by place, and at each in the order they were picked in.
-        for (by, [i, j]) in moves.iter().zip(&self.places) {
+        for (nth, (by, [i, j])) in moves.iter().zip(&self.places).enumerate() {
+            if self.left_out.contains(&nth) {
+                continue;
+            }
             for (id, place, component) in &originals {
                 let copy = format!("{}:{id}:{i},{j}", self.feature);
                 self.step.places.insert(copy.clone(), by.then(place));

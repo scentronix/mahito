@@ -590,6 +590,46 @@ fn a_copied_edge_is_rounded_over_its_whole_length() {
     assert!(thin.as_str().is_some_and(|why| why.contains("does not reach the middle")), "{thin}");
 }
 
+/// Fusion does not turn a circle further than once round either. A document in which one does keeps its shape.
+#[test]
+fn a_circle_goes_round_once_at_most() {
+    let host = open();
+    let on = |script: &str| told(&host, script);
+    on(&format!(
+        "{SIDES}const all = root.features.circularPatternFeatures, i = all.createInput(collection([box(2, 0, 3, 1, '10 mm').bodies.item(0)]), root.zConstructionAxis)
+         design.userParameters.add('turn', value('90 deg'), 'deg', ''); i.quantity = value('3'); i.totalAngle = value('turn'); all.add(i)"
+    ));
+    let angle = "root.features.circularPatternFeatures.item(0).totalAngle";
+    let bodies = "const f = root.features.circularPatternFeatures.item(0); return [f.healthState, f.errorOrWarningMessage, root.bRepBodies.count]";
+    let failed = json!([2, "A circular pattern goes round by at most 360 degrees, and by more than none.", 1]);
+    for (of, wrong) in [
+        ("design.userParameters.itemByName('turn')", "-400 deg"),
+        (angle, "400 deg"),
+        (angle, "361 deg"),
+        (angle, "0 deg"),
+    ] {
+        assert_eq!(on(&format!("{of}.expression = '{wrong}'; {bodies}")), failed, "{wrong}");
+        // Also once it is saved, and whatever else is changed.
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with("{\n  \"mahito\": 5,"));
+        let again = Arc::new(Headless::new(Model::new(Document::from_json(&text).unwrap()).unwrap(), false));
+        assert_eq!(told(&again, &format!("sketch(); {bodies}")), failed);
+        assert_eq!(on(&format!("{of}.expression = '-360 deg'; {bodies}")), json!([0, "", 3]));
+    }
+    assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 1,"));
+
+    let older = host.model().doc.to_json().replace("\"-360 deg\"", "\"400 deg\"");
+    let model = Model::new(Document::from_json(&older).unwrap()).unwrap();
+    assert!(model.first_issue().is_none());
+    let host = Arc::new(Headless::new(model, false));
+    let on = |script: &str| told(&host, script);
+    let far = "root.bRepBodies.item(1).physicalProperties.centerOfMass.x";
+    let was = on(&format!("return {far}"));
+    assert_eq!(on(&format!("box(20, 0, 21, 1, '10 mm'); return {far}")), was);
+    assert_eq!(on(&format!("{angle}.name = 'other'; return {far}")), was);
+    assert_eq!(on(&format!("{angle}.expression = '90 deg'; return r3({far})")), json!(1.414));
+}
+
 /// Components for the tests of patterns of them.
 const PARTS: &str = r#"
     const put = (x, y, z) => { const m = C.Matrix3D.create(); m.translation = vector(x, y, z); return m }
@@ -681,4 +721,129 @@ fn copies_of_components_stay_where_they_are() {
         ),
     );
     assert_eq!(said, json!([["screw:1", 0.5], ["screw:2", 5], ["screw:3", 8], ["Component2:1", 0]]));
+}
+
+const SIDES: &str = r#"
+    const X = root.xConstructionAxis, Y = root.yConstructionAxis, EXTENT = F.PatternDistanceType.ExtentPatternDistanceType
+    const cube = () => box(-0.5, -0.5, 0.5, 0.5, "10 mm").bodies.item(0)
+    const spots = () => root.bRepBodies.toArray().slice(1).map((b) => at(b).slice(0, 2)).sort(([a, b], [c, d]) => b - d || a - c)
+    const both = (i) => { i.isSymmetricInDirectionOne = true }, reach = (i) => { both(i); i.patternDistanceType = EXTENT }
+    const without = (made, ids) => { made.timelineObject.rollTo(true); made.suppressedElementsIds = ids; design.timeline.moveToEnd() }
+"#;
+
+#[test]
+fn a_row_goes_to_both_sides_and_counts_in_whole_numbers() {
+    for (script, wanted) in [
+        ("row([cube()], X, '3', '20 mm', both)", json!([[-2, 0], [2, 0]])),
+        // An even number has one more on the way it goes.
+        ("row([cube()], X, '4', '20 mm', both)", json!([[-2, 0], [2, 0], [4, 0]])),
+        // The whole length is that to one side.
+        ("row([cube()], X, '4', '60 mm', reach)", json!([[-3, 0], [3, 0], [6, 0]])),
+        ("row([cube()], X, '5', '60 mm', reach)", json!([[-6, 0], [-3, 0], [3, 0], [6, 0]])),
+        (
+            "row([cube()], X, '2', '20 mm', (i) => { second(Y, '3', '30 mm')(i); both(i); i.isSymmetricInDirectionTwo = true })",
+            json!([[0, -3], [2, -3], [2, 0], [0, 3], [2, 3]]),
+        ),
+        ("row([cube()], X, '3', '-20 mm')", json!([[-4, 0], [-2, 0]])),
+        ("row([cube()], X, '2.4', '20 mm')", json!([[2, 0]])),
+        ("row([cube()], X, '2.5', '20 mm')", json!([[2, 0], [4, 0]])),
+        ("row([cube()], X, '2.6', '20 mm')", json!([[2, 0], [4, 0]])),
+        ("row([cube()], X, '0', '20 mm')", json!([])),
+        ("row([cube()], X, '0', '20 mm', second(Y, '3', '20 mm'))", json!([])),
+        ("row([cube()], X, '3', '20 mm', second(Y, '0', '20 mm'))", json!([])),
+    ] {
+        assert_eq!(told(&open(), &format!("{SIDES}{script}; return spots()")), wanted, "{script}");
+    }
+}
+
+/// Fusion keeps which copy it is, and not its number. The others keep their bodies and names.
+#[test]
+fn a_pattern_leaves_copies_out() {
+    let host = open();
+    let bodies = || {
+        let ids = host.model().bodies().iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+        let names = told(&host, "return root.bRepBodies.toArray().map((b) => b.name)");
+        ids.into_iter().enumerate().map(|(k, id)| (id, names[k].clone())).collect::<Vec<_>>()
+    };
+    told(&host, &format!("{SIDES}row([cube()], X, '4', '20 mm', second(Y, '2', '30 mm'))"));
+    let all = bodies();
+    let on = |script: &str| {
+        told(&host, &format!("{SIDES}const f = root.features.rectangularPatternFeatures.item(0); {script}"))
+    };
+    let said = on("without(f, [6, 1]); return spots()");
+    assert_eq!(said, json!([[4, 0], [6, 0], [0, 3], [2, 3], [6, 3]]));
+    assert_eq!(bodies(), [0, 2, 3, 4, 5, 7].map(|k| all[k].clone()));
+    let ids = "return ['5', '3', '4'].map((n) => { f.quantityOne.expression = n; return f.suppressedElementsIds })";
+    assert_eq!(on(ids), json!([[1, 7], [1, 5], [1, 6]]));
+    // One that comes back is a new body, with the next name.
+    on("without(f, [])");
+    let back = bodies();
+    assert_eq!(back.iter().map(|(id, _)| id).collect::<Vec<_>>(), all.iter().map(|(id, _)| id).collect::<Vec<_>>());
+    let old = |k: usize| all.iter().any(|(_, name)| *name == back[k].1);
+    assert_eq!([0, 1, 2, 3, 4, 5, 6, 7].map(old), [true, false, true, true, true, true, false, true]);
+    // All the others: only the original stays. Of a feature a copy is left out too.
+    let said = told(
+        &open(),
+        &format!(
+            "{SIDES}const f = row([cube()], X, '3', '20 mm'); without(f, [1, 2]); return [f.healthState, spots()]"
+        ),
+    );
+    assert_eq!(said, json!([0, []]));
+    let said = told(
+        &open(),
+        &format!(
+            "{PLATES}const p = plate(), f = three(boss()); f.timelineObject.rollTo(true); f.suppressedElementsIds = [1]; design.timeline.moveToEnd(); return total()"
+        ),
+    );
+    assert_eq!(said, json!([42]));
+    // To both sides they are counted from the far side, and it is still the same one when there are more.
+    let grown = |script: &str, count: &str| {
+        let script = format!(
+            "{SIDES}{script}; const was = spots(); {count}.expression = '6'; return [was, f.suppressedElementsIds, spots()]"
+        );
+        told(&open(), &script)
+    };
+    assert_eq!(
+        grown("const f = row([cube()], X, '4', '20 mm', both); without(f, [0]); without(f, [3])", "f.quantityOne"),
+        json!([[[-2, 0], [2, 0]], [4], [[-4, 0], [-2, 0], [2, 0], [6, 0]]])
+    );
+    let circle = "const all = root.features.circularPatternFeatures, i = all.createInput(collection([box(9.5, -0.5, 10.5, 0.5, '10 mm').bodies.item(0)]), \
+                  root.zConstructionAxis); i.quantity = value('4'); const f = all.add(i); without(f, [1, 3])";
+    let (x, y) = (5, 8.66);
+    assert_eq!(grown(circle, "f.quantity"), json!([[[-10, 0]], [1, 3], [[-x, -y], [x, -y], [-x, y]]]));
+}
+
+#[test]
+fn what_is_not_known_of_a_pattern_is_refused() {
+    for (script, why) in [
+        ("const f = row([cube()], X, '3', '20 mm'); f.suppressedElementsIds = [1]", "from just before it"),
+        ("without(row([cube()], X, '3', '20 mm'), [0])", "without that of the original"),
+        ("without(row([cube()], X, '3', '20 mm'), [3])", "counted from 0, row after row"),
+        ("without(row([cube()], X, '3', '20 mm', both), [1])", "without that of the original"),
+        (
+            "const r = rod(20, 0, 1, '10 mm').bodies.item(0); row([cube()], barrel(r, 1), '2', '20 mm')",
+            "a construction axis, a sketch line or a straight edge",
+        ),
+        (
+            "const r = rod(20, 0, 1, '10 mm').bodies.item(0); row([cube()], X, '2', '20 mm', second(r.edges.item(0), '1', '0 mm'))",
+            "a construction axis, a sketch line or a straight edge",
+        ),
+        (
+            "const b = box(0, 0, 9, 9, '10 mm'); row([b], X, '2', '20 mm', (i) => { i.patternComputeOption = F.PatternComputeOptions.IdenticalPatternCompute })",
+            "not computed with AdjustPatternCompute",
+        ),
+        (
+            "const all = root.features.circularPatternFeatures, i = all.createInput(collection([cube()]), X); i.totalAngle = value('400 deg'); all.add(i)",
+            "at most 360 degrees",
+        ),
+    ] {
+        let said = told(&open(), &format!("{SIDES}try {{ {script}; return 'done' }} catch (x) {{ return x.message }}"));
+        assert!(said.as_str().is_some_and(|said| said.contains(why)), "{script}: {said}, wanted {why}");
+    }
+    // Of a body it comes to the same.
+    let said = told(
+        &open(),
+        &format!("{SIDES}row([cube()], X, '2', '20 mm', (i) => {{ i.patternComputeOption = 1 }}); return spots()"),
+    );
+    assert_eq!(said, json!([[2, 0]]));
 }

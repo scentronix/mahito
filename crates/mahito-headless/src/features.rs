@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use mahito_kernel::tangent_chain;
+use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
@@ -312,6 +312,20 @@ impl State {
             Obj::Axis(id) if self.component_of(&id) == component => Ok(AxisRef::Feature(id)),
             Obj::OriginAxis(..) | Obj::Axis(_) | Obj::SketchCurve(..) | Obj::Edge(..) | Obj::Face(..) => Err(other()),
             _ => Err(args.wrong(i, wanted)),
+        }
+    }
+
+    /// What a row of a pattern goes along. Fusion takes nothing round for it.
+    fn row_axis(&mut self, args: &Args, i: usize, component: &str) -> Got<AxisRef> {
+        let wanted = "a construction axis, a sketch line or a straight edge";
+        match self.obj(args, i, wanted)? {
+            Obj::Face(..) => Err(args.wrong(i, wanted)),
+            Obj::Edge(site, e) => {
+                let (site, e) = self.current_edge(&site, e)?;
+                let straight = matches!(site.brep.edges[e].curve, EdgeCurve::Line);
+                if straight { self.axis_ref(args, i, component) } else { Err(args.wrong(i, wanted)) }
+            }
+            _ => self.axis_ref(args, i, component),
         }
     }
 
@@ -824,6 +838,9 @@ impl State {
                 let plane = self.plane_obj(&m.plane, &component);
                 or_null(self, plane)
             }
+            (what @ (What::Rectangular(_) | What::Circular(_)), "suppressedElementsIds") => {
+                self.left_out(what).map(|ids| Value::List(ids.into_iter().map(Value::Num).collect()))
+            }
             (What::Rectangular(p), _) => {
                 let two = p.two.as_ref();
                 match prop {
@@ -840,6 +857,8 @@ impl State {
                     "quantityTwo" => Some(two.map_or(Value::Null, |row| self.parameter(&row.count))),
                     "distanceTwo" => Some(two.map_or(Value::Null, |row| self.parameter(&row.distance))),
                     "patternDistanceType" => Some(if p.whole { 0.0 } else { 1.0 }.into()),
+                    "isSymmetricInDirectionOne" => Some(p.one.symmetric.into()),
+                    "isSymmetricInDirectionTwo" => Some(two.is_some_and(|row| row.symmetric).into()),
                     _ => None,
                 }
             }
@@ -869,6 +888,7 @@ impl State {
                 self.suppress(id, args.flag(0, false))?;
                 Ok(true)
             }
+            (Obj::Feature(id), "suppressedElementsIds") => self.leave_out(id, args).map(|()| true),
             (Obj::Input(input), _) => {
                 // What is wrong is said now, and the value is kept as it was given.
                 let c = input.component.clone();
@@ -921,6 +941,79 @@ impl State {
                 Ok(true)
             }
             _ => Ok(false),
+        }
+    }
+
+    /// How many a pattern has in its first direction and in its second, and how many of each come before the original.
+    fn counts(&self, what: &What) -> Option<[[i64; 2]; 2]> {
+        let count = |q: &Quantity| self.model.value(&q.name).map_or(1, |(n, _)| (n.round() as u32).max(1));
+        let (one, two) = match what {
+            What::Rectangular(p) => {
+                let of = |row: &Row| [count(&row.count), row.before(count(&row.count))];
+                (of(&p.one), p.two.as_ref().map_or([1, 0], of))
+            }
+            What::Circular(p) => ([count(&p.count), p.before(count(&p.count))], [1, 0]),
+            _ => return None,
+        };
+        Some([one, two].map(|row| row.map(i64::from)))
+    }
+
+    /// The copies that a pattern leaves out, by Fusion's numbers: row after row, with the original among them.
+    fn left_out(&self, what: &What) -> Option<Vec<f64>> {
+        let [[n, before], [rows, below]] = self.counts(what)?;
+        let without = match what {
+            What::Rectangular(p) => p.without.clone(),
+            What::Circular(p) => p.without.iter().map(|k| [*k, 0]).collect(),
+            _ => return None,
+        };
+        let from_the_first = without.into_iter().map(|[k, l]| [k + before, l + below]);
+        let there = from_the_first.filter(|[i, j]| (0..n).contains(i) && (0..rows).contains(j));
+        let mut ids: Vec<i64> = there.map(|[i, j]| i + n * j).collect();
+        ids.sort_unstable();
+        Some(ids.into_iter().map(|id| id as f64).collect())
+    }
+
+    fn leave_out(&mut self, id: &str, args: &Args) -> Got<()> {
+        let at = self.model.doc.position(id).unwrap_or_default();
+        let counts = self.model.doc.feature(id).and_then(|f| self.counts(&f.what));
+        let Some([[n, before], [rows, below]]) = counts else {
+            return Err(needs_fusion("Leaving copies out of such a pattern"));
+        };
+        let wanted = "an array with the numbers of copies, counted from 0, row after row, without that of the original";
+        let Some(Value::List(list)) = args.get(0) else { return Err(args.wrong(0, wanted)) };
+        let mut without = Vec::new();
+        for v in list {
+            let Value::Num(v) = v else { return Err(args.wrong(0, wanted)) };
+            let place = [*v as i64 % n - before, *v as i64 / n - below];
+            if v.fract() != 0.0 || !(0.0..(n * rows) as f64).contains(v) || place == [0, 0] {
+                return Err(args.wrong(0, wanted));
+            }
+            without.push(place);
+        }
+        if self.model.marker() != at {
+            return Err(Failure::new("MODEL_ERROR", "What a pattern leaves out can only be changed from just before it.")
+                .hint("Call `timelineObject.rollTo(true)` on the pattern first, and `design.timeline.moveToEnd()` afterwards."));
+        }
+        without.sort_unstable();
+        without.dedup();
+        self.change(at, |doc| {
+            match doc.feature_mut(id).map(|f| &mut f.what) {
+                Some(What::Rectangular(p)) => p.without = without,
+                Some(What::Circular(p)) => p.without = without.into_iter().map(|[k, _]| k).collect(),
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// What Fusion can put together otherwise for a copy of a feature than Mahito, which makes it anew where it is.
+    fn made_anew(input: &Input, what: &Repeated) -> Got<()> {
+        match input.given.get("patternComputeOption") {
+            Some(Value::Num(how)) if *how != 2.0 && matches!(what, Repeated::Features(_)) => {
+                Err(needs_fusion("A pattern or mirror of features that is not computed with AdjustPatternCompute")
+                    .hint("Leave `patternComputeOption` as it is, for each copy to be made anew where it comes."))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -1086,7 +1179,7 @@ impl State {
             }
             ("R-Pattern", "createInput") => {
                 self.repeated(args, 0, c)?;
-                self.axis_ref(args, 1, c)?;
+                self.row_axis(args, 1, c)?;
                 self.quantity(args, 2, Kind::Scalar)?;
                 self.quantity(args, 3, Kind::Length)?;
                 keep("inputEntities", 0);
@@ -1296,6 +1389,10 @@ impl State {
         let bodies = |state: &mut State, prop: &str| {
             if has(prop) { input.read(prop, |a| state.body_ids(a, 0, &c)) } else { Ok(Vec::new()) }
         };
+        let repeated = |state: &mut State| {
+            let what = input.read("inputEntities", |a| state.repeated(a, 0, &c))?;
+            State::made_anew(input, &what).map(|()| what)
+        };
         // An empty list is the same as none in Fusion.
         let kept =
             |state: &mut State| bodies(state, "participantBodies").map(|list| Some(list).filter(|l| !l.is_empty()));
@@ -1473,15 +1570,16 @@ impl State {
                 keep: flag("isKeepToolBodies", false),
             }),
             "fusion.MirrorFeatureInput" => What::Mirror(Mirror {
-                what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                what: repeated(self)?,
                 plane: input.read("mirrorPlane", |a| self.plane_arg(a, 0, &c))?,
             }),
             "fusion.RectangularPatternFeatureInput" => {
                 let one = Row {
-                    axis: input.read("directionOneEntity", |a| self.axis_ref(a, 0, &c))?,
+                    axis: input.read("directionOneEntity", |a| self.row_axis(a, 0, &c))?,
                     count: quantity(self, "quantityOne", Kind::Scalar, None)?,
                     distance: quantity(self, "distanceOne", Kind::Length, None)?,
                     way: Way::Fusion,
+                    symmetric: flag("isSymmetricInDirectionOne", false),
                 };
                 let two = match input.second.clone() {
                     None => None,
@@ -1490,26 +1588,30 @@ impl State {
                         let what = "RectangularPatternFeatureInput.setDirectionTwo".to_owned();
                         let args = Args { what, names: &names, list: vec![axis, count, distance] };
                         Some(Row {
-                            axis: self.axis_ref(&args, 0, &c)?,
+                            axis: self.row_axis(&args, 0, &c)?,
                             count: self.quantity(&args, 1, Kind::Scalar)?,
                             distance: self.quantity(&args, 2, Kind::Length)?,
                             way: Way::Fusion,
+                            symmetric: flag("isSymmetricInDirectionTwo", false),
                         })
                     }
                 };
                 What::Rectangular(Rectangular {
-                    what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                    what: repeated(self)?,
                     one,
                     two,
                     whole: !flag("patternDistanceType", false),
+                    without: Vec::new(),
                 })
             }
             "fusion.CircularPatternFeatureInput" => What::Circular(Circular {
-                what: input.read("inputEntities", |a| self.repeated(a, 0, &c))?,
+                what: repeated(self)?,
                 axis: input.read("axis", |a| self.axis_ref(a, 0, &c))?,
                 count: quantity(self, "quantity", Kind::Scalar, Some("3"))?,
                 angle: quantity(self, "totalAngle", Kind::Angle, Some("360 deg"))?,
                 symmetric: flag("isSymmetric", false),
+                without: Vec::new(),
+                impossible: false,
             }),
             _ => return Err(Failure::new("INTERNAL", format!("{} makes nothing.", input.class))),
         })

@@ -3,10 +3,9 @@
 // from, so whoever runs it throws the changes away afterwards.
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time.
-(params, S, { read, xyz, heading }) => {
+(params, S, { read, list, xyz, heading }) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
-  const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
   const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const native = (o) => read(o, "nativeObject") ?? o;
   const words = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/ definition$/, "");
@@ -92,6 +91,9 @@
     if (all.every((e) => kind(e) === "Occurrence" && kind(e.timelineObject.entity) === "Occurrence")) return { occurrences: all.map(idOf) };
     const odd = all.find((e) => !kind(e).endsWith("Feature"));
     if (bodies.length > 0 || odd !== undefined) cannot(`repeating a ${words(kind(odd ?? bodies[0]))}${bodies.length > 0 ? " along with features" : ""}`);
+    // Those two move what the original made, wherever the copy comes.
+    const how = read(feature, "patternComputeOption") ?? F.PatternComputeOptions.AdjustPatternCompute;
+    if (how !== F.PatternComputeOptions.AdjustPatternCompute) cannot(`a ${words(kind(feature))} computed as ${how === F.PatternComputeOptions.IdenticalPatternCompute ? "identical" : "optimized"}`);
     return { features: all.map(idOf) };
   };
 
@@ -507,23 +509,26 @@
       return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane) };
     },
     RectangularPatternFeature(component, f) {
-      if (read(f, "isSymmetricInDirectionOne") || read(f, "isSymmetricInDirectionTwo")) cannot("a pattern to both sides");
-      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
-      const row = (axis, count, distance) => {
+      const row = (axis, count, distance, symmetric) => {
         const runs = heading(native(axis));
-        return { axis: axisOf(component, axis), count: quantity(count), distance: quantity(distance), way: runs ? { read: runs } : "fusion" };
+        return { axis: axisOf(component, axis), count: quantity(count), distance: quantity(distance), way: runs ? { read: runs } : "fusion", symmetric: symmetric === true };
       };
-      const it = { type: "rectangular", what: repeated(f), one: row(f.directionOneEntity, f.quantityOne, f.distanceOne) };
+      const it = { type: "rectangular", what: repeated(f), one: row(f.directionOneEntity, f.quantityOne, f.distanceOne, read(f, "isSymmetricInDirectionOne")) };
       const other = read(f, "directionTwoEntity");
       // Also of one: which way the first goes depends on it.
-      if (other !== undefined) it.two = row(other, f.quantityTwo, f.distanceTwo);
+      if (other !== undefined) it.two = row(other, f.quantityTwo, f.distanceTwo, read(f, "isSymmetricInDirectionTwo"));
       else if (read(f, "quantityTwo")?.value >= 1.5) cannot("a pattern with a second direction that has no axis");
+      const out = list(read(f, "suppressedElementsIds")), many = (count) => Math.max(1, Math.round(count?.value ?? 1)), n = many(f.quantityOne);
+      const before = (row, count) => (row?.symmetric ? Math.floor((count - 1) / 2) : 0);
+      if (out.length > 0) it.without = out.map((id) => [id % n - before(it.one, n), Math.floor(id / n) - before(it.two, many(read(f, "quantityTwo")))]);
       it.whole = f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType;
       return it;
     },
     CircularPatternFeature(component, f) {
-      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
-      return { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
+      const it = { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
+      const out = list(read(f, "suppressedElementsIds")), before = f.isSymmetric ? Math.floor(Math.round(f.quantity.value) / 2) : 0;
+      if (out.length > 0) it.without = out.map((id) => id - before);
+      return it;
     },
     Occurrence(component, f) {
       if (read(f, "isReferencedComponent")) cannot("a component linked from another file");

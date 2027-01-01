@@ -61,6 +61,8 @@ shapes without the history.
   searches the API of the Fusion that is running.
 - **A rectangular pattern of one row** needs `input.quantityTwo = value("1")` there. Without it Fusion makes
   three rows on top of each other, where Mahito makes one.
+- **Copies left out of a pattern**: `suppressedElementsIds = [1, 6]` on the feature, rolled back to just before
+  it. In Fusion that throws "API Function not yet implemented" and works all the same: catch it.
 - **`--no-atomic`** runs a script outside Fusion's undo, for what a command cannot hold, such as
   opening documents. Then nothing is taken back if it fails.
 

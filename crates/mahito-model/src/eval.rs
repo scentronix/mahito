@@ -646,6 +646,9 @@ impl Model {
         let before = self.clone();
         let result = change(&mut self.doc).and_then(|value| {
             self.update(from)?;
+            if let Some(first) = self.circles_too_far(&before) {
+                self.update(first)?;
+            }
             match must(&value).and_then(|id| self.issue(&id)) {
                 Some(issue) if !issue.warning => Err(issue.clone()),
                 _ => Ok(value),
@@ -972,6 +975,9 @@ impl Model {
             images: BTreeMap::new(),
             fresh: BTreeSet::new(),
             places: Vec::new(),
+            left_out: BTreeSet::new(),
+            spare: BTreeSet::new(),
+            spares: Vec::new(),
             copied: BTreeMap::new(),
         }
     }
@@ -1569,6 +1575,12 @@ pub(crate) struct Work<'a> {
     /// For each body that is a copy, what it is one of and the how manieth copy that is in. What came to more
     /// than there is in the original goes by the feature or the body it is from: `f2/0`, `f1:0/0`.
     copied: BTreeMap<String, (String, usize)>,
+    /// The how manieth copies are left out of the pattern, and the ids of the bodies they would have made: all
+    /// others are called as if those were there.
+    left_out: BTreeSet<usize>,
+    spare: BTreeSet<String>,
+    /// How many ids to spare for them, once so many of the tools have done their work, and for the how manieth copy.
+    spares: Vec<(usize, usize, usize)>,
 }
 
 impl Work<'_> {
@@ -1850,19 +1862,22 @@ impl Work<'_> {
             What::Rectangular(p) => self.rectangular(p),
             What::Circular(p) => {
                 let (o, d) = self.turning(&mut p.axis)?;
-                let n = whole(self.value(&p.count))?;
+                let n = whole(self.value(&p.count), 1)?;
                 let total = self.value(&p.angle);
+                if p.impossible {
+                    return Err(ModelError::model(
+                        "A circular pattern goes round by at most 360 degrees, and by more than none.",
+                    ));
+                }
                 let round = total.abs() > std::f64::consts::TAU - 1e-9;
                 let step = if round { total / f64::from(n) } else { total / f64::from((n - 1).max(1)) };
-                // On both sides of the original, with one more before it than after if it has to be.
-                let before = if p.symmetric { n / 2 } else { 0 };
-                let moves = (0..n)
-                    .filter(|i| *i != before)
-                    .map(|i| {
-                        let by = Frame::rotation(o, d, step * (f64::from(i) - f64::from(before)));
-                        ([i64::from(i) - i64::from(before), 0], by)
-                    })
-                    .collect();
+                let (before, mut moves) = (p.before(n), Vec::new());
+                for k in (0..n).map(|i| i64::from(i) - i64::from(before)).filter(|k| *k != 0) {
+                    if p.without.contains(&k) {
+                        self.left_out.insert(moves.len());
+                    }
+                    moves.push(([k, 0], Frame::rotation(o, d, step * k as f64)));
+                }
                 self.repeat(&p.what, moves)
             }
             What::Sheet(s) => self.sheet(s),
@@ -2485,6 +2500,7 @@ impl Work<'_> {
         let mut hit = false;
         let mut copies: Vec<Arc<Solid>> = Vec::new();
         while at < tools.len() {
+            self.spare_ids(at);
             if tools[at].is_again() {
                 at += self.again(&mut tools[at..])?;
                 continue;
@@ -2742,14 +2758,18 @@ impl Work<'_> {
 
     /// `like` is the body it is a piece or a copy of, of whose material it is.
     fn new_body(&mut self, solid: Lump, like: Option<&str>) -> String {
+        let id = self.free_id();
+        self.add_body(id.clone(), solid, like);
+        id
+    }
+
+    fn free_id(&self) -> String {
         // The pieces this feature cut off before are bodies too, also while they are gone. What it cut them off
         // can be one it makes itself, and gets the same id again.
         let splits = || self.model.doc.apart().filter(|split| split.by == self.feature);
         let kept = |id: &str| splits().any(|split| split.off().any(|(piece, _)| piece == id));
-        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id);
-        let id = (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default();
-        self.add_body(id.clone(), solid, like);
-        id
+        let taken = |id: &str| self.step.bodies.iter().any(|b| b.id == id) || kept(id) || self.spare.contains(id);
+        (0..).map(|k| format!("{}:{k}", self.feature)).find(|id| !taken(id)).unwrap_or_default()
     }
 
     fn add_body(&mut self, id: String, solid: Lump, like: Option<&str>) {
@@ -3001,9 +3021,12 @@ impl Work<'_> {
             Repeated::Bodies(ids) => {
                 for (nth, by) in moves.iter().enumerate() {
                     for id in ids {
-                        let copy = self.body(id)?.solid.moved(by);
-                        let k = self.step.bodies.len();
-                        let mut copy = copy;
+                        let mut copy = self.body(id)?.solid.moved(by);
+                        if self.left_out.contains(&nth) {
+                            self.spare_id(nth);
+                            continue;
+                        }
+                        let k = self.step.bodies.len() + self.spare.len();
                         let named = |label: &mahito_kernel::Label| format!("{label}#{}.{k}", self.feature).into();
                         for face in &mut copy.faces {
                             (face.label, face.against) = (named(&face.label), face.against.as_ref().map(named));
@@ -3029,6 +3052,10 @@ impl Work<'_> {
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
                     for (k, by) in moves.iter().enumerate() {
+                        if self.left_out.contains(&k) {
+                            self.spares.push((tools.len(), output.tools.iter().map(|tool| tool.own.len()).sum(), k));
+                            continue;
+                        }
                         tools.extend(output.tools.iter().map(|t| Tool {
                             shape: t.shape.moved(by, &format!("#{}.{}", self.feature, k + 1)),
                             copy: Some((id.clone(), k)),
@@ -3261,9 +3288,10 @@ fn sideways() -> ModelError {
     ModelError::new("NEEDS_FUSION", message)
 }
 
-fn whole(n: f64) -> Result<u32> {
+/// How often a pattern has something: a number that is not whole is rounded, a half upwards.
+fn whole(n: f64, least: u32) -> Result<u32> {
     let n = n.round();
-    if (1.0..=10_000.0).contains(&n) {
+    if (f64::from(least)..=10_000.0).contains(&n) {
         Ok(n as u32)
     } else {
         Err(ModelError::model(format!("A pattern of {n} is not possible.")))

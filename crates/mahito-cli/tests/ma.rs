@@ -70,6 +70,19 @@ fn make_box(folder: &Folder) -> Json {
 }
 
 #[test]
+fn copies_that_a_pattern_leaves_out_are_told_of() {
+    let here = Folder::new();
+    here.ma(&["new", "row"]);
+    make_box(&here);
+    here.ma(&["run", "-e", "const all = root.features.rectangularPatternFeatures, input = all.createInput(collection([root.bRepBodies.item(0)]), root.xConstructionAxis, value('3'), value('50 mm'), 1)
+        input.setDirectionTwo(root.yConstructionAxis, value('1'), value(0)); all.add(input)"]);
+    let left_out = "const row = root.features.rectangularPatternFeatures.item(0)
+        row.timelineObject.rollTo(true); row.suppressedElementsIds = [1]; design.timeline.moveToEnd()";
+    let changed = here.ma(&["run", "-e", left_out])["changed"].take();
+    assert_eq!(changed, json!({ "bodies": "-1", "set": { "R-Pattern1.suppressedElementsIds": "none -> 1" } }));
+}
+
+#[test]
 fn a_document_is_made_changed_and_taken_back() {
     let here = Folder::new();
     assert_eq!(here.fails(&["inspect"])["code"], "NO_DOCUMENT");

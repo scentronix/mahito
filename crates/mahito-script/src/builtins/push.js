@@ -3,7 +3,7 @@
 // with their expressions, and the parameters by the names they have in the document.
 //
 // `outline` is the document with every body, face, edge and profile told by where it is.
-({ outline, stamp }, { read, xyz, heading }) => {
+({ outline, stamp }, { read, list, xyz, heading }) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
   const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
@@ -620,7 +620,13 @@
         if (f.two) input.setDirectionTwo(axes[1], amount(f.two.count), amount(two));
         // Left to itself, Fusion makes three rows of one, on top of each other.
         else if ("quantityTwo" in input) input.quantityTwo = C.ValueInput.createByReal(1);
+        if (f.one.symmetric) input.isSymmetricInDirectionOne = true;
+        if (f.two?.symmetric) input.isSymmetricInDirectionTwo = true;
       });
+      if (f.without) {
+        const [n, m] = [f.one, f.two].map((row) => many(row?.count)), before = (row, count) => (row?.symmetric ? Math.floor((count - 1) / 2) : 0);
+        leaveOut(made, f, f.without.map(([i, j]) => [i + before(f.one, n), j + before(f.two, m)]), n, m);
+      }
       christen(made.quantityOne, f.one.count); christen(made.distanceOne, one);
       if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, two); }
       return made;
@@ -631,6 +637,8 @@
         input.totalAngle = amount(f.angle);
         input.isSymmetric = f.symmetric;
       });
+      const n = many(f.count);
+      if (f.without) leaveOut(made, f, f.without.map((i) => [i + (f.symmetric ? Math.floor(n / 2) : 0), 0]), n, 1);
       christen(made.quantity, f.count); christen(made.totalAngle, f.angle);
       return made;
     },
@@ -687,6 +695,20 @@
       if (turned && !f.suppressed) driven.push(drive);
       return made;
     },
+  };
+
+  // Which copies a pattern leaves out can only be told it from just before it, by their number, row after row.
+  const many = (count) => Math.max(1, Math.round(count?.value ?? 1));
+  const leaveOut = (made, f, places, n, rows) => {
+    const ids = places.filter(([i, j]) => i >= 0 && j >= 0 && i < n && j < rows).map(([i, j]) => i + n * j).sort((a, b) => a - b);
+    if (ids.length < f.without.length) notes.push(`${f.name}: it leaves out copies that it does not have now, and those will be there once it has more`);
+    if (ids.length === 0) return;
+    made.timelineObject.rollTo(true);
+    // Fusion does it, and says all the same that it is not implemented.
+    try { made.suppressedElementsIds = ids; } catch { /* What came of it is looked at. */ }
+    forward();
+    const out = list(read(made, "suppressedElementsIds"));
+    if (String([...out].sort((a, b) => a - b)) !== String(ids)) throw new Error("the copies it leaves out were not taken");
   };
 
   // One that is there with that name and density will do, wherever it comes from. Any other is a copy, so

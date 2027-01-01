@@ -82,6 +82,9 @@
         for (const key of RULE) out.expressions[`${of}.${key}`] = read(rule, key, "expression") ?? read(rule, key);
       };
       for (const c of all) {
+        for (const kind of ["rectangularPatternFeatures", "circularPatternFeatures"]) {
+          for (const f of list(read(c, "features", kind))) out.expressions[`${read(f, "name")}.suppressedElementsIds`] = String(read(f, "suppressedElementsIds") ?? "") || "none";
+        }
         const rule = read(c, "activeSheetMetalRule");
         if (rule === undefined) continue;
         const of = `${c.name}.activeSheetMetalRule`;
