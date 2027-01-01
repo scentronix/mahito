@@ -163,6 +163,7 @@
     return ref.feature ? done.get(ref.feature) : cornerAt(ref.vertex);
   };
   const curveOf = ({ curve, edge }) => (curve ? sketches.get(curve[0]).curves.get(curve[1]) : edgeAt(edge));
+  const pathOf = (component, refs) => component.features.createPath(refs.length === 1 ? curveOf(refs[0]) : collection(refs.map(curveOf)), false);
   const profiles = (f) => {
     const all = f.profiles.map((p) => inFirst(f.component, profileAt(p)));
     return all.length === 1 ? all[0] : collection(all);
@@ -494,8 +495,7 @@
       return made;
     },
     sweep(component, f) {
-      const curves = f.path.map(curveOf);
-      const path = component.features.createPath(curves.length === 1 ? curves[0] : collection(curves), false), { operation, bodies } = doing(f);
+      const path = pathOf(component, f.path), { operation, bodies } = doing(f);
       const made = feature(component, "sweep", [profiles(f), path, operation], (input) => {
         if (f.one.value !== 1) input.distanceOne = amount(f.one);
         if (f.two && f.two.value !== 1) input.distanceTwo = amount(f.two);
@@ -629,6 +629,16 @@
       }
       christen(made.quantityOne, f.one.count); christen(made.distanceOne, one);
       if (f.two) { christen(made.quantityTwo, f.two.count); christen(made.distanceTwo, two); }
+      return made;
+    },
+    along(component, f) {
+      const args = [repeated(f.what), pathOf(component, f.path), amount(f.count), amount(f.distance), F.PatternDistanceType[f.whole ? "ExtentPatternDistanceType" : "SpacingPatternDistanceType"]];
+      const made = feature(component, "pathPattern", args, (input) => {
+        if (f.symmetric) input.isSymmetric = true;
+        if (f.turned) input.isOrientationAlongPath = true;
+      });
+      // Given when it is made, Fusion rounds the distance and forgets how it was said.
+      christen(made.quantity, f.count); christen(made.distance, f.distance, false);
       return made;
     },
     circular(component, f) {

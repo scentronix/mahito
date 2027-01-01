@@ -168,7 +168,7 @@ impl Work<'_> {
 
     /// The way an edge runs on the first of its faces in Fusion. It is known for one that is still as an
     /// extrusion made it, forwards or backwards from a profile of lines without holes.
-    fn first_way(&self, body: &Body, e: usize) -> Option<V3> {
+    pub(super) fn first_way(&self, body: &Body, e: usize) -> Option<V3> {
         let (brep, names) = (body.brep(), edge_names(body.brep(), e));
         let id = made_in(&names[0]);
         let feature = self.model.doc.feature(id).filter(|_| made_in(&names[1]) == id)?;

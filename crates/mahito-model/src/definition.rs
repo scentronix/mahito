@@ -5,8 +5,8 @@ use serde_json::Value as Json;
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
     AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Loft, Mirror, Occurrence, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Section, Shell, Spot,
-    Sweep, Thread, Threaded, Through, Way, What,
+    Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Section,
+    Shell, Spot, Sweep, Thread, Threaded, Through, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Sheet};
@@ -278,6 +278,9 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
         What::Circular(Circular { what: _, axis, count: _, angle: _, symmetric: _, without: _, impossible }) => {
             *impossible = false; // It follows from the angle.
             self::axis(axis, visit);
+        }
+        What::Along(PathPattern { what: _, path, count: _, distance: _, whole: _, symmetric: _, turned: _ }) => {
+            path.iter_mut().for_each(|r| leg(r, visit));
         }
         What::Sheet(sheet) => match sheet {
             Sheet::Base(Base { profiles, side: _ }) => visit(Reference::Profiles(profiles), None),

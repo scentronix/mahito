@@ -5,6 +5,7 @@
 //! work on the facets, where the topology is simple enough to get right; everything that is
 //! measured, reported or exported is computed from the surfaces.
 
+pub mod along;
 pub mod arrange;
 pub mod blend;
 pub mod boolean;

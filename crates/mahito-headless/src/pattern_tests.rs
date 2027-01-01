@@ -847,3 +847,353 @@ fn what_is_not_known_of_a_pattern_is_refused() {
     );
     assert_eq!(said, json!([[2, 0]]));
 }
+
+const PATHS: &str = r#"
+    const EXTENT = F.PatternDistanceType.ExtentPatternDistanceType, r8 = (v) => Math.round(v * 1e8) / 1e8 + 0
+    const cube = (x, y) => box(x - 0.5, y - 0.5, x + 0.5, y + 0.5, "10 mm").bodies.item(0)
+    const curves = (draw) => { const s = sketch(); draw(s.sketchCurves); return s.sketchCurves }
+    const lines = ([x, y], ...points) => curves(({ sketchLines: l }) => { let from = point(x, y, 0); for (const p of points) from = l.addByTwoPoints(from, point(...p, 0)).endSketchPoint }).sketchLines.item(0)
+    const straight = () => lines([0, 0], [6, 0]), bent = () => lines([0, 0], [4, 0], [4, 3])
+    const quarter = (r = 3) => curves((c) => c.sketchArcs.addByCenterStartSweep(point(0, 0, 0), point(r, 0, 0), Math.PI / 2)).sketchArcs.item(0)
+    const whole = () => curves((c) => c.sketchCircles.addByCenterRadius(point(0, 0, 0), 3)).sketchCircles.item(0)
+    const follow = (what, along, count, distance, set = () => {}) => {
+        const all = root.features.pathPatternFeatures
+        const input = all.createInput(collection([what]), root.features.createPath(along, true), value(count), value(distance), SPACING)
+        set(input); return all.add(input)
+    }
+    const turned = (i) => { i.isOrientationAlongPath = true }, reach = (i) => { i.patternDistanceType = EXTENT }, both = (i) => { i.isSymmetric = true }
+    const spots = () => root.bRepBodies.toArray().map((b) => { const c = b.physicalProperties.centerOfMass; return [c.x, c.y].map(r8) })
+"#;
+
+#[test]
+fn copies_go_along_a_path_as_in_fusion() {
+    for (script, wanted) in [
+        ("follow(cube(0, 0), straight(), '3', '20 mm')", json!([[0, 0], [2, 0], [4, 0]])),
+        // The original stays where it is, also beside the path.
+        ("follow(cube(1, 2), straight(), '3', '20 mm')", json!([[1, 2], [3, 2], [5, 2]])),
+        (
+            "follow(cube(0, 0), straight(), '4', '50 mm', reach)",
+            json!([[0, 0], [1.66666667, 0], [3.33333333, 0], [5, 0]]),
+        ),
+        ("follow(cube(0, 0), bent(), '6', '13 mm')", json!([[0, 0], [1.3, 0], [2.6, 0], [3.9, 0], [4, 1.2], [4, 2.5]])),
+        // It turns with the path, at once at a corner.
+        (
+            "follow(cube(0, 0.5), bent(), '6', '13 mm', turned)",
+            json!([[0, 0.5], [1.3, 0.5], [2.6, 0.5], [3.9, 0.5], [3.5, 1.2], [3.5, 2.5]]),
+        ),
+        // Past the end it goes straight on.
+        ("follow(cube(0, 0), bent(), '6', '20 mm')", json!([[0, 0], [2, 0], [4, 0], [4, 2], [4, 4], [4, 6]])),
+        (
+            "follow(cube(3, 0), quarter(), '3', '20 mm')",
+            json!([[3, 0], [2.35766178, 1.85510941], [0.70571272, 2.9158137]]),
+        ),
+        // About the point of the path that is nearest to it, which is not where that begins.
+        (
+            "follow(cube(3, 1), quarter(), '3', '20 mm', turned)",
+            json!([[3, 1], [2.33124362, 2.90414031], [0.58993642, 4.02222081]]),
+        ),
+        (
+            "follow(cube(3, 0), whole(), '3', '30 mm', turned)",
+            json!([[3, 0], [1.62090692, 2.52441295], [-1.24844051, 2.72789228]]),
+        ),
+        // Further than once round, and to both sides: first back from where the path begins.
+        (
+            "follow(cube(0, 0), whole(), '3', '120 mm')",
+            json!([[0, 0], [-4.96093086, -2.27040749], [-3.4365001, 2.96807474]]),
+        ),
+        ("follow(cube(0, 0), straight(), '4', '10 mm', both)", json!([[0, 0], [-1, 0], [1, 0], [-2, 0]])),
+        (
+            "follow(cube(0, 0), straight(), '3', '60 mm', (i) => { both(i); reach(i) })",
+            json!([[0, 0], [-6, 0], [6, 0]]),
+        ),
+        (
+            "follow(cube(0, 0), straight(), '4', '60 mm', (i) => { both(i); reach(i) })",
+            json!([[0, 0], [-4, 0], [4, 0], [-8, 0]]),
+        ),
+        (
+            "follow(cube(0, 0), whole(), '4', '10 mm', both)",
+            json!([[0, 0], [-0.16512916, -0.98158409], [-0.16512916, 0.98158409], [-0.64233822, -1.85510941]]),
+        ),
+        ("follow(cube(0, 0), straight(), '2.5', '10 mm')", json!([[0, 0], [1, 0], [2, 0]])),
+    ] {
+        let host = open();
+        assert_eq!(told(&host, &format!("{PATHS}{script}; return spots()")), wanted, "{script}");
+        assert!(host.model().doc.to_json().starts_with("{\n  \"mahito\": 5,"));
+    }
+}
+
+/// The middle of its box, and not of its mass, says where the path is nearest.
+#[test]
+fn a_copy_turns_about_the_middle_of_its_box() {
+    for (corners, r, distance, [x, y, cos, sin]) in [
+        ("[2, 0.5], [4, 0.5], [2, 2]", 3, 20, [-0.23076923, 1.15384615, 0.96326893, 0.26853856]),
+        ("[4, 1], [6, 2], [4.5, 3]", 5, 25, [-0.35761655, 1.85695338, 0.99286913, 0.11920946]),
+    ] {
+        let said = told(
+            &open(),
+            &format!(
+                r#"{PATHS} const c = [{corners}], b = extrude(prof(lines(...c, c[0]).parentSketch), "5 mm").bodies.item(0)
+                follow(b, quarter({r}), "2", "{distance} mm", turned)
+                return root.bRepBodies.item(1).vertices.toArray().filter((v) => v.geometry.z === 0).map((v) => [v.geometry.x, v.geometry.y])
+                    .sort((a, b) => a[0] - b[0]).flat()"#
+            ),
+        );
+        let corners: Vec<[f64; 2]> = serde_json::from_str(&format!("[{corners}]")).unwrap();
+        let mut wanted =
+            corners.iter().map(|[a, b]| [x + cos * a - sin * b, y + sin * a + cos * b]).collect::<Vec<_>>();
+        wanted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let said: Vec<f64> = serde_json::from_value(said).unwrap();
+        assert_eq!(said.len(), 6);
+        for (got, want) in said.iter().zip(wanted.concat()) {
+            assert!((got - want).abs() < 5e-8, "{said:?}, wanted {wanted:?}");
+        }
+    }
+}
+
+/// Which end a path begins at, and which way it goes from there, by what is repeated along it: how far each copy is
+/// moved, and the cosine and sine of its turn.
+#[test]
+fn a_path_begins_by_where_the_original_is() {
+    let cube = |x: f64, y: f64| format!("box({x} - 0.1, {y} - 0.1, {x} + 0.1, {y} + 0.1, '2 mm').bodies.item(0)");
+    let bent = "lines([0, 0], [6, 0], [6, 4])";
+    let hook = "lines([0, 0], [6, 0], [6, 1], [3, 1])";
+    let back = "lines([3, 1], [6, 1], [6, 0], [0, 0])";
+    let corner = "lines([0, 0], [4, 0], [4, 3])";
+    let ring = "lines([0, 0], [2, 0], [2, 2], [0, 2], [0, 0])";
+    let arc = |sweep: f64| {
+        format!(
+            "curves((c) => c.sketchArcs.addByCenterStartSweep(point(0, 0, 0), point(3, 0, 0), {sweep})).sketchArcs.item(0)"
+        )
+    };
+    let [left, right] = [arc(1.5), arc(-1.5)];
+    let file = "curves((c) => c.sketchArcs.addByCenterStartEnd(point(0, 0, 0), point(0, 4, 0), point(4, 0, 0), C.Vector3D.create(0, 0, -1))).sketchArcs.item(0)";
+    let (flat, turns, both) = ("() => {}", "turned", "(i) => { turned(i); i.isSymmetric = true }");
+    let still = |moves: &[[f64; 2]]| moves.iter().map(|[x, y]| [*x, *y, 1.0, 0.0]).collect::<Vec<_>>();
+    for (path, [x, y], count, distance, set, wanted) in [
+        (bent, [0.0, 0.0], 5, 25, flat, still(&[[2.5, 0.0], [5.0, 0.0], [6.0, 1.5], [6.0, 4.0]])),
+        (back, [3.5, 0.2], 5, 25, flat, still(&[[2.5, 0.0], [2.0, -1.0], [-0.5, -1.0], [-3.0, -1.0]])),
+        // It goes as it is drawn, however near to its end the original is.
+        ("lines([0, 0], [6, 0])", [6.0, 4.0], 3, 20, flat, still(&[[2.0, 0.0], [4.0, 0.0]])),
+        ("lines([6, 0], [0, 0])", [0.5, 1.0], 3, 20, flat, still(&[[-2.0, 0.0], [-4.0, 0.0]])),
+        ("lines([10, 0], [0, 0])", [5.0, 2.0], 3, 10, flat, still(&[[-1.0, 0.0], [-2.0, 0.0]])),
+        (bent, [6.0, 4.0], 3, 20, flat, still(&[[2.0, 0.0], [4.0, 0.0]])),
+        ("lines([0, 0], [4, 0], [4, 4])", [3.0, 1.0], 3, 10, flat, still(&[[1.0, 0.0], [2.0, 0.0]])),
+        (bent, [5.5, 1.5], 3, 20, turns, vec![[6.5, 7.5, 0.0, -1.0], [8.5, 7.5, 0.0, -1.0]]),
+        (hook, [3.5, 0.2], 3, 20, flat, still(&[[2.0, 0.0], [4.0, 0.0]])),
+        (&left, [0.0, 3.5], 3, 20, flat, still(&[[-0.642338, 1.855109], [-2.294287, 2.915814]])),
+        (&right, [3.5, 0.0], 3, 20, flat, still(&[[1.805025, 0.771954], [2.746218, 2.494797]])),
+        // An arc is drawn counterclockwise, whichever way it was asked for.
+        (&right, [0.0, -3.0], 3, 10, flat, still(&[[0.967444, 0.23415], [1.805025, 0.771954]])),
+        // But one of a file runs to the right.
+        (file, [0.0, 3.5], 3, 20, flat, still(&[[1.917702, -0.48967], [3.365884, -1.838791]])),
+        (file, [3.5, 0.0], 3, 20, flat, still(&[[1.917702, -0.48967], [3.365884, -1.838791]])),
+        (file, [0.0, 3.5], 3, 10, turns, vec![[0.0, 0.0, 0.968912, -0.247404], [0.0, 0.0, 0.877583, -0.479426]]),
+        // What is closed begins where it is nearest.
+        ("whole()", [0.0, 3.0], 3, 10, flat, still(&[[-0.981584, -0.165129], [-1.855109, -0.642338]])),
+        (
+            "lines([0, 0], [4, 0], [4, 3], [0, 3], [0, 0])",
+            [2.5, -0.5],
+            5,
+            30,
+            flat,
+            still(&[[1.5, 1.5], [0.0, 3.0], [-2.5, 2.5], [-2.0, 0.0]]),
+        ),
+        // Past an end of an arc a copy still turns as that does.
+        (
+            &left,
+            [3.0, 0.5],
+            4,
+            20,
+            turns,
+            vec![
+                [-0.040818, 0.493197, 0.876854, 0.480757],
+                [-0.040818, 0.493197, 0.391823, 0.920041],
+                [-0.176377, 0.820324, -0.22574, 0.974188],
+            ],
+        ),
+        (
+            &left,
+            [3.0, 0.5],
+            3,
+            10,
+            both,
+            vec![[0.113132, 0.44188, 0.883788, -0.467888], [-0.040818, 0.493197, 0.98589, 0.167393]],
+        ),
+        // Just on a corner it has not turned yet, and nearest to one it goes as the first of the two lines on the way.
+        (corner, [0.0, 0.5], 4, 20, turns, vec![[2.0, 0.0, 1.0, 0.0], [4.0, 0.0, 1.0, 0.0], [4.0, 2.0, 0.0, 1.0]]),
+        ("lines([0, 0], [4, 0], [4, 8])", [4.5, -0.5], 3, 25, turns, vec![[2.5, 0.0, 1.0, 0.0], [8.0, -3.0, 0.0, 1.0]]),
+        (ring, [-0.5, -0.5], 4, 10, turns, vec![[1.0, 0.0, 1.0, 0.0], [2.0, 0.0, 1.0, 0.0], [2.0, 1.0, 0.0, 1.0]]),
+        (ring, [0.5, -0.5], 4, 5, both, vec![[-0.5, 0.0, 1.0, 0.0], [0.5, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, -1.0]]),
+    ] {
+        moves(&format!("follow({}, {path}, '{count}', '{distance} mm', {set})", cube(x, y)), &wanted);
+    }
+    // Back on the first corner of a closed one it is not turned, whatever the rounding.
+    let wide = told(
+        &open(),
+        &format!(
+            r#"{PATHS}const wide = []
+            for (const x of [0.3, 0.35, 0.5, 0.6, 0.7, 1.1]) for (const [w, h] of [[4, 3], [4.1, 3.3]]) for (const n of [1, 3]) {{
+                const b = box(x - 0.3, -0.6, x + 0.3, -0.4, "2 mm").bodies.item(0), first = root.bRepBodies.count
+                const made = follow(b, lines([0, 0], [w, 0], [w, h], [0, h], [0, 0]), `${{2 * n}}`, `${{x * 10}} mm / ${{n}}`, {both})
+                const last = root.bRepBodies.item(first + 2 * n - 2).boundingBox; wide.push(r3(last.maxPoint.x - last.minPoint.x)); made.deleteMe()
+            }}
+            return wide"#
+        ),
+    );
+    assert_eq!(wide, json!(vec![0.6; 24]));
+    // Where one begins without a corner it is no place of its own.
+    for at in [[0.0, 3.0], [-3.0, 0.0], [0.0, -3.0]] {
+        let script = format!("follow({}, whole(), '4', '2 * PI * 30 mm / 4', turned)", cube(at[0], at[1]));
+        moves(&script, &[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, -1.0, 0.0], [0.0, 0.0, 0.0, -1.0]]);
+    }
+    let slot = "curves((c) => { const l = c.sketchLines, a = c.sketchArcs, first = l.addByTwoPoints(point(0, 0, 0), point(4, 0, 0))
+        const turn = a.addByCenterStartSweep(point(4, 1, 0), first.endSketchPoint, Math.PI), back = l.addByTwoPoints(turn.endSketchPoint, point(0, 2, 0))
+        a.addByCenterStartSweep(point(0, 1, 0), back.endSketchPoint, Math.PI) }).sketchLines.item(0)";
+    moves(
+        &format!("follow({}, {slot}, '2', '80 mm + 2 * PI * 10 mm', turned)", cube(0.0, -0.4)),
+        &[[0.0, 0.0, 1.0, 0.0]],
+    );
+}
+
+/// From its start to its end, wherever the original is.
+#[test]
+fn copies_go_along_an_edge_as_it_runs() {
+    let said = told(
+        &open(),
+        &format!(
+            r#"{PATHS}const went = []
+            for (const h of ["10 mm", "-10 mm"]) {{
+                const plate = box(0, 0, 10, 4, h).bodies.item(0), low = h === "10 mm" ? 0 : -1
+                for (const [y, z] of [[0, low], [0, low + 1], [4, low], [4, low + 1]]) for (const x of [4, 5, 6]) {{
+                    const b = cube(x, 2), count = root.bRepBodies.count, made = follow(b, edge(plate, 5, y, z), "2", "20 mm")
+                    went.push(r3(at(root.bRepBodies.item(count))[0] - x)); made.deleteMe()
+                }}
+            }}
+            const plate = box(0, 9, 10, 13, "10 mm").bodies.item(0); chamfer([edge(plate, 0, 9, 0.5)], "5 mm")
+            try {{ follow(cube(5, 11), edge(plate, 5.25, 9, 0), "2", "20 mm"); went.push("made") }} catch (e) {{ went.push(e.message) }}
+            // From the middle to both sides the first one goes back.
+            const wide = box(20, 0, 30, 4, "10 mm").bodies.item(0), hole = box(24.8, 1, 25.2, 1.4, "10 mm", CUT)
+            follow(hole, edge(wide, 25, 4, 0), "4", "10 mm", both)
+            went.push(wide.faces.toArray().filter((f) => Math.abs(f.area - 0.4) < 1e-6 && f.geometry.normal.x > 0.5).map((f) => r3(f.centroid.x)).sort())
+            return went"#
+        ),
+    );
+    let ways = said.as_array().unwrap();
+    assert_eq!(ways[25], json!([23.8, 24.8, 25.8, 26.8]));
+    assert_eq!(
+        json!(ways[..24]),
+        json!([2, 2, 2, 2, 2, 2, -2, -2, -2, -2, -2, -2, -2, -2, -2, 2, 2, 2, 2, 2, 2, -2, -2, -2])
+    );
+    assert!(ways[24].as_str().is_some_and(|why| why.contains("does not know which way this edge runs")), "{said}");
+}
+
+/// Checks where the corners of the first body go in each of its copies.
+fn moves(script: &str, wanted: &[[f64; 4]]) {
+    let said = told(
+        &open(),
+        &format!(
+            r#"{PATHS}
+            const corners = (b) => b.vertices.toArray().map((v) => [v.geometry.x, v.geometry.y])
+            const made = {script}, all = root.bRepBodies.toArray()
+            return all.slice(-Math.round(made.quantity.value)).map(corners)"#
+        ),
+    );
+    let said: Vec<Vec<[f64; 2]>> = serde_json::from_value(said).unwrap();
+    let (was, copies) = said.split_first().unwrap();
+    assert_eq!(copies.len(), wanted.len(), "{script}");
+    for (copy, [x, y, cos, sin]) in copies.iter().zip(wanted) {
+        assert_eq!(copy.len(), was.len(), "{script}");
+        for [a, b] in was {
+            let to = [x + cos * a - sin * b, y + sin * a + cos * b];
+            let there = |p: &[f64; 2]| (p[0] - to[0]).hypot(p[1] - to[1]) < 1e-5;
+            assert!(copy.iter().any(there), "{script}: {to:?} in {copy:?}");
+        }
+    }
+}
+
+/// The box round all of what is repeated counts, and of a feature the whole of what it adds or takes away.
+#[test]
+fn copies_turn_by_the_middle_of_all_that_is_repeated() {
+    let follow = |what: &str, radius: u32, y: u32| {
+        format!(
+            r#"
+            const arc = curves((c) => c.sketchArcs.addByCenterStartSweep(point(0, {y}, 0), point({radius}, {y}, 0), 1.5)).sketchArcs.item(0)
+            const all = root.features.pathPatternFeatures, input = all.createInput(collection([{what}]), root.features.createPath(arc, true), value("2"), value("20 mm"), SPACING)
+            turned(input); all.add(input)"#
+        )
+    };
+    let [small, far] = ["box(2.9, 0.9, 3.1, 1.1, '2 mm')", "box(4.9, -0.1, 5.1, 0.1, '2 mm')"];
+    // Where a corner of what is repeated is, and where one of the copy then has to be. The turn was read to six
+    // decimals, and the farthest corner is 70 cm out.
+    let lands = |script: String, [a, b]: [f64; 2], [x, y, cos, sin]: [f64; 4]| {
+        let to = [x + cos * a - sin * b, y + sin * a + cos * b];
+        let count = "root.bRepBodies.toArray().flatMap((b) => b.vertices.toArray()).filter((v) => Math.hypot(v.geometry.x - at[0], v.geometry.y - at[1]) < 5e-5).length";
+        let said = told(&open(), &format!("{PATHS}{script}; return [[{a}, {b}], {to:?}].map((at) => {count} > 0)"));
+        assert_eq!(said, json!([true, true]), "{script}");
+    };
+    let bodies = follow(&format!("{small}.bodies.item(0), {far}.bodies.item(0)"), 3, 0);
+    lands(bodies, [5.1, 0.1], [-0.023166, 0.372104, 0.856518, 0.516117]);
+    let features = follow("box(3, 1, 4, 2, '10 mm'), box(4, 1, 6, 1.5, '10 mm', JOIN)", 3, 0);
+    lands(features, [6.0, 1.5], [-0.15395, 0.948683, 0.941104, 0.338118]);
+    let two = "(() => { const s = sketch(); rect(s, 40, 1, 41, 2); rect(s, 40, 60, 41, 61); return extrude(collection(s.profiles.toArray()), '5 mm') })()";
+    lands(follow(two, 6, 0), [41.0, 61.0], [-1.235523, 3.646884, 0.949244, -0.314539]);
+    // Half beside the plate it cuts, and half inside the one it is joined to.
+    let cut = format!("box(0, 0, 5, 9, '5 mm'); {}", follow("box(4, 1, 8, 2, '5 mm', CUT)", 6, 0));
+    lands(cut, [4.0, 2.0], [-0.179145, 1.455214, 0.996099, 0.08824]);
+    let boss = format!("box(0, 20, 5, 29, '10 mm'); {}", follow("box(4, 21, 8, 22, '5 mm', JOIN)", 6, 20));
+    lands(boss, [8.0, 22.0], [1.58565, 1.533228, 0.996099, 0.08824]);
+}
+
+/// Of features as well, and of components where their middle and the origin come to the same.
+#[test]
+fn holes_and_components_go_along_a_path() {
+    let holes = format!(
+        r#"{PATHS}
+        const plate = box(0, -1, 8, 8, "10 mm").bodies.item(0), s = root.sketches.addWithoutEdges(flat(plate, "z", true))
+        const middle = s.modelToSketchSpace(point(5, 1, 1)), i = root.features.holeFeatures.createSimpleInput(value("5 mm"))
+        i.setPositionBySketchPoint(s.sketchPoints.add(middle)); i.setDistanceExtent(value("5 mm"))
+        follow(root.features.holeFeatures.add(i), quarter(5), "3", "25 mm", turned)
+        return plate.faces.toArray().map((f) => f.geometry).filter((g) => g.objectType.endsWith("Cylinder")).map((g) => [g.origin.x, g.origin.y].map(r8)).sort((a, b) => b[0] - a[0])"#
+    );
+    assert_eq!(told(&open(), &holes), json!([[5, 1], [4.37771399, 3.42518085], [2.65791538, 5.27125765]]));
+    let said = told(
+        &open(),
+        &format!(
+            r#"{PATHS}{PARTS}
+            follow(bolt(0, 1, 0), bent(), "3", "25 mm")
+            return root.occurrences.toArray().map((o) => o.transform2).map((m) => [m.getCell(0, 3), m.getCell(1, 3), m.getCell(0, 0)].map(r8))"#
+        ),
+    );
+    assert_eq!(said, json!([[0, 1, 1], [2.5, 1, 1], [4, 2, 1]]));
+}
+
+#[test]
+fn what_is_not_known_of_a_path_is_refused() {
+    for (script, why) in [
+        ("follow(cube(0, 0), straight(), '3', '20 mm', (i) => { i.startPoint = 0.5 })", "begins further along"),
+        ("follow(cube(0, 0), straight(), '3', '20 mm', (i) => { i.isFlipDirection = true })", "along a path flipped"),
+        ("follow(cube(0, 0), straight(), '3', '-20 mm')", "cannot be below zero"),
+        ("follow(cube(0, 0), straight(), '0', '20 mm')", "A pattern of 0 is not possible"),
+        ("const b = rod(0, 0, 1, '10 mm').bodies.item(0); follow(b, b.edges.item(0), '3', '20 mm')", "round edge"),
+        (
+            "follow(cube(1, 1), lines([0, 0], [2, 0], [2, 2], [0, 2], [0, 0]), '3', '5 mm')",
+            "two parts of it are as near",
+        ),
+        ("follow(cube(0, 0), whole(), '3', '20 mm', turned)", "round the middle"),
+        ("follow(bolt(2, 0, 0), quarter(2), '2', '10 mm', turned)", "that turns, of parts"),
+        ("follow(bolt(0, 3, 0), whole(), '2', '10 mm')", "takes for the middle"),
+        (
+            "follow(cube(0, 0), curves(({ sketchLines: l }) => { const a = l.addByTwoPoints(point(3, 0, 0), point(0, 0, 0)); l.addByTwoPoints(a.startSketchPoint, point(3, 3, 0)) }).sketchLines.item(0), '3', '20 mm')",
+            "drawn on from where another ends",
+        ),
+        ("follow(cube(3, 1), lines([0, 0], [4, 0], [4, 4]), '3', '10 mm', turned)", "two parts of it are as near"),
+        (
+            "follow(cube(0.5, -0.5), lines([0, 0], [2, 0], [2, 2], [0, 2], [0, 0]), '4', '25 mm', turned)",
+            "turns on its first corner",
+        ),
+    ] {
+        let said =
+            told(&open(), &format!("{PATHS}{PARTS}try {{ {script}; return 'done' }} catch (x) {{ return x.message }}"));
+        assert!(said.as_str().is_some_and(|said| said.contains(why)), "{script}: {said}, wanted {why}");
+    }
+}

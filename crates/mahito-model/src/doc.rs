@@ -19,10 +19,10 @@ use crate::units::{Kind, Units};
 /// where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes, which they leave out,
 /// or with what is there for construction but planes parallel to an origin plane or a face, and what is built on it, a
 /// joint on a corner or on the origin of a part, a pattern or mirror of components, or of a fillet, chamfer, shell or
-/// combine, a pattern that leaves copies out, goes to both sides or has none in a row, which they do not know, or with
-/// a revolve or a curve from a file whose edges run as in Fusion, which they would turn round, or with a side of
-/// several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read.
-/// All others are of the first.
+/// combine, a pattern that leaves copies out, goes to both sides, along a path or has none in a row, which they do not
+/// know, or with a revolve or a curve from a file whose edges run as in Fusion, which they would turn round, or with a
+/// side of several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot
+/// read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -173,6 +173,7 @@ pub enum What {
     Mirror(Mirror),
     Rectangular(Rectangular),
     Circular(Circular),
+    Along(PathPattern),
     Sheet(Sheet),
     /// A component placed in another.
     Occurrence(Occurrence),
@@ -235,7 +236,8 @@ impl What {
     pub(crate) fn repeated(&self) -> &[String] {
         let (What::Mirror(Mirror { what, .. })
         | What::Rectangular(Rectangular { what, .. })
-        | What::Circular(Circular { what, .. })) = self
+        | What::Circular(Circular { what, .. })
+        | What::Along(PathPattern { what, .. })) = self
         else {
             return &[];
         };
@@ -250,7 +252,8 @@ impl What {
         match self {
             What::Mirror(Mirror { what: Repeated::Occurrences(ids), .. })
             | What::Rectangular(Rectangular { what: Repeated::Occurrences(ids), .. })
-            | What::Circular(Circular { what: Repeated::Occurrences(ids), .. }) => ids,
+            | What::Circular(Circular { what: Repeated::Occurrences(ids), .. })
+            | What::Along(PathPattern { what: Repeated::Occurrences(ids), .. }) => ids,
             _ => &[],
         }
     }
@@ -268,7 +271,8 @@ impl What {
             What::Combine(c) => std::iter::once(&mut c.target).chain(&mut c.tools).collect(),
             What::Mirror(Mirror { what: Repeated::Bodies(ids), .. })
             | What::Rectangular(Rectangular { what: Repeated::Bodies(ids), .. })
-            | What::Circular(Circular { what: Repeated::Bodies(ids), .. }) => ids.iter_mut().collect(),
+            | What::Circular(Circular { what: Repeated::Bodies(ids), .. })
+            | What::Along(PathPattern { what: Repeated::Bodies(ids), .. }) => ids.iter_mut().collect(),
             _ => self.participants_mut().into_iter().flatten().flatten().collect(),
         }
     }
@@ -300,6 +304,7 @@ impl What {
             What::Mirror(_) => "Mirror",
             What::Rectangular(_) => "R-Pattern",
             What::Circular(_) => "C-Pattern",
+            What::Along(_) => "PathPattern",
             What::Sheet(s) => s.word(),
             What::Occurrence(_) => "Component",
             What::Joint(j) => match j.motion {
@@ -831,6 +836,25 @@ pub struct Circular {
     pub impossible: bool,
 }
 
+/// Copies along a path, from where that begins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PathPattern {
+    pub what: Repeated,
+    /// Lines and arcs that connect, as for a sweep.
+    pub path: Vec<PathRef>,
+    pub count: Quantity,
+    pub distance: Quantity,
+    /// Whether the distance is that of the last copy and not the gap between two.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// Whether they go to both sides of the original.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symmetric: bool,
+    /// Whether the copies turn as the path does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Occurrence {
     /// The component placed here.
@@ -1032,7 +1056,7 @@ impl Document {
         let newest = |what: &What| match what {
             what if what.repeated().iter().any(again) || !what.repeated_parts().is_empty() => true,
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned),
-            What::Datum(_) => true,
+            What::Datum(_) | What::Along(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {
@@ -1495,6 +1519,10 @@ macro_rules! walk_quantities {
             What::Circular(p) => {
                 visit("countU", Kind::Scalar, & $($m)? p.count);
                 visit("TotalAngle", Kind::Angle, & $($m)? p.angle);
+            }
+            What::Along(p) => {
+                visit("countU", Kind::Scalar, & $($m)? p.count);
+                visit("PathPatternDelta", Kind::Length, & $($m)? p.distance);
             }
             What::Joint(j) => {
                 visit("Offset", Kind::Length, & $($m)? j.offset);

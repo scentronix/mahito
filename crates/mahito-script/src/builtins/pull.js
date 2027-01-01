@@ -524,6 +524,12 @@
       it.whole = f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType;
       return it;
     },
+    PathPatternFeature(component, f) {
+      if ((read(f, "startPoint") ?? 0) !== 0) cannot("a pattern that begins further along its path");
+      if (list(read(f, "suppressedElementsIds")).length > 0) cannot("a pattern with some of its elements left out");
+      const path = list(f.path).map(({ entity }) => curveOf(entity));
+      return { type: "along", what: repeated(f), path, count: quantity(f.quantity), distance: quantity(f.distance), whole: f.patternDistanceType === F.PatternDistanceType.ExtentPatternDistanceType, symmetric: read(f, "isSymmetric") === true, turned: read(f, "isOrientationAlongPath") === true };
+    },
     CircularPatternFeature(component, f) {
       const it = { type: "circular", what: repeated(f), axis: axisOf(component, f.axis), count: quantity(f.quantity), angle: quantity(f.totalAngle), symmetric: f.isSymmetric };
       const out = list(read(f, "suppressedElementsIds")), before = f.isSymmetric ? Math.floor(Math.round(f.quantity.value) / 2) : 0;
