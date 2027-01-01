@@ -193,7 +193,7 @@ impl Model {
     pub fn outline(&self) -> Json {
         let mut out = serde_json::to_value(&self.doc).unwrap_or_default();
         // They follow from the names, and what a body is made of is told with it.
-        for key in ["counters", "made_of", "copies"] {
+        for key in ["counters", "made_of", "copies", "numbers"] {
             out.as_object_mut().and_then(|map| map.remove(key));
         }
         for p in out.get_mut("parameters").and_then(Json::as_array_mut).into_iter().flatten() {

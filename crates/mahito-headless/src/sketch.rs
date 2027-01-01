@@ -1268,7 +1268,10 @@ impl State {
     }
 
     pub fn component_of(&self, feature: &str) -> String {
-        self.model.doc.feature(feature).map_or_else(|| mahito_model::doc::ROOT.to_owned(), |f| f.component.clone())
+        self.model
+            .doc
+            .feature(feature.split(':').next().unwrap_or_default())
+            .map_or_else(|| mahito_model::doc::ROOT.to_owned(), |f| f.component.clone())
     }
 }
 

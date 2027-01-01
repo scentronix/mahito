@@ -39,6 +39,21 @@ fn driven_to(prop: &str, to: f64) -> f64 {
     ((tenths + 1e-7_f64.copysign(tenths)).round() / 10.0).to_radians()
 }
 
+/// Whether an occurrence is one that a pattern made.
+fn is_copy(id: &str) -> bool {
+    id.contains(':')
+}
+
+/// The feature that an occurrence comes with.
+fn first_word(id: &str) -> &str {
+    id.split(':').next().unwrap_or_default()
+}
+
+fn copied(what: &str) -> Failure {
+    needs_fusion(&format!("{what} a part that a pattern made"))
+        .hint("Have the pattern make one less, and place that with `occurrences.addExistingComponent`.")
+}
+
 impl State {
     fn motion(&self, of: &MotionOf) -> Motion {
         match of {
@@ -58,10 +73,7 @@ impl State {
     }
 
     fn occurrence(&self, id: &str) -> Option<&Occurrence> {
-        match &self.model.doc.feature(id)?.what {
-            What::Occurrence(o) => Some(o),
-            _ => None,
-        }
+        self.model.doc.occurrence(id)
     }
 
     pub(crate) fn motion_class(&self, of: &MotionOf) -> &'static str {
@@ -75,8 +87,11 @@ impl State {
     /// The placements directly in a component, seen through a path that leads to it.
     pub(crate) fn children(&self, component: &str, path: &Path) -> Vec<Path> {
         let timeline = &self.model.doc.timeline[..self.model.marker()];
-        let mine = timeline.iter().filter(|f| f.component == component && matches!(f.what, What::Occurrence(_)));
-        mine.map(|f| path.iter().cloned().chain([f.id.clone()]).collect()).collect()
+        let mine = timeline.iter().filter(|f| f.component == component).flat_map(|f| match f.what {
+            What::Occurrence(_) => vec![f.id.clone()],
+            _ => self.model.copied_parts(f),
+        });
+        mine.map(|id| path.iter().cloned().chain([id]).collect()).collect()
     }
 
     pub fn descendants(&self, component: &str, path: &Path, out: &mut Vec<Path>) {
@@ -267,7 +282,7 @@ impl State {
             }
             "isGroundToParent" => return Ok(Some(grounded.into())),
             "isLightBulbOn" | "isVisible" => return Ok(Some(true.into())),
-            "timelineObject" => Obj::TimelineItem(id),
+            "timelineObject" => Obj::TimelineItem(first_word(&id).to_owned()),
             _ => return Ok(None),
         };
         Ok(Some(self.put(made)))
@@ -336,6 +351,7 @@ impl State {
             _ => return Err(anything()),
         };
         let occurrence = match &*path {
+            [one] if is_copy(one) => return Err(copied("A joint on")),
             [] if home == ROOT => None,
             [one] => Some(one.clone()),
             [] => {
@@ -412,6 +428,9 @@ impl State {
     pub(crate) fn set_assembly(&mut self, obj: &Obj, prop: &str, args: &Args) -> Got<bool> {
         let end = self.model.doc.timeline.len();
         match (obj, prop) {
+            (Obj::Occurrence(path), _) if path.last().is_some_and(|id| is_copy(id)) => {
+                return Err(copied("Moving or grounding"));
+            }
             (Obj::Component(id), "name") => {
                 let name = args.text(0)?;
                 if id == ROOT {
@@ -477,7 +496,18 @@ impl State {
                     self.can_be_pinned(id)?;
                 }
                 let on = args.flag(0, false);
+                let repeated = self.model.doc.timeline.iter().any(|f| f.what.repeated_parts().contains(id));
+                // Its copies keep what it was when they were made, which the document does not say.
+                if prop == "isGroundToParent" && repeated && self.occurrence(id).is_some_and(|o| o.grounded != on) {
+                    return Err(needs_fusion("Changing the `isGroundToParent` of a part that a pattern repeats")
+                        .hint("Set it before the pattern is made."));
+                }
                 let place = if prop.starts_with("transform") {
+                    if repeated {
+                        return Err(needs_fusion("Moving a part that a pattern repeats").hint(
+                            "Set its `initialTransform`, from just after it in the timeline, and its copies go along.",
+                        ));
+                    }
                     let place = self.rigid(args, 0)?;
                     // Given as seen from the root, kept as seen from its parent.
                     Some(self.frame_at(&path[..path.len() - 1]).inverse().then(&place))
@@ -638,7 +668,7 @@ impl State {
         let Some(first) = all.iter().find(|path| self.component_at(path) == component) else {
             return Some(Frame::WORLD);
         };
-        let there = first.iter().all(|id| self.model.doc.feature(id).is_some_and(|f| !f.suppressed));
+        let there = first.iter().all(|id| self.model.doc.feature(id).is_none_or(|f| !f.suppressed));
         there.then(|| self.frame_at(first))
     }
 
@@ -673,7 +703,8 @@ impl State {
     pub(crate) fn call_assembly(&mut self, obj: &Obj, name: &str, args: &Args) -> Got<Option<Value>> {
         match (obj, name) {
             (Obj::Occurrence(path), "deleteMe") => match path.last() {
-                Some(id) => self.delete_feature(id),
+                // A copy goes with the pattern that made it, and so with all others.
+                Some(id) => self.delete_feature(first_word(id)),
                 None => Ok(None),
             },
             (Obj::Occurrence(path), "createForAssemblyContext") => {
@@ -730,7 +761,7 @@ impl State {
                     What::Occurrence(o) if o.places == places => Some((f, o)),
                     _ => None,
                 });
-                let number = others.clone().map(|(_, o)| o.number).max().unwrap_or(0) + 1;
+                let number = self.model.doc.next_number(&places);
                 // As Fusion has it: the first part in a component is grounded, but a copy only if its source is now.
                 let source = others.clone().next();
                 let grounded = source.map_or(first, |(_, o)| o.grounded);

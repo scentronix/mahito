@@ -184,7 +184,7 @@
     return all.length === 1 ? all[0] : collection(all);
   };
   const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];
-  const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : what.features.map((id) => done.get(id)));
+  const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : (what.features ?? what.occurrences).map((id) => done.get(id)));
 
   // --- sketches ------------------------------------------------------------------------------
 

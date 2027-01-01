@@ -1045,7 +1045,7 @@ impl State {
         match obj {
             Obj::Component(id) if id == mahito_model::doc::ROOT => Some(doc.name.clone()),
             Obj::Component(id) => doc.component(id).map(|c| c.name.clone()),
-            Obj::Occurrence(path) => doc.feature(path.last()?).map(|f| doc.feature_name(f)),
+            Obj::Occurrence(path) => doc.occurrence_name(path.last()?),
             Obj::Body(_, id) => doc.bodies.get(&**id).cloned(),
             Obj::Sketch(id)
             | Obj::Feature(id)
@@ -1067,7 +1067,7 @@ impl State {
         let doc = &self.model.doc;
         match obj {
             Obj::Component(id) => doc.component(id).is_some(),
-            Obj::Occurrence(path) => path.iter().all(|id| doc.feature(id).is_some()),
+            Obj::Occurrence(path) => path.iter().all(|id| self.model.has_occurrence(id)),
             Obj::Body(_, id) => self.model.body(id).is_some(),
             Obj::Face(site, i) => self.current_face(site, *i).is_ok(),
             Obj::Edge(site, i) => self.current_edge(site, *i).is_ok(),

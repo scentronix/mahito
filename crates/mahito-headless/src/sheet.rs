@@ -222,6 +222,8 @@ impl State {
                     of.iter().all(|one| self.known_sheet(one) == Some(first)).then_some(first)
                 }
                 Repeated::Features(of) => (!of.iter().any(|id| sheet(id))).then_some(false),
+                // It makes no bodies.
+                Repeated::Occurrences(_) => Some(false),
             },
             // A piece is what it was cut from.
             _ => doc.cut_from(body).map_or(Some(false), |whole| self.known_sheet(whole)),
