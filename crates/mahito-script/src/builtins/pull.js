@@ -509,8 +509,7 @@
       type: "combine", target: body(f.targetBody), tools: list(f.toolBodies).map(body), operation: operation(f.operation), keep: f.isKeepToolBodies,
     }),
     MirrorFeature(component, f) {
-      if (read(f, "isCombine")) cannot("a mirror that joins the halves");
-      return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane) };
+      return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane), combine: read(f, "isCombine") === true };
     },
     RectangularPatternFeature(component, f) {
       const row = (axis, count, distance, symmetric) => {

@@ -22,11 +22,11 @@ use crate::units::{Kind, Units};
 /// pattern goes, which they leave out, or with what is there for construction but planes parallel to an origin plane or
 /// a face, and what is built on it, a joint on a corner or on the origin of a part, a pattern or mirror of components,
 /// or of a fillet, chamfer, shell or combine, a pattern that leaves copies out, goes to both sides, along a path or has
-/// none in a row, a circle whose angle none can have, which they do not know, or with a joint that they have beside the
-/// middle of a face, or with a curve from a file that looks down or an edge that runs as in Fusion, which they would
-/// turn round, or with a chain of joints that is driven as in Fusion, which they would put elsewhere, or with a side of
-/// several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read.
-/// All others are of the first.
+/// none in a row, a circle whose angle none can have, or a mirror that joins, which they do not know, or with a joint
+/// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
+/// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
+/// elsewhere, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet
+/// metal, which they cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -781,6 +781,9 @@ pub enum Repeated {
 pub struct Mirror {
     pub what: Repeated,
     pub plane: PlaneRef,
+    /// Whether each body becomes one with its image.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub combine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1135,6 +1138,7 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) | What::Along(_) => true,
             What::Revolve(r) => constructed(&r.axis),
+            What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {
                 let new = |row: &Row| {
