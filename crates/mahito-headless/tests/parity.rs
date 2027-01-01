@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use mahito_headless::Headless;
 use mahito_model::doc::{Motion, Operation, Way, What};
@@ -118,6 +118,29 @@ fn only_bodies_of_the_same_volume_change_places() {
     assert_eq!(in_order(&steps, &json!([body(1.0, 7.0, 1), body(1.0, 8.0, 2)])), steps);
 }
 
+/// Leave to run a case. There are as many as there are cores, for all the tests here together: a script has two
+/// minutes, however many others it shares them with.
+struct Turn;
+
+static TAKEN: Mutex<usize> = Mutex::new(0);
+static GIVEN_BACK: Condvar = Condvar::new();
+
+impl Turn {
+    fn wait() -> Turn {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        *GIVEN_BACK.wait_while(taken, |taken| *taken >= cores).unwrap_or_else(PoisonError::into_inner) += 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TAKEN.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        GIVEN_BACK.notify_one();
+    }
+}
+
 /// Runs every case and hands its name, model and report to `check`, which answers what is wrong.
 fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
@@ -149,7 +172,11 @@ fn every_case(check: impl Fn(&str, &Headless, &Value) -> String + Sync) {
         }
     };
     let wrong: Vec<String> = std::thread::scope(|scope| {
-        let running: Vec<_> = cases.iter().map(|case| scope.spawn(|| run(case))).collect();
+        let in_turn = |case| {
+            let _turn = Turn::wait();
+            run(case)
+        };
+        let running: Vec<_> = cases.iter().map(|case| scope.spawn(move || in_turn(case))).collect();
         running
             .into_iter()
             .map(|t| t.join().unwrap_or_else(|_| "a case panicked\n".into()))
