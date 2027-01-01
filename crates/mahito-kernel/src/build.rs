@@ -716,8 +716,8 @@ impl Ends {
 }
 
 /// Tells the sides of a sweep that comes back into the plane it began in where the edges at its two ends are. `rings`
-/// has the points of the profile there.
-pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings: [&[V3]; 2]) {
+/// has the points of the profile there, and `rank` is that of the end.
+pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings: [&[V3]; 2], rank: i32) {
     let Some((flat, _)) = faces.iter().find_map(|f| f.settled) else { return };
     if rings[1].iter().any(|p| flat.dist(*p).abs() > WELD) {
         return;
@@ -727,7 +727,7 @@ pub(crate) fn note_back(faces: &mut [Face], outline: &[Vec<(V2, usize)>], rings:
         for i in 0..points.len() {
             let face = &mut faces[points[i].1];
             if face.settled.is_some() {
-                let back = face.back.get_or_insert(Back { start: Vec::new(), end: Vec::new(), left: true });
+                let back = face.back.get_or_insert(Back { start: Vec::new(), end: Vec::new(), left: rank > 0 });
                 for (edge, ring) in [&mut back.start, &mut back.end].into_iter().zip(rings) {
                     edge.extend([ring[base + i], ring[base + (i + 1) % points.len()]]);
                 }
@@ -1189,6 +1189,7 @@ pub fn revolve(
         }
     }
     // The caps in the order of the ends, whichever way it turned.
+    let far = ends.ranks[1];
     let ends = Ends {
         ranks: if turning.dot(axis.z) < 0.0 { [ends.ranks[1], ends.ranks[0]] } else { ends.ranks },
         ..ends.clone()
@@ -1203,7 +1204,7 @@ pub fn revolve(
         let sides_of: Vec<Vec<(V2, usize)>> =
             outline.iter().map(|l| l.iter().map(|(p, curve, _)| (*p, faces_of[*curve][0])).collect()).collect();
         let (low, high) = (ring(0), ring(steps));
-        note_back(&mut faces, &sides_of, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] });
+        note_back(&mut faces, &sides_of, if turning.dot(axis.z) < 0.0 { [&high, &low] } else { [&low, &high] }, far);
     }
     let solid = Solid { points: pool.points, facets, faces }.dissolve();
     solid.check()?;

@@ -330,6 +330,12 @@ pub(crate) struct Tool {
 }
 
 impl Tool {
+    /// Whether the edges at its two ends ran on the other side of a mirror as they do on this one, up to 0.1.4.
+    fn ends_were_unturned(&self) -> bool {
+        let full = std::f64::consts::TAU - 1e-9;
+        matches!(&self.shape, Recipe::Turned { sweep, ends: Ends { ways: Ways::Settled(_), .. }, .. } if sweep.abs() < full)
+    }
+
     /// Whether an edge can run another way than up to 0.1.4, as far as that can be told without making it. Of what is
     /// joined or is in common with a body it is taken for granted, as it depends on the faces that meet.
     fn may_run_otherwise(&self) -> bool {
@@ -459,8 +465,7 @@ impl Recipe {
                 (moved, profile.clone())
             }
         };
-        // The edges of a reflection run as those of what it reflects do in the mirror. Those of a turned
-        // one do so by turning the other way.
+        // The edges of a reflection run as those of what it reflects do in the mirror.
         let swapped = |e: Ends| if mirrored { Ends { ranks: e.ranks.map(|rank| -rank), ..e } } else { e };
         match self {
             Recipe::Prism { plane, profile, from, to, taper, ends: e } => {
@@ -471,18 +476,24 @@ impl Recipe {
             Recipe::Turned { axis, profile, start, sweep, ends: e, up: own } => {
                 let moved = by.then(axis);
                 let (axis, sign) = if mirrored { (Frame { y: -moved.y, ..moved }, -1.0) } else { (moved, 1.0) };
+                // Those at the ends of an older one all run as they do on the other side.
+                let ends = if let Ways::Old = e.ways { ends(e) } else { swapped(ends(e)) };
                 Recipe::Turned {
                     axis,
                     profile: relabel(profile.clone()),
                     start: sign * start,
                     sweep: sign * sweep,
-                    ends: ends(e),
+                    ends,
                     up: up(*own),
                 }
             }
             Recipe::Swept { plane, profile, path, at, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
-                let ends = swapped(ends(e));
+                let mut ends = swapped(ends(e));
+                // What is told of a side is told by its name in the profile, which stays.
+                if let (Ways::Settled(told), Ways::Settled(own)) = (&mut ends.ways, &e.ways) {
+                    told.iter_mut().zip(own).for_each(|((name, _), (own, _))| *name = own.clone());
+                }
                 // The names in the path come last in the labels of the sides.
                 Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
             }
@@ -1089,6 +1100,7 @@ impl Model {
             images: BTreeMap::new(),
             fresh: BTreeSet::new(),
             places: Vec::new(),
+            unturned: false,
             left_out: BTreeSet::new(),
             spare: BTreeSet::new(),
             spares: Vec::new(),
@@ -1136,7 +1148,8 @@ impl Model {
                     Work { step: before.clone(), feature: id, asleep: true, ..self.work(&feature.component) };
                 // One that lacks its profile could not be made by an older Mahito either.
                 let _ = work.run(&mut feature.what);
-                let (otherwise, elsewhere) = (work.otherwise || work.unsure, work.elsewhere);
+                let turned = work.changed().any(|b| b.solid.runs_otherwise());
+                let (otherwise, elsewhere) = (work.otherwise || work.unsure || turned, work.elsewhere);
                 let feature = &mut self.doc.timeline[i];
                 (feature.otherwise, feature.elsewhere) = (otherwise, elsewhere);
             }
@@ -1759,6 +1772,8 @@ pub(crate) struct Work<'a> {
     unsure: bool,
     /// It is suppressed: nothing comes of it but that.
     asleep: bool,
+    /// It is a mirror of up to 0.1.4, see [`Mirror::forward`].
+    unturned: bool,
     /// The how manieth copies are left out of the pattern, and the ids of the bodies they would have made: all
     /// others are called as if those were there.
     left_out: BTreeSet<usize>,
@@ -3661,6 +3676,7 @@ impl Work<'_> {
                         let k = self.step.bodies.len() + self.spare.len();
                         for face in &mut copy.faces {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
+                            face.mirrored &= !self.unturned;
                         }
                         self.copy_threads(id, by, &format!("#{}.{k}", self.feature))?;
                         let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
@@ -3690,6 +3706,7 @@ impl Work<'_> {
                         }
                         let mark = format!("#{}.{}", self.feature, k + 1);
                         self.step.output.threads.extend(output.threads.iter().map(|w| w.copied(by, &mark)));
+                        self.otherwise |= by.is_mirrored() && output.tools.iter().any(Tool::ends_were_unturned);
                         tools.extend(output.tools.iter().map(|t| Tool {
                             shape: t.shape.moved(by, &mark),
                             copy: Some((id.clone(), k)),

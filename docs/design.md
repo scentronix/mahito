@@ -435,8 +435,9 @@ of its features. Some of what all that settled:
   lost it, and is listed in `issues`: it could mean another now.
 - Where all of an end of one body is joined to all of an end of another, the round edge between them runs as it did on
   the one that was there first, and those at the new end run as they did on the other.
-- The round edges of a mirrored feature run as those of the first do in the mirror. A joint on one looks the way
-  it runs, so it stands as in the mirror too.
+- All edges of a mirrored body run as those of the first do in the mirror, and so do those of a mirrored feature that
+  makes a body. One that changes a body, such as a fillet or a cut, is made anew there, edges and all. A joint on a
+  round edge looks the way it runs, so it stands as in the mirror too.
 - The x axis of a joint on a face or a round edge follows from the way z that it looks: Z if z lies along X, X if z
   is square to X, and otherwise X laid into the plane and turned round.
 - A joint takes its steps in one order, from the frame of its second part: motion, offset, angle, flip. So the
@@ -560,7 +561,8 @@ of its features. Some of what all that settled:
   rim later still runs as a hole, and one from the rim that becomes a hole as it was drawn. A push or a pull makes the
   feature anew, so there it can run the other way. Of a feature from several profiles that touch, Mahito does not
   know what a curve on the rim was drawn as once it is a hole.
-- A document of up to 0.1.4 keeps its edges the way they ran there, for its joints, patterns and planes to stay.
+- A document of up to 0.1.4 keeps its edges the way they ran there, for its joints, patterns and planes to stay. Only
+  the rims of an extrusion that is mirrored as a feature run as in the mirror there too, and a joint on one with them.
 - `push` looks which way each edge that something is on runs in Fusion. If that is the other, as of many in a document
   of up to 0.1.4 and of a few in any other, it turns the angle or distance of a pattern on it round, and flips a joint
   or turns its offset, angle and motion round, for all to come to the same place.

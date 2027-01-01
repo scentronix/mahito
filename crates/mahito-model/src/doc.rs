@@ -140,10 +140,10 @@ pub struct Feature {
     pub component: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
-    /// Whether an edge of a body it made or changed runs another way than up to 0.1.4 because its profile says so, as
-    /// was found when it was last worked out, or whether its copies turn another way about a round face, or whether the
-    /// parts of a joint stand elsewhere as it is driven. Of one that is suppressed or fails, whether that may be so. What
-    /// other changes since then turned round does not count, as in a mirror or where a join makes two ends one.
+    /// Whether an edge of a body it made or changed runs another way than up to 0.1.4 because its profile or a mirror
+    /// says so, as was found when it was last worked out, or whether its copies turn another way about a round face, or
+    /// whether the parts of a joint stand elsewhere as it is driven. Of one that is suppressed or fails, whether that may
+    /// be so. What other changes since then turned round does not count, as where a join makes two ends one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otherwise: bool,
     /// Whether a joint sits elsewhere on a face than up to 0.1.4, or may do so.
@@ -223,12 +223,13 @@ impl What {
     }
 
     /// Whether its edges run, its copies turn or its ends sit as in Fusion: see [`Extrude::forward`],
-    /// [`Circular::forward`] and [`JointEnd::centred`].
+    /// [`Mirror::forward`], [`Circular::forward`] and [`JointEnd::centred`].
     pub(crate) fn is_forward(&self) -> bool {
         match self {
             What::Extrude(Extrude { forward, .. })
             | What::Revolve(Revolve { forward, .. })
             | What::Sweep(Sweep { forward, .. })
+            | What::Mirror(Mirror { forward, .. })
             | What::Circular(Circular { forward, .. }) => *forward,
             What::Joint(j) => j.one.centred || j.two.centred,
             _ => false,
@@ -785,6 +786,10 @@ pub struct Mirror {
     /// Whether each body becomes one with its image.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub combine: bool,
+    /// Whether all edges of a mirrored body run as in the mirror. In one of up to 0.1.4 some between two sides run as
+    /// they do on the other side. The edges of a mirrored feature go by the mark of that feature.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

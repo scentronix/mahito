@@ -517,7 +517,7 @@
       type: "combine", target: body(f.targetBody), tools: list(f.toolBodies).map(body), operation: operation(f.operation), keep: f.isKeepToolBodies,
     }),
     MirrorFeature(component, f) {
-      return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane), combine: read(f, "isCombine") === true };
+      return { type: "mirror", what: repeated(f), plane: planeOf(component, f.mirrorPlane), combine: read(f, "isCombine") === true, forward: true };
     },
     RectangularPatternFeature(component, f) {
       const row = (axis, count, distance, symmetric) => {

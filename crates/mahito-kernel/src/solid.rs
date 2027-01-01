@@ -52,6 +52,8 @@ pub struct Face {
     /// Where a side face was swept to: along a line, or about an axis by the right hand. The
     /// edges between two sides run the same way. Zero where that is for the other side to say.
     pub run: V3,
+    /// Whether it was reflected since. What goes round by the right hand about `run` then goes by the left.
+    pub mirrored: bool,
     /// The plane a side face was swept from, as the end in it looks, and whether its edge there runs
     /// counter-clockwise round that end, whatever the ranks say. Only where [`crate::Ways`] settles that, or where it
     /// follows from the edge of another side.
@@ -104,6 +106,7 @@ impl Face {
             label,
             rank: 0,
             run: V3::ZERO,
+            mirrored: false,
             settled: None,
             back: None,
             halves: Vec::new(),
@@ -411,6 +414,7 @@ impl Solid {
                         surface: f.surface.moved(by),
                         rank,
                         run: by.dir(f.run),
+                        mirrored: f.mirrored != mirrored,
                         settled,
                         back,
                         halves,
