@@ -1,10 +1,14 @@
 //! Which way the rows of a rectangular pattern go, and where that puts its copies.
 
+use mahito_kernel::{Shape, nearest};
+
 use super::*;
 use crate::doc::Way;
 
 /// How near to the middle of a line another may cross it for both ends to be equally far.
 const HALFWAY: f64 = 1e-6;
+
+const TOUCHES: &str = "Joining a body to an image that it only touches in a point or along an edge";
 
 /// Which way a row of a pattern goes.
 #[derive(Clone, Debug)]
@@ -50,6 +54,71 @@ impl Model {
 }
 
 impl Work<'_> {
+    pub(super) fn mirror(&mut self, m: &mut Mirror) -> Result<()> {
+        let plane = self.plane(&mut m.plane)?;
+        let across = Frame::mirror(plane.o, plane.z);
+        let unknown = |what: &str| Err(ModelError::needs_fusion(&format!("Joining {what} with `isCombine`")));
+        let ids = match &m.what {
+            Repeated::Bodies(ids) if m.combine => ids.clone(),
+            Repeated::Features(_) if m.combine => return unknown("features to their images"),
+            what => return self.repeat(what, vec![([1, 0], across)]),
+        };
+        // Each body becomes one with its own image.
+        let (mut wholes, mut apart, mark) = (Vec::new(), 0, format!("#{}.1", self.feature));
+        for id in &ids {
+            let body = self.body(id)?.solid.clone();
+            let mut image = body.moved(&across);
+            for face in &mut image.faces {
+                face.label = format!("{}{mark}", face.label).into();
+            }
+            let image = Arc::new(image);
+            let whole = self.made(Job::Combined(body.clone(), image.clone(), Op::Union)).map_err(|e| {
+                // Fusion makes one body of what only touches, which would have no thickness there.
+                if e.code == "MODEL_ERROR" { ModelError::needs_fusion(TOUCHES) } else { e }
+            })?;
+            let whole = whole.solid.clone();
+            if lumps(&whole).len() > 1 {
+                let shape = |solid: &Arc<Solid>| Shape::new(self.boundary(solid), mahito_kernel::Extent::Whole);
+                if nearest(&shape(&body), &shape(&image), 1e-6).is_some() {
+                    return Err(ModelError::needs_fusion(TOUCHES));
+                }
+                apart += 1;
+            }
+            wholes.push(whole);
+        }
+        if apart > 0 {
+            if apart < ids.len() {
+                return unknown("only some of the bodies to their images");
+            }
+            self.repeat(&m.what, vec![([1, 0], across)])?;
+            let message = "What it mirrors does not become one with its image, so both are bodies of their own.";
+            self.step.issue = Some(ModelError { warning: true, ..ModelError::model(message) });
+            return Ok(());
+        }
+        if let Some((first, others)) = wholes.split_first() {
+            let mut all = first.clone();
+            for other in others {
+                all = self.made(Job::Combined(all, other.clone(), Op::Union))?.solid.clone();
+            }
+            if lumps(&all).len() < ids.len() {
+                return unknown("bodies that touch the images of others");
+            }
+        }
+        for (id, whole) in ids.iter().zip(&wholes) {
+            let known = self.step.output.threads.len();
+            self.copy_threads(id, &across, &mark)?;
+            // Where a face goes on in its image the two are one, with the name of the first.
+            let is_there = |name: &str| whole.faces.iter().any(|face| *face.label == *name);
+            for name in self.step.output.threads[known..].iter_mut().flat_map(|thread| &mut thread.faces) {
+                if !is_there(name) {
+                    name.truncate(name.len() - mark.len());
+                }
+            }
+            self.replace(id, lumps(whole));
+        }
+        Ok(())
+    }
+
     pub(super) fn rectangular(&mut self, p: &mut Rectangular) -> Result<()> {
         for row in p.rows_mut().filter(|row| matches!(row.axis, AxisRef::Face(_))) {
             if self.lofted(&mut row.axis)?.is_some() {

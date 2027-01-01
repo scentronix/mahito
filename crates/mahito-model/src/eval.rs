@@ -2022,10 +2022,7 @@ impl Work<'_> {
             What::Mirror(Mirror { what: Repeated::Occurrences(_), .. }) => {
                 Err(ModelError::needs_fusion("Mirroring a component"))
             }
-            What::Mirror(m) => {
-                let plane = self.plane(&mut m.plane)?;
-                self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
-            }
+            What::Mirror(m) => self.mirror(m),
             What::Rectangular(p) => self.rectangular(p),
             What::Along(p) => self.path_pattern(p),
             What::Circular(p) => {
@@ -3581,13 +3578,7 @@ impl Work<'_> {
                         for face in &mut copy.faces {
                             face.label = format!("{}#{}.{k}", face.label, self.feature).into();
                         }
-                        let on = self.body(id)?;
-                        let is_on = |w: &&ThreadPlace| {
-                            w.component == self.component && w.round(&on).iter().any(|(name, ..)| w.has(name))
-                        };
-                        let mark = format!("#{}.{k}", self.feature);
-                        let threads = self.step.threads.iter().filter(is_on).map(|w| w.copied(by, &mark));
-                        self.step.output.threads.extend(threads);
+                        self.copy_threads(id, by, &format!("#{}.{k}", self.feature))?;
                         let copy = self.new_body(Lump::new(Arc::new(copy)), Some(id));
                         self.copied.insert(copy, (id.clone(), nth));
                     }
@@ -3625,6 +3616,16 @@ impl Work<'_> {
                 self.apply(tools)
             }
         }
+    }
+
+    /// The threads on a body come along with a copy of it, whose faces have this after their names.
+    fn copy_threads(&mut self, id: &str, by: &Frame, mark: &str) -> Result<()> {
+        let on = self.body(id)?;
+        let is_on =
+            |w: &&ThreadPlace| w.component == self.component && w.round(&on).iter().any(|(name, ..)| w.has(name));
+        let threads = self.step.threads.iter().filter(is_on).map(|w| w.copied(by, mark));
+        self.step.output.threads.extend(threads);
+        Ok(())
     }
 
     /// Why there is nothing of a feature to repeat.

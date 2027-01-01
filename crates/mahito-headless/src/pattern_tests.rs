@@ -590,6 +590,49 @@ fn a_copied_edge_is_rounded_over_its_whole_length() {
     assert!(thin.as_str().is_some_and(|why| why.contains("does not reach the middle")), "{thin}");
 }
 
+/// An older Mahito says that it needs a newer one, and does not leave out what it does not know.
+#[test]
+fn what_is_new_of_patterns_writes_the_fifth_format() {
+    for (made, format) in [
+        ("row([cube()], X, '2', '20 mm')", 1),
+        ("row([cube()], X, '2', '20 mm', both)", 5),
+        ("row([cube()], X, '0', '20 mm')", 5),
+        ("ring([cube()], '3')", 1),
+        ("without(ring([cube()], '3'), [1])", 5),
+        ("ring([bolt(2, 0, 0)], '3')", 5),
+        ("mirrored([box(0, 0, 1, 1, '10 mm').bodies.item(0)], root.yZConstructionPlane)", 1),
+        ("mirrored([box(0, 0, 1, 1, '10 mm').bodies.item(0)], root.yZConstructionPlane, true)", 5),
+    ] {
+        let script = format!(
+            "{{ {PARTS} const mirrored = (what, plane, joins = false) => {{ const all = root.features.mirrorFeatures, i = all.createInput(collection(what), plane); i.isCombine = joins; return all.add(i) }}
+             {SIDES}{made} }} return 0"
+        );
+        let host = open();
+        told(&host, &script);
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{made}: {}", &text[..20]);
+    }
+    // Of rows that go as they are drawn only those are new that go to both sides, leave out copies or have none.
+    let host = open();
+    told(&host, &format!("{SIDES}design.userParameters.add('n', value('3'), '', ''); row([cube()], X, 'n', '20 mm')"));
+    let format = |change: &dyn Fn(&mut Rectangular)| {
+        let mut doc = host.model().doc;
+        for feature in &mut doc.timeline {
+            if let What::Rectangular(p) = &mut feature.what {
+                p.one.way = Way::Drawn;
+                change(p);
+            }
+        }
+        doc.to_json()[14..15].to_owned()
+    };
+    assert_eq!(format(&|_| ()), "1");
+    assert_eq!(format(&|p| p.one.symmetric = true), "5");
+    assert_eq!(format(&|p| p.without = vec![[1, 0]]), "5");
+    assert_eq!(format(&|p| p.one.count.expression = "0".into()), "5");
+    assert_eq!(format(&|p| p.one.count.expression = "n - 3".into()), "5");
+    assert_eq!(format(&|p| p.one.count.expression = "0.6".into()), "1");
+}
+
 /// Fusion does not turn a circle further than once round either. A document in which one does keeps its shape.
 #[test]
 fn a_circle_goes_round_once_at_most() {
@@ -1241,4 +1284,107 @@ fn what_is_not_known_of_a_path_is_refused() {
             told(&open(), &format!("{PATHS}{PARTS}try {{ {script}; return 'done' }} catch (x) {{ return x.message }}"));
         assert!(said.as_str().is_some_and(|said| said.contains(why)), "{script}: {said}, wanted {why}");
     }
+}
+
+/// Each body with its own image, or both apart with a warning.
+#[test]
+fn a_mirror_joins_a_body_to_its_image() {
+    let mirrored = |bodies: &str, plane: &str| {
+        told(
+            &open(),
+            &format!(
+                r#"
+                const made = [{bodies}].map((f) => f.bodies.item(0)), all = root.features.mirrorFeatures
+                const input = all.createInput(collection(made), {plane}); input.isCombine = true
+                let f; try {{ f = all.add(input) }} catch (e) {{ return e.message }}
+                return [f.healthState, f.isCombine, root.bRepBodies.toArray().map((b) => [b.name, r3(b.volume), at(b), b.faces.count])]"#
+            ),
+        )
+    };
+    let across = "root.yZConstructionPlane";
+    for touching in ["box(0, 0, 2, 1, '10 mm')", "box(-0.5, 0, 2, 1, '10 mm')"] {
+        assert_eq!(mirrored(touching, across), json!([0, true, [["Body1", 4, [0, 0.5, 0.5], 6]]]));
+    }
+    assert_eq!(
+        mirrored("box(0, 0, 2, 1, '10 mm'), box(0, 2, 2, 3, '10 mm')", across),
+        json!([0, true, [["Body1", 4, [0, 0.5, 0.5], 6], ["Body2", 4, [0, 2.5, 0.5], 6]]])
+    );
+    assert_eq!(
+        mirrored("box(1, 0, 2, 1, '10 mm')", "made[0].faces.toArray().find((f) => f.centroid.x > 1.9)"),
+        json!([0, true, [["Body1", 2, [2, 0.5, 0.5], 6]]])
+    );
+    assert_eq!(
+        mirrored("box(1, 0, 2, 1, '10 mm')", across),
+        json!([1, true, [["Body1", 1, [1.5, 0.5, 0.5], 6], ["Body2", 1, [-1.5, 0.5, 0.5], 6]]])
+    );
+    let some = mirrored("box(0, 0, 2, 1, '10 mm'), box(1, 2, 2, 3, '10 mm')", across);
+    assert!(some.as_str().is_some_and(|why| why.contains("only some of the bodies")), "{some}");
+    let others = mirrored("box(0, 0, 2, 1, '10 mm'), box(-3, 1, 0.5, 2, '10 mm')", across);
+    assert!(others.as_str().is_some_and(|why| why.contains("touch the images of others")), "{others}");
+    // One body in Fusion, whose two halves only meet on the plane.
+    for (corners, turns) in [("[[0, 0], [2, -1], [2, 1]]", false), ("[[0, 0], [2, 0], [2, 1]]", true)] {
+        let made = if turns {
+            "(() => { const all = root.features.revolveFeatures, i = all.createInput(prof(s), root.xConstructionAxis, NEW); i.setAngleExtent(false, value('360 deg')); return all.add(i) })()"
+        } else {
+            "extrude(prof(s), '10 mm')"
+        };
+        let touching = mirrored(
+            &format!(
+                "(() => {{ const s = sketch(), [a, b, c] = {corners}.map(([x, y]) => point(x, y, 0)), one = line(s, a, b), two = line(s, one.endSketchPoint, c)
+                 line(s, two.endSketchPoint, one.startSketchPoint); return {made} }})()"
+            ),
+            across,
+        );
+        assert!(touching.as_str().is_some_and(|why| why.contains("only touches")), "{touching}");
+    }
+}
+
+/// A rod that is made longer has the thread on both halves, for `ma interference` to find the nuts on it. Its image
+/// goes on in it, or is a piece of its own at the other side of a block.
+#[test]
+fn a_joined_image_has_the_threads_of_its_body() {
+    let nuts = |low: &str, more: &str| {
+        told(
+            &open(),
+            &format!(
+                r#"
+                const level = (z) => {{ const all = root.constructionPlanes, i = all.createInput(); i.setByOffset(root.xYConstructionPlane, value(z)); return all.add(i) }}
+                const round = (z, r) => {{ const s = sketch(level(z)); circle(s, 0, 0, r); return s }}
+                const bar = extrude(prof(round("{low}", 0.25)), "20 mm").bodies.item(0), threads = root.features.threadFeatures; {more}
+                threads.add(threads.createInput(barrel(bar, 0.25), screw("M5x0.8", "6g", false)))
+                const all = root.features.mirrorFeatures, input = all.createInput(collection([bar]), root.xYConstructionPlane); input.isCombine = true; all.add(input)
+                for (const z of ["12 mm", "-20 mm"]) {{
+                    const s = round(z, 0.5); circle(s, 0, 0, 0.2)
+                    const nut = extrude(s.profiles.toArray().find((p) => p.profileLoops.count === 2), "8 mm").bodies.item(0)
+                    threads.add(threads.createInput(barrel(nut, 0.2), screw("M5x0.8", "6H", true)))
+                }}
+                const {{ overlaps, threads: shared }} = ma.interference(); return [root.bRepBodies.count, overlaps.length, shared.map((t) => r3(t.length))]"#
+            ),
+        )
+    };
+    assert_eq!(nuts("0 mm", ""), json!([3, 0, [0.8, 0.8]]));
+    assert_eq!(nuts("10 mm", r#"box(-1, -1, 1, 1, "10 mm", JOIN)"#), json!([3, 0, [0.8, 0.8]]));
+}
+
+/// Its edges run as those of an image that stays a body of its own.
+#[test]
+fn an_arc_that_looks_down_does_so_in_a_joined_image() {
+    let runs = |joins: bool| {
+        told(
+            &open(),
+            &format!(
+                r#"
+                const s = sketch(), arc = s.sketchCurves.sketchArcs.addByCenterStartEnd(point(1, 1, 0), point(1, 2, 0), point(1, 0, 0), C.Vector3D.create(0, 0, -1))
+                const low = line(s, arc.endSketchPoint, point(0, 0, 0)), side = line(s, low.endSketchPoint, point(0, 2, 0)); line(s, side.endSketchPoint, arc.startSketchPoint)
+                const f = root.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW), all = root.features.mirrorFeatures
+                const input = all.createInput(collection([f.bodies.item(0)]), root.yZConstructionPlane); input.isCombine = {joins}; all.add(input)
+                const arcs = root.bRepBodies.toArray().flatMap((b) => b.edges.toArray()).map((e) => e.geometry).filter((g) => g.objectType.endsWith("Arc3D"))
+                return [root.bRepBodies.count, arcs.map((g) => [g.center.x, g.center.z, g.normal.z].map(r3).join(" ")).sort()]"#
+            ),
+        )
+    };
+    let (joined, apart) = (runs(true), runs(false));
+    assert_eq!((&joined[0], &apart[0]), (&json!(1), &json!(2)));
+    assert_eq!(apart[1].as_array().map(Vec::len), Some(4), "{apart}");
+    assert_eq!(joined[1], apart[1]);
 }
