@@ -541,6 +541,32 @@ fn a_rim_that_just_comes_out_of_a_cone_is_in_the_one_body() {
     }
 }
 
+/// Edges that turn are closed up one by one, or in a large solid in halves. Both give the same, bit for bit.
+#[test]
+fn edges_that_turn_close_up_the_same_in_halves() {
+    let mut several = 0;
+    for case in [0, 3, 30, 33, 40, 43] {
+        let [small, lean, turn, at] = [0.7, 2.9, 0.37, 0.53].map(|by| (by * case as f64).fract());
+        let deep = [1e-3, 1e-4, 3e-5][case % 3];
+        let registry = &mut Registry::default();
+        let (r, tube) = (0.2 + small, 0.4);
+        let ring = crate::clearance::tests::ring(registry, 2.0, tube).moved(&Frame::rotation(V3::ZERO, V3::Z, turn));
+        let out = v3(at.cos(), 0.0, at.sin());
+        let ball = crate::clearance::tests::ball(r).moved(&Frame::rotation(V3::ZERO, v3(1.0, turn, 0.0), lean));
+        let ball = ball.moved(&Frame::translation(v3(2.0, 0.0, 0.0) + out * (tube + r - deep)));
+        let mut now = [ring, ball];
+        for _ in 0..4 {
+            let s = crate::boolean::combine_facets(&now[0], &now[1], Op::Union).unwrap();
+            let [one_by_one, in_halves] = [usize::MAX, 0].map(|large| crate::brep::settled_by(&s, large));
+            assert!(one_by_one.is_exactly(&in_halves), "{case}");
+            several += usize::from(s.facets.len() > one_by_one.facets.len() + 2);
+            let Some(next) = crate::overlap::closer(&now) else { break };
+            now = next;
+        }
+    }
+    assert!(several > 10, "{several}");
+}
+
 /// The corner of a block is within some µm of the rim of a hole, so three faces nearly meet in a point there. Whatever
 /// the facets are, what comes of them has the same volume, faces and edges.
 #[test]

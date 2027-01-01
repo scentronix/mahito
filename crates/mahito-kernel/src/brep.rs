@@ -1428,10 +1428,18 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
     }
 }
 
+/// How many edges that turn times facets are too many to close up one by one: that takes some tenths of a second.
+const LARGE: usize = 1 << 18;
+
 /// The solid with every point in its exact place. Where surfaces meet at a small angle, facets can
 /// leave a sliver that the exact faces do not have. Its corners pass one another on the way to their
 /// places and turn it inside out, so each edge that is turned round by that becomes one point.
 pub(crate) fn settled(solid: &Solid) -> Solid {
+    settled_by(solid, LARGE)
+}
+
+/// The same, with what counts as too many.
+pub(crate) fn settled_by(solid: &Solid, large: usize) -> Solid {
     let mut out = solid.clone();
     let mut exact = settled_points(&out);
     let free_form = on_free_form(solid);
@@ -1442,6 +1450,9 @@ pub(crate) fn settled(solid: &Solid) -> Solid {
         if turned.is_empty() {
             break;
         }
+        // Each takes as long as all of them, so in a large solid those that can go together do.
+        let large = turned.len() * out.facets.len() > large;
+        let most = if large { closable(&out, &turned) } else { Vec::new() };
         let mut off = strays(&out, &out.facets, &exact);
         let mut try_one = |edges: &[(u32, u32)]| {
             let Some(mut next) = closed_up(&out, edges) else { return false };
@@ -1465,7 +1476,27 @@ pub(crate) fn settled(solid: &Solid) -> Solid {
             (out, exact, off, closed) = (next, places, strayed, true);
             true
         };
-        if !try_one(&turned) && turned.iter().filter(|edge| try_one(&[**edge])).count() == 0 {
+        if try_one(&turned) {
+            continue;
+        }
+        let mut in_halves = |edges: &[(u32, u32)]| {
+            let (mut any, mut left) = (false, vec![edges]);
+            while let Some(edges) = left.pop().filter(|edges| !edges.is_empty()) {
+                if try_one(edges) {
+                    any = true;
+                } else if edges.len() > 1 {
+                    let (first, second) = edges.split_at(edges.len() / 2);
+                    left.extend([second, first]);
+                }
+            }
+            any
+        };
+        let any = if large {
+            in_halves(&most) || in_halves(&turned)
+        } else {
+            turned.iter().filter(|edge| try_one(&[**edge])).count() > 0
+        };
+        if !any {
             break;
         }
     }
@@ -1671,6 +1702,35 @@ fn closed_up(solid: &Solid, edges: &[(u32, u32)]) -> Option<Solid> {
         }
     }
     (out.facets.len() > 3 && out.check().is_ok()).then_some(out)
+}
+
+/// Those of the edges that can be closed up together: no facet comes to a point twice, and no edge gets more
+/// than two facets.
+fn closable(solid: &Solid, edges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut edges = edges.to_vec();
+    loop {
+        let mut sets = Sets::new(solid.points.len());
+        edges.iter().for_each(|&(a, b)| sets.join(a, b));
+        let mut pinched: FxMap<u32, ()> = FxMap::default();
+        let mut sides: FxMap<(u32, u32), u32> = FxMap::default();
+        for facet in &solid.facets {
+            let loops = facet.loops.iter().map(|l| ring(l.iter().map(|&v| sets.find(v)))).filter(|l| l.len() > 2);
+            let loops: Vec<Vec<u32>> = loops.collect();
+            for l in &loops {
+                let mut seen = l.clone();
+                seen.sort_unstable();
+                pinched.extend(seen.windows(2).filter(|w| w[0] == w[1]).map(|w| (w[0], ())));
+            }
+            edges_of(&loops).for_each(|(a, b)| *sides.entry(edge_key(a, b)).or_default() += 1);
+        }
+        let crowded = sides.into_iter().filter(|(_, count)| *count > 2);
+        pinched.extend(crowded.flat_map(|((a, b), _)| [(a, ()), (b, ())]));
+        let before = edges.len();
+        edges.retain(|(a, _)| !pinched.contains_key(&sets.find(*a)));
+        if edges.len() == before {
+            return edges;
+        }
+    }
 }
 
 /// How far a point of some facets is from the surfaces it should be on, at most.
