@@ -589,3 +589,96 @@ fn a_copied_edge_is_rounded_over_its_whole_length() {
     let thin = pocket(5.0);
     assert!(thin.as_str().is_some_and(|why| why.contains("does not reach the middle")), "{thin}");
 }
+
+/// Components for the tests of patterns of them.
+const PARTS: &str = r#"
+    const put = (x, y, z) => { const m = C.Matrix3D.create(); m.translation = vector(x, y, z); return m }
+    const bolt = (x, y, z) => {
+        const o = root.occurrences.addNewComponent(put(x, y, z)), own = o.component, s = own.sketches.add(own.xYConstructionPlane)
+        own.name = "screw"; rect(s, -0.5, -0.5, 0.5, 0.5); own.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW)
+        return o
+    }
+    const ring = (what, count) => {
+        const all = root.features.circularPatternFeatures, input = all.createInput(collection(what), root.zConstructionAxis)
+        input.quantity = value(count); return all.add(input)
+    }
+    const parts = () => root.occurrences.toArray().map((o) => { const m = o.transform2; return [o.name, ...[m.getCell(0, 3), m.getCell(1, 3), m.getCell(0, 0), m.getCell(1, 0)].map(r3), o.isGroundToParent] })
+"#;
+
+/// More of the same component, turned along in a circle.
+#[test]
+fn patterns_of_components_place_more_of_them() {
+    let on = |script: &str| told(&open(), &format!("{PARTS}{script}"));
+    let said = on(r#"
+        const o = bolt(2, 0, 0), f = row([o], root.xConstructionAxis, "3", "30 mm"), was = parts()
+        f.quantityOne.expression = "4"; const now = parts(); f.quantityOne.expression = "2"
+        return [was, now, parts().length, root.bRepBodies.count, o.component.bRepBodies.count, f.inputEntities.item(0).name, root.allOccurrences.count]"#);
+    let row =
+        |n: usize| (0..n).map(|k| json!([format!("screw:{}", k + 1), 2 + 3 * k, 0, 1, 0, true])).collect::<Vec<_>>();
+    assert_eq!(said, json!([row(3), row(4), 2, 0, 1, "screw:1", 2]));
+    let said = on(r#"ring([bolt(2, 0, 0)], "4"); return parts()"#);
+    assert_eq!(
+        said,
+        json!([
+            ["screw:1", 2, 0, 1, 0, true],
+            ["screw:2", 0, 2, 0, 1, true],
+            ["screw:3", -2, 0, -1, 0, true],
+            ["screw:4", 0, -2, 0, -1, true]
+        ])
+    );
+    let said = on(r#"
+        const o = bolt(2, 0, 0), p = root.occurrences.addExistingComponent(o.component, put(2, 5, 0))
+        row([o, p], root.xConstructionAxis, "2", "30 mm"); return parts().map((p) => p.slice(0, 3))"#);
+    assert_eq!(said, json!([["screw:1", 2, 0], ["screw:2", 2, 5], ["screw:3", 5, 0], ["screw:4", 5, 5]]));
+    // Place by place, also when there are more of them later.
+    for count in ["value('3')", "value('2')"] {
+        let said = on(&format!(
+            "const o = bolt(0, 0, 0), p = root.occurrences.addExistingComponent(o.component, put(0, 5, 0)), all = root.features.rectangularPatternFeatures
+             const i = all.createInput(collection([o, p]), root.xConstructionAxis, {count}, value('30 mm'), SPACING); all.add(i).quantityOne.expression = '3'
+             return parts().map((p) => p.slice(0, 3))"
+        ));
+        let wanted: Vec<_> = (0..6).map(|k| json!([format!("screw:{}", k + 1), k / 2 * 3, k % 2 * 5])).collect();
+        assert_eq!(said, json!(wanted));
+    }
+    // A change to the component is in all of them, and one copy that is deleted takes the others along.
+    let said = on(r#"
+        const o = bolt(2, 0, 0); row([o], root.xConstructionAxis, "3", "30 mm")
+        o.component.features.extrudeFeatures.item(0).extentOne.distance.expression = "20 mm"
+        const high = root.occurrences.toArray().map((p) => r3(p.preciseBoundingBox.maxPoint.z)), all = root.physicalProperties.volume
+        root.occurrences.item(2).deleteMe(); return [high, r3(all), parts().length, root.features.count]"#);
+    assert_eq!(said, json!([[2, 2, 2], 6, 1, 0]));
+}
+
+/// What nobody measured of a copy is not guessed.
+#[test]
+fn copies_of_components_stay_where_they_are() {
+    let host = open();
+    let refused = |script: &str, why: &str| {
+        let said = told(&host, &format!("{PARTS}try {{ {script}; return 'done' }} catch (x) {{ return x.message }}"));
+        assert!(said.as_str().is_some_and(|said| said.contains(why)), "{script}: {said}, wanted {why}");
+    };
+    told(&host, &format!(r#"{PARTS} row([bolt(2, 0, 0)], root.xConstructionAxis, "3", "30 mm"); return 0"#));
+    let all = "const [a, b] = root.occurrences.toArray();";
+    refused(&format!("{all} b.transform2 = put(1, 1, 1)"), "Moving or grounding a part that a pattern made");
+    refused(&format!("{all} b.isGrounded = true"), "Moving or grounding a part that a pattern made");
+    refused(&format!("{all} a.transform2 = put(1, 1, 1)"), "Moving a part that a pattern repeats");
+    refused(&format!("{all} a.isGroundToParent = !a.isGroundToParent"), "`isGroundToParent` of a part that a pattern");
+    refused(&format!("{all} mirrored([a], root.yZConstructionPlane)"), "Mirroring a component");
+    refused(&format!("{all} ring([b], '2')"), "Repeating a part that a pattern made");
+    let joint = r#"const flat = (o) => F.JointGeometry.createByPlanarFace(o.bRepBodies.item(0).faces.item(0), null, F.JointKeyPointTypes.CenterKeyPoint)
+        const c = root.occurrences.addNewComponent(put(0, 9, 0)), s = c.component.sketches.add(c.component.xYConstructionPlane)
+        rect(s, 0, 0, 1, 1); c.component.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), NEW)"#;
+    refused(
+        &format!("{all}{joint}; root.joints.add(root.joints.createInput(flat(c), flat(b)))"),
+        "A joint on a part that a pattern made",
+    );
+    // One that a joint moves leaves its copies behind.
+    let said = told(
+        &open(),
+        &format!(
+            r#"{PARTS} const o = bolt(2, 0, 0); o.isGroundToParent = false; row([o], root.xConstructionAxis, "3", "30 mm"); {{ {all}{joint}
+            root.joints.add(root.joints.createInput(flat(a), flat(c))) }} return parts().map((p) => p.slice(0, 2))"#
+        ),
+    );
+    assert_eq!(said, json!([["screw:1", 0.5], ["screw:2", 5], ["screw:3", 8], ["Component2:1", 0]]));
+}

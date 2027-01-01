@@ -950,6 +950,33 @@ fn a_way_that_was_read_is_kept_while_another_crosses_it() {
     }
 }
 
+/// In Fusion an original can be let go after its copies were made, and they stay as they were.
+#[test]
+fn a_pull_takes_no_copies_that_are_grounded_otherwise() {
+    let pull = builtins::find("pull").expect("pull is a built-in script").source;
+    let host: Arc<dyn Host> = Arc::new(Headless::new(
+        build(
+            r#"const part = root.occurrences.addNewComponent(C.Matrix3D.create()), own = part.component, s = own.sketches.add(own.xYConstructionPlane)
+            rect(s, 0, 0, 1, 1); own.features.extrudeFeatures.addSimple(prof(s), value("10 mm"), NEW)
+            const all = root.features.circularPatternFeatures; all.add(all.createInput(collection([part]), root.zConstructionAxis))"#,
+        ),
+        false,
+    ));
+    let same = "e.isGroundToParent === o.isGroundToParent";
+    assert_eq!(pull.matches(same).count(), 1);
+    for (source, beyond) in [
+        (pull.to_owned(), json!([])),
+        (
+            pull.replace(same, "e.isGroundToParent !== o.isGroundToParent"),
+            json!(["C-Pattern1: copies that are not grounded to their parent as their original is"]),
+        ),
+    ] {
+        let code = format!("{AS_FUSION}\n return ((design) => ({source})())(asFusion({{}}))");
+        let report = execute(&host, Job::Script(&code), &Options::default());
+        assert_eq!(report["result"]["beyond"], beyond, "{report:#}");
+    }
+}
+
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
 #[test]
 fn names_arrive_as_they_are() {

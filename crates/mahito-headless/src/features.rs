@@ -422,8 +422,8 @@ impl State {
 
     /// What a mirror or pattern is to repeat.
     fn repeated(&mut self, args: &Args, i: usize, component: &str) -> Got<Repeated> {
-        let wanted = "an ObjectCollection of either bodies or features";
-        let (mut bodies, mut features) = (Vec::new(), Vec::new());
+        let wanted = "an ObjectCollection of either bodies, features or occurrences";
+        let (mut bodies, mut features, mut parts) = (Vec::new(), Vec::new(), Vec::new());
         for obj in self.objs(args, i, wanted)? {
             match obj {
                 Obj::Body(_, id) if self.home(&id) == component => bodies.push(id.to_string()),
@@ -432,13 +432,21 @@ impl State {
                     return Err(needs_fusion("Repeating something of another component"));
                 }
                 Obj::Face(..) => return Err(needs_fusion("Repeating faces")),
-                Obj::Occurrence(_) => return Err(needs_fusion("Repeating components")),
+                Obj::Occurrence(path) => match &*path {
+                    [id] if id.contains(':') => {
+                        return Err(needs_fusion("Repeating a part that a pattern made")
+                            .hint("Give that pattern more of them, or repeat the first part again."));
+                    }
+                    [id] if self.component_of(id) == component => parts.push(id.clone()),
+                    _ => return Err(needs_fusion("Repeating something of another component")),
+                },
                 _ => return Err(args.wrong(i, wanted)),
             }
         }
-        match (bodies.is_empty(), features.is_empty()) {
-            (false, true) => Ok(Repeated::Bodies(bodies)),
-            (true, false) => Ok(Repeated::Features(features)),
+        match (bodies.is_empty(), features.is_empty(), parts.is_empty()) {
+            (false, true, true) => Ok(Repeated::Bodies(bodies)),
+            (true, false, true) => Ok(Repeated::Features(features)),
+            (true, true, false) => Ok(Repeated::Occurrences(parts)),
             _ => Err(args.wrong(i, wanted)),
         }
     }
@@ -808,6 +816,7 @@ impl State {
                 let list = match what {
                     Repeated::Bodies(ids) => ids.iter().map(|b| Obj::Body(no_path(), b.as_str().into())).collect(),
                     Repeated::Features(ids) => ids.iter().map(|f| Obj::Feature(f.clone())).collect(),
+                    Repeated::Occurrences(ids) => ids.iter().map(|o| Obj::Occurrence([o.clone()].into())).collect(),
                 };
                 Some(self.fixed("core.ObjectCollection", list))
             }

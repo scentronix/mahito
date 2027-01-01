@@ -384,6 +384,12 @@ of its features. Some of what all that settled:
   works on, so that has to be repeated too. Fusion lets a combine alone do nothing, and Mahito refuses it. A fillet
   or chamfer takes the edge that goes through the middle of where the original's would be, and all of it, also if it
   is longer. Of a pattern or mirror a copy has what that added, and not its original.
+- A pattern of a component places more of the same one: numbered on, turned along in a circle, and grounded to their
+  parent as the original was then, whatever that is given later, which Mahito refuses. Of several there is one of
+  each at the first place, then at the next. Deleting a copy deletes the pattern. A joint moves a copy alone, and an
+  original that is moved or joined later leaves its copies where they are. Mahito refuses to move it, as a document
+  does not say what came first. After a count that went down and up again Fusion numbers on, `:5` where Mahito has
+  `:3` again, as a push would make it. A mirror makes a new component, which Mahito refuses.
 - Copies of new bodies that touch each other stay bodies of their own. Up to 0.1.3 they were one, so a document
   says which patterns have such copies (`touching`). In one that does not, what names a body of that pattern has
   lost it, and is listed in `issues`: it could mean another now.
