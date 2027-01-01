@@ -19,6 +19,8 @@
 
   const components = [{ id: "root", name: root.name }], ids = new Map([[root.id, "root"]]);
   const idOf = (entity) => `f${entity.timelineObject.index + 1}`;
+  // Where the parts in the root are, before the timeline is rolled back. Others cannot be pinned.
+  const stood = new Map();
 
   // --- telling things by where they are ---------------------------------------------------------
 
@@ -536,7 +538,7 @@
       }
       return {
         type: "occurrence", places: ids.get(own.id), number: Number(/:(\d+)$/.exec(f.name)?.[1] ?? 1),
-        transform: f.initialTransform.asArray(), grounded: f.isGroundToParent,
+        transform: f.initialTransform.asArray(), grounded: f.isGroundToParent, stands: stood.get(idOf(f)),
       };
     },
     Joint(component, f) {
@@ -558,7 +560,7 @@
       if (["isMinimumValueEnabled", "isMaximumValueEnabled", "isRestValueEnabled"].some((on) => read(limits, on))) jointsWithLimits.push(f.name);
       return {
         type: "joint", one: end(f.geometryOrOriginOne, f.occurrenceOne), two: end(f.geometryOrOriginTwo, f.occurrenceTwo),
-        motion: how, offset: quantity(f.offset), angle: quantity(f.angle), flip: f.isFlipped,
+        motion: how, offset: quantity(f.offset), angle: quantity(f.angle), flip: f.isFlipped, carries: true,
       };
     },
   };
@@ -587,6 +589,7 @@
   // Right after a refold Fusion can show the part on its other side until it computes again. That undoes what joints
   // were driven to, so those are read before it. All this is taken back when the pull is done.
   const turned = new Map(), items = Array.from({ length: end }, (_, i) => read(timeline.item(i), "entity"));
+  items.forEach((entity, i) => { if (kind(entity) === "Occurrence" && entity.sourceComponent.equals(root)) stood.set(`f${i + 1}`, read(entity, "transform2")?.asArray()); });
   if (items.some((entity) => kind(entity) === "RefoldFeature")) {
     items.forEach((entity, i) => { if (kind(entity) === "Joint") turned.set(`f${i + 1}`, read(entity.jointMotion, "rotationValue") ?? read(entity.jointMotion, "slideValue")); });
     design.computeAll();

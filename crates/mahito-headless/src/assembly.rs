@@ -1,10 +1,11 @@
 //! Components, their placements, and the joints between them.
 
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use mahito_kernel::{Bounds, Brep, Frame, V3};
 use mahito_model::doc::{Along, Joint, JointEnd, Motion, Occurrence, ROOT, Spot, What};
-use mahito_model::eval::{edge_spot, face_spot, find_edge, find_face, joint_frame};
+use mahito_model::eval::{Drive, edge_spot, face_spot, find_edge, find_face, joint_frame};
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
@@ -502,11 +503,7 @@ impl State {
                     }
                     if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what) {
                         match (place, prop) {
-                            (Some(place), _) => {
-                                let placed = o.placed.unwrap_or(o.transform);
-                                o.transform = place.matrix();
-                                o.placed = (placed != o.transform).then_some(placed);
-                            }
+                            (Some(place), _) => o.move_to(&place),
                             (None, "isGroundToParent") if on != o.grounded => {
                                 o.grounded = on;
                                 // It lets go of where it was moved to.
@@ -520,6 +517,23 @@ impl State {
                     Ok(())
                 })?;
                 let there = self.model.doc.feature(id).is_some_and(|f| !f.suppressed);
+                // Driving its joints can take the part along that all others hang on. Then it starts elsewhere for that.
+                let went = self.model.place(id);
+                if prop == "isGrounded" {
+                    self.keep_at(id, &before.place(id))?;
+                }
+                if there && let Some(place) = place.filter(|place| !went.near(place, 1e-6)) {
+                    let start = place.then(&went.inverse()).then(&place);
+                    self.model = before.clone();
+                    self.change(at, |doc| {
+                        if let Some(What::Occurrence(o)) = doc.feature_mut(id).map(|f| &mut f.what)
+                            && !Frame::from_matrix(&o.transform).near(&start, 1e-9)
+                        {
+                            o.move_to(&start);
+                        }
+                        Ok(())
+                    })?;
+                }
                 if there && place.is_some_and(|place| !self.model.place(id).near(&place, 1e-6)) {
                     self.model = before;
                     let name = self.name_of(obj).unwrap_or_default();
@@ -539,10 +553,39 @@ impl State {
                 if self.model.issue(id).is_some_and(|issue| issue.warning) {
                     return Ok(true);
                 }
-                self.change_joint(id, |j| match &mut j.motion {
-                    Motion::Revolute { value, .. } | Motion::Slider { value, .. } => *value = to,
-                    Motion::Rigid => {}
-                })?;
+                let Some((was, carries)) = self.joint(id).and_then(|j| Some((j.motion.value()?, j.carries))) else {
+                    return Ok(true);
+                };
+                if to == was {
+                    return Ok(true);
+                }
+                let (still, others) = match self.model.drive(id).map_err(failure)? {
+                    Drive::Nothing => return Ok(true),
+                    Drive::Moves { still, held } => (still.filter(|_| carries || held), Vec::new()),
+                    Drive::Gives { still, joints } => (still, joints),
+                    Drive::Unknown => (None, Vec::new()),
+                };
+                let before = self.model.clone();
+                let all = || {
+                    for (other, by) in others {
+                        self.change_joint(&other, |j| {
+                            let turns = matches!(j.motion, Motion::Revolute { .. });
+                            j.motion.drive(|v| {
+                                let v = v + by * (to - was);
+                                // Fusion tells how far such a one is turned from 0 to a whole turn.
+                                let v = if turns { v.rem_euclid(TAU) } else { v };
+                                // One that is back where it was is not driven.
+                                if v.abs() < 1e-9 || turns && TAU - v < 1e-9 { 0.0 } else { v }
+                            });
+                        })?;
+                    }
+                    self.change_joint(id, |j| j.motion.drive(|_| to))?;
+                    still.map_or(Ok(()), |still| self.keep_at(&still, &before.place(&still)))
+                };
+                if let Err(e) = all() {
+                    self.model = before;
+                    return Err(e);
+                }
             }
             (Obj::Motion(MotionOf::Input(handle)), "rotationValue" | "slideValue") => {
                 let to = driven_to(prop, args.num(0)?);
@@ -564,6 +607,12 @@ impl State {
             }
             Ok(())
         })
+    }
+
+    fn keep_at(&mut self, occurrence: &str, there: &Frame) -> Got<()> {
+        self.model.keep_at(occurrence, there).map_err(failure)?;
+        self.touched();
+        Ok(())
     }
 
     /// As Fusion says it.
@@ -742,6 +791,7 @@ impl State {
                     offset: amount("offset", Kind::Length)?,
                     angle: amount("angle", Kind::Angle)?,
                     flip: input.given.get("isFlipped") == Some(&Value::Bool(true)),
+                    carries: true,
                 };
                 let doc = &self.model.doc;
                 if let Some(first) = joint.one.occurrence.as_ref().filter(|id| doc.pinned(id, self.model.marker())) {

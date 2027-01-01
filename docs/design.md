@@ -22,10 +22,11 @@ silicon).
 A document holds what a person would say about a design: parameters, sketches with their constraints, a
 timeline of features with expressions in it, components, joints. No geometry but where a sketch lies on
 a face, or on a plane that can tilt and is not across a curve, which depends on where that was before,
-and which way a row goes along an edge: all the rest is worked out from it. Only whether an edge runs,
-or a pattern turns, another way than up to 0.1.4 is written down as well (`otherwise`), for the format
-to follow from the document alone. So it is small, it can be read and compared as text, and it can be built again
-somewhere else, which is what `push` does.
+and which way a row goes along an edge: all the rest is worked out from it. Only what comes out otherwise
+than up to 0.1.4 is marked as well, for the format to follow from the document alone: an edge that runs or
+a pattern that turns the other way, a joint that is driven and takes other parts along (all `otherwise`), and
+a joint that sits elsewhere on a face (`elsewhere`). So it is small, it can be read and compared as text, and
+it can be built again somewhere else, which is what `push` does.
 
 The alternative was to write Fusion's `.f3d`. That format is undocumented and holds Fusion's own
 modelling kernel's data; a file written from the outside would at best open without its history. A
@@ -409,15 +410,31 @@ of its features. Some of what all that settled:
   offset turns along with the motion.
 - The angle a joint is driven to (`rotationValue`) is rounded to a tenth of a degree, half away from zero: 0.5 becomes
   28.6 degrees. How far it slides, its `offset` and its `angle` are not. An older document keeps the angle it has.
+- Driving a joint in a chain that nothing holds moves its first part, with all that hangs on that, also what was joined
+  to it later. The side of the second stays, unless only the first is held, by a part that is grounded or by any pin
+  that is on, whenever that was set. Mahito takes the joints in their order, with the pins that are on at the end. When
+  that would move what Fusion leaves, as when a part is pinned once it was driven, the chain starts elsewhere, in
+  `transform`. A joint of up to 0.1.4 (one without `carries`) leaves the part where it is that all others went to, also
+  among newer ones, and moves the side without it, unless one side is held. Then `push` has the chain start elsewhere, to
+  come to the same place.
+  What Fusion does with a loop of joints that is driven is only known where something grounded and no pin holds it:
+  `push` says so of any other, and drives the other joints of such a chain as in any.
+- Driving a joint does nothing when both its sides are held, and its value stays. If what is between two parts that are
+  held can move along another joint, it does, and the value of that one changes. One that turns is then told from 0 to a
+  whole turn, the one time that Fusion was asked. Not so if a joint with a warning is on
+  the chain. Where more than one joint can give way, Mahito refuses. So it does if a part hangs on what moves, further
+  on than where the driven joint is: that came along or stayed. `push` drives with every pin there, so it says so if a
+  joint between two pins was driven before that.
 - The first part of a joint goes to the second, with all that is joined to it. If it is grounded, the second comes
   to it. If neither can move, the joint is there with a warning, the one issue that a new feature may have, and
   driving it does nothing.
 - A joint with a warning still ties its parts: one that is let go moves there first when it is the first part of a
   next joint. Fusion also moves it when it works the joint out again, as after a change of an earlier parameter.
   That goes by the history and not by the design, so Mahito leaves the part where a new build in order has it.
-- A pin (`isGrounded`) is a step in the timeline: only joints after it heed it. So is letting go. In the timeline both
-  show as the occurrence they are about. Only parts in the root can be pinned. `isGroundToParent` is no step, so it
-  counts for every joint.
+- A pin (`isGrounded`) is a step in the timeline: only joints made after it heed it. So is letting go. In the timeline
+  both show as the occurrence they are about. Only parts in the root can be pinned. `isGroundToParent` is no step, so
+  it counts for every joint. `design.snapshots.revertPendingSnapshot()` undoes what joints were driven to, and takes
+  off each pin that was set since. So `push` undoes the driving before it sets a pin, and drives again after it.
 - No joint is added whose first part is pinned. One that gets such a pin before it, with the timeline rolled back, is
   no different from others: the pinned part stays and the other one comes to it. The value it was driven to is gone.
 - The first part in every component is grounded to it, unless it is a copy: that is grounded if its source is at that
@@ -429,6 +446,9 @@ of its features. Some of what all that settled:
   that comes of it, and `ma push` works out the matrix for that.
 - `initialTransform` is set as seen from the root.
 - Rolling the timeline back undoes what joints were driven to, and so does `computeAll`. In Mahito they stay as they are.
+- A joint, sketch or part that is added puts the parts back to where they were before any joint was driven. The values
+  stay, and once the script is done Fusion works out the places from them: of a loose chain of sliders the third part
+  stayed in place then, and not the first. So `push` undoes them at the end and drives all joints anew in their order.
 - When the timeline goes on over an unfold, or that is suppressed, `getPhysicalProperties` still tells of a body what
   it told before, if it was asked then. `volume` and the box are right. By way of the start of the timeline it forgets.
 - A closed group of the timeline is one step, for `count`, `markerPosition` and the `index` of what comes after it, and

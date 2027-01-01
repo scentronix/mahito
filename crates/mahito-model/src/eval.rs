@@ -21,6 +21,8 @@ use crate::sketch::{Entity, Found, Meant, REGROUPED, Shape, Sketch};
 use crate::thread::measures;
 use crate::units::{Kind, evaluate};
 
+mod chain;
+pub use chain::Drive;
 mod datum;
 mod pattern;
 mod sheet;
@@ -218,6 +220,8 @@ pub struct Output {
     pub(crate) threads: Vec<ThreadPlace>,
     /// What it rolled out flat.
     pub(crate) unrolled: Option<Unrolled>,
+    /// Of a joint: where it is on its second part, and where its first stands to that at rest, and as it is driven.
+    pub(crate) tie: Option<[Frame; 3]>,
 }
 
 /// Where a thread is in its component. It is on faces, and only becomes shorter: what is made anew where some of it
@@ -1138,7 +1142,9 @@ impl Model {
                 step
             }
             Err(e) => {
-                let (otherwise, elsewhere) = (asked && (work.otherwise || work.unsure), work.elsewhere);
+                // Of a joint too nobody knows then what it would take along.
+                let carries = matches!(&feature.what, What::Joint(j) if j.carries);
+                let (otherwise, elsewhere) = (carries || asked && (work.otherwise || work.unsure), work.elsewhere);
                 let feature = &mut self.doc.timeline[i];
                 (feature.otherwise, feature.elsewhere) = (otherwise, elsewhere);
                 Step { issue: Some(e), lines: self.registry.count(), ..before }
@@ -3689,6 +3695,12 @@ impl Work<'_> {
                            one to false, or suppress the joint that holds it. If one is pinned, set its `isGrounded` \
                            to false and make this joint again.";
             self.step.issue = Some(ModelError { warning: true, ..ModelError::model(message) });
+        } else if let (Some(count), Some(tie)) = (self.model.doc.position(&self.feature), self.step.output.tie)
+            && let Some(places) = self.model.driven(&first, count + 1, tie)
+            && places.iter().any(|(id, at)| self.step.places.get(id).is_none_or(|is| !is.near(at, 1e-9)))
+        {
+            self.step.places.extend(places);
+            self.otherwise = true;
         }
         Ok(())
     }
@@ -3697,8 +3709,11 @@ impl Work<'_> {
     fn bring(&mut self, j: &mut Joint, links: &[Joint]) -> Result<bool> {
         let (one, place_one) = self.joint_end(&mut j.one)?;
         let (two, place_two) = self.joint_end(&mut j.two)?;
-        let steps = joint_steps(j.motion, V3::Z * self.value(&j.offset), self.value(&j.angle), j.flip);
-        let wanted = place_two.then(&two).then(&steps).then(&one.inverse());
+        let steps = |motion| joint_steps(motion, V3::Z * self.value(&j.offset), self.value(&j.angle), j.flip);
+        let [rest, driven] = [j.motion.at_rest(), j.motion].map(steps);
+        let wanted = place_two.then(&two).then(&driven).then(&one.inverse());
+        let [rest, driven] = [rest, driven].map(|steps| two.then(&steps).then(&one.inverse()));
+        self.step.output.tie = Some([two, rest, driven]);
         self.step.output.frame = Some(place_two.then(&two));
 
         let group = |end: &JointEnd| end.occurrence.as_ref().map(|id| tied(id, links));

@@ -2,6 +2,8 @@
 //! and kept in version control; all geometry is worked out from it.
 
 use mahito_kernel::{Frame, V3};
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::datum::{By, Datum, PointRef};
@@ -20,9 +22,9 @@ use crate::units::{Kind, Units};
 /// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
 /// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
 /// which they do not know, or with a joint that they have beside the middle of a face, or with a curve from a
-/// file that looks down or an edge that runs as in Fusion, which they would turn round, or with a side of several
-/// curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot read. All
-/// others are of the first.
+/// file that looks down or an edge that runs as in Fusion, which they would turn round, or with a chain of joints
+/// that is driven as in Fusion, which they would put elsewhere, or with a side of several curves that is one face,
+/// which they would cut up, and the sixth with sheet metal, which they cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,12 +134,12 @@ pub struct Feature {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
     /// Whether an edge of a body it made or changed runs another way than up to 0.1.4 because its profile says so, as
-    /// was found when it was last worked out, or whether its copies turn another way about a round face. Of one that is
-    /// suppressed or fails, whether that may be so. What other changes since then turned round does not count, as in a
-    /// mirror or where a join makes two ends one.
+    /// was found when it was last worked out, or whether its copies turn another way about a round face, or whether the
+    /// parts of a joint stand elsewhere as it is driven. Of one that is suppressed or fails, whether that may be so. What
+    /// other changes since then turned round does not count, as in a mirror or where a join makes two ends one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub otherwise: bool,
-    /// The same of a joint: whether it sits elsewhere on a face than up to 0.1.4, or may do so.
+    /// Whether a joint sits elsewhere on a face than up to 0.1.4, or may do so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub elsewhere: bool,
     #[serde(flatten)]
@@ -837,6 +839,15 @@ pub struct Occurrence {
     pub pins: Vec<Pin>,
 }
 
+impl Occurrence {
+    /// Puts it there, and keeps where it was put at first.
+    pub fn move_to(&mut self, place: &Frame) {
+        let placed = self.placed.unwrap_or(self.transform);
+        self.transform = if place.near(&Frame::from_matrix(&placed), 1e-9) { placed } else { place.matrix() };
+        self.placed = (placed != self.transform).then_some(placed);
+    }
+}
+
 /// That an occurrence is pinned, or let go. It is a step in the timeline of its own, so it counts for the
 /// joints that come later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -856,6 +867,10 @@ pub struct Joint {
     pub angle: Quantity,
     #[serde(default)]
     pub flip: bool,
+    /// Whether what it is driven to moves all that hangs on its first part, as in Fusion. In a document of up to 0.1.4
+    /// that is only what did when it was made, and the parts have to stay where they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carries: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -885,6 +900,26 @@ pub enum Motion {
     Rigid,
     Revolute { axis: Along, value: f64 },
     Slider { axis: Along, value: f64 },
+}
+
+impl Motion {
+    pub fn value(self) -> Option<f64> {
+        match self {
+            Motion::Rigid => None,
+            Motion::Revolute { value, .. } | Motion::Slider { value, .. } => Some(value),
+        }
+    }
+
+    pub fn drive(&mut self, to: impl FnOnce(f64) -> f64) {
+        if let Motion::Revolute { value, .. } | Motion::Slider { value, .. } = self {
+            *value = to(*value);
+        }
+    }
+
+    pub(crate) fn at_rest(mut self) -> Motion {
+        self.drive(|_| 0.0);
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1023,10 +1058,10 @@ impl Document {
         let of = |f: &Feature| match &f.what {
             What::Sheet(_) => 6,
             what if newest(what)
+                || f.elsewhere
                 || self.long_sides(what) == Some(true)
                 || names_long_sides(what)
-                || f.otherwise
-                || f.elsewhere =>
+                || f.otherwise && !matches!(what, What::Joint(_)) =>
             {
                 5
             }
@@ -1040,7 +1075,38 @@ impl Document {
         // Whatever is not of steel is of one of the materials.
         let made_of = if self.materials.is_empty() { 1 } else { 5 };
         let ruled = if self.rules.is_empty() { 1 } else { 6 };
-        self.timeline.iter().map(of).max().unwrap_or(1).max(touching).max(made_of).max(ruled)
+        let chained = if self.drives_loose_chains() { 5 } else { 1 };
+        self.timeline.iter().map(of).max().unwrap_or(1).max(touching).max(made_of).max(ruled).max(chained)
+    }
+
+    /// Whether a chain of joints stands elsewhere than up to 0.1.4, or may do so once what is suppressed or fails is
+    /// there again. It takes a joint that is driven, and another one or a pin. Then it is so if that was found of one of
+    /// its joints (`otherwise`), and taken for granted if a joint or a part of it is suppressed.
+    fn drives_loose_chains(&self) -> bool {
+        // The chain that each part is in, by its number, and for each how many joints and pinned parts it has, whether it
+        // drives and whether it differs.
+        let (mut of, mut chains) = (BTreeMap::new(), Vec::new());
+        for f in &self.timeline {
+            let What::Joint(j) = &f.what else { continue };
+            let [Some(one), Some(two)] = [&j.one.occurrence, &j.two.occurrence] else { continue };
+            let away = [one, two].iter().any(|id| self.feature(id).is_none_or(|part| part.suppressed));
+            let pinned = [one, two].iter().any(|id| self.has_pins(id));
+            let mut own = (
+                1 + usize::from(pinned),
+                j.carries && j.motion != j.motion.at_rest(),
+                f.suppressed || f.otherwise || away,
+            );
+            let met: BTreeSet<usize> = [one, two].into_iter().filter_map(|id| of.get(id).copied()).collect();
+            for n in &met {
+                let (joints, drives, differs) = chains[*n];
+                own = (own.0 + joints, own.1 || drives, own.2 || differs);
+                chains[*n] = (0, false, false);
+            }
+            of.values_mut().filter(|n| met.contains(n)).for_each(|n| *n = chains.len());
+            of.extend([(one, chains.len()), (two, chains.len())]);
+            chains.push(own);
+        }
+        chains.into_iter().any(|(joints, drives, differs)| joints > 1 && drives && differs)
     }
 
     pub fn to_json(&self) -> String {
@@ -1238,6 +1304,10 @@ impl Document {
 
     pub fn position(&self, id: &str) -> Option<usize> {
         self.timeline.iter().position(|f| f.id == id)
+    }
+
+    fn has_pins(&self, occurrence: &str) -> bool {
+        matches!(self.feature(occurrence).map(|f| &f.what), Some(What::Occurrence(o)) if !o.pins.is_empty())
     }
 
     /// Whether an occurrence is pinned by the time there are so many features.
