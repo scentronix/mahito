@@ -375,6 +375,15 @@ impl Work<'_> {
         })
     }
 
+    /// Whether a straight edge begins at the same end here as in Fusion, if that is known.
+    pub(crate) fn begins_alike(&self, edge: &EdgeRef) -> Result<bool> {
+        let r = &mut AxisRef::Edge(edge.clone());
+        let message = "Which end of that edge is its start is only known in Fusion. `setPositionByPoint` with one of its \
+                       vertices says it here too.";
+        let way = self.straight(r)?.1;
+        Ok(self.heading(r).map_err(|_| ModelError::new("NEEDS_FUSION", message))?.1.dot(way) > 0.0)
+    }
+
     /// Where an edge begins in Fusion and the way it goes, if that is known: of the edges of a straight
     /// extrusion, whatever was cut from it or joined to it since. `d` is the way it goes here. On the profile
     /// Fusion's go the way they were drawn, and all others go as they do here.

@@ -14,6 +14,7 @@ pub mod exchange;
 mod keep;
 pub mod material;
 pub mod place;
+pub mod placed;
 pub mod sheet;
 pub mod sketch;
 pub mod thread;

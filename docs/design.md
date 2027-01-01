@@ -377,6 +377,15 @@ of its features. Some of what all that settled:
 - `threadFeatures.add` goes by the `isRightHanded` of its input and not by that of the `ThreadInfo`. A tapped
   hole goes by the info.
 - Of a countersink the diameter is numbered before the angle: `CSDiameter`, then `CSAngle`.
+- A hole placed by a point on a face keeps its distance to the middle of that face, which is that of the box round
+  it along the axes of a sketch there. So does one placed by a vertex: it comes off the corner when the plate grows.
+  One beside two edges keeps both distances, one on an edge or in the centre of a round one goes with that edge.
+  Beside one edge the point that says on which side also says where along it, and keeps to the middle as above.
+  `hole.position` reads that point and not where the hole is. The distances are `RefDim1` and `RefDim2`, numbered last.
+- A hole that stops at a plane or a face ends there with its cylinder, and its tip lies beyond. It has no number for a
+  depth. At one that slants it ends slanted and without a tip, which Mahito refuses. It also refuses what was not
+  measured: a face that is not under the whole hole, a thread in such a hole, and copies of it over another face.
+- An edge that starts or ends a hole is one whose way in Fusion we know. Of any other Mahito refuses the two ends.
 - The bodies of a join, cut or intersection (`participantBodies`) are those it was given, or chosen when it is
   added: those it changes then. A join takes a body it only touches too, a cut or intersection does not, and a
   body that is suppressed is on no list. The list then stands, for a depth that grows and for bodies put in

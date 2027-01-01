@@ -16,6 +16,9 @@ mod dxf;
 mod export;
 mod features;
 mod geometry;
+#[cfg(test)]
+mod hole_tests;
+mod holes;
 mod loft;
 mod materials;
 mod measure;
@@ -226,7 +229,8 @@ pub(crate) enum Obj {
     EdgeSets(u32),
     EdgeSet(String, usize),
     Extent(ExtentIn),
-    HolePoints(String),
+    /// How a hole is placed, by the hole.
+    HolePlace(String),
     /// Curves of a component to sweep along, and whether they close.
     SweepPath(String, Arc<[PathRef]>, bool),
     PathEntity(String, PathRef),
@@ -660,7 +664,7 @@ impl State {
             },
             Obj::EdgeSet(feature, i) => self.edge_set_class(feature, *i),
             Obj::Extent(extent) => extent.class(),
-            Obj::HolePoints(_) => "fusion.SketchPointsHolePositionDefinition",
+            Obj::HolePlace(id) => self.hole_place_class(id),
             Obj::SweepPath(..) => "fusion.Path",
             Obj::PathEntity(..) => "fusion.PathEntity",
             Obj::LoftSections(_) => "fusion.LoftSections",
@@ -889,7 +893,7 @@ impl State {
             | Obj::EdgeSets(_)
             | Obj::EdgeSet(..)
             | Obj::Extent(_)
-            | Obj::HolePoints(_)
+            | Obj::HolePlace(_)
             | Obj::SweepPath(..)
             | Obj::PathEntity(..) => self.get_feature(handle, &obj, prop),
             Obj::LoftSections(_) | Obj::LoftSection(..) | Obj::LoftEnd(..) | Obj::LoftRails => {

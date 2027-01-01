@@ -13,7 +13,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::datum::VertexRef;
 use crate::doc::{
     AxisRef, Component, Document, EdgeRef, End, Extrude, FaceRef, Feature, Hole, JointEnd, Operation, Parameter,
-    PlaneRef, ProfileRef, ROOT, Rectangular, Revolve, Spot, Sweep, Threaded, Through, Way, What,
+    PlaneRef, Position, ProfileRef, ROOT, Rectangular, Revolve, Spot, Spots, Sweep, Threaded, Through, Way, What,
 };
 use crate::eval::{
     Body, Course, Model, ModelError, axis_way, borders, edge_ref, face_ref, face_spot, find_edge, find_face,
@@ -587,6 +587,7 @@ impl Model {
         let sheet = given["type"] == "sheet"; // What that makes is its own.
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
         let (frame, axes, unlisted, way) = (take("frame"), take("axes"), take("unlisted"), take("way"));
+        let runs = take("runs");
         take("along");
         if !sheet {
             take("makes");
@@ -621,6 +622,14 @@ impl Model {
                     row.way = self.way_along(&component, edge, serde_json::from_value(read).map_err(bad)?)?;
                 }
             }
+        }
+        // Where it starts there can be where it ends here.
+        if let (What::Hole(Hole { spots: Spots::Placed(placed), .. }), Some(runs)) = (&mut feature.what, runs)
+            && let Position::Edge { edge, part } = &mut placed.by
+            && let Some((body, e)) = find_edge(self.bodies().iter().filter(|b| b.component == component), edge)
+            && body.brep().edges[e].heads().dot(vector(&runs)?) < 0.0
+        {
+            *part = part.other();
         }
         // About a round face it turns by the rules, where these say what Fusion does.
         if let (What::Circular(p), Some(way)) = (&mut feature.what, way)
@@ -870,6 +879,11 @@ impl Document {
 }
 
 impl Model {
+    /// Whether a straight edge begins at the same end here as in Fusion. An error if that is not known.
+    pub fn begins_alike(&self, component: &str, edge: &EdgeRef) -> Result<bool> {
+        self.clone().work(component).begins_alike(edge)
+    }
+
     /// The plane a reference means at the end of the timeline, as a sketch would lie in it.
     fn plane_of(&self, component: &str, plane: &mut PlaneRef) -> Result<Frame> {
         self.clone().work(component).plane(plane)

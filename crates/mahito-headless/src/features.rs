@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use mahito_kernel::{EdgeCurve, tangent_chain};
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
-    Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
-    Revolve, Row, Shell, Side, Sweep, Threaded, Way, What,
+    Hole, Loft, Mirror, Motion, Operation, PathRef, Placed, PlaneRef, Position, ProfileRef, Quantity, Reach,
+    Rectangular, Repeated, Revolve, Row, Shell, Side, Spots, Sweep, Threaded, Way, What,
 };
 use mahito_model::eval::{find_edge, find_face};
 use mahito_model::sketch::Shape;
@@ -88,7 +88,9 @@ pub(crate) struct Input {
     extent: Option<Extent>,
     depth: Option<Quantity>,
     head: Option<Head>,
-    points: Option<(String, Vec<String>)>,
+    spots: Option<Spots>,
+    /// What a hole stops at.
+    to: Option<PlaneRef>,
     second: Option<(Value, Value, Value)>,
     sets: Vec<EdgeSet>,
     /// What a construction plane, axis or point is to be.
@@ -106,7 +108,8 @@ impl Input {
             extent: None,
             depth: None,
             head: None,
-            points: None,
+            spots: None,
+            to: None,
             second: None,
             sets: Vec::new(),
             made: None,
@@ -135,9 +138,20 @@ impl Input {
 #[derive(Clone, Debug)]
 pub(crate) enum ExtentIn {
     Distance(Value),
-    All { back: bool },
-    Symmetric { distance: Value, taper: Value, full: bool },
-    Angle { angle: Value, symmetric: bool },
+    All {
+        back: bool,
+    },
+    /// Of a hole, with what it stops at if that is still there.
+    To(Value),
+    Symmetric {
+        distance: Value,
+        taper: Value,
+        full: bool,
+    },
+    Angle {
+        angle: Value,
+        symmetric: bool,
+    },
 }
 
 impl ExtentIn {
@@ -145,6 +159,7 @@ impl ExtentIn {
         match self {
             ExtentIn::Distance(_) => "fusion.DistanceExtentDefinition",
             ExtentIn::All { .. } => "fusion.ThroughAllExtentDefinition",
+            ExtentIn::To(_) => "fusion.OneSideToExtentDefinition",
             ExtentIn::Symmetric { .. } => "fusion.SymmetricExtentDefinition",
             ExtentIn::Angle { .. } => "fusion.AngleExtentDefinition",
         }
@@ -568,7 +583,9 @@ impl State {
                 "loftSections" => Some(self.put(Obj::LoftSections(LoftOf::Input(handle)))),
                 "centerLineOrRails" => Some(self.put(Obj::LoftRails)),
                 _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
-                    "isSolid" | "isTangentChain" | "isRollingBallCorner" | "isRightHanded" => true.into(),
+                    "isSolid" | "isTangentChain" | "isRollingBallCorner" | "isRightHanded" | "isDefaultDirection" => {
+                        true.into()
+                    }
                     "isFlipped" | "isKeepToolBodies" | "isSymmetric" | "isModeled" | "isClosed" => false.into(),
                     "isFullLength" => (input.class == "fusion.ThreadFeatureInput").into(),
                     "threadLocation" | "orientation" => 0.0.into(),
@@ -600,17 +617,13 @@ impl State {
                 | (ExtentIn::Symmetric { taper: v, .. }, "taperAngle")
                 | (ExtentIn::Angle { angle: v, .. }, "angle") => Some(v.clone()),
                 (ExtentIn::All { back }, "isPositiveDirection") => Some((!back).into()),
+                (ExtentIn::To(entity), "toEntity") => Some(entity.clone()),
+                (ExtentIn::To(_), "matchShape") => Some(false.into()),
                 (ExtentIn::Symmetric { full, .. }, "isFullLength") => Some((*full).into()),
                 (ExtentIn::Angle { symmetric, .. }, "isSymmetric") => Some((*symmetric).into()),
                 _ => None,
             }),
-            Obj::HolePoints(id) => {
-                let Some(What::Hole(hole)) = self.model.doc.feature(id).map(|f| f.what.clone()) else {
-                    return Ok(None);
-                };
-                let points = hole.points.iter().map(|p| Obj::SketchPoint(hole.sketch.clone(), p.clone())).collect();
-                Ok((prop == "sketchPoints").then(|| self.fixed("core.ObjectCollection", points)))
-            }
+            Obj::HolePlace(id) => self.get_hole_place(id, prop),
             Obj::SweepPath(_, path, closed) => Ok(match prop {
                 "count" => Some((path.len() as f64).into()),
                 "isClosed" => Some((*closed).into()),
@@ -783,9 +796,13 @@ impl State {
                     "countersinkDiameter" => of(self, sink[0]),
                     "countersinkAngle" => of(self, sink[1]),
                     "extentDefinition" => {
-                        let extent = match &h.depth {
-                            Some(q) => ExtentIn::Distance(self.parameter(q)),
-                            None => ExtentIn::All { back: false },
+                        let extent = match (&h.depth, &h.to) {
+                            (Some(q), _) => ExtentIn::Distance(self.parameter(q)),
+                            (None, Some(to)) => {
+                                let to = self.plane_obj(to, &component);
+                                ExtentIn::To(to.map_or(Value::Null, |to| self.put(to)))
+                            }
+                            (None, None) => ExtentIn::All { back: false },
                         };
                         Some(self.put(Obj::Extent(extent)))
                     }
@@ -793,11 +810,23 @@ impl State {
                     "thread" | "tappedHoleInfo" if h.thread.is_none() => Some(Value::Null),
                     "thread" => Some(self.put(Obj::HoleThread(id.to_owned()))),
                     "tappedHoleInfo" => Some(self.put(Obj::ThreadInfo(Info::Of(id.to_owned())))),
-                    "position" => {
-                        let first = h.points.first().map(|p| Obj::SketchPoint(h.sketch.clone(), p.clone()));
-                        first.map_or(Ok(None), |p| self.get_sketch(&p, "worldGeometry"))?
-                    }
-                    "holePositionDefinition" => Some(self.put(Obj::HolePoints(id.to_owned()))),
+                    "position" => match &h.spots {
+                        Spots::Sketch { sketch, points } => {
+                            let first = points.first().map(|p| Obj::SketchPoint(sketch.clone(), p.clone()));
+                            first.map_or(Ok(None), |p| self.get_sketch(&p, "worldGeometry"))?
+                        }
+                        // As in Fusion the point for the side, and not where that puts the hole.
+                        Spots::Placed(Placed {
+                            by: Position::Point(held) | Position::Edges { hint: held, .. },
+                            ..
+                        }) => Some(self.put(Obj::Point(held.at.into()))),
+                        Spots::Placed(_) => {
+                            let at = self.model.hole_at(id).map(Obj::Point);
+                            or_null(self, at)
+                        }
+                    },
+                    "holePositionDefinition" => Some(self.put(Obj::HolePlace(id.to_owned()))),
+                    "isDefaultDirection" => Some((!h.turned).into()),
                     "participantBodies" => Some(self.bodies_of(&self.model.listed(id))),
                     _ => None,
                 }
@@ -1222,17 +1251,29 @@ impl State {
                             points.push(id);
                         }
                     }
-                    input.points = Some(at.ok_or_else(|| args.wrong(0, wanted))?);
+                    let (sketch, points) = at.ok_or_else(|| args.wrong(0, wanted))?;
+                    input.spots = Some(Spots::Sketch { sketch, points });
+                }
+                "setPositionByPlaneAndOffsets" | "setPositionByPoint" | "setPositionAtCenter" | "setPositionOnEdge" => {
+                    input.spots = Some(Spots::Placed(self.hole_place(name, args, &c)?))
+                }
+                "setOneSideToExtent" => {
+                    if args.get(2).is_some() {
+                        return Err(needs_fusion("A hole that stops at a distance from something"));
+                    }
+                    input.to = Some(self.plane_arg(args, 0, &c)?);
+                    (input.extent, input.depth) = (None, None);
                 }
                 "setDistanceExtent" => {
                     input.depth = Some(self.quantity(args, 0, Kind::Length)?);
-                    input.extent = None;
+                    (input.extent, input.to) = (None, None);
                 }
                 "setAllExtent" => {
                     if direction(0)? != Direction::Positive {
                         return Err(needs_fusion("A hole that does not go into the face it starts on"));
                     }
                     input.extent = Some(Extent::All { direction: Direction::Positive });
+                    input.to = None;
                 }
                 "setToSimpleHole" => drop(input.given.remove("threadInfo")),
                 "setToTappedHole" => {
@@ -1372,11 +1413,11 @@ impl State {
                 bodies: kept(self)?,
             }),
             "fusion.HoleFeatureInput" => {
-                let (sketch, points) = input.points.clone().ok_or_else(|| input.missing("position"))?;
-                let depth = match (&input.extent, &input.depth) {
-                    (Some(_), _) => None,
-                    (None, Some(depth)) => Some(depth.clone()),
-                    (None, None) => return Err(input.missing("depth")),
+                let spots = input.spots.clone().ok_or_else(|| input.missing("position"))?;
+                let depth = match (&input.extent, &input.depth, &input.to) {
+                    (Some(_), _, _) | (_, _, Some(_)) => None,
+                    (None, Some(depth), _) => Some(depth.clone()),
+                    (None, None, None) => return Err(input.missing("depth")),
                 };
                 let thread = if has("threadInfo") {
                     let (mut thread, _) = input.read("threadInfo", |a| self.thread_arg(a, 0))?;
@@ -1405,8 +1446,9 @@ impl State {
                 };
                 What::Hole(Hole {
                     thread,
-                    sketch,
-                    points,
+                    spots,
+                    turned: !flag("isDefaultDirection", true),
+                    to: input.to.clone(),
                     diameter: quantity(self, "diameter", Kind::Length, None)?,
                     tip: quantity(self, "tipAngle", Kind::Angle, Some("118 deg"))?,
                     depth,

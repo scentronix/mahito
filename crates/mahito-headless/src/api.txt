@@ -397,6 +397,8 @@ fusion.DistanceExtentDefinition < ExtentDefinition
 fusion.ThroughAllExtentDefinition < ExtentDefinition
   isPositiveDirection
   !create()
+fusion.OneSideToExtentDefinition < ExtentDefinition
+  toEntity matchShape
 fusion.SymmetricExtentDefinition < ExtentDefinition
   distance isFullLength taperAngle
 fusion.AngleExtentDefinition < ExtentDefinition
@@ -464,12 +466,23 @@ fusion.HoleFeatureInput < Base
   tipAngle= holeTapType isModeled= isFullLength= threadLength threadOffset
   setToSimpleHole() setToTappedHole(threadInfo) setLengthAndOffset(length,offset)
   setPositionBySketchPoint(sketchPoint) setPositionBySketchPoints(sketchPoints) setDistanceExtent(distance) setAllExtent(direction)
-  participantBodies=
+  setPositionByPoint(planarEntity,point) setPositionByPlaneAndOffsets(planarEntity,point,edgeOne,offsetOne,edgeTwo,offsetTwo)
+  setPositionAtCenter(planarEntity,centerEdge) setPositionOnEdge(planarEntity,edge,position)
+  setOneSideToExtent(toEntity,matchShape,offset)
+  participantBodies= isDefaultDirection=
 fusion.HoleFeature < Feature
   holeType holeDiameter tipAngle counterboreDiameter counterboreDepth countersinkDiameter countersinkAngle extentDefinition
-  holePositionDefinition position sideFaces holeTapType tappedHoleInfo thread participantBodies
+  holePositionDefinition position sideFaces holeTapType tappedHoleInfo thread participantBodies isDefaultDirection
 fusion.SketchPointsHolePositionDefinition < Base
   sketchPoints
+fusion.PointHolePositionDefinition < Base
+  planarEntity point
+fusion.PlaneAndOffsetsHolePositionDefinition < Base
+  planarEntity edgeOne offsetOne edgeTwo offsetTwo
+fusion.AtCenterHolePositionDefinition < Base
+  planarEntity centerEdge
+fusion.OnEdgeHolePositionDefinition < Base
+  planarEntity edge position
 fusion.ThreadFeatures < Base
   count threadDataQuery
   item(index) itemByName(name) createThreadInfo(isInternal,threadType,threadDesignation,threadClass)
@@ -687,6 +700,7 @@ enum fusion.PatternDistanceType ExtentPatternDistanceType SpacingPatternDistance
 enum fusion.PatternComputeOptions OptimizedPatternCompute IdenticalPatternCompute AdjustPatternCompute
 enum fusion.HoleTypes SimpleHoleType CounterboreHoleType CountersinkHoleType
 enum fusion.SweepOrientationTypes PerpendicularOrientationType ParallelOrientationType
+enum fusion.HoleEdgePositions EdgeStartPointPosition EdgeMidPointPosition EdgeEndPointPosition
 enum fusion.HoleTapTypes SimpleHoleTapType ClearanceHoleTapType TappedHoleTapType TaperTappedHoleTapType
 enum fusion.ThreadLocations HighEndThreadLocation LowEndThreadLocation
 enum fusion.BendPositionTypes LegacyBendPositionType OutsideBendPositionType InsideBendPositionType StartEdgeBendPositionType TangentToSideBendPositionType

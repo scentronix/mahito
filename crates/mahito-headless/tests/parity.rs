@@ -1601,6 +1601,30 @@ fn documents_can_be_read_back_feature_by_feature() {
     });
 }
 
+/// Fusion may have an edge run the other way than Mahito does. The hole is at the same corner all the same.
+#[test]
+fn a_hole_at_the_end_of_an_edge_is_pulled_to_that_end() {
+    let model = build(
+        "const top = flat(box(0, 0, 5, 4, 1).bodies.item(0), 'z', true), holes = root.features.holeFeatures
+        const i = holes.createSimpleInput(value('3 mm')); i.setDistanceExtent(value('5 mm'))
+        i.setPositionOnEdge(top, top.edges.toArray().find((e) => e.pointOnEdge.y < 1e-6), F.HoleEdgePositions.EdgeStartPointPosition); holes.add(i)",
+    );
+    let outline = pulled(&model)["result"]["outline"].take();
+    let at = |outline: &Value| {
+        let (back, notes) = Model::from_outline(outline).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        facts(Headless::new(back, false))["bodies"].take()
+    };
+    let mut other = outline.clone();
+    let hole = other["timeline"].as_array_mut().unwrap().iter_mut().find(|f| f["type"] == "hole").unwrap();
+    for way in hole["runs"].as_array_mut().unwrap() {
+        *way = json!(-way.as_f64().unwrap());
+    }
+    hole["by"]["edge"]["part"] = json!("end");
+    assert_eq!(at(&other), at(&outline));
+    assert_eq!(at(&outline), facts(Headless::new(model, false))["bodies"]);
+}
+
 /// A design that is read back from a file, or taken over from the session that made it, is the one its
 /// text works out to: not nearly, but to the last bit. Also after it was changed.
 #[test]
