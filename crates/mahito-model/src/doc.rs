@@ -204,11 +204,13 @@ impl What {
     /// How many numbers of dimensions Fusion uses up without showing them, after those it shows: a tapped
     /// hole takes two for the offset and length of its thread, also when that goes all the way, a construction
     /// plane with a dimension one for its `ExtraOffset`, a pattern of one row one for the distance of the other,
-    /// and a mirror two.
+    /// an extrusion through everything one, and a mirror two.
     pub fn unseen(&self) -> u32 {
         match self {
             What::Hole(Hole { thread: Some(Thread { reach: None, .. }), .. }) => 2,
-            What::Plane(_) | What::Rectangular(Rectangular { two: None, .. }) => 1,
+            What::Plane(_)
+            | What::Rectangular(Rectangular { two: None, .. })
+            | What::Extrude(Extrude { extent: Extent::All { .. }, .. }) => 1,
             What::Datum(Datum { by: By::Angle { .. } | By::About { .. } | By::Tangent { .. } | By::Across { .. } }) => {
                 1
             }

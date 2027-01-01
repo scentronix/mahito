@@ -517,6 +517,8 @@ impl State {
                 let comment = if args.get(3).is_some() { args.text(3)?.to_owned() } else { String::new() };
                 let end = self.model.doc.timeline.len();
                 self.change(end, |doc| {
+                    // Fusion gives it a number (`d1`, `d2`, ...) as well, and then its name.
+                    doc.count("d");
                     doc.parameters.push(Parameter { name: name.clone(), expression, kind: kind.into(), comment });
                     Ok(())
                 })?;

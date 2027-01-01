@@ -386,6 +386,9 @@ of its features. Some of what all that settled:
 - A construction plane with an offset, an angle or a place on a path uses up two numbers of dimensions, the second
   for an `ExtraOffset` that is zero. A point on a path uses up one. A mirror uses up two as well. A rectangular
   pattern uses up four, also with one row: `countU`, `CountV`, `uSpaceDistance`, `vSpaceDistance`.
+- A parameter of the user uses up a number of dimensions, and so does an extrusion through everything. Moving a
+  body along an axis uses up three and scaling it one. Moving it freely, copying, removing or splitting it, and
+  dividing its faces use up none.
 - Fusion numbers every kind in each component on its own. Mahito does so with axes and points, and counts all
   others through the document, as one from before those has to give its next feature the name it always did.
 - A new body is made of what its component was given last, and not of what the others in it are; a piece, and

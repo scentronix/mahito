@@ -1072,10 +1072,10 @@ fn a_diff_leaves_out_what_an_earlier_feature_renamed() {
     let parity = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity");
     let read = |name: &str| std::fs::read_to_string(parity.join(name)).unwrap();
     here.ma(&["run", "-e", &format!("{}\n{}", read("lib.js"), read("cases/lug_moves.js"))]);
-    here.ma(&["run", "-e", "design.allParameters.itemByName('d4').expression = '15 mm'"]);
+    here.ma(&["run", "-e", "design.allParameters.itemByName('d5').expression = '15 mm'"]);
     let diff = here.ma(&["diff"]);
     assert_eq!(diff["sketches"]["changed"], Json::Null, "{diff:#}");
-    assert_eq!(diff["features"]["changed"][0]["set"], json!({ "d4": "10 mm -> 15 mm" }));
+    assert_eq!(diff["features"]["changed"][0]["set"], json!({ "d5": "10 mm -> 15 mm" }));
 }
 
 /// The thread follows a shaft that moves, so only another thread or length is a change to it.
@@ -1160,7 +1160,7 @@ fn a_diff_follows_a_renamed_parameter_by_its_use() {
     ]);
     let diff = here.ma(&["diff"]);
     let parameters = &diff["parameters"];
-    let changed = json!([{ "name": "Extrude3", "type": "Extrude", "set": { "d5": "old -> kept" } }]);
+    let changed = json!([{ "name": "Extrude3", "type": "Extrude", "set": { "d12": "old -> kept" } }]);
     assert_eq!(diff["features"], json!({ "same": 2, "changed": changed }), "{diff:#}");
     assert_eq!(parameters["removed"], json!({ "spare": "10 mm", "gap": "5 mm", "old": "3 mm" }), "{diff:#}");
     assert_eq!(parameters["added"], json!({ "wall": "5 mm" }));

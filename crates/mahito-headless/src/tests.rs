@@ -3651,6 +3651,33 @@ fn a_tapped_hole_takes_two_more_dimensions() {
     assert_eq!(said, wanted);
 }
 
+/// How many numbers of dimensions Fusion 2707.1.38 uses up for what shows none of its own, or not all.
+#[test]
+fn what_shows_no_dimension_can_use_up_a_number() {
+    let said = built(
+        &open(),
+        r#"
+        const T = root.features, ways = F.ExtentDirections
+        const [b, low] = ["20 mm", "-20 mm"].map((high) => box(0, 0, 9, 9, high).bodies.item(0))
+        const probe = () => Number(box(20, 0, 21, 1, "10 mm").extentOne.distance.name.slice(1))
+        // A block takes two: its distance and its taper.
+        const takes = (make) => { const from = probe(); make(); return probe() - from - 2 }
+        const cut = (from, way) => () => {
+          const s = sketch(); circle(s, 2, 2, 0.5); const i = T.extrudeFeatures.createInput(prof(s), CUT)
+          i.setAllExtent(way); i.participantBodies = [from]; T.extrudeFeatures.add(i)
+        }
+        const move = (how) => () => { const i = T.moveFeatures.createInput2(collection([b])); how(i); T.moveFeatures.add(i) }
+        const free = C.Matrix3D.create(); free.translation = vector(0, 0, 2)
+        return [
+          takes(() => {}), takes(() => design.userParameters.add("wide", value("3 mm"), "mm", "")),
+          takes(cut(b, ways.PositiveExtentDirection)), takes(cut(low, ways.NegativeExtentDirection)),
+          takes(move((i) => i.defineAsTranslateXYZ(value("1 mm"), value("0 mm"), value("0 mm"), true))), takes(move((i) => i.defineAsFreeMove(free))),
+          takes(() => T.scaleFeatures.add(T.scaleFeatures.createInput(collection([b]), root.originConstructionPoint, value("1.1")))),
+          takes(() => T.copyPasteBodies.add(b)), takes(() => T.removeFeatures.add(body(root.bRepBodies.count - 1)))]"#,
+    );
+    assert_eq!(said, json!([0, 1, 1, 1, 3, 0, 1, 0, 0]));
+}
+
 /// The round edges of a rod with a hole and a flat, made longer at its top and at its foot by the outline of that
 /// end: their height, radius and normal in Fusion 2707.1.38.
 #[test]
