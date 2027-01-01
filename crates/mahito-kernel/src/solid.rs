@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::arrange::{self, Region};
 use crate::brep::Brep;
-use crate::math::{Frame, V2, V3, WELD};
+use crate::math::{Frame, V2, V3, WELD, v3};
 use crate::surface::{Flat, Surface, flatten};
 
 /// A fast hasher for the small integer keys used here.
@@ -143,6 +143,15 @@ pub struct Facet {
 }
 
 impl Facet {
+    /// Across the facet, as long as twice its area, with its points where `points` has them.
+    pub(crate) fn twice_area(&self, points: &[V3]) -> V3 {
+        let first = points[self.loops[0][0] as usize];
+        let at = |v: u32| points[v as usize] - first;
+        edges_of(&self.loops).fold(V3::ZERO, |sum, (a, b)| sum + at(a).cross(at(b)))
+    }
+}
+
+impl Facet {
     pub fn new(flat: Flat, loops: Vec<Vec<u32>>, face: u32) -> Facet {
         Facet { flat, loops, face, at: V2 { x: 0.0, y: 0.0 } }
     }
@@ -232,6 +241,9 @@ pub struct Bounds {
     pub max: V3,
 }
 
+/// How far an arc goes out from a chord, over how long that is: at most this with 36 facets a turn.
+const STEEPEST: f64 = 0.022;
+
 impl Bounds {
     pub const EMPTY: Bounds = Bounds {
         min: V3 { x: f64::INFINITY, y: f64::INFINITY, z: f64::INFINITY },
@@ -257,6 +269,17 @@ impl Bounds {
 
     pub fn size(&self) -> f64 {
         if self.min.x > self.max.x { 0.0 } else { self.min.dist(self.max) }
+    }
+
+    /// With room for the faces, if this is the box of facets.
+    pub fn with_faces(&self) -> Bounds {
+        let room = STEEPEST * self.size() + WELD;
+        self.wider(room)
+    }
+
+    pub(crate) fn wider(&self, by: f64) -> Bounds {
+        let by = v3(by, by, by);
+        Bounds { min: self.min - by, max: self.max + by }
     }
 
     pub fn centre(&self) -> V3 {
@@ -346,6 +369,10 @@ impl Solid {
             out.extend(triangles.into_iter().map(|t| (t.map(|v| numbers[v as usize]), i as u32)));
         }
         out
+    }
+
+    pub(crate) fn facet_area(&self) -> f64 {
+        self.facets.iter().map(|f| f.twice_area(&self.points).len() * 0.5).sum()
     }
 
     /// The volume of the facets, not of the exact shape.
@@ -659,10 +686,9 @@ impl Solid {
         let mut bent = vec![false; self.facets.len()];
         let mut facets = std::mem::take(&mut self.facets);
         for (facet, bent) in facets.iter_mut().zip(&mut bent).filter(|(f, _)| !on(&f.flat, f)) {
-            let first = self.points[facet.loops[0][0] as usize];
-            let at = |v: u32| self.points[v as usize] - first;
-            let n = edges_of(&facet.loops).fold(V3::ZERO, |sum, (a, b)| sum + at(a).cross(at(b)));
-            let flat = if n.len() > 1e-12 { Flat::through(first, n) } else { facet.flat };
+            let n = facet.twice_area(&self.points);
+            let flat =
+                if n.len() > 1e-12 { Flat::through(self.points[facet.loops[0][0] as usize], n) } else { facet.flat };
             *bent = !on(&flat, facet);
             facet.flat = if *bent { facet.flat } else { flat };
         }

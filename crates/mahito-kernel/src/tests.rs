@@ -357,6 +357,338 @@ fn a_rounded_wedge_has_its_box() {
     }
 }
 
+/// Where two faces are nearer to one another than facets are to either, the facets of one go through the
+/// other or stay short of it.
+#[test]
+fn what_is_thinner_than_a_facet_is_there() {
+    let registry = &mut Registry::default();
+    let half = |r: f64| {
+        let arc = Curve::Arc { c: v2(0.0, 0.0), r, start: -PI / 2.0, sweep: PI };
+        Profile::new(vec![vec![(arc, label("arc")), (Curve::Line { a: v2(0.0, r), b: v2(0.0, -r) }, label("axis"))]])
+    };
+    let (r, long) = (2.0, 3.0);
+    for (gap, tilt) in [(1e-3, 0.0), (5e-4, 0.3), (2e-4, 0.8), (1e-4, 1.2)] {
+        let lying = Frame::rotation(V3::ZERO, V3::Y, PI / 2.0 - tilt).then(&Frame::rotation(V3::ZERO, V3::Z, 0.3));
+        let ball = revolve(registry, &Frame::WORLD, &half(r), 0.0, TAU, &ends()).unwrap().moved(&lying);
+        let check = |what: &str, a: &Solid, b: &Solid, op, bodies: usize, wanted: f64| {
+            let s = combine(a, b, op).unwrap_or_else(|e| panic!("{what}, {gap} cm: {e}"));
+            let volume = Brep::of(&s).volume;
+            assert!((volume - wanted).abs() < 2e-5, "{what}, {gap} cm: {volume} is not {wanted}");
+            assert_eq!(s.lumps().len(), bodies, "{what}, {gap} cm");
+        };
+        let rods = [r + gap, r - gap].map(|r| rod(registry, 0.0, 0.0, r, -long, long));
+        let globe = 4.0 / 3.0 * PI * r.powi(3);
+        check("a ball in a rod", &rods[0], &ball, Op::Difference, 1, PI * (r + gap).powi(2) * 2.0 * long - globe);
+        let belt = 4.0 / 3.0 * PI * (r * r - (r - gap).powi(2)).powf(1.5);
+        let rod_and_belt = PI * (r - gap).powi(2) * 2.0 * long + belt;
+        check("a ball round a rod", &rods[1], &ball, Op::Union, 1, rod_and_belt);
+        check("a rod with a ball cut out", &rods[1], &ball, Op::Difference, 2, rod_and_belt - globe);
+
+        // A hole that opens at two sides, by so little that its facets do not reach them.
+        let hole = rod(registry, 0.0, 0.0, r, 0.0, 1.0).moved(&Frame::rotation(V3::ZERO, V3::Z, 0.02));
+        let block = cuboid(v3(gap - r, -3.0, 0.0), v3(r - gap, 3.0, 1.0));
+        let out = r * r * ((r - gap) / r).acos() - (r - gap) * (r * r - (r - gap).powi(2)).sqrt();
+        let left = 12.0 * (r - gap) - PI * r * r + 2.0 * out;
+        check("a hole that breaks out", &block, &hole, Op::Difference, 2, left);
+    }
+}
+
+/// The common part of a ball and the space outside of a rod that is a little larger, and both of them askew.
+#[test]
+fn a_ball_beside_the_axis_comes_out_where_it_should() {
+    let registry = &mut Registry::default();
+    let (r, long) = (1.0f64, 2.5);
+    let globe = 4.0 / 3.0 * PI * r.powi(3);
+    // How much larger the rod is, how far the ball is from its axis, and what of it is outside then.
+    for (gap, off, out, openings) in [(0.01, 0.012, 1.160580669e-4, 1), (1e-3, 4e-4, 0.0, 0), (5e-4, 2e-4, 0.0, 0)] {
+        let rod = rod(registry, 0.0, 0.0, r + gap, -long, long);
+        let ball = crate::clearance::tests::ball(r).moved(&Frame::rotation(V3::ZERO, V3::X, 1.1));
+        let left = combine(&rod, &ball.moved(&Frame::translation(V3::X * off)), Op::Difference).unwrap();
+        let (bodies, left) = (left.lumps().len(), Brep::of(&left));
+        let wanted = PI * (r + gap).powi(2) * 2.0 * long - globe + out;
+        assert!((left.volume - wanted).abs() < 1e-7, "{gap} cm: {} is not {wanted}", left.volume);
+        // The rod, its ends and the hollow. An opening has one edge.
+        assert_eq!((bodies, left.faces.len(), left.edges.len()), (1, 4, 2 + openings), "{gap} cm");
+    }
+}
+
+/// What a boolean gives is right or refused, whatever the facets are: each of these gave something else. What is right
+/// is from integrals over the faces.
+#[test]
+fn faces_that_nearly_touch_are_right_or_refused() {
+    let check = |what: &str, s: Result<Solid>, bodies: usize, volume: f64, off: f64| match s {
+        Ok(s) => {
+            let made = Brep::of(&s).volume;
+            assert!((made - volume).abs() < off, "{what}: {made} is not {volume}");
+            assert_eq!(s.lumps().len(), bodies, "{what}");
+        }
+        Err(e) => assert!(matches!(e, KernelError::Broken(_)), "{what}: {e}"),
+    };
+    let turned = |registry: &mut Registry, points: &[(f64, f64)]| {
+        let p: Vec<V2> = points.iter().map(|&(x, y)| v2(x, y)).collect();
+        let lines = (0..p.len()).map(|i| (Curve::Line { a: p[i], b: p[(i + 1) % p.len()] }, label(&format!("l{i}"))));
+        let profile = Profile::new(vec![lines.collect()]);
+        revolve(registry, &Frame::WORLD, &profile, 0.0, TAU, &ends()).unwrap()
+    };
+    for turn in [36, 72, 100, 180] {
+        let registry = &mut Registry::dividing(turn);
+        let named = |what: &str| format!("{what}, {turn} facets a turn");
+
+        // Two rods that lean against each other by 42 degrees, one 5 µm larger.
+        let lean = Frame::rotation(V3::ZERO, v3(1.0, 0.2, 0.0), 42f64.to_radians());
+        let larger = rod(registry, 0.0, 0.0, 1.0005, -7.0, 7.0).moved(&lean).moved(&Frame::translation(V3::Y * 2e-4));
+        let slim = rod(registry, 0.0, 0.0, 1.0, -3.0, 3.0);
+        let both = combine(&slim, &larger, Op::Intersection).map(|s| Brep::of(&s).volume);
+        if let Ok(both) = both {
+            let left = 6.0 * PI - both;
+            check(&named("a rod through a larger one"), combine(&slim, &larger, Op::Difference), 2, left, 1e-6);
+        }
+
+        // A ring that dips 0 to 1.5 µm into a plate which is a little askew. What they have in common is a crescent.
+        let ring = crate::clearance::tests::ring(registry, 2.7196581930, 0.38432895210);
+        let plate = cuboid(v3(-6.0, -6.0, 0.38432895210 - 6.8e-5), v3(6.0, 6.0, 2.0));
+        let plate = plate.moved(&Frame::rotation(v3(0.0, 0.0, 0.38432895210), V3::Y, 3.02e-5));
+        check(&named("a crescent"), combine(&ring, &plate, Op::Intersection), 1, 1.4645e-5, 1e-7);
+
+        // Cones that are almost one.
+        let cone = turned(registry, &[(0.0, 0.0), (0.65589, 0.0), (0.34071, 0.46027), (0.0, 0.46027)]);
+        let like = turned(registry, &[(0.0, -0.04603), (0.68665, -0.04555), (0.30833, 0.50651), (0.0, 0.5063)]);
+        let like = like.moved(&Frame::translation(v3(0.0, 0.0, 9e-4)));
+        if let (Ok(both), Ok(left)) = (combine(&cone, &like, Op::Intersection), combine(&cone, &like, Op::Difference)) {
+            let volume = |s: &Solid| Brep::of(s).volume;
+            assert!(left.lumps().iter().all(|lump| volume(lump) > 1e-10), "{}", named("cones"));
+            assert!((volume(&both) + volume(&left) - volume(&cone)).abs() < 1e-8, "{}", named("cones"));
+        }
+    }
+}
+
+/// Each of these cones has its tip or a crossing at the rim of a rod, and the facets had it on the one side or the other.
+#[test]
+fn a_leaning_cone_leaves_the_same_whatever_the_facets() {
+    for [r, height, x, y, z, lean, base, long, turn] in [
+        [
+            2.110351277515292,
+            1.2328962618485093,
+            0.006171492859721184,
+            0.2904766360297799,
+            0.4000520466826857,
+            47.99206437310204,
+            2.0589480344206095,
+            4.434198620729148,
+            2.6964372522197664,
+        ],
+        [2.0, 0.7, 0.01, 0.12, 0.77, 50.0, 2.4, 4.2, 0.0],
+        [2.1, 0.6, 0.06, 0.15, 0.43, 42.0, 2.2, 4.2, 0.0],
+        [2.1, 0.8, 0.07, 0.02, 0.79, 45.0, 2.6, 3.2, 0.0],
+        [2.3, 0.8, 0.14, 0.07, 0.29, 43.0, 2.9, 3.2, 0.0],
+        [2.4, 1.1, 0.11, 0.22, 0.72, 46.0, 2.9, 3.4, 0.0],
+        [2.4, 0.9, 0.01, 0.13, 0.64, 43.0, 2.9, 3.9, 0.0],
+        [2.2, 1.2, 0.0, 0.03, 0.76, 36.0, 2.4, 4.5, 0.0],
+        [2.2, 0.7, 0.11, 0.24, 0.78, 50.0, 2.2, 4.2, 0.0],
+    ] {
+        let (sin, cos) = f64::sin_cos(f64::to_radians(lean));
+        let place = Frame { o: v3(x, y, z), x: v3(cos, 0.0, -sin), y: V3::Y, z: v3(sin, 0.0, cos) };
+        let pieces = [72, 100, 180].map(|facets| {
+            let registry = &mut Registry::dividing(facets);
+            let rod = rod(registry, 0.0, 0.0, r, 0.0, height).moved(&Frame::rotation(V3::ZERO, V3::Z, turn));
+            let cone = crate::clearance::tests::cone(registry, base, long).moved(&place);
+            let left = combine(&rod, &cone, Op::Difference).ok()?;
+            let mut pieces: Vec<Brep> = left.lumps().iter().map(Brep::of).collect();
+            pieces.sort_by(|a, b| b.volume.total_cmp(&a.volume));
+            Some(pieces)
+        });
+        let made: Vec<&Vec<Brep>> = pieces.iter().flatten().collect();
+        assert!(!made.is_empty(), "{r} {lean}");
+        for two in made.windows(2) {
+            assert_eq!(two[0].len(), two[1].len(), "{r} {lean}");
+            for (a, b) in two[0].iter().zip(two[1]) {
+                assert!((a.volume - b.volume).abs() < 1e-7, "{r} {lean}: {} and {}", a.volume, b.volume);
+                assert_eq!(a.faces.len(), b.faces.len(), "{r} {lean}");
+                let off = a.bounds.min.dist(b.bounds.min).max(a.bounds.max.dist(b.bounds.max));
+                assert!(off < 1e-6, "{r} {lean}: the boxes are {off} apart");
+            }
+        }
+    }
+}
+
+/// The corner of a block is within some µm of the rim of a hole, so three faces nearly meet in a point there. Whatever
+/// the facets are, what comes of them has the same volume, faces and edges.
+#[test]
+fn a_corner_at_the_rim_of_a_hole() {
+    let mut made = 0;
+    for k in 2..14 {
+        let [at, lean, spin, off] = [0.7, 1.3, 2.9, 0.37].map(|step| step * f64::from(k));
+        let near = 1e-5 * f64::powf(40.0, off.fract());
+        let corner = v3(at.cos(), at.sin(), 1.0) + v3(lean.sin(), spin.cos(), lean.cos()).unit() * near;
+        let place = Frame::rotation(V3::ZERO, v3(spin.cos(), spin.sin(), 0.4), lean);
+        for op in [Op::Union, Op::Difference, Op::Intersection] {
+            let results = [72, 100, 180].map(|turn| {
+                let registry = &mut Registry::dividing(turn);
+                let hole = rod(registry, 0.0, 0.0, 1.0, -2.0, 2.0);
+                let plate = combine(&cuboid(v3(-3.0, -3.0, -1.0), v3(3.0, 3.0, 1.0)), &hole, Op::Difference).unwrap();
+                let block = cuboid(V3::ZERO, v3(0.7, 0.7, 0.7)).moved(&place).moved(&Frame::translation(corner));
+                let s = combine(&plate, &block, op).ok().filter(|s| !s.is_empty())?;
+                let brep = Brep::of(&s);
+                Some((brep.volume, brep.faces.len(), brep.edges.len()))
+            });
+            let results: Vec<_> = results.into_iter().flatten().collect();
+            made += results.len();
+            for two in results.windows(2) {
+                assert!((two[0].0 - two[1].0).abs() < 1e-7, "{k} {op:?}: {two:?}");
+                assert_eq!((two[0].1, two[0].2), (two[1].1, two[1].2), "{k} {op:?}: {two:?}");
+            }
+        }
+    }
+    assert!(made > 80, "{made}");
+}
+
+/// Two rods that touch along a line from within have facets in one plane beside that. What they have in common is all of
+/// the inner one, without a sliver of the other.
+#[test]
+fn a_rod_that_touches_a_larger_one_from_within() {
+    let registry = &mut Registry::default();
+    for degrees in [0.0, 45.0, 90.0, 220.0] {
+        let (sin, cos) = f64::sin_cos(f64::to_radians(degrees));
+        let larger = rod(registry, 0.0, 0.0, 1.0, 0.0, 3.0);
+        let inner = rod(registry, 0.5 * cos, 0.5 * sin, 0.5, 0.0, 2.0);
+        for (a, b) in [(&larger, &inner), (&inner, &larger)] {
+            let both = Brep::of(&combine(a, b, Op::Intersection).unwrap());
+            close(both.volume, 0.5 * PI);
+            assert_eq!((both.faces.len(), both.edges.len()), (3, 2), "{degrees} degrees");
+            let all = Brep::of(&combine(a, b, Op::Union).unwrap());
+            close(all.volume, 3.0 * PI);
+            assert_eq!((all.faces.len(), all.edges.len()), (3, 2), "{degrees} degrees");
+        }
+    }
+}
+
+#[test]
+fn rods_side_by_side_overlap_in_every_direction() {
+    let registry = &mut Registry::default();
+    for (degrees, deep) in [0.0, 7.5, 22.5, 45.0, 71.3].into_iter().flat_map(|a| [1e-3, 5e-4, 2e-4].map(|d| (a, d))) {
+        for (long, shift) in [(1.0, 0.0), (6.0, 0.0), (1.0, 0.3)] {
+            let (r, apart) = (2.0, 4.0 - deep);
+            let (sin, cos) = f64::sin_cos(f64::to_radians(degrees));
+            let one = rod(registry, 0.0, 0.0, r, 0.0, long);
+            let two = rod(registry, apart * cos, apart * sin, r, shift, long);
+            let wanted = 2.0 * r * r * (apart / 2.0 / r).acos() - apart / 2.0 * (4.0 * r * r - apart * apart).sqrt();
+            let what = format!("{degrees} degrees, {deep} cm deep, {long} cm long from {shift}");
+            let both = Brep::of(&combine(&one, &two, Op::Intersection).unwrap()).volume;
+            assert!((both - wanted * (long - shift)).abs() < 1e-3 * wanted, "{what}: {both}");
+            let all = combine(&one, &two, Op::Union).unwrap();
+            assert_eq!(all.lumps().len(), 1, "{what}");
+            close(Brep::of(&all).volume, 2.0 * PI * r * r * long - PI * r * r * shift - both);
+        }
+    }
+}
+
+/// The flat goes in half way between two corners of the facets, or almost, or at one.
+#[test]
+fn a_rod_goes_into_a_flat_however_it_is_turned() {
+    let registry = &mut Registry::default();
+    let r = 2.0;
+    for (degrees, deep) in [2.4, 2.5, 22.5, 45.0, 67.5].into_iter().flat_map(|a| [2e-3, 1e-3, 5e-4].map(|d| (a, d))) {
+        let turned = Frame::rotation(V3::ZERO, V3::Z, f64::to_radians(degrees));
+        let block = cuboid(v3(-4.0, r - deep, 0.0), v3(4.0, 4.0, 1.0)).moved(&turned);
+        let rod = rod(registry, 0.0, 0.0, r, 0.0, 1.0);
+        let both = r * r * ((r - deep) / r).acos() - (r - deep) * (r * r - (r - deep).powi(2)).sqrt();
+        let (rest, round) = (8.0 * (2.0 + deep) - both, PI * r * r);
+        for (op, wanted) in [(Op::Union, rest + round), (Op::Difference, rest), (Op::Intersection, both)] {
+            let s = combine(&block, &rod, op).unwrap();
+            let volume = Brep::of(&s).volume;
+            assert!((volume - wanted).abs() < 0.01 * both, "{op:?} at {degrees} degrees, {deep} cm deep: {volume}");
+            assert_eq!(s.lumps().len(), 1, "{op:?} at {degrees} degrees, {deep} cm deep");
+        }
+    }
+}
+
+#[test]
+fn a_shallow_cap_has_its_volume_and_box() {
+    let (r, plate) = (2.0, cuboid(v3(-4.0, -4.0, -1.0), v3(4.0, 4.0, 0.0)));
+    for (deep, tilt) in [(2e-3, 0.3), (1e-3, 0.3), (2e-4, 1.1)] {
+        let ball = crate::clearance::tests::ball(r).moved(&Frame::rotation(V3::ZERO, V3::Y, tilt));
+        let ball = ball.moved(&Frame::translation(V3::Z * (r - deep)));
+        let cap = Brep::of(&combine(&plate, &ball, Op::Intersection).unwrap());
+        let wanted = PI * deep * deep * (r - deep / 3.0);
+        assert!((cap.volume - wanted).abs() < 1e-4 * wanted, "{deep} cm deep: {} is not {wanted}", cap.volume);
+        assert!((cap.bounds.min.z + deep).abs() < 1e-9, "{deep} cm deep: {:?}", cap.bounds);
+    }
+}
+
+/// A sheet keeps the faces of its pieces apart. One that goes on level in another is on the surface of that all
+/// along, which is not a face that has no width. A hole goes by 3 µm from where the pieces meet and from the side
+/// that they have in one plane, where its facets come out.
+#[test]
+fn level_faces_that_stay_apart_have_a_thin_wall_beside_them() {
+    let registry = &mut Registry::default();
+    let (r, gap) = (1.0, 3e-4);
+    let hole = PI * r * r;
+    let check = |what: &str, s: Result<Solid>, faces: usize, volume: f64| {
+        let made = Brep::of(&s.unwrap_or_else(|e| panic!("{what}: {e}")));
+        assert_eq!(made.faces.len(), faces, "{what}");
+        assert!((made.volume - volume).abs() < 1e-9, "{what}: {} is not {volume}", made.volume);
+    };
+    let left = cuboid(v3(-4.0, -2.0, 0.0), v3(0.0, 2.0, 1.0));
+    let right = cuboid(v3(0.0, -2.0, 0.0), v3(4.0, 2.0, 1.0));
+    let turned = Frame::rotation(V3::ZERO, V3::Z, 0.04);
+    let bar = |registry: &mut Registry, x, y| {
+        rod(registry, 0.0, 0.0, r, -1.0, 2.0).moved(&Frame::translation(v3(x, y, 0.0)).then(&turned))
+    };
+    let beside = bar(registry, r + gap, 0.0);
+    let bored = combine(&right, &beside, Op::Difference).unwrap();
+    check("a bored piece goes on", combine(&left, &bored, Op::Attach), 11, 32.0 - hole);
+    let sheet = combine(&left, &right, Op::Attach).unwrap();
+    let below = bar(registry, 0.0, r + gap - 2.0);
+    check("a hole in both", combine(&sheet, &below, Op::Difference), 11, 32.0 - hole);
+}
+
+/// The tip comes out again on the other side of the rim, so both curves go round it and neither ends anywhere.
+#[test]
+fn a_tip_goes_through_a_rim() {
+    let registry = &mut Registry::default();
+    let sharp = crate::clearance::tests::cone(registry, 0.1 * f64::tan(0.439007963), 0.1);
+    let wide = crate::clearance::tests::cone(registry, 3.757684582379, 5.000000000000);
+    let base = v3(-1.932224233456, 2.943972452152, -1.211297360996);
+    let wide = wide.moved(&Frame::new(base, v3(-0.464646695131, 0.087490723439, 0.881163334471), V3::X));
+    assert_eq!(combine(&sharp, &wide, Op::Union).unwrap().lumps().len(), 1);
+}
+
+/// Two bodies with round faces, at random. They nearly touch, or go a few µm into one another: with their
+/// faces, with an edge, or with a tip.
+#[test]
+fn what_nearly_touches_is_apart_and_what_overlaps_is_one() {
+    use crate::clearance::tests::{ball, cone, cuboid, far, ring, rod};
+    let registry = &mut Registry::default();
+    for case in 0..150u64 {
+        let mut state = (case + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut random = |low: f64, high: f64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            low + (state >> 33) as f64 / (1u64 << 31) as f64 * (high - low)
+        };
+        let mut body = |kinds: f64, random: &mut dyn FnMut(f64, f64) -> f64| {
+            let (r, long) = (random(0.3, 2.5), [0.3, 1.0, 6.0][random(0.0, 3.0) as usize]);
+            let (name, solid) = match random(0.0, kinds) as usize {
+                0 => ("rod", rod(r, -0.5 * long, 0.5 * long)),
+                1 => ("ball", ball(r)),
+                2 => ("cone", cone(registry, r, long)),
+                3 => ("ring", ring(registry, r + 0.3, 0.3 * r.min(1.0))),
+                _ => ("block", cuboid(v3(-r, -r, -0.5 * long), v3(r, r, 0.5 * long))),
+            };
+            let axis = v3(random(-1.0, 1.0), random(-1.0, 1.0), random(-1.0, 1.0)).unit();
+            (name, solid.moved(&Frame::rotation(V3::ZERO, axis, random(0.0, TAU))))
+        };
+        let ((one, a), (two, b)) = (body(4.0, &mut random), body(5.0, &mut random));
+        let away = v3(random(-1.0, 1.0), random(-1.0, 1.0), random(-1.0, 1.0)).unit() * 12.0;
+        let b = b.moved(&Frame::translation(away));
+        let near = far(&a, &b);
+        let deep = [2e-3, 1e-3, 5e-4, 2e-4, -2e-4, -1e-3][random(0.0, 6.0) as usize];
+        let towards = (near.points[0] - near.points[1]).unit();
+        let b = b.moved(&Frame::translation(towards * (near.distance + deep)));
+        let bodies = combine(&a, &b, Op::Union).map(|s| s.lumps().len());
+        assert_eq!(bodies, Ok(if deep > 0.0 { 1 } else { 2 }), "case {case}: a {one} {deep} cm deep in a {two}");
+    }
+}
+
 #[test]
 fn a_hole_and_crossing_cylinders() {
     let mut registry = Registry::default();
@@ -1379,6 +1711,25 @@ fn solids_unite_as_they_do_one_at_a_time() {
     );
     let inside = rows[0].clone();
     rows.push([ring.unwrap()].into_iter().chain(inside).chain([block(9.0, 9.0, 1.0)]).collect());
+    // Balls and rods that go a few µm into blocks, or not quite, by less than what their facets show.
+    let arc = Curve::Arc { c: v2(0.0, 0.0), r: 2.0, start: -PI / 2.0, sweep: PI };
+    let half =
+        Profile::new(vec![vec![(arc, label("a")), (Curve::Line { a: v2(0.0, 2.0), b: v2(0.0, -2.0) }, label("b"))]]);
+    let ball = revolve(&mut registry, &Frame::WORLD, &half, 0.0, TAU, &ends()).unwrap();
+    for deep in [1e-3, 3e-4, -3e-4] {
+        let mut row: Vec<Solid> = (0..10)
+            .map(|i| cuboid(v3(-2.0, 5.0 * f64::from(i), 0.0), v3(2.0, 5.0 * f64::from(i) + 4.0, 1.0)))
+            .collect();
+        row.extend((0..10).map(|i| {
+            let there = Frame::translation(v3(0.0, 5.0 * f64::from(i) + 2.0, 3.0 - deep));
+            let turned = there.then(&Frame::rotation(V3::ZERO, V3::X, f64::from(i) * 1.9f64.to_radians()));
+            let lying = turned.then(&Frame::rotation(V3::ZERO, V3::X, PI / 2.0));
+            if i % 2 == 0 { ball.moved(&turned) } else { rod(&mut registry, 0.0, 0.0, 2.0, -0.5, 0.5).moved(&lying) }
+        }));
+        rows.push(row.clone());
+        // And the first two on their own.
+        rows.push(vec![row[2].clone(), row[12].clone()]);
+    }
     let mut beside = 0;
     for (n, parts) in rows.iter().enumerate() {
         let (mut one_by_one, mut united) = (Ok(Solid::default()), Ok(United::default()));

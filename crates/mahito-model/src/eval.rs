@@ -1746,11 +1746,11 @@ impl Work<'_> {
 
     /// Whether some of these solids would be one body if they were put together.
     fn touch(&mut self, solids: &[Arc<Solid>]) -> bool {
-        let mut bounds: Vec<_> = solids.iter().map(|solid| solid.bounds()).collect();
+        let mut bounds: Vec<_> = solids.iter().map(|solid| solid.bounds().with_faces()).collect();
         bounds.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         let close = bounds.iter().enumerate().any(|(i, one)| {
-            let mut beside = bounds[i + 1..].iter().take_while(|b| b.min.x <= one.max.x + 1e-6);
-            beside.any(|b| b.touches(one, 1e-6))
+            let mut beside = bounds[i + 1..].iter().take_while(|b| b.min.x <= one.max.x);
+            beside.any(|b| b.touches(one, 0.0))
         });
         let apart = || solids.iter().map(|solid| lumps(solid).len()).sum();
         close && self.made(Job::United(solids.to_vec())).is_ok_and(|whole| whole.lumps().len() < apart())
@@ -3214,7 +3214,9 @@ impl Work<'_> {
                 let mut i = 0;
                 while i < self.step.bodies.len() {
                     let body = self.step.bodies[i].clone();
-                    if mine(&body, &self.component) && body.solid.bounds().touches(&rest.bounds(), 1e-6) {
+                    if mine(&body, &self.component)
+                        && body.solid.bounds().with_faces().touches(&rest.bounds().with_faces(), 0.0)
+                    {
                         let whole = self.made(Job::Combined(body.solid.clone(), rest.clone(), Op::Union))?;
                         let before = 1 + pieces.get_or_init(|| lumps(&rest)).len();
                         if whole.lumps().len() < before {
@@ -3245,11 +3247,12 @@ impl Work<'_> {
                         continue;
                     }
                     let left = self.made(Job::Combined(body.solid.clone(), tool.clone(), op))?;
-                    // Only a body that the tool meets takes part.
+                    // Only a body that the tool meets takes part. A cut between faces that are close to each other
+                    // can give the body smaller facets, and with those it has more in it.
                     let (before, after) = (body.solid.facet_volume(), left.solid.facet_volume());
                     let met = match operation {
                         Operation::Intersect => after > 1e-12 * before,
-                        _ => before - after > 1e-12 * before,
+                        _ => (before - after).abs() > 1e-12 * before,
                     };
                     if met {
                         hit = true;

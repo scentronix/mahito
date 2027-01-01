@@ -1,5 +1,7 @@
 //! A tree of boxes: finds the few that matter among many without looking at each.
 
+use std::cell::{Cell, OnceCell};
+
 use crate::solid::Bounds;
 
 /// How many items a leaf has at most.
@@ -37,6 +39,44 @@ impl Tree {
         let (low, high) = items.split_at(items.len() / 2);
         self.walk(2 * i + 1, low, into, each);
         self.walk(2 * i + 2, high, into, each);
+    }
+}
+
+/// Boxes that are looked through one by one until that was done so often that a tree takes less.
+pub struct Boxes {
+    boxes: Vec<Bounds>,
+    asked: Cell<usize>,
+    tree: OnceCell<Tree>,
+}
+
+/// How often. A tree takes about as long to make as looking at each box this many times.
+const OFTEN: usize = 24;
+
+impl Boxes {
+    pub fn new(boxes: Vec<Bounds>) -> Boxes {
+        Boxes { boxes, asked: Cell::new(0), tree: OnceCell::new() }
+    }
+
+    /// Hands every item to `each` that is this near to a box, in no order that means anything.
+    pub fn near(&self, at: &Bounds, off: f64, each: impl FnMut(usize)) {
+        self.search(|b| b.touches(at, off), each);
+    }
+
+    /// Whether any is this near to a box.
+    pub fn is_near(&self, at: &Bounds, off: f64) -> bool {
+        let found = Cell::new(false);
+        self.search(|b| !found.get() && b.touches(at, off), |_| found.set(true));
+        found.get()
+    }
+
+    fn search(&self, touches: impl Fn(&Bounds) -> bool, mut each: impl FnMut(usize)) {
+        let mut found = |k: usize| touches(&self.boxes[k]).then(|| each(k));
+        self.asked.set(self.asked.get() + 1);
+        if self.asked.get() > OFTEN && self.boxes.len() > LEAF {
+            self.tree.get_or_init(|| Tree::new(&self.boxes)).visit(&touches, |k| _ = found(k as usize));
+        } else {
+            (0..self.boxes.len()).for_each(|k| _ = found(k));
+        }
     }
 }
 

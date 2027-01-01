@@ -1119,6 +1119,41 @@ fn strips_make_one_picture() {
     }
 }
 
+/// The ball goes 10 µm into the plate, and none of its facets does.
+#[test]
+fn a_ball_that_just_goes_in_is_joined() {
+    let bodies = built(
+        &open(),
+        r#"
+        rect(sketch(), -4, -4, 4, 4); extrude(prof(root.sketches.item(0)), "-10 mm")
+        const s = sketch(XZ), at = (x, z) => s.modelToSketchSpace(point(x, 0, 1.999 + z)), c = 2 * Math.cos(0.3), n = 2 * Math.sin(0.3)
+        const axis = line(s, at(-c, -n), at(c, n))
+        s.sketchCurves.sketchArcs.addByCenterStartSweep(at(0, 0), axis.endSketchPoint, Math.PI)
+        const i = root.features.revolveFeatures.createInput(prof(s), axis, JOIN); i.setAngleExtent(false, value("360 deg"))
+        root.features.revolveFeatures.add(i)
+        return root.bRepBodies.count"#,
+    );
+    assert_eq!(bodies, 1);
+}
+
+/// A fillet that leaves 10 µm of the end flat. Its faces are nearer to one another there than facets are to them, and
+/// go on in one another.
+#[test]
+fn a_fillet_leaves_a_narrow_flat() {
+    let out = built(
+        &open(),
+        r#"
+        rod(0, 0, 1, 2); fillet(body().edges.toArray().filter((e) => e.pointOnEdge.z > 1), 0.999)
+        return [body().volume, body().faces.count]"#,
+    );
+    let (r, flat) = (0.999f64, 0.001);
+    let pi = std::f64::consts::PI;
+    let top = pi * (flat * flat * r + flat * pi * r * r / 2.0 + 2.0 / 3.0 * r.powi(3));
+    let wanted = pi * (2.0 - r) + top;
+    assert!((out[0].as_f64().unwrap() - wanted).abs() < 1e-9, "{out} is not {wanted}");
+    assert_eq!(out[1], 4);
+}
+
 /// A feature is made from exactly the profiles that were picked, whatever the sketch looks like.
 #[test]
 fn a_feature_takes_what_was_picked() {
@@ -3740,38 +3775,82 @@ fn a_joint_is_named_by_its_motion_unless_it_has_a_name() {
     assert_eq!(said, json!("Revolute 3"));
 }
 
-/// A rod that cuts 1 µm deep, where only some divisions of it have a corner.
-#[test]
-fn a_mesh_is_not_written_without_a_feature() {
-    let host = open();
-    let out = built(
-        &host,
-        r#"
-        const s = sketch(), a = Math.PI / 36, at = (x, y) => point(x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a), 0)
-        const corners = [at(0.9999, -1), at(3, -1), at(3, 1), at(0.9999, 1)]
+/// A block, turned by some degrees, that a rod of a radius cuts so deep, written at each refinement: whether
+/// it was, or why not. And its volume.
+fn grazed(name: &str, radius: f64, degrees: f64, deep: f64) -> [Json; 4] {
+    let script = r#"
+        const s = sketch(), a = Math.PI / 180 * DEGREES, r = RADIUS
+        const at = (x, y) => point((r + x) * Math.cos(a) - y * Math.sin(a), (r + x) * Math.sin(a) + y * Math.cos(a), 0)
+        const corners = [at(-DEEP, -1), at(2, -1), at(2, 1), at(-DEEP, 1)]
         corners.forEach((p, i) => line(s, p, corners[(i + 1) % 4]))
         extrude(prof(s), 1)
-        rod(0, 0, 1, 1, CUT)
+        rod(0, 0, r, 1, CUT)
         const list = design.exportManager
-        return ["High", "Medium", "Low"].map((name) => {
-          const options = list.createSTLExportOptions(root, `mahito-graze-${name}.stl`)
+        return [...["High", "Medium", "Low"].map((name) => {
+          const options = list.createSTLExportOptions(root, `mahito-NAME-${name}.stl`)
           options.meshRefinement = F.MeshRefinementSettings[`MeshRefinement${name}`]
           try { return list.execute(options) } catch (e) { return e.message }
-        })"#,
-    );
+        }), root.bRepBodies.item(0).volume]"#;
+    let mut script = script.replace("NAME", name);
+    for (what, value) in [("RADIUS", radius), ("DEGREES", degrees), ("DEEP", deep)] {
+        script = script.replace(what, &value.to_string());
+    }
+    let out = built(&open(), &script);
+    let there = ["High", "Medium", "Low"].map(|refinement| {
+        let file = std::env::temp_dir().join(format!("mahito-{name}-{refinement}.stl"));
+        std::fs::remove_file(file).is_ok()
+    });
+    let out = [0, 1, 2, 3].map(|i| out[i].clone());
+    assert_eq!(there, [0, 1, 2].map(|i| out[i] == true), "{out:?}");
+    out
+}
+
+/// A rod of a metre that cuts 20 nm deep. However often its facets are halved, only those of the
+/// medium refinement get a corner there.
+#[test]
+fn a_mesh_is_not_written_without_a_feature() {
+    let out = grazed("graze", 100.0, 15.0 / 64.0, 2e-6);
     assert_eq!(out[1], true);
     for (said, name) in [(&out[0], "High"), (&out[2], "Low")] {
         let said = said.as_str().unwrap_or_default();
         assert!(said.starts_with(&format!("With MeshRefinement{name}, Extrude2: ")), "{said}");
     }
-    let file = |name| std::env::temp_dir().join(format!("mahito-graze-{name}.stl"));
-    assert_eq!(["High", "Medium", "Low"].map(|name| file(name).exists()), [false, true, false]);
-    std::fs::remove_file(file("Medium")).unwrap();
+}
+
+#[test]
+fn a_mesh_has_a_cut_of_a_micrometre() {
+    let deep = 1e-4f64;
+    let out = grazed("cut", 1.0, 5.0, deep);
+    assert_eq!(out[..3], [true, true, true]);
+    let gone = (1.0 - deep).acos() - (1.0 - deep) * (2.0 * deep - deep * deep).sqrt();
+    let left = 2.0 * (2.0 + deep) - out[3].as_f64().unwrap();
+    assert!((left - gone).abs() < 1e-3 * gone, "{left} is not {gone}");
+}
+
+/// The body gets smaller facets for this, and with those it has more in it than it had before the cut.
+#[test]
+fn a_cut_takes_a_cap_of_some_micrometres_off_a_ball() {
+    let out = built(
+        &open(),
+        r#"
+        const r = 0.4995, deep = 2.4e-4
+        const s = sketch(), axis = line(s, point(0, -r, 0), point(0, r, 0)); turning(s, point(0, 0, 0), axis.startSketchPoint, Math.PI)
+        const i = root.features.revolveFeatures.createInput(prof(s), axis, NEW); i.setAngleExtent(false, value("360 deg")); root.features.revolveFeatures.add(i)
+        box(r - deep, -1, 1, 1, 1, CUT)
+        return [body().volume, body().faces.count]"#,
+    );
+    let (r, deep) = (0.4995, 2.4e-4);
+    let pi = std::f64::consts::PI;
+    let gone = 4.0 / 3.0 * pi * r * r * r - out[0].as_f64().unwrap();
+    let cap = pi * deep * deep * (r - deep / 3.0) / 2.0;
+    assert!((gone - cap).abs() < 1e-3 * cap, "{gone} is not {cap}");
+    assert_eq!(out[1], 3);
 }
 
 /// Builders for the same cut in any component, and an export of each of a list at the finest.
 const GRAZE: &str = r#"
-const a = Math.PI / 36, at = (x, y) => point(x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a), 0)
+const a = Math.PI / 180 * 15 / 64, r = 100, middle = 1 - r
+const at = (x, y) => point(middle + (r + x) * Math.cos(a) - y * Math.sin(a), (r + x) * Math.sin(a) + y * Math.cos(a), 0)
 const part = (into = root) => into.occurrences.addNewComponent(C.Matrix3D.create())
 const lines = (s, p) => p.forEach((q, i) => line(s, q, p[(i + 1) % p.length]))
 const push = (c, draw, op, plane = c.xYConstructionPlane) => {
@@ -3782,8 +3861,8 @@ const push = (c, draw, op, plane = c.xYConstructionPlane) => {
   input.setDistanceExtent(false, value(1))
   c.features.extrudeFeatures.add(input)
 }
-const block = (c) => push(c, (s) => lines(s, [at(0.9999, -1), at(3, -1), at(3, 1), at(0.9999, 1)]), NEW)
-const graze = (c, plane) => push(c, (s) => circle(s, 0, 0, 1), CUT, plane)
+const block = (c) => push(c, (s) => lines(s, [at(-2e-6, -1), at(2, -1), at(2, 1), at(-2e-6, 1)]), NEW)
+const graze = (c, plane) => push(c, (s) => circle(s, middle, 0, r), CUT, plane)
 const written = (name, list) => list.map((what, i) => {
   const options = design.exportManager.createSTLExportOptions(what, `mahito-${name}-${i}.stl`)
   options.meshRefinement = F.MeshRefinementSettings.MeshRefinementHigh

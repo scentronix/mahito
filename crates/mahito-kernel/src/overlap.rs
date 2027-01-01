@@ -5,9 +5,10 @@
 //! cross where the faces do not, or miss each other where those do. How much that can come to is known,
 //! and while it matters the facets there are made smaller.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::boolean::{Op, combine};
+use crate::boolean::{Op, combine_facets};
 use crate::brep::Brep;
 use crate::clearance::{Extent, On, Piece, SLIP, Shape, apart, between, chord_key, curve, meeting, search};
 use crate::math::{Frame, V3, WELD};
@@ -30,9 +31,13 @@ const STEADY: f64 = 1e-3;
 const SHARE: f64 = 0.02;
 
 /// How often facets are made smaller, each time to a quarter of the chord height, and how many of
-/// their sides at most.
+/// their sides at most. More often than in a boolean that makes a solid: here two cuts have to give the
+/// same volume, and what is too thin to be told is an answer too.
 const ROUNDS: usize = 9;
 const MANY: usize = 8_000;
+
+/// How often triangles that would fold over get other sides. Each time the ones beside them can do so in turn.
+const FLIPS: usize = 8;
 
 const ONE: &str = "one";
 const TWO: &str = "two";
@@ -84,7 +89,8 @@ pub fn overlap(a: &Shape, b: &Shape, solids: [&Solid; 2]) -> Result<Overlap> {
         if flat || close.chords.iter().map(|c| c.len()).sum::<usize>() > MANY {
             break;
         }
-        now = [0, 1].map(|i| finer(&shapes[i], &close.chords[i]));
+        let [Some(one), Some(two)] = [0, 1].map(|i| finer(&shapes[i], &close.chords[i])) else { break };
+        now = [one, two];
     }
     if sure || steady {
         return Ok(Overlap::Thin);
@@ -97,7 +103,7 @@ pub fn overlap(a: &Shape, b: &Shape, solids: [&Solid; 2]) -> Result<Overlap> {
 /// are not there on the exact faces, and how much the first of these can hold.
 fn cut(a: &Solid, b: &Solid) -> Result<(Vec<Brep>, f64)> {
     let (mut out, mut lost) = (Vec::new(), 0.0);
-    for lump in combine(a, b, Op::Intersection)?.lumps() {
+    for lump in combine_facets(a, b, Op::Intersection)?.lumps() {
         let brep = Brep::of(&lump);
         let sides: f64 = lump.triangles().iter().map(|(t, _)| area(t.map(|v| lump.points[v as usize]))).sum();
         if lump.facet_volume().min(brep.volume) <= WELD * sides {
@@ -192,13 +198,107 @@ fn clear(plane: &Piece, other: &Piece, room: f64) -> bool {
     heights.iter().all(|h| *h > room) || heights.iter().all(|h| *h < -room)
 }
 
-/// The solid with some sides of its facets cut in half, and the halves on the exact faces.
-fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
+/// Two solids with their facets made smaller where the boundaries are too close to each other for them.
+/// None if there is no such place, or too much of it, or no way to do so.
+pub(crate) fn closer(solids: &[Solid; 2]) -> Option<[Solid; 2]> {
+    let shapes = solids.each_ref().map(|solid| Shape::new(Arc::new(Brep::traced(solid).0), Extent::Whole));
+    let chords = close(&shapes[0], &shapes[1]).chords;
+    let count = chords.iter().map(|c| c.len()).sum::<usize>();
+    let finer = |i: usize| if chords[i].is_empty() { Some(solids[i].clone()) } else { finer(&shapes[i], &chords[i]) };
+    if !(1..=MANY).contains(&count) {
+        return None;
+    }
+    Some([finer(0)?, finer(1)?])
+}
+
+/// A triangle of a round facet, and the number of that facet.
+type Triangle = ([u32; 3], u32);
+
+/// The solid with some sides of its facets cut in half, and the halves on the exact faces. Beside the edge of
+/// a face a narrow triangle would fold over, as the edge ends up past its other sides. Then it shares the
+/// place with the one beside it in another way, or its sides stay whole. None if neither helps.
+fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Option<Solid> {
+    let solid = &shape.brep.solid;
+    let mut parts: Vec<Triangle> = solid.triangles();
+    parts.retain(|(_, i)| !solid.faces[solid.facets[*i as usize].face as usize].surface.is_plane());
+    let (mut whole, mut gone) = (BTreeSet::new(), BTreeSet::new());
+    for _ in 0..FLIPS {
+        let (out, folded) = halved(shape, chords, &parts, &whole);
+        if folded.is_empty() {
+            return Some(out);
+        }
+        for i in flip(shape, &mut parts, &folded, &mut gone) {
+            whole.extend(sides(parts[i].0).map(|(a, b, _)| edge_key(a, b)));
+        }
+    }
+    None
+}
+
+/// Whether a triangle lies the way its face does.
+fn upright(solid: &Solid, [p, q, r]: [V3; 3], face: u32) -> bool {
+    let face = &solid.faces[face as usize];
+    let along = (q - p).cross(r - p).dot(face.surface.normal((p + q + r) * (1.0 / 3.0)));
+    if face.flip { along <= 0.0 } else { along >= 0.0 }
+}
+
+/// The sides of a triangle, each with the corner across.
+fn sides([a, b, c]: [u32; 3]) -> [(u32, u32, u32); 3] {
+    [(a, b, c), (b, c, a), (c, a, b)]
+}
+
+/// Whether a side is not on an edge of its face.
+fn is_inside(shape: &Shape, (a, b, _): &(u32, u32, u32)) -> bool {
+    let [p, q] = [a, b].map(|v| shape.brep.solid.points[*v as usize]);
+    !shape.middles.contains_key(&chord_key(p, q))
+}
+
+/// Divides what each of some triangles has together with the one beyond its longest side inside of the face
+/// in the other way, if the side that takes has not `gone` by this before. Gives those where that cannot be.
+fn flip(shape: &Shape, parts: &mut [Triangle], folded: &[usize], gone: &mut BTreeSet<(u32, u32)>) -> Vec<usize> {
+    let solid = &shape.brep.solid;
+    let at = |v: u32| solid.points[v as usize];
+    let mut beside: FxMap<(u32, u32), usize> = FxMap::default();
+    for (i, (t, _)) in parts.iter().enumerate() {
+        beside.extend(sides(*t).map(|(a, b, _)| ((a, b), i)));
+    }
+    let mut done = BTreeSet::new();
+    let mut turn = |i: usize| {
+        let (t, facet) = parts[i];
+        let face = solid.facets[facet as usize].face;
+        let inside = sides(t).into_iter().filter(|side| is_inside(shape, side));
+        let longest = inside.max_by(|x, y| at(x.0).dist(at(x.1)).total_cmp(&at(y.0).dist(at(y.1))));
+        let (a, b, c) = longest?;
+        let j = *beside.get(&(b, a)).filter(|&&j| solid.facets[parts[j].1 as usize].face == face)?;
+        // One of the two can have changed in this round. It gets another turn.
+        if done.contains(&i) || done.contains(&j) {
+            return Some(());
+        }
+        let d = *parts[j].0.iter().find(|v| ![a, b].contains(v))?;
+        let new = [[a, d, c], [d, b, c]];
+        (!gone.contains(&edge_key(c, d)) && new.iter().all(|t| upright(solid, t.map(at), face))).then(|| {
+            gone.insert(edge_key(a, b));
+            (parts[i].0, parts[j].0) = (new[0], new[1]);
+            done.extend([i, j]);
+        })
+    };
+    folded.iter().copied().filter(|&i| turn(i).is_none()).collect()
+}
+
+/// The solid with the sides in half, and which of the parts are folded over by that.
+fn halved(
+    shape: &Shape,
+    chords: &FxMap<[u64; 6], bool>,
+    parts: &[Triangle],
+    whole: &BTreeSet<(u32, u32)>,
+) -> (Solid, Vec<usize>) {
     let solid = &shape.brep.solid;
     let mut out = solid.clone();
     let mut halves: FxMap<(u32, u32), Option<u32>> = FxMap::default();
     let mut half = |a: u32, b: u32, surface: &Surface| {
         *halves.entry(edge_key(a, b)).or_insert_with(|| {
+            if whole.contains(&edge_key(a, b)) {
+                return None;
+            }
             let (p, q) = (out.points[a as usize], out.points[b as usize]);
             let (key, middle) = (chord_key(p, q), p.lerp(q, 0.5));
             let straight = *chords.get(&key).filter(|_| p.dist(q) > 100.0 * WELD)?;
@@ -211,13 +311,8 @@ fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
     };
     let mut facets = Vec::with_capacity(out.facets.len());
     // The round faces first, which know where the halves are.
-    let round = |f: u32| !solid.faces[f as usize].surface.is_plane();
-    for (t, i) in solid.triangles() {
-        let facet = &solid.facets[i as usize];
-        if !round(facet.face) {
-            continue;
-        }
-        let surface = &solid.faces[facet.face as usize].surface;
+    for (i, &(t, facet)) in parts.iter().enumerate() {
+        let surface = &solid.faces[solid.facets[facet as usize].face as usize].surface;
         let mut ring = Vec::with_capacity(6);
         for k in 0..3 {
             ring.push((t[k], true));
@@ -228,12 +323,12 @@ fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
             let n = ring.len();
             let halves = |k: usize| [k + 1, k + n - 1].iter().filter(|&&i| !ring[i % n].1).count();
             let k = (0..n).filter(|&k| ring[k].1).max_by_key(|&k| halves(k)).unwrap_or(0);
-            facets.push((vec![ring[(k + n - 1) % n].0, ring[k].0, ring[(k + 1) % n].0], facet));
+            facets.push(([ring[(k + n - 1) % n].0, ring[k].0, ring[(k + 1) % n].0], i));
             ring.remove(k);
         }
-        facets.push((ring.iter().map(|(v, _)| *v).collect(), facet));
+        facets.push(([ring[0].0, ring[1].0, ring[2].0], i));
     }
-    let flat = solid.facets.iter().filter(|f| !round(f.face)).map(|facet| {
+    let flat = solid.facets.iter().filter(|f| solid.faces[f.face as usize].surface.is_plane()).map(|facet| {
         let surface = &solid.faces[facet.face as usize].surface;
         let mut loops = facet.loops.clone();
         for points in &mut loops {
@@ -244,11 +339,19 @@ fn finer(shape: &Shape, chords: &FxMap<[u64; 6], bool>) -> Solid {
     });
     let flat: Vec<Facet> = flat.collect();
     out.facets = flat;
-    out.facets.extend(facets.into_iter().map(|(ring, old)| {
-        let [p, q, r] = [0, 1, 2].map(|k: usize| out.points[ring[k] as usize]);
-        Facet { flat: Flat::through(p, (q - p).cross(r - p)), loops: vec![ring], ..*old }
-    }));
-    out
+    let mut folded = Vec::new();
+    for (t, i) in facets {
+        let old = &solid.facets[parts[i].1 as usize];
+        let [p, q, r] = t.map(|v| out.points[v as usize]);
+        if !upright(solid, [p, q, r], old.face)
+            && upright(solid, parts[i].0.map(|v| solid.points[v as usize]), old.face)
+        {
+            folded.push(i);
+        }
+        out.facets.push(Facet { flat: Flat::through(p, (q - p).cross(r - p)), loops: vec![t.to_vec()], ..*old });
+    }
+    folded.dedup();
+    (out, folded)
 }
 
 /// Whether the facets overlap where the exact faces do not, as those of a shaft that is turned in a
@@ -320,6 +423,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
+    use crate::boolean::combine;
     use crate::clearance::tests::{at, ball, common, cone, cuboid, far, ring, rod, tilted};
     use crate::{Registry, v3};
 

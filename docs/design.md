@@ -66,6 +66,13 @@ not.
   points up to 0.16 µm apart may become one, if no wall is lost by it. The exact surfaces stay as they are.
   Facets can have a sliver that the exact faces do not, and it would fold over when its corners move to
   their exact places: these become one point then.
+  Where two faces are closer to one another than facets are to them, the facets can cross where the faces do
+  not, or the other way round. So what came out is compared to the faces: its corners are on them, each edge
+  that goes through a face of the other solid has a corner there with an edge of each of its faces, faces that
+  cross have an edge, no edge turns back, and no face is without a width. If not,
+  the facets there are cut finer, up to six times. What is not right then, or cannot be told, is refused. That
+  can also be a shape whose faces only touch. The comparing finds what we know to go wrong, and is no proof. It
+  is left out as soon as one of the two solids has a free-form face: those have checks of their own.
 - **Everything reported is computed from the surfaces.** Edges are where two surfaces meet; volumes,
   areas and centres are integrals over the exact faces. The volume of a cylinder is π r² h to the last
   digits, whatever its facets are. So is the distance between two bodies. What they have in common is a

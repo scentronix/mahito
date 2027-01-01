@@ -6,12 +6,15 @@
 //! the result; and a result that does not close is an error, never a solid.
 
 use std::cell::{Cell, OnceCell};
+use std::collections::BTreeSet;
 
 use crate::arrange::{self, Region};
-use crate::brep::{holds_true, settled_points, settled_within};
-use crate::graze::{closer, shared};
+use crate::brep::{holds_true, settled_points, settled_within, strays};
+use crate::graze::{self, shared};
 use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
+use crate::near::{crosses_as_faces, slack};
+use crate::overlap;
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
 use crate::surface::{Flat, flatten};
 use crate::tree::Tree;
@@ -31,14 +34,14 @@ const HOPELESS: usize = 20_000;
 /// Combines two solids. The result may be empty, or several lumps in one `Solid`.
 pub fn combine(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     if !has_free_form(a) && !has_free_form(b) {
-        return combine_facets(a, b, op);
+        return combine_round(a, b, op);
     }
     let same = shared(a, b);
     let (a, b) = same.as_ref().map_or((a, b), |[a, b]| (a, b));
     // Where faces are almost level, a corner that is as good as on the other face can still be far
     // from where they cross. Another place for the corners helps.
     for part in [0.5, 0.46, 0.55, 0.42] {
-        let Some([a, b]) = closer(a, b, part) else {
+        let Some([a, b]) = graze::closer(a, b, part) else {
             let out = combine_facets(a, b, op)?;
             return if holds_true(&out) { Ok(out) } else { Err(barely()) };
         };
@@ -61,14 +64,78 @@ fn barely() -> KernelError {
     KernelError::Unsupported("A free-form face that another face only just touches".into())
 }
 
-fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
+/// How often facets are cut smaller where two faces, of which one is round, are closer to one another than
+/// facets are to them, each time to a quarter of the chord height. After six times that is 5 nm for a
+/// radius of 2 cm, and points closer than 10 nm are one.
+const ROUNDS: usize = 6;
+
+/// Combines two solids of faces that are flat or round.
+fn combine_round(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
+    let close = || {
+        let why = "Two faces are too close to each other there to tell where they cross. Make one a little larger or \
+                   smaller, or move it.";
+        KernelError::Broken(why.into())
+    };
+    let trouble = match combined(a, b, op) {
+        Ok((out, exact)) if crosses_as_faces([a, b], &out, &exact) => return Ok(out),
+        Ok(_) => close(),
+        // Facets that do not close can be too large for what is there.
+        Err(trouble @ KernelError::Broken(_)) => trouble,
+        Err(other) => return Err(other),
+    };
+    let mut now = [a.clone(), b.clone()];
+    for _ in 0..ROUNDS {
+        let Some(next) = overlap::closer(&now) else { break };
+        now = next;
+        let Ok((mut out, exact)) = combined(&now[0], &now[1], op) else { continue };
+        drop_husks(&mut out);
+        if crosses_as_faces([&now[0], &now[1]], &out, &exact) {
+            // If they do not meet they stay as they are, and not with more facets.
+            return Ok(if meets(&now, &out, op) { out } else { side_by_side(a, b, op) });
+        }
+    }
+    Err(trouble)
+}
+
+/// Whether two solids have an effect on one another: if not, the result has the boundary of each of them.
+fn meets([a, b]: &[Solid; 2], out: &Solid, op: Op) -> bool {
+    // What adding up that many facets leaves of the sixteen digits.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
+    let same = |volume: f64, area: f64| near(out.facet_volume(), volume) && near(out.facet_area(), area);
+    let faces = |solid: &Solid| solid.facets.iter().map(|f| f.face).collect::<BTreeSet<_>>().len();
+    let lumps = |solid: &Solid| solid.lumps().len();
+    // What they have in common can be too little for a volume to tell.
+    match op {
+        Op::Union | Op::Attach => {
+            !same(a.facet_volume() + b.facet_volume(), a.facet_area() + b.facet_area())
+                || lumps(out) != lumps(a) + lumps(b)
+        }
+        Op::Difference => !same(a.facet_volume(), a.facet_area()) || faces(out) != faces(a),
+        Op::Intersection => !out.is_empty(),
+    }
+}
+
+/// What comes of two solids that do not meet.
+fn side_by_side(a: &Solid, b: &Solid, op: Op) -> Solid {
+    match op {
+        Op::Union | Op::Attach => a.clone().beside(b),
+        Op::Difference => a.clone(),
+        Op::Intersection => Solid::default(),
+    }
+}
+
+/// Combines the facets of two solids, whether or not their exact faces cross where those do.
+pub(crate) fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
+    combined(a, b, op).map(|(out, _)| out)
+}
+
+/// The same, with the exact places of its points.
+fn combined(a: &Solid, b: &Solid, op: Op) -> Result<(Solid, Vec<V3>)> {
     let (box_a, box_b) = (a.bounds(), b.bounds());
     if a.is_empty() || b.is_empty() || !box_a.touches(&box_b, WELD) {
-        return Ok(match op {
-            Op::Union | Op::Attach => a.clone().beside(b),
-            Op::Difference => a.clone(),
-            Op::Intersection => Solid::default(),
-        });
+        let out = side_by_side(a, b, op);
+        let exact = settled_points(&out);
+        return Ok((out, exact));
     }
 
     let mut out = put_together(a, b, op);
@@ -89,7 +156,14 @@ fn combine_facets(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
     }
     let out = out.dissolve();
     out.check()?;
-    Ok(collapse(&out).unwrap_or(out))
+    let exact = settled_points(&out);
+    Ok(match collapse(&out, &exact) {
+        Some(out) => {
+            let exact = settled_points(&out);
+            (out, exact)
+        }
+        None => (out, exact),
+    })
 }
 
 /// The facets with everything as many times as large. The surfaces of the faces stay as they are.
@@ -146,7 +220,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
         return Err(KernelError::Broken("One solid goes through the other where no cut was found.".into()));
     }
 
-    let mut out = Solid { points: pool.points, facets: Vec::new(), faces: a.faces.clone() };
+    let mut out = Solid { points: Vec::new(), facets: Vec::new(), faces: a.faces.clone() };
     out.faces.extend_from_slice(&b.faces);
     for (piece, kind) in pieces_a.iter().zip(&kinds_a) {
         let keep = match op {
@@ -155,7 +229,13 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
             Op::Intersection => matches!(kind, Kind::Inside | Kind::Same),
         };
         if keep {
-            out.facets.push(piece.facet(&fa, 0, false));
+            let mut facet = piece.facet(&fa, 0, false);
+            if *kind == Kind::Same
+                && let Some(face) = piece.nearer_face([&fa, &fb], [a, b], op == Op::Intersection, &pool)
+            {
+                facet.face = a.faces.len() as u32 + face;
+            }
+            out.facets.push(facet);
         }
     }
     let turned = op == Op::Difference;
@@ -168,6 +248,7 @@ fn put_together(a: &Solid, b: &Solid, op: Op) -> Result<Solid> {
             out.facets.push(piece.facet(&fb, a.faces.len() as u32, turned));
         }
     }
+    out.points = pool.points;
     // The first solid's faces outrank the second's, except in what the two have in common. Turning
     // a solid inside out turns the order of its own faces round too.
     let (first, second) = out.faces.split_at_mut(a.faces.len());
@@ -234,8 +315,9 @@ pub struct United {
 impl United {
     pub fn add(&mut self, part: &Solid) -> Result<()> {
         let (bounds, own) = (self.bounds.unwrap_or(Bounds::EMPTY), part.bounds());
-        let far = self.whole.is_empty() || part.is_empty() || !bounds.touches(&own, WELD);
-        if !far && self.set_beside(part, own) {
+        let apart = !bounds.with_faces().touches(&own.with_faces(), 0.0);
+        let far = self.whole.is_empty() || part.is_empty() || apart;
+        if !far && bounds.touches(&own, WELD) && self.set_beside(part, own) {
             return Ok(());
         }
         self.whole =
@@ -303,25 +385,30 @@ fn gone_over(solid: &Solid) -> Option<Solid> {
             return None;
         }
         let out = out.dissolve();
+        let exact = settled_points(&out);
         // How far a point may settle depends on the number of facets, up to twenty.
-        let settled = out.facets.len() >= 20 || settled_points(&out) == settled_within(&out, 1.0);
-        (out.check().is_ok() && settled && collapse(&out).is_none()).then_some(out)
+        let settled = out.facets.len() >= 20 || exact == settled_within(&out, 1.0);
+        let sound = settled && strays(&out, &out.facets, &exact) < WELD;
+        (out.check().is_ok() && sound && collapse(&out, &exact).is_none()).then_some(out)
     };
     let out = once(solid)?;
     once(&out).is_some_and(|again| again.is_exactly(&out)).then_some(out)
 }
 
-/// A box around each connected part, with where its points are exactly.
+/// A box around each connected part, with where its points and faces are exactly.
 fn boxes(solid: &Solid) -> Vec<Bounds> {
     let exact = settled_points(solid);
     let mut sets = Sets::new(solid.points.len());
     for facet in &solid.facets {
         facet.loops.iter().flatten().for_each(|&v| sets.join(facet.loops[0][0], v));
     }
+    let faces = solid.facets.iter().map(|f| (f.loops[0][0], solid.facet_bounds(f).wider(slack(solid, f))));
+    let points = solid.points.iter().zip(&exact).enumerate();
+    let points = points.map(|(v, (p, q))| (v as u32, Bounds::of([*p, *q].into_iter())));
     let mut found: FxMap<u32, Bounds> = FxMap::default();
-    for (v, (p, q)) in solid.points.iter().zip(&exact).enumerate() {
-        let bounds = found.entry(sets.find(v as u32)).or_insert(Bounds::EMPTY);
-        *bounds = bounds.join(&Bounds::of([*p, *q].into_iter()));
+    for (v, own) in points.chain(faces) {
+        let bounds = found.entry(sets.find(v)).or_insert(Bounds::EMPTY);
+        *bounds = bounds.join(&own);
     }
     found.into_values().collect()
 }
@@ -329,8 +416,7 @@ fn boxes(solid: &Solid) -> Vec<Bounds> {
 /// Takes away what has no width. Where a curved face was cut, its facets end a chord's height from
 /// where the edge really is. Something that was drawn to that edge leaves a sliver then. Its points
 /// have the same exact place, so they are made one.
-fn collapse(solid: &Solid) -> Option<Solid> {
-    let exact = settled_points(solid);
+fn collapse(solid: &Solid, exact: &[V3]) -> Option<Solid> {
     let mut used = vec![false; exact.len()];
     solid.facets.iter().flat_map(|f| f.loops.iter().flatten()).for_each(|&v| used[v as usize] = true);
     let mut pool = Pool::default();
@@ -704,6 +790,21 @@ struct Piece {
 }
 
 impl Piece {
+    /// The face of the second solid that a piece stands for, where a facet of each lies there and one of the two
+    /// faces is round: rods that touch along a line can have the facets beside that in one plane. What two solids
+    /// have in common ends at the inner one, and both together at the outer one.
+    fn nearer_face(&self, [own, others]: [&[Work]; 2], of: [&Solid; 2], inner: bool, pool: &Pool) -> Option<u32> {
+        let work = &own[self.work as usize];
+        let p = self.middle(own, pool)?;
+        let on = work.level.iter().map(|(j, _)| &others[*j as usize]).find(|o| o.inside(flatten(o.axes, p)))?;
+        let [s, t] = [(of[0], work.face), (of[1], on.face)].map(|(solid, face)| &solid.faces[face as usize].surface);
+        if s.is_plane() && t.is_plane() || s.same(t).is_some() {
+            return None;
+        }
+        let [s, t] = [s, t].map(|s| (s.project(p) - p).dot(work.flat.n));
+        (if inner { t < s } else { t > s }).then_some(on.face)
+    }
+
     fn facet(&self, works: &[Work], faces: u32, turned: bool) -> Facet {
         let work = &works[self.work as usize];
         let mut loops: Vec<Vec<u32>> = self.region.loops().cloned().collect();
@@ -1072,6 +1173,31 @@ fn mend(solid: &mut Solid) {
         }
         solid.facets.retain(|f| !f.loops.is_empty());
     }
+}
+
+/// Drops the shells of a single face that have nothing in them. Small facets of a round face can leave such
+/// where another only touches it.
+fn drop_husks(solid: &mut Solid) {
+    let mut sets = Sets::new(solid.points.len());
+    for facet in &solid.facets {
+        edges_of(&facet.loops).for_each(|(a, b)| sets.join(a, b));
+        facet.loops.iter().for_each(|l| sets.join(l[0], facet.loops[0][0]));
+    }
+    // Of each shell the volume, the area, and its face if it has only one.
+    let mut shells: FxMap<u32, (f64, f64, Option<u32>)> = FxMap::default();
+    let mut shell_of = |facet: &Facet| sets.find(facet.loops[0][0]);
+    for facet in &solid.facets {
+        let first = solid.points[facet.loops[0][0] as usize];
+        let twice = facet.twice_area(&solid.points);
+        let shell = shells.entry(shell_of(facet)).or_insert((0.0, 0.0, Some(facet.face)));
+        shell.0 += twice.dot(first) / 6.0;
+        shell.1 += twice.len() / 2.0;
+        shell.2 = shell.2.filter(|&f| f == facet.face);
+    }
+    solid.facets.retain(|facet| {
+        let (volume, area, face) = shells[&shell_of(facet)];
+        face.is_none() || volume.abs() > WELD * area
+    });
 }
 
 /// Where a face of each solid now continues the other on the same surface, makes them one face.

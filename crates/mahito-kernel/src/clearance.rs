@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use crate::brep::{Brep, EdgeCurve};
-use crate::math::{Frame, V3, WELD, v3};
+use crate::math::{Frame, V3, WELD, off_segment, v3};
 use crate::solid::{Bounds, FxMap};
 use crate::surface::{Surface, settle};
 
@@ -665,11 +665,7 @@ impl Piece {
         if n.len() > 1e-14 && [(a, b), (b, c), (c, a)].iter().all(|(s, t)| (*t - *s).cross(p - *s).dot(n) >= 0.0) {
             return (p - a).dot(n.unit()).abs();
         }
-        let side = |s: V3, t: V3| {
-            let along = ((p - s).dot(t - s) / (t - s).dot(t - s).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
-            p.dist(s.lerp(t, along))
-        };
-        side(a, b).min(side(b, c)).min(side(c, a))
+        off_segment(p, a, b).min(off_segment(p, b, c)).min(off_segment(p, c, a))
     }
 
     fn middle(&self) -> V3 {

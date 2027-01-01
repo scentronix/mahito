@@ -303,6 +303,12 @@ impl Frame {
     }
 }
 
+/// How far a point is from the line between two.
+pub(crate) fn off_segment(p: V3, a: V3, b: V3) -> f64 {
+    let d = b - a;
+    p.dist(a.lerp(b, ((p - a).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0)))
+}
+
 /// Solves `rows · x = rhs` for the smallest `x`, dropping directions the rows barely determine:
 /// two surfaces that touch give one equation, not two that contradict each other.
 pub fn least_step(rows: &[V3], rhs: &[f64]) -> V3 {

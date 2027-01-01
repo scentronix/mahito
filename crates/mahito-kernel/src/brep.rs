@@ -1,12 +1,14 @@
 //! The exact boundary of a solid: faces, edges and vertices with their true geometry, and what
 //! they measure.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 use crate::boolean::ring;
 use crate::clearance::Extent;
-use crate::math::{Frame, V2, V3, WELD, v2, v3};
+use crate::math::{Frame, V2, V3, WELD, off_segment, v2, v3};
+use crate::near::touch;
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of, with_room};
 use crate::surface::{Flat, Place, Surface, circles_shared, places, settle, settle_near};
@@ -155,12 +157,7 @@ impl Edge {
             }
             return p.dist(self.points[0]).min(p.dist(self.points[self.points.len() - 1]));
         }
-        let to_chord = |w: &[V3]| {
-            let d = w[1] - w[0];
-            let t = ((p - w[0]).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
-            p.dist(w[0].lerp(w[1], t))
-        };
-        self.points.windows(2).map(to_chord).fold(f64::INFINITY, f64::min)
+        self.points.windows(2).map(|w| off_segment(p, w[0], w[1])).fold(f64::INFINITY, f64::min)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -1315,6 +1312,11 @@ fn fitted(points: &[V3], on: &[&Surface; 2]) -> Result<NurbsCurve> {
     Ok(NurbsCurve { degree: 3, knots, weights: vec![1.0; control.len()], points: control })
 }
 
+/// Where an edge that is on two surfaces is measured, between two points of it.
+pub(crate) fn nodes_between([a, b]: [V3; 2], on: &[&Surface; 2]) -> impl Iterator<Item = V3> {
+    rule().t[1..NODES - 1].iter().map(move |t| settle(a.lerp(b, *t), on))
+}
+
 /// Adds `∮ G dv` along one facet edge, for each integrand.
 #[allow(clippy::too_many_arguments)]
 fn edge_integral(
@@ -1429,7 +1431,7 @@ fn extreme(surface: &Surface, to: V3, from: V3) -> Option<V3> {
 /// The solid with every point in its exact place. Where surfaces meet at a small angle, facets can
 /// leave a sliver that the exact faces do not have. Its corners pass one another on the way to their
 /// places and turn it inside out, so each edge that is turned round by that becomes one point.
-fn settled(solid: &Solid) -> Solid {
+pub(crate) fn settled(solid: &Solid) -> Solid {
     let mut out = solid.clone();
     let mut exact = settled_points(&out);
     let free_form = on_free_form(solid);
@@ -1440,7 +1442,7 @@ fn settled(solid: &Solid) -> Solid {
         if turned.is_empty() {
             break;
         }
-        let mut off = strays(&out, &exact);
+        let mut off = strays(&out, &out.facets, &exact);
         let mut try_one = |edges: &[(u32, u32)]| {
             let Some(mut next) = closed_up(&out, edges) else { return false };
             for &(a, b) in edges.iter().filter(|(a, b)| of_free_form(*a, *b)) {
@@ -1448,7 +1450,7 @@ fn settled(solid: &Solid) -> Solid {
                 (next.points[a as usize], next.points[b as usize]) = (exact[a as usize], exact[a as usize]);
             }
             let places = settled_points(&next);
-            let strayed = strays(&next, &places);
+            let strayed = strays(&next, &next.facets, &places);
             // Not all surfaces that would meet in the one point then have a point in common.
             // Or a body is all sliver, and nothing would be left of it.
             let placed = Solid { points: places.clone(), ..next.clone() };
@@ -1485,6 +1487,95 @@ fn settled(solid: &Solid) -> Solid {
     out
 }
 
+/// How many faces are frayed or lost, and edges turned back, with the edges that turn `closed` up. An edge
+/// that went on past its end can leave a face with no width there, where that cannot be done. And a narrow face
+/// can go with its edges.
+pub(crate) fn flaws_left(solid: &Solid, closed: &Solid, goes_on: impl Fn(&Surface, &Surface) -> bool) -> usize {
+    let faces = |solid: &Solid| connected_faces(solid, &seams(solid)).1;
+    faces(closed).abs_diff(faces(solid)) + flaws(closed, &closed.points, goes_on)
+}
+
+/// How many faces are frayed and edges turned back.
+pub(crate) fn flaws(solid: &Solid, exact: &[V3], goes_on: impl Fn(&Surface, &Surface) -> bool) -> usize {
+    turned_back(solid, solid.facets.iter(), exact).len() + frayed(solid, exact, goes_on)
+}
+
+/// A point where an edge turns round and goes back the way it came, and the nearer of the two beside it.
+pub(crate) struct Reversal {
+    at: u32,
+    to: u32,
+    /// Whether that is all the way back.
+    all: bool,
+    /// Whether its faces are clearly not along each other there.
+    steep: bool,
+}
+
+/// The sides between facets of two faces, and which faces those are.
+pub(crate) fn sides_of_edges<'a>(
+    solid: &Solid,
+    facets: impl Iterator<Item = &'a Facet> + Clone,
+) -> Vec<((u32, u32), [u32; 2])> {
+    // Only points that are in facets of more than one face can be on an edge. Those are few.
+    let mut face_at = vec![(u32::MAX, false); solid.points.len()];
+    for facet in facets.clone() {
+        for &v in facet.loops.iter().flatten() {
+            let (first, more) = &mut face_at[v as usize];
+            *more |= *first != u32::MAX && *first != facet.face;
+            *first = facet.face;
+        }
+    }
+    let on_edge = |(a, b): &(u32, u32)| face_at[*a as usize].1 && face_at[*b as usize].1;
+    let sides = || facets.clone().flat_map(|f| edges_of(&f.loops).filter(on_edge).map(|side| (side, f.face)));
+    let down: FxMap<(u32, u32), u32> = sides().filter(|((a, b), _)| a > b).collect();
+    let across = |((a, b), face)| Some(((a, b), [face, *down.get(&(b, a)).filter(|other| **other != face)?]));
+    sides().filter(|((a, b), _)| a < b).filter_map(across).collect()
+}
+
+/// Where an edge between some of the facets goes back. It went on past where it ends, or has too few points for
+/// how it bends, or two are the wrong way about. Where its faces touch, as those of two equal rods that cross, an
+/// edge can turn so.
+pub(crate) fn turned_back<'a>(
+    solid: &Solid,
+    facets: impl Iterator<Item = &'a Facet> + Clone,
+    exact: &[V3],
+) -> Vec<Reversal> {
+    // From each point of an edge to the points before and after. Those between flat faces are straight.
+    let mut ways: FxMap<((u32, u32), u32), Vec<u32>> = FxMap::default();
+    for ((a, b), [face, other]) in sides_of_edges(solid, facets) {
+        let flat = [face, other].iter().all(|&f| solid.faces[f as usize].surface.is_plane());
+        // Closer to one another than this they can stand for one.
+        if !flat && exact[a as usize].dist(exact[b as usize]) > 4.0 * WELD {
+            for (v, to) in [(a, b), (b, a)] {
+                ways.entry((edge_key(face, other), v)).or_default().push(to);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (&((face, other), v), to) in &ways {
+        let &[one, two] = &to[..] else { continue };
+        let p = exact[v as usize];
+        let ways = [one, two].map(|to| exact[to as usize] - p);
+        let along = ways[0].unit().dot(ways[1].unit());
+        let [f, g] = [face, other].map(|f| &solid.faces[f as usize].surface);
+        if along > 0.0 && !touch([f, g], p, ways[0].len().max(ways[1].len())) {
+            let to = if ways[0].len() < ways[1].len() { one } else { two };
+            let steep = f.normal(p).cross(g.normal(p)).len() > 0.1;
+            out.push(Reversal { at: v, to, all: along > 0.9, steep });
+        }
+    }
+    out
+}
+
+/// The sides of facets that an edge goes back along for a bit, as their ends are the wrong way about on it or it
+/// went on past its end. Only where its faces are almost along each other it can be as sharp as that itself.
+fn zigzags(solid: &Solid, exact: &[V3]) -> Vec<(u32, u32)> {
+    let back = turned_back(solid, solid.facets.iter(), exact).into_iter().filter(|back| back.all);
+    let back: BTreeMap<(u32, u32), bool> = back.map(|back| ((back.at, back.to), back.steep)).collect();
+    let is_wrong = |(v, to): (u32, u32), steep: bool| steep || back.contains_key(&(to, v));
+    let sides = back.iter().filter(|(side, steep)| is_wrong(**side, **steep)).map(|((v, to), _)| edge_key(*v, *to));
+    sides.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// The edges that run the other way once their ends are in their places. Facets stand beside a free-form
 /// face, so there points often pass one another, also a tip. There it is the edges whose ends have one place,
 /// and what goes out from a place between two faces and straight back to it. No curve goes along those.
@@ -1493,6 +1584,8 @@ fn turned(solid: &Solid, exact: &[V3], of_free_form: impl Fn(u32, u32) -> bool) 
     let along = |points: &[V3], a: u32, b: u32| points[b as usize] - points[a as usize];
     let gone = |a: u32, b: u32| along(&solid.points, a, b).dot(along(exact, a, b)) < 0.0;
     let mut out: Vec<_> = sides.filter(|&(a, b)| !of_free_form(a, b) && gone(a, b)).collect();
+    let back = zigzags(solid, exact);
+    out.extend(back.into_iter().filter(|&(a, b)| !of_free_form(a, b) && !gone(a, b)));
     let twins = twins(solid, exact, of_free_form);
     if twins.is_empty() {
         return out;
@@ -1580,16 +1673,39 @@ fn closed_up(solid: &Solid, edges: &[(u32, u32)]) -> Option<Solid> {
     (out.facets.len() > 3 && out.check().is_ok()).then_some(out)
 }
 
-/// How far a point is from the surfaces it should be on, at most.
-fn strays(solid: &Solid, exact: &[V3]) -> f64 {
-    let points = solid.facets.iter().flat_map(|f| f.loops.iter().flatten().map(move |&v| (f.face, v)));
+/// How far a point of some facets is from the surfaces it should be on, at most.
+pub(crate) fn strays<'a>(solid: &Solid, facets: impl IntoIterator<Item = &'a Facet>, exact: &[V3]) -> f64 {
+    let points = facets.into_iter().flat_map(|f| f.loops.iter().flatten().map(move |&v| (f.face, v)));
     points.map(|(f, v)| solid.faces[f as usize].surface.dist(exact[v as usize]).abs()).fold(0.0, f64::max)
 }
 
 /// Every point, moved onto all the surfaces that meet there.
 pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
-    // Facets are never further out than their chord height.
-    settled_within(solid, 0.05 * solid.facets.len().min(20) as f64)
+    settled_within(solid, reach(solid))
+}
+
+/// Facets are never further out than their chord height.
+fn reach(solid: &Solid) -> f64 {
+    0.05 * solid.facets.len().min(20) as f64
+}
+
+/// Those of some of its facets, which has no free-form ones. The others stay where they are.
+pub(crate) fn settled_near(solid: &Solid, facets: &[&Facet]) -> Vec<V3> {
+    let mut at: Vec<(u32, u32)> = facets.iter().flat_map(|f| f.loops.iter().flatten().map(|&v| (v, f.face))).collect();
+    at.sort_unstable();
+    at.dedup();
+    let (far, mut out) = (reach(solid), solid.points.clone());
+    let mut surfaces = Vec::new();
+    for around in at.chunk_by(|a, b| a.0 == b.0) {
+        let p = &mut out[around[0].0 as usize];
+        surfaces.clear();
+        surfaces.extend(around.iter().map(|(_, f)| &solid.faces[*f as usize].surface));
+        let q = settle(*p, &surfaces);
+        if q.dist(*p) < far {
+            *p = q;
+        }
+    }
+    out
 }
 
 /// The same, with how far a point may move at most.
@@ -1642,6 +1758,59 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
         }
     }
     out
+}
+
+/// How many faces are nowhere further from the one beside it than points that are one, or inside out once their
+/// points are in their places. Facets that are too large for a narrow face give this, and where two solids only
+/// touch, small ones do. But beside a face that it goes on in, as at a fillet, a face can be wider than it looks.
+fn frayed(solid: &Solid, exact: &[V3], goes_on: impl Fn(&Surface, &Surface) -> bool) -> usize {
+    let (face_of, count) = connected_faces(solid, &seams(solid));
+    let mut side: FxMap<(u32, u32), usize> = with_room(solid.sides());
+    for (i, facet) in solid.facets.iter().enumerate() {
+        side.extend(edges_of(&facet.loops).map(|edge| (edge, i)));
+    }
+    let mut facets: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut beside: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for (i, facet) in solid.facets.iter().enumerate() {
+        let own = face_of[i] as usize;
+        facets[own].push(i);
+        for j in edges_of(&facet.loops).filter_map(|(a, b)| side.get(&(b, a))) {
+            let source = solid.facets[*j].face;
+            // Faces of one surface that are kept apart are beside one another all along.
+            let same =
+                || solid.faces[source as usize].surface.same(&solid.faces[facet.face as usize].surface).is_some();
+            if face_of[*j] as usize != own && !beside[own].contains(&source) && !same() {
+                beside[own].push(source);
+            }
+        }
+    }
+    let surface = |face: u32| &solid.faces[face as usize].surface;
+    let on = |i: &usize, g: u32| is_on(solid, &solid.facets[*i], exact, surface(g));
+    let area = |i: &usize| turned_area(&solid.facets[*i], exact);
+    let is_frayed = |(own, beside): &(&Vec<usize>, &Vec<u32>)| {
+        own.iter().map(area).sum::<f64>() <= 0.0
+            || beside
+                .iter()
+                .any(|&g| own.iter().all(|i| on(i, g)) && !goes_on(surface(solid.facets[own[0]].face), surface(g)))
+    };
+    facets.iter().zip(&beside).filter(is_frayed).count()
+}
+
+/// Whether the part of a face that a facet stands for is on another surface as well.
+pub(crate) fn is_on(solid: &Solid, facet: &Facet, exact: &[V3], other: &Surface) -> bool {
+    let points = || facet.loops[0].iter().map(|&v| exact[v as usize]);
+    let near = |p: V3, room: f64| other.dist(p).abs() < room;
+    points().all(|p| near(p, WELD)) && {
+        let middle = points().fold(V3::ZERO, |sum, p| sum + p) * (1.0 / facet.loops[0].len() as f64);
+        let on = solid.faces[facet.face as usize].surface.project(middle);
+        // Between points of a curve a face is beside that by as much as the curve is beside its chords.
+        near(on, WELD.max(on.dist(middle)))
+    }
+}
+
+/// Twice the area of a facet with its points in other places, or less than nothing if that turns it inside out.
+pub(crate) fn turned_area(facet: &Facet, exact: &[V3]) -> f64 {
+    facet.twice_area(exact).dot(facet.flat.n)
 }
 
 /// Numbers the connected parts of each face. As in Fusion a seam keeps two parts apart: a face that lies

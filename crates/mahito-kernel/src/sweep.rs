@@ -810,14 +810,16 @@ fn conflicts(path: &Path, pieces: &[Leg], spans: &[(usize, usize)], tube: &Tube)
     let mut out = Vec::new();
     let n = pieces.len();
     let ends = Ends { start: "start".into(), end: "end".into(), ranks: [0, 0], ways: Ways::RANKS, up: V3::ZERO };
-    let bounds: Vec<Bounds> =
-        spans.iter().map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied())).collect();
+    let bounds: Vec<Bounds> = spans
+        .iter()
+        .map(|(a, b)| Bounds::of(tube.rings[*a..=*b].iter().flat_map(|r| &r.points).copied()).with_faces())
+        .collect();
     let wide = |i: usize| matches!(pieces[i], Leg::Arc { sweep, .. } if sweep > PI + SMOOTH);
     let mut parts: Vec<Option<Solid>> = vec![None; n];
     for i in 0..n {
         for j in i + 1..n {
             let next = j == i + 1 || (path.closed && i == 0 && j == n - 1);
-            if (next && !wide(i) && !wide(j)) || !bounds[i].touches(&bounds[j], WELD) {
+            if (next && !wide(i) && !wide(j)) || !bounds[i].touches(&bounds[j], 0.0) {
                 continue;
             }
             for k in [i, j] {

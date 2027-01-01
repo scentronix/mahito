@@ -17,6 +17,7 @@ mod graze;
 pub mod keep;
 pub mod loft;
 pub mod math;
+mod near;
 pub mod nurbs;
 pub mod overlap;
 pub mod sew;
