@@ -434,23 +434,30 @@ pub(crate) fn settle_near(p: V3, surfaces: &[&Surface], places: &[Place]) -> V3 
     if surfaces.iter().any(|s| s.free().is_some()) {
         return settle_free(p, surfaces, places);
     }
+    // This is done for every point of every edge, and few have more than four faces.
+    let (mut few, mut many) = (([V3::ZERO; 4], [0.0; 4]), None);
+    let count = surfaces.len();
+    let (rows, rhs) = if count <= few.0.len() {
+        (&mut few.0[..count], &mut few.1[..count])
+    } else {
+        let (rows, rhs) = many.insert((vec![V3::ZERO; count], vec![0.0; count]));
+        (&mut rows[..], &mut rhs[..])
+    };
     let mut q = p;
-    let mut rows = Vec::with_capacity(surfaces.len());
-    let mut rhs = Vec::with_capacity(surfaces.len());
     for _ in 0..30 {
-        rows.clear();
-        rhs.clear();
         let mut worst: f64 = 0.0;
-        for surface in surfaces {
+        for (surface, rhs) in surfaces.iter().zip(rhs.iter_mut()) {
             let d = surface.dist(q);
             worst = worst.max(d.abs());
-            rows.push(surface.normal(q));
-            rhs.push(-d);
+            *rhs = -d;
         }
         if worst < 1e-13 {
             break;
         }
-        let step = least_step(&rows, &rhs);
+        for (surface, row) in surfaces.iter().zip(rows.iter_mut()) {
+            *row = surface.normal(q);
+        }
+        let step = least_step(rows, rhs);
         if step.len() < 1e-15 {
             break;
         }

@@ -307,20 +307,21 @@ impl Frame {
 /// two surfaces that touch give one equation, not two that contradict each other.
 pub fn least_step(rows: &[V3], rhs: &[f64]) -> V3 {
     // Gram-Schmidt over the rows, carrying the right-hand sides along.
-    let mut basis: Vec<(V3, f64)> = Vec::with_capacity(3);
+    let (mut basis, mut found) = ([(V3::ZERO, 0.0); 3], 0);
     for (row, value) in rows.iter().zip(rhs) {
         let (mut r, mut v) = (*row, *value);
-        for (b, bv) in &basis {
+        for (b, bv) in &basis[..found] {
             let k = b.dot(r);
             r = r - *b * k;
             v -= bv * k;
         }
         let len = r.len();
-        if len > 1e-5 && basis.len() < 3 {
-            basis.push((r * (1.0 / len), v / len));
+        if len > 1e-5 && found < 3 {
+            basis[found] = (r * (1.0 / len), v / len);
+            found += 1;
         }
     }
-    basis.iter().fold(V3::ZERO, |sum, (b, v)| sum + *b * *v)
+    basis[..found].iter().fold(V3::ZERO, |sum, (b, v)| sum + *b * *v)
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use crate::boolean::ring;
 use crate::clearance::Extent;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
-use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
+use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of, with_room};
 use crate::surface::{Flat, Place, Surface, circles_shared, places, settle, settle_near};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,7 +345,7 @@ impl Brep {
         let rule = rule();
         let solid = &self.solid;
         // Facet edges between two faces run along both surfaces; others along their own.
-        let mut other: FxMap<(u32, u32), u32> = FxMap::default();
+        let mut other: FxMap<(u32, u32), u32> = with_room(solid.sides());
         for (i, facet) in solid.facets.iter().enumerate() {
             for (a, b) in edges_of(&facet.loops) {
                 other.insert((b, a), i as u32);
@@ -1594,12 +1594,25 @@ pub(crate) fn settled_points(solid: &Solid) -> Vec<V3> {
 
 /// The same, with how far a point may move at most.
 pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
-    let mut at: Vec<Vec<(u32, V2)>> = vec![Vec::new(); solid.points.len()];
+    // The first faces at each point, how many those are, and the others at the few that have more.
+    let mut at = vec![([(0, v2(0.0, 0.0)); 3], 0); solid.points.len()];
+    let mut more: FxMap<u32, Vec<(u32, V2)>> = FxMap::default();
     for facet in &solid.facets {
+        let own = (facet.face, facet.at);
+        let is_own = |(face, _): &(u32, V2)| *face == facet.face;
         for &v in facet.loops.iter().flatten() {
-            let list = &mut at[v as usize];
-            if !list.iter().any(|(face, _)| *face == facet.face) {
-                list.push((facet.face, facet.at));
+            let (first, count) = &mut at[v as usize];
+            if first[..*count].iter().any(is_own) {
+                continue;
+            }
+            if *count < first.len() {
+                first[*count] = own;
+                *count += 1;
+            } else {
+                let list = more.entry(v).or_default();
+                if !list.iter().any(is_own) {
+                    list.push(own);
+                }
             }
         }
     }
@@ -1613,10 +1626,11 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
     }
     let (mut surfaces, mut near) = (Vec::new(), Vec::new());
     let mut out = solid.points.clone();
-    for (v, (p, faces)) in out.iter_mut().zip(&at).enumerate() {
+    for (v, (p, (first, count))) in (0..).zip(out.iter_mut().zip(&at)) {
         surfaces.clear();
         near.clear();
-        for (f, at) in faces.iter().chain(seamed.get(&(v as u32))) {
+        let others = more.get(&v).into_iter().flatten();
+        for (f, at) in first[..*count].iter().chain(others).chain(seamed.get(&v)) {
             surfaces.push(&solid.faces[*f as usize].surface);
             near.push(Some((at.x, at.y)));
         }
@@ -1634,7 +1648,7 @@ pub(crate) fn settled_within(solid: &Solid, far: f64) -> Vec<V3> {
 /// across it is one only if it goes on all the way round to the other side.
 fn connected_faces(solid: &Solid, seams: &Seams) -> (Vec<u32>, usize) {
     let mut sets = Sets::new(solid.facets.len());
-    let mut side: FxMap<(u32, u32), u32> = FxMap::default();
+    let mut side: FxMap<(u32, u32), u32> = with_room(solid.sides());
     for (i, facet) in solid.facets.iter().enumerate() {
         for (a, b) in edges_of(&facet.loops) {
             side.insert((a, b), i as u32);
@@ -1690,7 +1704,7 @@ impl Solid {
 /// The edges, the vertices, and if there are seams what the edges are made of.
 fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams) -> (Vec<Edge>, Vec<V3>, Parts) {
     // Border segments, each directed with its face on the left and the other face noted.
-    let mut left: FxMap<(u32, u32), u32> = FxMap::default();
+    let mut left: FxMap<(u32, u32), u32> = with_room(solid.sides());
     for (i, facet) in solid.facets.iter().enumerate() {
         for edge in edges_of(&facet.loops) {
             left.insert(edge, face_of[i]);

@@ -35,6 +35,11 @@ impl Hasher for Fx {
 
 pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
+/// An empty map for this many. One that grows on the way is filled over and over.
+pub(crate) fn with_room<K, V>(count: usize) -> FxMap<K, V> {
+    FxMap::with_capacity_and_hasher(count, BuildHasherDefault::default())
+}
+
 /// Where a face came from: `f3:side:c2`, the side that curve `c2` swept in feature `f3`. It stays
 /// with the face through every later operation, which is how a feature finds its faces and edges
 /// again after a dimension changes.
@@ -463,9 +468,14 @@ impl Solid {
         self
     }
 
+    /// How many sides its facets have: two for each edge between them.
+    pub(crate) fn sides(&self) -> usize {
+        self.facets.iter().flat_map(|f| &f.loops).map(Vec::len).sum()
+    }
+
     /// Checks that every edge has exactly one facet on each side.
     pub fn check(&self) -> Result<()> {
-        let mut sides: FxMap<(u32, u32), (i32, u32)> = FxMap::default();
+        let mut sides: FxMap<(u32, u32), (i32, u32)> = with_room(self.sides() / 2);
         for facet in &self.facets {
             for (a, b) in edges_of(&facet.loops) {
                 let entry = sides.entry(edge_key(a, b)).or_default();
@@ -493,7 +503,7 @@ impl Solid {
     /// The same, or None if the solid is a single shell and so its own only lump.
     pub fn parted(&self) -> Option<Vec<Solid>> {
         let mut sets = Sets::new(self.facets.len());
-        let mut first: FxMap<(u32, u32), u32> = FxMap::default();
+        let mut first: FxMap<(u32, u32), u32> = with_room(self.sides() / 2);
         for (i, facet) in self.facets.iter().enumerate() {
             for (a, b) in edges_of(&facet.loops) {
                 match first.get(&edge_key(a, b)) {
@@ -615,7 +625,7 @@ impl Solid {
     /// Which neighbouring facets lie in one plane of one face, if any do.
     pub fn level_neighbours(&self) -> Option<Sets> {
         let mut sets = Sets::new(self.facets.len());
-        let mut side: FxMap<(u32, u32), u32> = FxMap::default();
+        let mut side: FxMap<(u32, u32), u32> = with_room(self.sides());
         for (i, facet) in self.facets.iter().enumerate() {
             for (a, b) in edges_of(&facet.loops) {
                 side.insert((a, b), i as u32);
