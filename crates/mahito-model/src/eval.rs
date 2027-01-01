@@ -1856,10 +1856,7 @@ impl Work<'_> {
             What::Mirror(Mirror { what: Repeated::Occurrences(_), .. }) => {
                 Err(ModelError::needs_fusion("Mirroring a component"))
             }
-            What::Mirror(m) => {
-                let plane = self.plane(&mut m.plane)?;
-                self.repeat(&m.what, vec![([1, 0], Frame::mirror(plane.o, plane.z))])
-            }
+            What::Mirror(m) => self.mirror(m),
             What::Rectangular(p) => self.rectangular(p),
             What::Along(p) => self.path_pattern(p),
             What::Circular(p) => {

@@ -526,9 +526,9 @@ fusion.CombineFeature < Feature
 fusion.MirrorFeatures < Base
   count item(index) itemByName(name) createInput(inputEntities,mirrorPlane) add(input)
 fusion.MirrorFeatureInput < Base
-  inputEntities= mirrorPlane= patternComputeOption=
+  inputEntities= mirrorPlane= patternComputeOption= isCombine=
 fusion.MirrorFeature < Feature
-  inputEntities mirrorPlane
+  inputEntities mirrorPlane isCombine
 fusion.RectangularPatternFeatures < Base
   count item(index) itemByName(name) createInput(inputEntities,directionOneEntity,quantityOne,distanceOne,patternDistanceType) add(input)
 fusion.RectangularPatternFeatureInput < Base

@@ -837,6 +837,7 @@ impl State {
                 };
                 Some(self.fixed("core.ObjectCollection", list))
             }
+            (What::Mirror(m), "isCombine") => Some(m.combine.into()),
             (What::Mirror(m), "mirrorPlane") => {
                 let plane = self.plane_obj(&m.plane, &component);
                 or_null(self, plane)
@@ -1598,6 +1599,7 @@ impl State {
             "fusion.MirrorFeatureInput" => What::Mirror(Mirror {
                 what: repeated(self)?,
                 plane: input.read("mirrorPlane", |a| self.plane_arg(a, 0, &c))?,
+                combine: flag("isCombine", false),
             }),
             "fusion.RectangularPatternFeatureInput" => {
                 let one = Row {

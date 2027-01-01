@@ -266,7 +266,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             faces.iter_mut().for_each(|face| visit(Reference::Face(face), None));
         }
         What::Combine(Combine { target: _, tools: _, operation: _, keep: _ }) => {}
-        What::Mirror(Mirror { what: _, plane }) => self::plane(plane, visit),
+        What::Mirror(Mirror { what: _, plane, combine: _ }) => self::plane(plane, visit),
         What::Rectangular(Rectangular { what: _, one, two, whole: _, without: _ }) => {
             for Row { axis, count: _, distance: _, way, symmetric: _ } in
                 [Some(one), two.as_mut()].into_iter().flatten()

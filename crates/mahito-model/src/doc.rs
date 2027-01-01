@@ -19,10 +19,10 @@ use crate::units::{Kind, Units};
 /// where a sketch on a face or on a plane parallel to one lies or with which way a pattern goes, which they leave out,
 /// or with what is there for construction but planes parallel to an origin plane or a face, and what is built on it, a
 /// joint on a corner or on the origin of a part, a pattern or mirror of components, or of a fillet, chamfer, shell or
-/// combine, a pattern that leaves copies out, goes to both sides, along a path or has none in a row, which they do not
-/// know, or with a revolve or a curve from a file whose edges run as in Fusion, which they would turn round, or with a
-/// side of several curves that is one face, which they would cut up, and the sixth with sheet metal, which they cannot
-/// read. All others are of the first.
+/// combine, a pattern that leaves copies out, goes to both sides, along a path or has none in a row, or a mirror that
+/// joins, which they do not know, or with a revolve or a curve from a file whose edges run as in Fusion, which they
+/// would turn round, or with a side of several curves that is one face, which they would cut up, and the sixth with
+/// sheet metal, which they cannot read. All others are of the first.
 pub const FORMAT: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -745,6 +745,9 @@ pub enum Repeated {
 pub struct Mirror {
     pub what: Repeated,
     pub plane: PlaneRef,
+    /// Whether each body becomes one with its image.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub combine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1058,6 +1061,7 @@ impl Document {
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned),
             What::Datum(_) | What::Along(_) => true,
             What::Revolve(r) => r.forward || constructed(&r.axis),
+            What::Mirror(m) => m.combine,
             What::Circular(p) => !p.without.is_empty() || p.impossible || constructed(&p.axis),
             What::Rectangular(p) => {
                 let new = |row: &Row| {

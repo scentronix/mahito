@@ -604,7 +604,7 @@
       input.operation = operation(f.operation);
       input.isKeepToolBodies = f.keep;
     }),
-    mirror: (component, f) => feature(component, "mirror", [repeated(f.what), planeOf(component, f.plane)], () => {}),
+    mirror: (component, f) => feature(component, "mirror", [repeated(f.what), planeOf(component, f.plane)], (input) => { if (f.combine) input.isCombine = true; }),
     rectangular(component, f) {
       const spacing = F.PatternDistanceType[f.whole ? "ExtentPatternDistanceType" : "SpacingPatternDistanceType"];
       const rows = [f.one, f.two].filter(Boolean), axes = rows.map((row) => axisOf(component, row.axis));

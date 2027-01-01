@@ -520,6 +520,9 @@ of its features. Some of what all that settled:
   and the others keep their names. One that comes back is a new body with the next name. `suppressedElementsIds`
   counts from the lowest place, so in a pattern to both sides from the far end, and in a circle from the original.
   It can only be set from just before the pattern, and for a row that throws "not yet implemented" and works.
+- With `isCombine` a mirror makes each body one with its own image, under its own name. A body that does not become
+  one with its image has it beside it, with a warning. One that only touches it in a point or along an edge does
+  become one in Fusion, and Mahito refuses that.
 - A copy of a feature is that feature made anew where it comes. Fusion can also move what the original made
   (`Identical`, `Optimized`): that differs wherever the material does, and Mahito refuses it.
 - Along a path a copy moves as the path does from where it begins, and past an end straight on. A closed path begins
