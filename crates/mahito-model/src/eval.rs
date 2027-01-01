@@ -489,9 +489,8 @@ impl Recipe {
             Recipe::Swept { plane, profile, path, at, twist, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
                 let mut ends = swapped(ends(e));
-                // What is told of a side is told by its name in the profile, which stays. Nobody has asked Fusion
-                // about the copies of a sweep without a twist, so nothing is told of them.
-                if let (Some(_), Ways::Settled(told), Ways::Settled(own)) = (twist, &mut ends.ways, &e.ways) {
+                // What is told of a side is told by its name in the profile, which stays.
+                if let (Ways::Settled(told), Ways::Settled(own)) = (&mut ends.ways, &e.ways) {
                     told.iter_mut().zip(own).for_each(|((name, _), (own, _))| *name = own.clone());
                 }
                 let twist = twist.as_ref().map(|twist| Twist {
