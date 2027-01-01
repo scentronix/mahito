@@ -49,11 +49,20 @@ fn walk(json: &mut Json, change: &mut dyn FnMut(&Json) -> Result<Option<Json>>) 
 }
 
 fn place(body: &Body) -> Json {
-    if body.solid.open.is_some() {
-        // It has no volume, and so no centre of that.
-        return json!({ "component": body.component, "middle": body.brep().middle().array(), "area": body.brep().area });
+    if by_faces(body) {
+        let (brep, on) = (body.brep(), body.brep().faces[0].inside);
+        return json!({
+            "component": body.component, "middle": brep.middle().array(), "area": brep.area,
+            "on": on.array(), "looks": brep.normal(0, on).array(),
+        });
     }
     json!({ "component": body.component, "centre": body.brep().centre.array(), "volume": body.brep().volume })
+}
+
+/// Whether a body is known by its faces: one without a volume, or with so little, in cm³, that Fusion does not say where
+/// its centre is.
+fn by_faces(body: &Body) -> bool {
+    body.solid.open.is_some() || body.brep().volume < 1e-6
 }
 
 /// Which way the axis of a round face points.
@@ -697,7 +706,7 @@ impl Model {
     fn body_at(&self, component: &str, json: &Json) -> Result<&Arc<Body>> {
         let component = json["component"].as_str().unwrap_or(component);
         if let Some(middle) = json.get("middle") {
-            return self.surface_at(component, vector(middle)?, json["area"].as_f64().unwrap_or(0.0));
+            return self.body_of(component, vector(middle)?, json);
         }
         let (centre, volume) = (vector(&json["centre"])?, json["volume"].as_f64().unwrap_or(0.0));
         let near = |b: &Arc<Body>| b.brep().centre.dist(centre) + (b.brep().volume - volume).abs().cbrt() * 1e-3;
@@ -717,17 +726,31 @@ impl Model {
             })
     }
 
-    /// The surface body with this middle of its faces and this area.
-    fn surface_at(&self, component: &str, middle: V3, area: f64) -> Result<&Arc<Body>> {
-        let own = self.bodies().iter().filter(|b| b.component == component && b.solid.open.is_some());
-        let near = |b: &&Arc<Body>| b.brep().middle().dist(middle) + (b.brep().area - area).abs().sqrt() * 1e-3;
-        own.filter(|b| (b.brep().area - area).abs() < 1e-2 * area && near(b) < 1e-2 * b.brep().bounds.size())
-            .min_by(|p, q| near(p).total_cmp(&near(q)))
-            .ok_or_else(|| {
-                let at = middle.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
-                let what = format!("There is no surface body of {:.3} mm² around ({at}) mm.", area * 1e2);
-                ModelError::new("LOST_REFERENCE", what)
-            })
+    /// The body with this middle of its faces and their area, one of those that are known by them. Of several that cross
+    /// there it is the one that has the point, and looks the way that is told.
+    fn body_of(&self, component: &str, middle: V3, json: &Json) -> Result<&Arc<Body>> {
+        let area = json["area"].as_f64().unwrap_or(0.0);
+        let near = |b: &Body| b.brep().middle().dist(middle) + (b.brep().area - area).abs().sqrt() * 1e-3;
+        let own = self.bodies().iter().filter(|b| b.component == component && by_faces(b));
+        let fits = |b: &Body| (b.brep().area - area).abs() < 1e-2 * area;
+        let mut all: Vec<_> = own.filter(|b| fits(b)).map(|b| (near(b), b)).collect();
+        all.retain(|(d, b)| *d < 1e-2 * b.brep().bounds.size());
+        let least = all.iter().fold(f64::INFINITY, |least, (d, _)| least.min(*d));
+        all.retain(|(d, _)| *d < least + 1e-4);
+        if all.len() > 1 {
+            let (on, looks) = (vector(&json["on"])?, vector(&json["looks"])?);
+            let has = |b: &mahito_kernel::Brep, f: usize| {
+                b.off_face(f, on).is_some_and(|d| d < 1e-4) && b.normal(f, on).dot(looks).abs() > 0.999
+            };
+            all.retain(|(_, b)| (0..b.brep().faces.len()).any(|f| has(b.brep(), f)));
+        }
+        let [(_, body)] = all[..] else {
+            let at = middle.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
+            let count = if all.is_empty() { "no body" } else { "more than one body" };
+            let what = format!("There is {count} with {:.3} mm² of faces around ({at}) mm.", area * 1e2);
+            return Err(ModelError::new("LOST_REFERENCE", what));
+        };
+        Ok(body)
     }
 
     fn profile_at(&self, map: &Map<String, Json>) -> Result<Json> {

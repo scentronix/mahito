@@ -3,7 +3,7 @@
 // with their expressions, and the parameters by the names they have in the document.
 //
 // `outline` is the document with every body, face, edge and profile told by where it is. `sheet.js` makes sheet metal.
-({ outline, stamp }, S, { read, xyz, heading, highEnd }, sheets) => {
+({ outline, stamp }, S, { read, xyz, heading, highEnd, spread, knownBy }, sheets) => {
   const C = adsk.core, F = adsk.fusion, OPS = F.FeatureOperations;
   const notes = [], later = [], driven = [], rounded = [], done = new Map(), sketches = new Map(), components = new Map([["root", root]]);
 
@@ -80,14 +80,23 @@
   };
   // A cut that takes all of a body away leaves an empty one.
   const standing = (component) => components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
-  const bodyAt = ({ component, centre, volume }) => {
-    // At the accuracy Fusion takes by itself, a body can be off by several per cent.
+  const bodyAt = ({ component, centre, volume, middle, area, on, looks }) => {
     const miss = (b) => {
-      const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy);
-      return far(xyz(props.centerOfMass), centre) + Math.cbrt(Math.abs(props.volume - volume)) * 1e-3;
+      if (middle) { const own = spread(b); return far(own.middle, middle) + Math.sqrt(Math.abs(own.area - area)) * 1e-2; }
+      const own = knownBy(b);
+      return own.centre ? far(own.centre, centre) + Math.cbrt(Math.abs(own.volume - volume)) * 1e-3 : Infinity;
     };
-    const found = standing(component).map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
-    if (found === undefined || found[0] > 1e-2) throw missing(component, `body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
+    const some = standing(component).filter((b) => (middle ? !b.isSolid || b.volume < 1e-6 : b.isSolid));
+    const all = some.map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0]), [found, next] = all;
+    if (found === undefined || found[0] > 1e-2) throw missing(component, `body around (${(middle ?? centre).map((v) => (v * 10).toFixed(3))}) mm`);
+    if (middle && next !== undefined && next[0] < found[0] + 1e-4) {
+      // They cross in their middles.
+      const hits = components.get(component).findBRepUsingPoint(point(...on), F.BRepEntityTypes.BRepFaceEntityType, 1e-4, false).toArray();
+      const same = hits.filter((f) => Math.abs(dot(xyz(f.evaluator.getNormalAtPoint(point(...on))[1]), looks)) > 0.999).map((f) => f.body);
+      const own = all.filter(([off, b]) => off < found[0] + 1e-4 && same.some((s) => s.equals(b)));
+      if (own.length !== 1) throw new Error(`several surface bodies lie in one place, around (${middle.map((v) => (v * 10).toFixed(3))}) mm`);
+      return own[0][1];
+    }
     return found[1];
   };
   const spot = (kind) => ({ body, at }) => {
@@ -180,6 +189,25 @@
   const profiles = (f) => {
     const all = f.profiles.map((p) => inFirst(f.component, profileAt(p)));
     return all.length === 1 ? all[0] : collection(all);
+  };
+  const lined = (curves) => {
+    if (!curves.every((c) => c.objectType.endsWith("SketchLine"))) return false;
+    const way = (c) => unit(add(xyz(c.endSketchPoint.geometry), xyz(c.startSketchPoint.geometry), -1)), first = way(curves[0]);
+    return curves.every((c) => Math.abs(dot(way(c), first)) > 1 - 1e-9);
+  };
+  // What an extrusion or a revolve sweeps.
+  const swept = (component, f) => {
+    if (!f.chain) return profiles(f);
+    const curves = f.chain.map(curveOf);
+    // Which side of two lines in line is out goes by the first of the path. Where both were drawn away from where they
+    // meet, that is the one that was not picked, and it was only measured of a path that Fusion finds by itself.
+    if (curves.length === 2 && lined(curves) && curves[0].startSketchPoint.equals(curves[1].startSketchPoint)) {
+      const ends = curves.flatMap((c) => [c.startSketchPoint, c.endSketchPoint]), meets = (c) => [read(c, "startSketchPoint"), read(c, "endSketchPoint")].some((p) => p && ends.some((end) => end.equals(p)));
+      const more = curves[0].parentSketch.sketchCurves.toArray().filter((c) => !c.isConstruction && !curves.some((own) => own.equals(c)) && meets(c));
+      if (more.length === 0) return component.createOpenProfile(curves[1], true);
+      notes.push(`${f.name}: its two lines were drawn away from each other, so it can look to the other side in Fusion`);
+    }
+    return component.createOpenProfile(curves.length === 1 ? curves[0] : collection(curves), false);
   };
   const operation = (name) => OPS[{ new: "NewBody", join: "Join", cut: "Cut", intersect: "Intersect" }[name] + "FeatureOperation"];
   const repeated = (what) => collection(what.bodies ? what.bodies.map(bodyAt) : what.features.map((id) => done.get(id)));
@@ -521,7 +549,8 @@
     },
     extrude(component, f) {
       const { distance: one, symmetric, sides, all } = f.extent, { operation, bodies } = doing(f);
-      const make = () => feature(component, "extrude", [profiles(f), operation], (input) => {
+      const make = () => feature(component, "extrude", [swept(component, f), operation], (input) => {
+        if (f.surface) input.isSolid = false;
         if (one) {
           input.setDistanceExtent(false, amount(one.distance));
           if (one.taper.value !== 0) input.taperAngle = amount(one.taper);
@@ -543,7 +572,8 @@
     },
     revolve(component, f) {
       const { operation, bodies } = doing({ ...f, bodies: f.bodies ?? f.meets });
-      const made = feature(component, "revolve", [profiles(f), axisOf(component, f.axis), operation], (input) => {
+      const made = feature(component, "revolve", [swept(component, f), axisOf(component, f.axis), operation], (input) => {
+        if (f.surface) input.isSolid = false;
         input.setAngleExtent(f.symmetric, amount(f.angle));
         if (bodies.length > 0) input.participantBodies = bodies;
       });

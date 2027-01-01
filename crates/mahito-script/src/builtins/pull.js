@@ -3,7 +3,7 @@
 // from, so whoever runs it throws the changes away afterwards.
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time. `sheet_pull.js` reads sheet metal.
-(params, S, { read, xyz, heading, highEnd }, sheets) => {
+(params, S, { read, xyz, heading, highEnd, knownBy }, sheets) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
@@ -22,11 +22,7 @@
 
   // --- telling things by where they are ---------------------------------------------------------
 
-  const body = (b) => {
-    // At the accuracy Fusion takes by itself, a body can be off by several per cent.
-    const own = native(b), props = own.isSolid ? own.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : own.physicalProperties;
-    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: props.volume };
-  };
+  const body = (b) => { const own = native(b); return { component: ids.get(own.parentComponent.id), ...knownBy(own) }; };
   const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
   const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
   const profile = (p) => {
@@ -69,6 +65,33 @@
     if (!["SketchLine", "SketchArc", "SketchCircle"].includes(what)) cannot(`a curve that is a ${words(what)}`);
     const own = native(entity), from = idOf(own.parentSketch);
     return { curve: [from, drawn.get(from).curve(own)] };
+  };
+  // The curves of an open profile, each on from the one before it. Lines in line make one face, and the one that was
+  // picked first says which side of that is out, which Fusion does not tell again.
+  const chain = (path) => {
+    const own = list(path).map(({ entity }) => native(entity)), told = own.map(curveOf);
+    if (told.some((c) => c.edge)) cannot("a surface that the edge of a body sweeps");
+    if (own.length === 1) return told;
+    const all = own.map((c, i) => {
+      const { point } = drawn.get(told[i].curve[0]), [a, b] = [c.startSketchPoint, c.endSketchPoint];
+      return { told: told[i], ends: [point(a), point(b)], way: kind(c) === "SketchLine" && [b.geometry.x - a.geometry.x, b.geometry.y - a.geometry.y] };
+    });
+    const [first] = all.splice(0, 1), out = [{ ...first, back: false }];
+    let [head, tail] = first.ends;
+    while (all.length > 0) {
+      const at = all.findIndex(({ ends }) => ends.includes(tail) || ends.includes(head));
+      if (at < 0) cannot("a surface from curves that do not share the points where they meet");
+      const [next] = all.splice(at, 1), [a, b] = next.ends;
+      if (a === tail || b === tail) { out.push({ ...next, back: a !== tail }); tail = a === tail ? b : a; }
+      else { out.unshift({ ...next, back: b !== head }); head = b === head ? a : b; }
+    }
+    const [x, y] = first.way || [], lined = out.every(({ way }) => way && Math.abs(way[0] * y - way[1] * x) <= 1e-10 * Math.hypot(...way) * Math.hypot(x, y));
+    if (lined && out.some(({ back }) => back)) cannot("a surface from lines in line that were not all drawn the same way");
+    return out.map((c) => c.told);
+  };
+  const swept = (f) => {
+    const surface = read(f, "isSolid") === false ? { surface: true } : {};
+    return kind(f.profile) === "Path" ? { ...surface, chain: chain(f.profile) } : { ...surface, profiles: profiles(f) };
   };
   const operation = (o) => {
     const all = F.FeatureOperations;
@@ -409,18 +432,16 @@
     ConstructionPoint: constructed,
     ExtrudeFeature(component, f) {
       if (read(f, "isThinExtrude")) cannot("a thin extrusion");
-      if (read(f, "isSolid") === false) cannot("an extrusion of a surface");
       const start = read(f, "startExtent");
       if (start !== undefined && kind(start) !== "ProfilePlaneStartDefinition") cannot("an extrusion that starts away from its sketch");
       const does = operation(f.operation);
-      return { type: "extrude", profiles: profiles(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
+      return { type: "extrude", ...swept(f), joined: true, forward: true, operation: does, extent: extent(f), ...limited(f, does) };
     },
     RevolveFeature(component, f) {
       const turn = f.extentDefinition;
       if (kind(turn) !== "AngleExtentDefinition") cannot(`a revolution by a ${words(kind(turn))}`);
-      if (read(f, "isSolid") === false) cannot("a revolved surface");
       const axis = axisOf(component, f.axis), does = operation(f.operation);
-      return { type: "revolve", profiles: profiles(f), joined: true, axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, forward: true, ...limited(f, does) };
+      return { type: "revolve", ...swept(f), joined: true, axis, operation: does, angle: quantity(turn.angle), symmetric: turn.isSymmetric, forward: true, ...limited(f, does) };
     },
     SweepFeature(component, f) {
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");

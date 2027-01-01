@@ -42,7 +42,7 @@
   };
   // What a body says of itself in Fusion can be off by several per cent. An empty one, which a cut can
   // leave there, has nothing to work out.
-  const exact = (b) => (count(read(b, "faces")) > 0 && read(b, "isSolid")
+  const exact = (b) => (count(read(b, "faces")) > 0
     ? b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : read(b, "physicalProperties"));
   const kgPerM3 = (material) => {
     try { return read(material.materialProperties.itemById("structural_Density"), "value"); } catch { return undefined; }
@@ -456,19 +456,22 @@
       }
       return out;
     };
-    const each = (kind) => (f) => ({
+    // Which way the faces of a body look says nothing that the body does not, unless it is a surface.
+    const looks = (f) => ({ looks: [f.pointOnFace, f.evaluator.getNormalAtPoint(f.pointOnFace)[1]].map(xyz) });
+    const each = (kind, solid) => (f) => ({
       kind: kind(f), surface: surface(f, kind(f)), area: f.area, centre: xyz(f.centroid),
       free: list(f.edges).some((e) => e.geometry !== null && !EXACT.includes(curves[e.geometry.curveType])),
+      ...(solid ? {} : looks(f)),
     });
     const one = (path) => (b) => {
-      const faces = list(b.faces), kind = (f) => surfaces[f.geometry.surfaceType];
+      const faces = list(b.faces), kind = (f) => surfaces[f.geometry.surfaceType], solid = b.isSolid;
       const props = exact(b), centre = read(props, "centerOfMass"), box = extent(b);
       return {
-        body: path + b.name, volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
+        body: path + b.name, ...(solid ? {} : { solid }), volume: read(props, "volume") ?? b.volume, area: read(props, "area") ?? b.area,
         centre: centre === undefined ? null : xyz(centre), min: box?.min, max: box?.max,
         material: read(b, "material", "name"), mass: read(props, "mass"),
         faces: tally(faces.map(kind)),
-        ...(each_face ? { each_face: beside(faces, kind).map((beside, i) => ({ ...each(kind)(faces[i]), ...(beside.length > 0 ? { beside } : {}) })) } : {}),
+        ...(each_face ? { each_face: beside(faces, kind).map((beside, i) => ({ ...each(kind, solid)(faces[i]), ...(beside.length > 0 ? { beside } : {}) })) } : {}),
         // A cone's tip counts as an edge in Fusion, one with no curve and no length.
         edges: tally(list(b.edges).filter((e) => e.geometry !== null).map((e) => curves[e.geometry.curveType])),
       };

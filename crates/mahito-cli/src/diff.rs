@@ -175,7 +175,7 @@ impl Part {
     /// None if there is nothing to it.
     fn of(solid: Arc<Solid>) -> Option<Part> {
         let brep = Arc::new(Brep::of(&solid));
-        (brep.volume > NOTHING).then_some(Part { solid, brep })
+        (brep.volume > NOTHING || solid.open.is_some()).then_some(Part { solid, brep })
     }
 }
 
@@ -319,6 +319,9 @@ fn difference(before: &Body, after: &Body) -> Result<[Option<Part>; 2], String> 
         Ok::<_, String>(left.and_then(|solid| Part::of(Arc::new(solid))))
     };
     let (was, now) = (&before.placed.solid, &after.placed.solid);
+    if was.open.is_some() || now.open.is_some() {
+        return Err("That takes two solids, and this is a surface.".into());
+    }
     let parts = [less(now, was)?, less(was, now)?];
     let volume = |part: &Option<Part>| part.as_ref().map_or(0.0, |part| part.brep.volume);
     let whole = |body: &Body| body.measured["volume"].as_f64().unwrap_or(f64::NAN);
@@ -345,10 +348,14 @@ fn beyond<'a>(
     unknown: &[(usize, &Body)],
 ) -> Result<Option<Arc<Brep>>, String> {
     let mut left = this.part.clone();
+    // Nothing of a surface goes into another body.
+    if left.solid.open.is_some() {
+        return Ok(Some(left.brep));
+    }
     let less = |from: &Part, solid: &Solid| {
         combine(&from.solid, solid, Op::Difference).map(|solid| Part::of(Arc::new(solid))).map_err(|e| e.to_string())
     };
-    for other in others.iter().filter(|other| other.pair != this.pair) {
+    for other in others.iter().filter(|other| other.pair != this.pair && other.part.solid.open.is_none()) {
         if !left.brep.bounds.touches(&other.part.brep.bounds, 0.0) {
             continue;
         }
@@ -365,7 +372,7 @@ fn beyond<'a>(
     }
     for (_, body) in unknown.iter().filter(|(pair, _)| *pair != this.pair) {
         let solid = &body.placed.solid;
-        if left.brep.bounds.touches(&solid.bounds(), 0.0) {
+        if solid.open.is_none() && left.brep.bounds.touches(&solid.bounds(), 0.0) {
             let rest = less(&left, solid)?.map_or(0.0, |rest| rest.brep.volume);
             if left.brep.volume - rest > 1e-6 * left.brep.volume {
                 return Err(format!(

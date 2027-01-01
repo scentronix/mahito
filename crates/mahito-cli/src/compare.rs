@@ -36,7 +36,9 @@ pub fn same_material(a: &Json, b: &Json) -> bool {
 
 /// The mass itself does not tell of a small body: what it weighs is less than numbers may differ by.
 fn kg_per_m3(body: &Json) -> Option<f64> {
-    Some(body["mass"].as_f64()? / body["volume"].as_f64()? * 1e6)
+    // A surface weighs nothing.
+    let volume = body["volume"].as_f64().filter(|volume| *volume != 0.0)?;
+    Some(body["mass"].as_f64()? / volume * 1e6)
 }
 
 /// A density in as many digits as show that two are not the same.
@@ -150,6 +152,8 @@ struct Face<'a> {
     points: Vec<V3>,
     area: f64,
     centre: V3,
+    /// A point of it and the way it looks there, if it is of a surface body.
+    looks: Option<[V3; 2]>,
     /// Whether it has an edge that is no line, circle or ellipse.
     free: bool,
     /// The radii of the threads it goes along, and how much larger it is for each centimetre more.
@@ -186,7 +190,8 @@ fn room(body: &Json, faces: &[Face], widths: &Widths) -> [f64; 5] {
         area += more + face.widens(by);
         off = off.max(by);
     }
-    [volume, area, volume / body["volume"].as_f64().unwrap_or(f64::INFINITY) * size, off, off]
+    let whole = body["volume"].as_f64().filter(|whole| *whole != 0.0).unwrap_or(f64::INFINITY);
+    [volume, area, volume / whole * size, off, off]
 }
 
 impl Face<'_> {
@@ -231,7 +236,8 @@ fn faces(body: &Json) -> Vec<Face<'_>> {
         let points = told["points"].as_array().into_iter().flatten().filter_map(point).collect();
         let (area, centre) = (face["area"].as_f64().unwrap_or(f64::NAN), point(&face["centre"]).unwrap_or(nan));
         let beside = serde_json::from_value(face["beside"].clone()).unwrap_or_default();
-        Face { kind, surface, points, area, centre, free: face["free"] != false, beside }
+        let looks = point(&face["looks"][0]).zip(point(&face["looks"][1])).map(|(at, normal)| [at, normal]);
+        Face { kind, surface, points, area, centre, looks, free: face["free"] != false, beside }
     };
     body["each_face"].as_array().into_iter().flatten().map(read).collect()
 }
@@ -263,6 +269,13 @@ fn same_surface(a: &Face, b: &Face) -> bool {
     (one.is_some() || two.is_some()) && one != Some(false) && two != Some(false)
 }
 
+/// Whether two faces on the same surface look to the same side of it. Of a solid that is not told, as it is always out.
+fn same_side(a: &Face, b: &Face) -> bool {
+    let (Some(surface), Some(one), Some(two)) = (&a.surface, a.looks, b.looks) else { return true };
+    let along = |[at, normal]: [V3; 2]| surface.normal(at).dot(normal) > 0.0;
+    along(one) == along(two)
+}
+
 /// Where the surface lies is exact in both programs. How far the face reaches on it is not in
 /// Fusion, for one with a free-form edge: up to 6 % of its area, and the centre 6 % of its size, or
 /// more for a face of a hundredth of a millimetre. The others are off by 1 in 70 000 at most.
@@ -277,6 +290,7 @@ fn same_face(a: &Face, b: &Face, widths: &Widths) -> bool {
     let near = |centre: V3| centre.dist(b.centre) <= part * area.sqrt() + reach + 2.0 * by + more / area.sqrt();
     let follow = || a.surface.as_ref().zip(b.surface.as_ref()).is_some_and(|(a, b)| follows(a, b, by, widths));
     (same_surface(a, b) || follow())
+        && same_side(a, b)
         && (a.area - b.area).abs() <= part * area + 1e-9 + more + a.widens(by)
         && (near(a.centre) || in_ring(a).is_some_and(near))
 }
@@ -584,6 +598,21 @@ mod tests {
         {
             let found = bodies(ours, theirs);
             assert!(found.iter().any(|line| line.contains("faces are not known")), "{found:?}");
+        }
+    }
+
+    /// It has no volume to tell two of them apart by, and no mass.
+    #[test]
+    fn a_surface_is_held_to_its_side() {
+        let sheet = |area: f64, up: f64| {
+            let mut face = flat(area, [0.0; 3]);
+            face["looks"] = json!([[0, 0, 0], [0, 0, up]]);
+            json!([{ "body": "a", "solid": false, "volume": 0, "mass": 0, "centre": [0, 0, 0], "each_face": [face] }])
+        };
+        let ours = sheet(6.0, 1.0);
+        assert_eq!(bodies(&ours, &ours), [""; 0]);
+        for other in [sheet(6.0, -1.0), sheet(7.0, 1.0)] {
+            assert_eq!(bodies(&ours, &other).len(), 2, "{:?}", bodies(&ours, &other));
         }
     }
 

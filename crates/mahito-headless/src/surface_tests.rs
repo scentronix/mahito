@@ -2,7 +2,7 @@
 
 use mahito_model::Document;
 use mahito_script::{Job, Options, execute};
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use super::*;
 use crate::tests::{built, open};
@@ -132,4 +132,19 @@ fn files_tell_a_surface_from_a_solid() {
     );
     assert_eq!((count("=SHAPE_REPRESENTATION("), count("=ADVANCED_BREP_SHAPE_REPRESENTATION(")), (1, 1));
     assert_eq!((count("ADVANCED_FACE("), count("=SHAPE_REPRESENTATION_RELATIONSHIP(")), (8, 1));
+}
+
+#[test]
+fn a_measure_tells_a_surface() {
+    let told = built(
+        &open(),
+        &format!(
+            "{BENT}SF.extrude(bent(), '10 mm'); box(20, 0, 22, 2, '10 mm'); return ma.measure({{ each_face: true }})"
+        ),
+    );
+    let [surface, solid] = [&told[0], &told[1]];
+    assert_eq!((&surface["solid"], &surface["volume"], &surface["mass"]), (&json!(false), &json!(0), &json!(0)));
+    assert!((surface["area"].as_f64().unwrap() - 7.0).abs() < 1e-9);
+    assert_eq!(surface["each_face"][0]["looks"][1], json!([0, -1, 0]));
+    assert_eq!((&solid["solid"], &solid["each_face"][0]["looks"]), (&Json::Null, &Json::Null));
 }
