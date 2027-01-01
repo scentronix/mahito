@@ -320,7 +320,7 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
             // Which joints a pin counts for takes both documents to say.
             pins.clear();
         }
-        What::Joint(Joint { one, two, motion: _, offset: _, angle: _, flip: _ }) => {
+        What::Joint(Joint { one, two, motion: _, offset: _, angle: _, flip: _, carries: _ }) => {
             for JointEnd { occurrence, on, centred } in [one, two] {
                 *centred = false;
                 match on {

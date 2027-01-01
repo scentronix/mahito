@@ -232,8 +232,13 @@ fn documents_can_be_rebuilt_feature_by_feature() {
         assert_eq!(model.adrift(&model.outline()), Vec::<&str>::new(), "{name}");
         let (report, there) = pushed(&model);
         // What a push has to say of that one is in `a_push_tells_which_splines_run_otherwise`.
-        let notes = if name == "splines_drawn" { &json!([]) } else { &report["result"]["notes"] };
-        if report["ok"] != true || *notes != json!([]) {
+        let mut notes = if name == "splines_drawn" { json!([]) } else { report["result"]["notes"].clone() };
+        // Its last chain was driven again once it was pinned, so it starts elsewhere.
+        if name == "joints_pinned" {
+            let first = notes.as_array_mut().filter(|notes| !notes.is_empty()).map(|notes| notes.remove(0));
+            assert!(first.is_some_and(|note| note.as_str().unwrap().starts_with("Component17:1: put where it is now")));
+        }
+        if report["ok"] != true || notes != json!([]) {
             return format!("{name}: {} {}\n", report["error"], report["result"]["notes"]);
         }
         let mut wrong = String::new();
@@ -335,7 +340,15 @@ fn push(outline: &Value) -> (Value, Headless) {
     let push = builtins::find("push").expect("push is a built-in script");
     let options = Options { params: json!({ "outline": outline }), ..Options::default() };
     let report = execute(&host, Job::Builtin(push), &options);
-    (report, Headless::new(headless.model(), false))
+    // At its end a push to Fusion undoes what the joints were driven to, and drives them all with every pin there. What
+    // was pinned in between leaves nothing then.
+    let mut doc = headless.model().doc.clone();
+    for feature in &mut doc.timeline {
+        if let What::Occurrence(o) = &mut feature.what {
+            o.transform = o.placed.take().unwrap_or(o.transform);
+        }
+    }
+    (report, Headless::new(Model::new(doc).expect("what was pushed evaluates"), false))
 }
 
 fn build(script: &str) -> Model {
@@ -1474,6 +1487,459 @@ fn a_joint_with_its_first_part_pinned_is_pushed_and_pulled() {
             );
             assert_eq!(wrong, "");
         }
+    }
+}
+
+/// The parts of an older document stay where they were, though Fusion moves more of a chain that nothing holds when its
+/// joints are driven. A push has them start elsewhere, to come to the same place.
+#[test]
+fn a_loose_chain_of_an_older_document_stays_where_it_is() {
+    let new = build(include_str!("../../../parity/cases/joints_loose.js"));
+    let mut doc = new.doc.clone();
+    for feature in &mut doc.timeline {
+        feature.otherwise = false;
+        if let What::Joint(j) = &mut feature.what {
+            assert!(std::mem::take(&mut j.carries));
+        }
+    }
+    let old = Model::new(doc).unwrap();
+    assert_eq!((format_of(&new), format_of(&old)), ("\"mahito\": 5,".into(), "\"mahito\": 1,".into()));
+    let places = |model: &Model| -> Vec<_> {
+        let parts = model.doc.timeline.iter().filter(|f| matches!(f.what, What::Occurrence(_)));
+        parts.map(|f| model.place(&f.id)).collect()
+    };
+    let (new, here) = (places(&new), places(&old));
+    // The first rod, three chains of four, and of the fourth its third rod, which 0.1.4 left in its place.
+    assert!((here[15].o.y, new[15].o.y) == (120.0, 120.4), "{:?} {:?}", here[15], new[15]);
+    let same = |there: &[mahito_kernel::Frame]| {
+        here.len() == there.len() && here.iter().zip(there).all(|(a, b)| a.near(b, 1e-9))
+    };
+    assert!(!same(&new));
+    let (report, there) = pushed(&old);
+    let told = notes(&report);
+    assert!(told.len() == 1 && told[0].contains("put somewhere else at first"), "{told:?}");
+    let (back, _) = Model::from_outline(&old.outline()).expect("the outline reads");
+    assert!(same(&places(&there.model())) && same(&places(&back)));
+}
+
+/// Rods in a row behind a part that is grounded, and a slider along Y between two of them.
+const RODS: &str = r#"
+    const at = (n) => root.occurrences.item(n), joint = (n) => root.joints.item(n), ys = () => root.occurrences.toArray().slice(1).map((o) => Math.round(o.transform2.translation.y * 1e6) / 1e6 + 0)
+    const part = () => { const m = C.Matrix3D.create(), n = root.occurrences.count; m.translation = vector(10 * n, 0, 0); const o = root.occurrences.addNewComponent(m), s = o.component.sketches.add(o.component.xYConstructionPlane); circle(s, 0, 0, 1); o.component.features.extrudeFeatures.addSimple(s.profiles.item(0), value("20 mm"), NEW); return o }
+    const rim = (o, high) => F.JointGeometry.createByCurve(o.component.bRepBodies.item(0).edges.toArray().find((e) => e.pointOnEdge.z > 1 === high).createForAssemblyContext(o), F.JointKeyPointTypes.CenterKeyPoint)
+    const join = (one, two, to = 0, angle = "20 deg", turns = false) => { const i = root.joints.createInput(rim(at(one), false), rim(at(two), turns)); i.angle = value(angle); if (turns) i.setAsRevoluteJointMotion(F.JointDirections.XAxisJointDirection); else { i.setAsSliderJointMotion(F.JointDirections.YAxisJointDirection); i.jointMotion.slideValue = to } return root.joints.add(i) }
+    const drive = (...to) => to.forEach((v, n) => { const m = joint(n).jointMotion; m[m.objectType.includes("Slider") ? "slideValue" : "rotationValue"] = v })
+    const rods = (n) => { root.occurrences.addNewComponent(C.Matrix3D.create()); for (let i = 0; i < n; i += 1) part() }"#;
+
+/// How far the rods are along Y, once a script has run in a document.
+fn rods(model: Model, script: &str) -> (Model, Value) {
+    let model = run(model, &format!("{RODS}\n{script}"));
+    let host: Arc<dyn Host> = Arc::new(Headless::new(model.clone(), false));
+    let report = execute(
+        &host,
+        Job::Script(&format!("{}\n{RODS}\nreturn ys()", include_str!("../../../parity/lib.js"))),
+        &Options::default(),
+    );
+    (model, report["result"].clone())
+}
+
+/// As Mahito 0.1.4 left it.
+fn older_rods(script: &str) -> Model {
+    let mut doc = build(&format!("{RODS}\n{script}")).doc;
+    for feature in &mut doc.timeline {
+        feature.otherwise = false;
+        if let What::Joint(j) = &mut feature.what {
+            j.carries = false;
+        }
+    }
+    Model::new(doc).unwrap()
+}
+
+fn format_of(model: &Model) -> String {
+    model.doc.to_json().lines().nth(1).unwrap().trim().to_owned()
+}
+
+/// A part that is pinned or moved, a joint that is added to an older chain or one that is driven moves what it does in
+/// Fusion and nothing else, and a push brings all to the same places.
+#[test]
+fn a_loose_chain_goes_where_fusion_has_it_whatever_is_done_to_it() {
+    let chain = "rods(3); join(2, 1); join(2, 3); drive(0.4, 0.3)";
+    let free = "rods(4); join(2, 1); join(2, 3)";
+    for (name, model, script, want) in [
+        ("as it was", older_rods(chain), "", json!([-0.1, 0.3, 0])),
+        ("pinned since", older_rods(chain), "part(); at(1).isGrounded = true", json!([-0.1, 0.3, 0, 0])),
+        (
+            "another joined to a pin",
+            older_rods(chain),
+            "part(); at(3).isGrounded = true; join(4, 3)",
+            json!([-0.1, 0.3, 0, 0]),
+        ),
+        (
+            "pinned before it is driven",
+            older_rods("rods(3); join(2, 1); join(2, 3); at(1).isGrounded = true; drive(0.4, 0.3)"),
+            "",
+            json!([-0.1, 0.3, 0]),
+        ),
+        ("new", empty(), chain, json!([0.3, 0.7, 0.4])),
+        ("new and pinned", empty(), &format!("{chain}; at(1).isGrounded = true"), json!([0.3, 0.7, 0.4])),
+        (
+            "let go",
+            empty(),
+            &format!("{chain}; at(1).isGrounded = true; at(1).isGrounded = false"),
+            json!([0.3, 0.7, 0.4]),
+        ),
+        ("pinned later on", empty(), &format!("{chain}; part(); at(1).isGrounded = true"), json!([0.3, 0.7, 0.4, 0])),
+        ("put where it is", empty(), &format!("{chain}; at(3).transform2 = at(3).transform2"), json!([0.3, 0.7, 0.4])),
+        (
+            "moved",
+            empty(),
+            &format!("{chain}; const m = at(3).transform2; m.translation = vector(30, 2, 0); at(3).transform2 = m"),
+            json!([1.9, 2.3, 2]),
+        ),
+        ("mixed", older_rods(free), "part(); join(3, 4, 0.2); join(3, 5)", json!([0.2, 0.2, 0.2, 0, 0.2])),
+        (
+            "mixed, the older one driven",
+            older_rods(free),
+            "part(); join(3, 4, 0.2); join(3, 5); drive(0.5)",
+            json!([-0.269846, 0.2, 0.2, 0, 0.2]),
+        ),
+        (
+            "mixed, and back",
+            older_rods(free),
+            "part(); join(3, 4, 0.2); join(3, 5); drive(0.5); drive(0)",
+            json!([0.2, 0.2, 0.2, 0, 0.2]),
+        ),
+        (
+            "joined to an older one",
+            older_rods("rods(4); join(4, 3)"),
+            "join(2, 1); join(2, 3); drive(0.1, 0.5)",
+            json!([0, 0.5, 0.5, 0.6]),
+        ),
+    ] {
+        let (here, ys) = rods(model, script);
+        assert_eq!(ys, want, "{name}");
+        let (report, there) = pushed(&here);
+        assert!(
+            notes(&report)
+                .iter()
+                .all(|note| note.contains("somewhere else at first") || note.contains("where it is now")),
+            "{name}: {report}"
+        );
+        assert_eq!(rods(there.model(), "").1, want, "{name}, pushed");
+    }
+    // Where it goes as it is given: it is as if nothing was done.
+    let (model, _) = rods(empty(), chain);
+    assert_eq!(rods(model.clone(), "at(3).transform2 = at(3).transform2").0.doc.to_json(), model.doc.to_json());
+}
+
+/// Where Fusion has rods that slide along Y when a push is done, by nothing but what it was asked: the first of a joint
+/// goes to the second, unless it is pinned by then. Once all are joined the joints are driven in their order, with every
+/// pin there is. Each moves the side of its first part, or that of the second if only the first is held.
+fn pushed_rods(outline: &Value) -> Vec<f64> {
+    let timeline = outline["timeline"].as_array().unwrap();
+    let parts: Vec<&Value> = timeline.iter().filter(|f| f["type"] == "occurrence").skip(1).collect();
+    let start = |f: &&Value| f.get("start").unwrap_or(&f["transform"])[7].as_f64().unwrap();
+    let mut ys: Vec<f64> = parts.iter().map(start).collect();
+    let after = |id: &Value| timeline.iter().position(|f| f["id"] == *id).unwrap();
+    let pinned = |p: usize, count: usize| {
+        let mut pins = parts[p]["pins"].as_array().into_iter().flatten();
+        pins.rfind(|pin| after(&pin["after"]) < count).is_some_and(|pin| pin["on"] == true)
+    };
+    // All that the joints tie to a part, without one of them.
+    let side = |joints: &[[usize; 2]], without: usize, p: usize| {
+        let mut out = vec![p];
+        for at in 0.. {
+            let Some(&p) = out.get(at) else { break };
+            for (_, ends) in joints.iter().enumerate().filter(|(n, ends)| *n != without && ends.contains(&p)) {
+                out.extend(ends.iter().filter(|q| !out.contains(q)).copied().collect::<Vec<_>>());
+            }
+        }
+        out
+    };
+    let (mut joints, mut driven) = (Vec::new(), Vec::new());
+    for (i, f) in timeline.iter().enumerate().filter(|(_, f)| f["type"] == "joint") {
+        let ends = ["one", "two"].map(|end| parts.iter().position(|p| p["id"] == f[end]["occurrence"]).unwrap());
+        let [one, two] = ends.map(|p| side(&joints, usize::MAX, p));
+        let held = |side: &[usize]| side.iter().any(|p| pinned(*p, i));
+        let by = ys[ends[1]] - ys[ends[0]];
+        let (goes, by) = if held(&one) && !held(&two) { (&two, -by) } else { (&one, by) };
+        goes.iter().for_each(|p| ys[*p] += by);
+        joints.push(ends);
+        driven.push(f["motion"]["value"].as_f64().unwrap());
+    }
+    for (n, by) in driven.into_iter().enumerate().filter(|(_, by)| *by != 0.0) {
+        let [one, two] = joints[n].map(|p| side(&joints, n, p));
+        let held = |side: &[usize]| side.iter().any(|p| pinned(*p, usize::MAX));
+        assert!(!held(&one) || !held(&two), "a joint is driven between two pins");
+        let (goes, by) = if held(&one) { (&two, -by) } else { (&one, by) };
+        goes.iter().for_each(|p| ys[*p] += by);
+    }
+    ys.into_iter().map(|y| (y * 1e6).round() / 1e6 + 0.0).collect()
+}
+
+/// A joint that is made later can bring a pin into a chain, and one of an older document heeds pins as well.
+#[test]
+fn a_push_brings_driven_rods_to_where_they_are() {
+    let chain = "rods(4); join(2, 1, 0, '0 deg'); join(2, 3, 0, '0 deg'); join(4, 3, 0, '0 deg')";
+    let straight = "rods(3); join(2, 1, 0, '0 deg'); join(2, 3, 0, '0 deg')";
+    for (name, model, script, want) in [
+        ("driven", empty(), format!("{chain}; drive(0.4, 0.3)"), vec![0.3, 0.7, 0.4, 0.4]),
+        (
+            "the last is pinned",
+            empty(),
+            format!("{chain}; drive(0, 0.4); at(4).isGrounded = true"),
+            vec![0.4, 0.4, 0.0, 0.0],
+        ),
+        (
+            "the last is pinned, and the root moves",
+            empty(),
+            format!("{chain}; drive(0.4); at(4).isGrounded = true"),
+            vec![0.0, 0.4, 0.4, 0.4],
+        ),
+        (
+            "the last was pinned",
+            empty(),
+            format!("{chain}; at(4).isGrounded = true; drive(0.4)"),
+            vec![-0.4, 0.0, 0.0, 0.0],
+        ),
+        (
+            "pinned in between",
+            empty(),
+            format!("{straight}; drive(0.4); at(2).isGrounded = true; part(); join(4, 3, 0.2, '0 deg')"),
+            vec![0.0, 0.4, 0.4, 0.6],
+        ),
+        (
+            "an older one",
+            older_rods("rods(2); join(2, 1, 0, '0 deg')"),
+            "at(2).isGrounded = true; drive(0.4)".to_owned(),
+            vec![-0.4, 0.0],
+        ),
+        (
+            "an older one without a pin",
+            older_rods("rods(2); join(2, 1, 0, '0 deg')"),
+            "drive(0.4)".to_owned(),
+            vec![0.0, 0.4],
+        ),
+        (
+            "an older chain",
+            older_rods(chain),
+            "drive(0.4, 0.3); at(1).isGrounded = true".to_owned(),
+            vec![-0.1, 0.3, 0.0, 0.0],
+        ),
+        (
+            "rolled back to before the pins",
+            empty(),
+            format!(
+                "{straight}; part(); at(1).isGrounded = true; at(2).isGrounded = true; at(4).timelineObject.rollTo(true); drive(0.4); design.timeline.moveToEnd(); at(1).isGrounded = false"
+            ),
+            vec![0.0, 0.4, 0.4, 0.0],
+        ),
+    ] {
+        let (here, ys) = rods(model, &script);
+        let ys: Vec<f64> = ys.as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(ys, want, "{name}");
+        assert_eq!(pushed_rods(&here.outline()), want, "{name}, pushed");
+    }
+}
+
+/// What Fusion has measured for rods that are pinned before or after they are joined, and driven once all that is done.
+/// Any pin that is on holds its side then, and one that is set later moves nothing. What is driven back and what is pinned
+/// last follow from that.
+#[test]
+fn a_joint_that_is_driven_heeds_every_pin_that_is_on() {
+    let held = "nothing moves, and the value stays";
+    for (name, script, ys, values, told) in [
+        (
+            "the side of the first is held",
+            "rods(3); join(2, 1); join(2, 3); at(1).isGrounded = true; drive(0.4, 0.3)",
+            json!([0, 0.4, 0.1]),
+            json!([0.4, 0.3]),
+            false,
+        ),
+        (
+            held,
+            "rods(4); join(2, 1, 0, '35 deg'); at(1).isGrounded = true; join(3, 2, 0, '35 deg'); at(3).isGrounded = true
+             join(4, 3, 0, '35 deg'); drive(-0.5, -0.6, -0.2)",
+            json!([0, 0, 0, -0.068404]),
+            json!([0, 0, -0.2]),
+            false,
+        ),
+        (
+            "driven, pinned, and driven back",
+            "rods(3); join(2, 1, 0, '0 deg'); drive(0.4); at(2).isGrounded = true; drive(0)",
+            json!([0.4, 0.4, 0]),
+            json!([0]),
+            false,
+        ),
+        (
+            "nothing moves either where a joint has a warning",
+            "rods(5); at(3).isGrounded = true; join(4, 1, 0, '35 deg'); at(4).isGrounded = true; join(1, 3, 0, '0 deg')
+             join(2, 1, 0, '35 deg'); at(2).isGrounded = true; join(5, 2, 0, '35 deg'); drive(-0.9, -0.7, -0.8, -1)",
+            json!([0, 0, 0, 0, -0.819152]),
+            json!([0, 0, 0, -1]),
+            false,
+        ),
+        (
+            "one with a warning is on a part that moves, which Fusion was not asked",
+            "rods(3); join(2, 1, 0, '0 deg'); at(1).isGrounded = true; at(3).isGrounded = true; join(2, 3, 0, '0 deg')
+             at(1).isGrounded = false; drive(0.4)",
+            json!([0, 0.4, 0]),
+            json!([0.4, 0]),
+            true,
+        ),
+        (
+            "what gave way is back where it was, and is not driven",
+            "rods(3); join(2, 1, 0, '0 deg'); join(2, 3, 0, '0 deg'); at(1).isGrounded = true; at(3).isGrounded = true
+             for (const to of [0.4, 0.1, 0]) drive(to)",
+            json!([0, 0, 0]),
+            json!([0, 0]),
+            false,
+        ),
+        (
+            "pinned once it was driven, and driven again",
+            "rods(3); join(3, 1); join(3, 2); drive(0.8, -0.8); at(2).isGrounded = true; drive(-0.4)",
+            json!([0.4, 0.8, 0]),
+            json!([-0.4, -0.8]),
+            false,
+        ),
+        (
+            "one that turns gives way, and tells that from 0 to a whole turn",
+            "rods(3); join(2, 1, 0, '35 deg', true); join(3, 1, 0, '0 deg', true); at(3).isGrounded = true
+             at(2).isGrounded = true; drive(-0.9)",
+            json!([1.567387, 0, 0]),
+            json!([-0.90059, 5.382595]),
+            false,
+        ),
+        (
+            "driven before both its sides were pinned, which a push cannot do again",
+            "rods(3); join(2, 1, 0, '35 deg'); join(3, 2); drive(0.4); at(1).isGrounded = true; at(2).isGrounded = true",
+            json!([0, 0.4, 0.4]),
+            json!([0.4, 0]),
+            true,
+        ),
+        (
+            "what is between two pins moves along, and the other joint gives way",
+            "rods(5); join(5, 1, 0, '35 deg'); join(3, 1, 0, '0 deg'); join(2, 3); at(5).isGrounded = true
+             join(4, 1, 0, '0 deg'); at(4).isGrounded = true; drive(0.9, 0.5, 0, 0.2)",
+            json!([-0.2, 0.3, 0.3, 0, 0]),
+            json!([0.2, 0.5, 0, 0.2]),
+            false,
+        ),
+    ] {
+        let (model, here) = rods(empty(), script);
+        assert_eq!(here, ys, "{name}");
+        let driven = model.doc.timeline.iter().filter_map(|f| match &f.what {
+            What::Joint(j) => j.motion.value().map(|v| (v * 1e6).round() / 1e6 + 0.0),
+            _ => None,
+        });
+        let wanted: Vec<f64> = values.as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(driven.collect::<Vec<_>>(), wanted, "{name}");
+        for on in ["true", "false"] {
+            let (_, there) = rods(model.clone(), &format!("for (const n of [1, 2, 3]) at(n).isGrounded = {on}"));
+            assert_eq!(there, ys, "{name}, pinned or let go: {on}");
+        }
+        let back = Model::from_outline(&pulled(&model)["result"]["outline"]).expect("it reads back").0;
+        assert_eq!(rods(back, "").1, ys, "{name}, pulled");
+        let (report, there) = pushed(&model);
+        assert_eq!(rods(there.model(), "").1, ys, "{name}, pushed");
+        let said = notes(&report).iter().any(|note| note.contains("does not know where Fusion puts them"));
+        assert_eq!(said, told, "{name}: {report}");
+    }
+}
+
+/// Of three joints in line between two pins, two can give way when the third is driven. In Fusion a part that hangs on
+/// what moves came along or stayed.
+#[test]
+fn a_joint_is_not_driven_where_more_than_one_other_can_give_way() {
+    for (chain, pins) in [
+        ("rods(4); join(2, 1, 0, '0 deg'); join(3, 2, 0, '0 deg'); join(4, 3, 0, '0 deg')", [1, 4]),
+        (
+            "rods(5); join(1, 4, 0, '0 deg'); join(1, 3, 0, '0 deg', true); join(3, 2, 0, '0 deg')
+             join(3, 5, 0, '0 deg')",
+            [4, 5],
+        ),
+    ] {
+        let pins = pins.map(|n| format!("; at({n}).isGrounded = true")).concat();
+        let model = run(empty(), &format!("{RODS}\n{chain}{pins}"));
+        let host: Arc<dyn Host> = Arc::new(Headless::new(model, false));
+        let report = execute(&host, Job::Script(&format!("{RODS}\ndrive(0.1)")), &Options::default());
+        assert_eq!(report["error"]["code"], "NEEDS_FUSION", "{chain}: {report}");
+    }
+}
+
+/// What Fusion does with a loop when its joints are driven one after the other nobody has looked at. Of those parts it
+/// says nothing else, also where they start elsewhere.
+#[test]
+fn a_push_tells_of_a_loose_loop_that_is_driven() {
+    let ring = "rods(3); join(2, 1, 0.4, '0 deg'); join(2, 3, 0.4, '0 deg'); join(3, 1, 0, '0 deg')";
+    for (name, model, script, told) in [
+        ("older", older_rods(ring), "", true),
+        ("new", empty(), ring, true),
+        ("at rest", empty(), "rods(3); join(2, 1); join(2, 3); join(3, 1, 0, '0 deg')", false),
+        ("grounded", empty(), &ring.replace("rods(3)", "rods(3); at(1).isGroundToParent = true"), false),
+    ] {
+        let (model, here) = rods(model, script);
+        let (report, there) = pushed(&model);
+        let said = notes(&report);
+        assert_eq!(said.len(), usize::from(told), "{name}: {report}");
+        assert!(said.iter().all(|note| note.contains("does not know where Fusion puts them")), "{name}: {report}");
+        assert!(said.iter().all(|note| note.contains("close a loop")), "{name}: {report}");
+        assert_eq!(rods(there.model(), "").1, here, "{name}");
+    }
+}
+
+/// A loop further on in the chain changes nothing for a joint that is not in it.
+#[test]
+fn a_pin_holds_its_side_of_a_joint_also_where_a_loop_hangs_on_it() {
+    let chain = "rods(4); at(1).isGroundToParent = true; join(2, 1, 0, '0 deg'); join(3, 2, 0, '0 deg')
+                 join(4, 3, 0, '0 deg')";
+    for closes in ["", "; join(4, 2, 0, '0 deg')"] {
+        let (model, ys) = rods(empty(), &format!("{chain}{closes}; at(2).isGrounded = true; drive(0.5)"));
+        assert_eq!(ys, json!([0, 0, 0, 0]), "{closes}");
+        assert_eq!(notes(&pushed(&model).0), Vec::<String>::new(), "{closes}");
+        let (model, ys) = rods(empty(), &format!("{chain}{closes}; drive(0.5); at(2).isGrounded = true"));
+        assert_eq!(ys, json!([0, 0.5, 0.5, 0.5]), "{closes}");
+        let said = notes(&pushed(&model).0);
+        assert!(said.len() == 1 && said[0].contains("before the parts on both its sides were held"), "{said:?}");
+        let (_, ys) = rods(empty(), &format!("{chain}{closes}; drive(0.5)"));
+        assert_eq!(ys, json!([0, 0.5, 0.5, 0.5]), "{closes}");
+    }
+}
+
+/// A pull reads where a part stands, also one that was only moved, and says so where the document cannot have it there.
+#[test]
+fn a_pull_has_the_parts_where_they_stand_or_says_so() {
+    let moved = "const m = at(1).transform2; m.translation = vector(10, 3, 0); at(1).transform2 = m";
+    let (model, ys) = rods(empty(), &format!("rods(2); {moved}"));
+    let read = pulled(&model)["result"]["outline"].clone();
+    let (back, said) = Model::from_outline(&read).unwrap();
+    assert_eq!((rods(back, "").1, said), (ys, Vec::new()));
+    let (model, _) = rods(empty(), "rods(2); at(1).isGroundToParent = true");
+    let mut read = pulled(&model)["result"]["outline"].clone();
+    let part =
+        read["timeline"].as_array_mut().unwrap().iter_mut().filter(|f| f["type"] == "occurrence").nth(1).unwrap();
+    part["stands"][7] = json!(3);
+    let (_, said) = Model::from_outline(&read).unwrap();
+    assert!(said.len() == 1 && said[0].starts_with("Component2:1: not where it is in Fusion"), "{said:?}");
+}
+
+/// Also where that shows only once what is suppressed is there again.
+#[test]
+fn a_loose_chain_that_0_1_4_would_put_elsewhere_needs_the_fifth_format() {
+    let chain = "rods(4); join(2, 1); join(2, 3); join(4, 3)";
+    for (format, script) in [
+        (1, chain.to_owned()),
+        (5, format!("{chain}; drive(0.4, 0.3, 0.2)")),
+        (5, format!("{chain}; drive(0.4, 0.3, 0.2); joint(0).timelineObject.isSuppressed = true")),
+        (5, format!("{chain}; drive(0.4, 0.3, 0.2); joint(1).timelineObject.isSuppressed = true")),
+        (5, format!("{chain}; drive(0.4); joint(0).timelineObject.isSuppressed = true")),
+        (1, format!("{chain}; joint(0).timelineObject.isSuppressed = true")),
+        (1, "rods(4); join(2, 1); join(3, 2); join(4, 3); drive(0.4, 0.3, 0.2)".to_owned()),
+        (1, "rods(4); join(2, 1, 0.4); join(4, 3); joint(1).timelineObject.isSuppressed = true".to_owned()),
+        (1, "rods(4); at(1).isGroundToParent = true; join(2, 1, 0.4); join(2, 3)".to_owned()),
+    ] {
+        let (model, _) = rods(empty(), &script);
+        assert_eq!(format_of(&model), format!("\"mahito\": {format},"), "{script}");
     }
 }
 

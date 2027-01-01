@@ -122,8 +122,10 @@
   const inverse = (m) => { const out = m.copy(); out.invert(); return out; };
   // Rolling the timeline back undoes what joints were driven to.
   const forward = () => { design.timeline.moveToEnd(); for (const drive of driven) drive(); };
-  // Mahito's own modeller, which the tests push to, cuts a component where it is and needs neither of the next two.
+  // Mahito's own modeller, which the tests push to, cuts a component where it is and needs neither of the two after this.
   const mahito = !("snapshots" in design);
+  // Undoes what joints were driven to and parts were moved for. In Fusion that also takes off each pin that was set since.
+  const back = () => { if (!mahito && design.snapshots.hasPendingSnapshot) design.snapshots.revertPendingSnapshot(); };
   // When a component also stands in a part that is older than it, a cut finds no body in it unless what it is cut with is
   // seen in the occurrence that is met first.
   const inFirst = (id, it) => {
@@ -137,7 +139,7 @@
     if (mahito || first === null || first.transform2.isEqualTo(origin)) return make();
     first.transform2 = origin;
     const made = make();
-    if (design.snapshots.hasPendingSnapshot) design.snapshots.revertPendingSnapshot();
+    back();
     forward();
     return made;
   };
@@ -698,8 +700,8 @@
       return made;
     },
     occurrence(component, f) {
-      const matrix = C.Matrix3D.create(), known = components.get(f.places);
-      matrix.setWithArray(f.transform);
+      const matrix = C.Matrix3D.create(), known = components.get(f.places), start = f.start ?? f.transform;
+      matrix.setWithArray(start);
       let given = matrix;
       if (known && f.component !== "root") {
         // In a component Fusion takes a matrix M for W⁻¹·S·W·S⁻¹·M: W is where the component is, and S the first one.
@@ -714,7 +716,7 @@
       }
       // To Fusion an identity matrix says nothing, and the copy goes to where the first one is. It can be put elsewhere
       // from just after it, seen from the root, with the timeline rolled back.
-      if (known && made.initialTransform.asArray().some((v, i) => Math.abs(v - f.transform[i]) > 1e-9)) {
+      if (known && made.initialTransform.asArray().some((v, i) => Math.abs(v - start[i]) > 1e-9)) {
         const last = component.sketches.add(component.xYConstructionPlane); // there has to be something to roll back
         made.timelineObject.rollTo(false);
         const within = firstOf(f.component), seen = within === null ? made : made.createForAssemblyContext(within);
@@ -727,6 +729,9 @@
       return made;
     },
     joint(component, f) {
+      // Fusion adds no joint whose first part is pinned, but takes it well when that is pinned before it afterwards.
+      const part = f.one.occurrence ? done.get(f.one.occurrence) : undefined, held = part?.isGrounded;
+      if (held) { back(); part.isGrounded = false; }
       const side = ({ occurrence, on }) => {
         const native = on.point ? pointOf(occurrence ? done.get(occurrence).component : component, on.point) : on.face ? faceAt(on.face) : edgeAt(on.edge);
         const seen = occurrence ? native.createForAssemblyContext(done.get(occurrence)) : native, centre = F.JointKeyPointTypes.CenterKeyPoint;
@@ -748,9 +753,6 @@
       if (kind === "revolute") input.setAsRevoluteJointMotion(along);
       else if (kind === "slider") input.setAsSliderJointMotion(along);
       else input.setAsRigidJointMotion();
-      // Fusion adds no joint whose first part is pinned, but takes it well when that is pinned before it afterwards.
-      const part = f.one.occurrence ? done.get(f.one.occurrence) : undefined, held = part?.isGrounded;
-      if (held) part.isGrounded = false;
       const made = component.joints.add(input);
       christen(made.offset, offset); christen(made.angle, angle);
       if (held) { made.timelineObject.rollTo(true); part.isGrounded = true; forward(); }
@@ -816,7 +818,7 @@
         waiting.push([made, f.name]);
       } else if (f.type !== "occurrence") call(made, f.name);
       // A pin counts for the joints after it only, and Fusion does not add one whose first part is pinned.
-      for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) done.get(it.id).isGrounded = pin.on;
+      for (const it of outline.timeline) for (const pin of it.pins ?? []) if (pin.after === f.id) { back(); done.get(it.id).isGrounded = pin.on; forward(); }
       if (f.suppressed) made.timelineObject.isSuppressed = true;
     } catch (e) {
       blame(e, `${f.name} could not be rebuilt`);
@@ -833,6 +835,12 @@
   if (beside.length > 0) notes.push(`${beside.join(", ")}: in the middle that Fusion gives the face there, and a little beside that here, as Mahito had it up to 0.1.4`);
   const moved = outline.timeline.filter((f) => f.placed).map((f) => f.name);
   if (moved.length > 0) notes.push(`${moved.join(", ")}: put where it is now. Where it was before that was left out, so grounding does not bring it back there`);
+  const elsewhere = outline.timeline.filter((f) => f.start && !f.doubt).map((f) => f.name);
+  if (elsewhere.length > 0) notes.push(`${elsewhere.join(", ")}: put somewhere else at first, as Fusion moves more of them when their joints are driven. They come to the same place`);
+  for (const [doubt, why] of [["loop", "those close a loop"], ["held", "one was driven before the parts on both its sides were held"], ["warning", "one of those has a warning"]]) {
+    const parts = outline.timeline.filter((f) => f.doubt === doubt).map((f) => f.name);
+    if (parts.length > 0) notes.push(`${parts.join(", ")}: Mahito does not know where Fusion puts them when it drives their joints, as ${why}. Compare their places with those in Mahito`);
+  }
   // Two bodies may have each other's name, and Fusion would number the second: all step aside first.
   const arrived = outline.bodies.map((body) => {
     try { return [bodyAt(body), body]; } catch (e) { blame(e, `${body.name} was not found`); throw e; }
@@ -868,5 +876,13 @@
   }
   // Nor does Fusion know the rule of one without a flange.
   if (stamp) for (const c of sheet.unruled()) components.get(c.id).attributes.add("Mahito", "rule", JSON.stringify(outline.rules.find((r) => r.id === c.rule)));
+  // Fusion works the joints out again once a script is done, and a chain that nothing holds can then hang on any of its
+  // parts. Undone and driven anew in their order, the joints take the parts to where they are here.
+  back();
+  const pinned = outline.timeline.filter((f) => f.pins && !f.suppressed).map((f) => [f.name, done.get(f.id), f.pins.at(-1).on]);
+  for (const [, part, on] of pinned) if (part.isGrounded !== on) part.isGrounded = on;
+  forward();
+  const loose = pinned.filter(([, part, on]) => part.isGrounded !== on).map(([name]) => name);
+  if (loose.length > 0) notes.push(`${loose.join(", ")}: pinned here and not there, or the other way round. Set their isGrounded there`);
   return { version: app.version, features: outline.timeline.length, notes };
 }

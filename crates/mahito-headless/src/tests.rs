@@ -37,7 +37,7 @@ pub(crate) fn as_in_0_1_4(text: &str) -> Document {
     let mut old: Json = serde_json::from_str(text).unwrap();
     old["mahito"] = json!(1);
     for feature in old["timeline"].as_array_mut().unwrap() {
-        for new in ["joined", "forward"] {
+        for new in ["joined", "forward", "carries"] {
             feature.as_object_mut().unwrap().remove(new);
         }
     }

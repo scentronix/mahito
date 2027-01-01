@@ -5,7 +5,7 @@
 //! by where it is and how large, which any program with the same shape can find. `ma push` hands
 //! one to Fusion, and `ma pull` gets one back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value as Json, json};
@@ -199,6 +199,18 @@ impl Model {
         for p in out.get_mut("parameters").and_then(Json::as_array_mut).into_iter().flatten() {
             p["value"] = json!(self.value(p["name"].as_str().unwrap_or_default()).map(|(v, _)| v));
         }
+        // Fusion moves more of an older chain that is driven, so it has to start elsewhere to come to its place. Where
+        // that is in doubt it is the best guess, and `push` says so.
+        let (mut shifts, mut doubts) = (BTreeMap::new(), BTreeMap::new());
+        for chain in self.driven_there() {
+            doubts.extend(chain.doubt.iter().flat_map(|why| chain.parts.iter().map(move |id| (*id, *why))));
+            for (id, there) in chain.places.into_iter().flatten() {
+                let by = self.place(id).then(&there.inverse());
+                if !by.near(&Frame::WORLD, 1e-9) {
+                    shifts.insert(id, by);
+                }
+            }
+        }
         for (i, feature) in self.doc.timeline.iter().enumerate() {
             let before = self.bodies_after(i);
             let mut feature = feature.clone();
@@ -314,6 +326,14 @@ impl Model {
                 let courses = self.output(&feature.id).map_or(&[][..], |output| &output.courses);
                 for i in 0..p.rows().count() {
                     it[["one", "two"][i]]["course"] = course(p, i, courses.get(i));
+                }
+            }
+            if let What::Occurrence(o) = &feature.what {
+                if let Some(by) = shifts.get(feature.id.as_str()) {
+                    it["start"] = json!(by.then(&Frame::from_matrix(&o.transform)).matrix());
+                }
+                if let Some(why) = doubts.get(feature.id.as_str()) {
+                    it["doubt"] = json!(why);
                 }
             }
             it["name"] = json!(self.doc.feature_name(feature));
@@ -494,6 +514,27 @@ impl Model {
         })?;
         if let Some(issue) = model.first_issue() {
             return Err(issue.clone());
+        }
+        // A part that was moved, or a chain of joints that was driven before a pin was set, stands elsewhere than where it
+        // was put and its joints tell.
+        let mut stand = Vec::new();
+        for given in read("timeline").as_array().into_iter().flatten().filter(|given| !given["stands"].is_null()) {
+            let there = Frame::from_matrix(&serde_json::from_value(given["stands"].clone()).map_err(bad)?);
+            let Some(id) = given["id"].as_str().filter(|id| model.doc.feature(id).is_some_and(|f| !f.suppressed))
+            else {
+                continue;
+            };
+            if !model.place(id).near(&there, 1e-6) {
+                model.keep_at(id, &there)?;
+            }
+            stand.push((id.to_owned(), given["name"].as_str().unwrap_or_default().to_owned(), there));
+        }
+        let off = stand.iter().filter(|(id, _, there)| !model.place(id).near(there, 1e-5)).map(|(_, name, _)| &**name);
+        let off = off.collect::<Vec<_>>().join(", ");
+        if !off.is_empty() {
+            notes.push(format!(
+                "{off}: not where it is in Fusion, as where it was put, its joints and what is grounded tell otherwise"
+            ));
         }
         for body in read("bodies").as_array().into_iter().flatten() {
             let component = body["component"].as_str().unwrap_or(ROOT);
