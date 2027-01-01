@@ -36,7 +36,8 @@
   };
   // Gives a dimension the name it has in the document, and its expression if it could not have that yet.
   const christen = (parameter, q, exact = true) => {
-    if (q.name === undefined) return;
+    // Fusion has no parameter for what it cannot give a feature, as a taper to one that starts at a round face.
+    if (q.name === undefined || (parameter === null && q.value === 0)) return;
     if (parameter.name !== q.name) {
       vacate(q.name);
       parameter.name = q.name;
