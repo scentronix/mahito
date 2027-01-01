@@ -193,6 +193,25 @@ const SF = {
     if (align) input.extendAlignment = 1
     return list.add(input)
   },
+  // The faces of a body whose middles are nearest to these points.
+  sides: (b, ...at) => at.map((p) => b.faces.toArray().map((f) => [f.centroid.distanceTo(point(...p)), f]).sort((x, y) => x[0] - y[0])[0][1]),
+  // `things` are faces or bodies. The type is 0 for sharp corners and 1 for round ones.
+  offset(things, distance, type = 0, chain = true) {
+    const list = root.features.offsetFeatures, input = list.createInput(collection([things].flat()), value(distance), NEW, chain)
+    if (type) input.offsetType = type
+    return list.add(input)
+  },
+  thicken(things, thickness, { both = false, type = 0, operation = NEW, chain = true } = {}) {
+    const list = root.features.thickenFeatures, input = list.createInput(collection([things].flat()), value(thickness), both, operation, chain)
+    if (type) input.thickenType = type
+    return list.add(input)
+  },
+  stitch(bodies, tolerance = "0.01 mm", operation = NEW) {
+    const list = root.features.stitchFeatures
+    return list.add(list.createInput(collection(bodies), value(tolerance), operation))
+  },
+  // The bodies that are made by `make`.
+  made(make) { const n = root.bRepBodies.count; make(); return root.bRepBodies.toArray().slice(n) },
   key: (...numbers) => numbers.map((n) => String(Math.round(n * 1e3) + 5e5).padStart(8, "0")).join(),
   // A flat face by its normal, a round one by whether it looks away from what it goes round, 1 or -1, and its axis.
   looks(f) {
