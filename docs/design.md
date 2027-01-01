@@ -118,7 +118,8 @@ not.
 
 What this cannot do is refused: sweeps along curves other than lines and arcs, and lofts along rails or
 along a centre line or tangent to a face, to which Fusion fits its faces in a way nobody has found; fillets,
-chamfers and shells on free-form faces; and fillets that meet in a free-form corner.
+chamfers and shells on free-form faces; a profile over an edge that has no formula, which the sketch on its face
+cannot show, and a sketch with a curve from an edge that has lost it; and fillets that meet in a free-form corner.
 
 ## Push and pull
 

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use mahito_kernel::blend::Pick;
-use mahito_kernel::build::Curve;
+use mahito_kernel::build::{Curve, profile_contains};
 use mahito_kernel::curves::{Drawn, JOIN, Oval, Stretch};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
@@ -226,6 +226,8 @@ pub struct Output {
     pub(crate) unrolled: Option<Unrolled>,
     /// Of a joint: where it is on its second part, and where its first stands to that at rest, and as it is driven.
     pub(crate) tie: Option<[Frame; 3]>,
+    /// Points along the edges round the face a sketch came with that it has no curve for, because they have no formula.
+    pub(crate) unseen: Vec<Vec<V3>>,
 }
 
 /// Where a thread is in its component. It is on faces, and only becomes shorter: what is made anew where some of it
@@ -1177,6 +1179,26 @@ impl Model {
 /// A plane from its other side, and a profile there: backwards is forwards on that.
 fn backwards(plane: &Frame, profile: &Profile) -> (Frame, Profile) {
     (Frame { y: -plane.y, z: -plane.z, ..*plane }, profile.mapped(|q| v2(q.x, -q.y), true))
+}
+
+/// Whether an edge, by points along it, goes through a profile or along its border, and not only up to it.
+fn enters(edge: &[V2], profile: &Profile) -> bool {
+    let on = |p: V2, (c, _): &(Stretch, mahito_kernel::Label)| {
+        let (t, ends) = (c.curve.nearest(p), [c.from.min(c.to) - 1e-6, c.from.max(c.to) + 1e-6]);
+        c.curve.at(t).dist(p) < 1e-5 && [t - 1.0, t, t + 1.0].iter().any(|t| (ends[0]..=ends[1]).contains(t))
+    };
+    let closed = edge[0].dist(edge[edge.len() - 1]) < 1e-6;
+    let between = if closed { edge } else { &edge[1..edge.len() - 1] };
+    let border: Vec<Curve> = profile.curves().flat_map(|(c, _)| c.chords(&c.stops())).collect();
+    let crosses = |[a, b]: [V2; 2], [c, d]: [V2; 2]| {
+        let sides = |a: V2, b: V2, c: V2, d: V2| (b - a).cross(c - a) * (b - a).cross(d - a) < 0.0;
+        sides(a, b, c, d) && sides(c, d, a, b)
+    };
+    between.iter().any(|p| profile.curves().any(|c| on(*p, c)))
+        || edge.windows(2).any(|w| {
+            profile_contains(profile, (w[0] + w[1]) * 0.5)
+                || border.iter().any(|c| crosses([w[0], w[1]], [c.at(0.0), c.at(1.0)]))
+        })
 }
 
 /// Whether a path goes on at both sides of a profile that is this far along it.
@@ -2180,12 +2202,11 @@ impl Work<'_> {
         });
         drawn.extend(round.into_iter().map(|(id, round)| (id, round.drawn)));
         follow(s, drawn.iter());
-        s.lacks = found
-            .iter()
-            .map(|(_, body, e)| &body.brep().edges[*e])
-            .filter(|e| project(&frame, e).is_none())
-            .map(|e| e.middle().array())
-            .collect();
+        // It would stay where it was, and what is built on it would be wrong.
+        if found.iter().any(|(_, body, e)| project(&frame, &body.brep().edges[*e]).is_none()) {
+            return Err(ModelError::needs_fusion("A sketch with a curve from an edge that has no formula any more"));
+        }
+        s.lacks.clear();
         if let PlaneRef::Face(face) = &mut s.plane {
             let (body, f) = self.face(face)?;
             let brep = body.brep();
@@ -2197,6 +2218,13 @@ impl Work<'_> {
                 *s.edges.get_or_insert_with(|| own.iter().any(&has) && own.iter().filter(|e| plain(e)).all(&has));
             if edges {
                 s.lacks.extend(own.iter().filter(|e| !has(e)).map(|e| brep.edges[*e].middle().array()));
+            }
+            // Also with one of them deleted, Fusion has the others.
+            if edges || s.curves.iter().any(|c| c.face.is_some()) {
+                let unseen = |e: &&usize| {
+                    !has(e) && brep.edges[**e].length > 1e-6 && project(&frame, &brep.edges[**e]).is_none()
+                };
+                self.step.output.unseen = own.iter().filter(unseen).map(|e| brep.edges[*e].points.clone()).collect();
             }
         }
         let values: Vec<f64> = s.dimensions.iter().map(|d| self.value(&d.value)).collect();
@@ -2426,7 +2454,16 @@ impl Work<'_> {
             let Some(sketch) = self.model.doc.sketch(id) else { continue };
             let own: Vec<Found> =
                 refs.iter().zip(&found).filter(|(r, _)| r.sketch == *id).flat_map(|(_, (f, _))| f).cloned().collect();
-            out.extend(sketch.together(&own, |curve| format!("{id}.{curve}"))?.into_iter().map(|f| f.profile));
+            for whole in sketch.together(&own, |curve| format!("{id}.{curve}"))? {
+                let whole = whole.profile;
+                let unseen = self.model.output(id).map_or(&[][..], |o| &o.unseen);
+                if unseen.iter().any(|edge| enters(&edge.iter().map(|p| frame.flat(*p)).collect::<Vec<_>>(), &whole)) {
+                    return Err(ModelError::needs_fusion(
+                        "A profile over an edge without a formula, which its sketch lacks,",
+                    ));
+                }
+                out.push(whole);
+            }
         }
         Ok((frame, out))
     }

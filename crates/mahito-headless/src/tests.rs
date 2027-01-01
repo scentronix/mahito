@@ -2092,6 +2092,48 @@ fn measured(lost: &str) {
     }
 }
 
+/// A torus that lies in a face crosses it in a curve without a formula. A new sketch there lacks that, and a feature
+/// that takes what is round it would fill the groove again. What is beside it can be taken.
+#[test]
+fn a_profile_over_an_edge_without_a_formula_is_refused() {
+    let got = built(
+        &open(),
+        r#"
+        box(-5, -5, 5, 5, "20 mm"); const s = sketch(XZ), axis = line(s, point(-1, -2.5, 0), point(1, -2.5, 0)); circle(s, 0, -1.5, 0.3)
+        const i = root.features.revolveFeatures.createInput(prof(s), axis, CUT); i.setAngleExtent(false, value("360 deg")); root.features.revolveFeatures.add(i)
+        const top = () => flat(body(), "z", true), says = (f) => { try { return f().bodies.item(0).volume } catch (e) { return `${e.code}: ${e.message}` } }
+        const whole = sketch(top()), beside = sketch(top()); circle(beside, 3, 3, 1); const round = sketch(top()); circle(round, 0, 0, 3)
+        const across = sketch(top()); rect(across, -0.1, -4, 0.1, 4); const drawn = root.sketches.addWithoutEdges(top()); rect(drawn, -5, -5, 5, 5)
+        const less = sketch(top()); less.sketchCurves.item(0).deleteMe(); line(less, point(-5, -5, 0), point(5, -5, 0)); line(less, point(5, -5, 0), point(5, 5, 0)); line(less, point(5, 5, 0), point(-5, 5, 0)); line(less, point(-5, 5, 0), point(-5, -5, 0))
+        return [area(prof(whole)) - top().area > 0.1, says(() => extrude(smallest(beside), "10 mm")), ...[prof(whole), smallest(round), smallest(across), prof(less)].map((p) => says(() => extrude(p, "10 mm"))), says(() => extrude(prof(drawn), "10 mm"))]"#,
+    );
+    let why = "NEEDS_FUSION: Extrude3: A profile over an edge without a formula, which its sketch lacks, is not something Mahito's own kernel can do.";
+    let near = |i: usize, want: f64| (got[i].as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(got[0] == true && near(1, std::f64::consts::PI) && near(6, 100.0), "{got}");
+    assert_eq!(got.as_array().unwrap()[2..6], [why; 4]);
+}
+
+/// The rim of a rod under a cut that comes to slant has no circle in a level sketch any more. The one that was brought
+/// there would stay as it was while the rod grows, and so would what was made of it.
+#[test]
+fn a_sketch_whose_curve_lost_its_formula_is_left_out_until_it_is_back() {
+    let got = built(
+        &open(),
+        r#"
+        const s = sketch(), c = circle(s, 0, 0, 1), wide = s.sketchDimensions.addRadialDimension(c, point(3, 3, 0)).parameter; extrude(prof(s), "40 mm")
+        const i = sketch(XZ), low = line(i, point(-9, -2, 0), point(9, -2, 0)), up = line(i, low.endSketchPoint, point(9, -9, 0)), high = line(i, up.endSketchPoint, point(-9, -9, 0)); line(i, high.endSketchPoint, low.startSketchPoint)
+        const input = root.features.extrudeFeatures.createInput(prof(i), CUT); input.setSymmetricExtent(value("400 mm"), true); root.features.extrudeFeatures.add(input)
+        const t = sketch(); t.project(body().edges.toArray().find((e) => Math.abs(e.pointOnEdge.z - 2) < 1e-6)); extrude(prof(t), "-10 mm")
+        const now = () => [ma.issues().map((i) => `${i.name}: ${i.message}`), root.bRepBodies.toArray().map((b) => Math.round(b.volume / Math.PI * 1e6) / 1e6)], was = now()
+        low.endSketchPoint.move(vector(0, -0.1, 0)); wide.value = 2; const slanted = now(); low.endSketchPoint.move(vector(0, 0.1, 0)); return [was, slanted, now()]"#,
+    );
+    let issues = [
+        "Sketch3: A sketch with a curve from an edge that has no formula any more is not something Mahito's own kernel can do.",
+        "Extrude3: 'Sketch3' is left out itself, or comes later.",
+    ];
+    assert_eq!(got, json!([[[], [2, 1]], [issues, [8.2]], [[], [8, 4]]]));
+}
+
 /// A groove through a face, and that face the other way round, in every order. The outline goes on with the piece that
 /// its first line begins on, and what hangs on a corner that is gone goes to the groove.
 #[test]
