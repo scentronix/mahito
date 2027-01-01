@@ -426,7 +426,7 @@
       if (read(f, "guideRail") !== undefined) cannot("a sweep with a guide rail");
       if (list(read(f, "guideSurfaces")).length > 0) cannot("a sweep with a guide surface");
       if (read(f, "isSolid") === false) cannot("a swept surface");
-      for (const more of ["taper", "twist"]) if (Math.abs(read(f, `${more}Angle`)?.value ?? 0) > 1e-9) cannot(`a sweep with a ${more}`);
+      if (Math.abs(read(f, "taperAngle")?.value ?? 0) > 1e-9) cannot("a sweep with a taper");
       const path = list(f.path).map(({ entity }) => curveOf(entity));
       const does = operation(f.operation), it = { type: "sweep", profiles: profiles(f), joined: true, forward: true, path, operation: does, ...limited(f, does) };
       // With the profile at an end of its path a sweep has one distance.

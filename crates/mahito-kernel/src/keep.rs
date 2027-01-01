@@ -11,11 +11,11 @@ use crate::boolean::Op;
 use crate::build::{Curve, Ends, Profile, Ways};
 use crate::freeform::{FreeForm, Shape};
 use crate::math::{Frame, V2, V3};
-use crate::nurbs::Nurbs;
+use crate::nurbs::{Nurbs, NurbsCurve};
 use crate::sew::{Cap, Patch};
 use crate::solid::{Back, Face, Facet, Solid};
 use crate::surface::{Flat, Surface};
-use crate::sweep::{Leg, Path};
+use crate::sweep::{Leg, Path, Twist};
 
 pub trait Keep: Sized {
     fn put(&self, out: &mut Vec<u8>);
@@ -90,6 +90,7 @@ keep!(enum Surface {
 });
 keep!(enum Curve { 0 Line { a, b }, 1 Arc { c, r, start, sweep } });
 keep!(enum Op { 0 Union {}, 1 Difference {}, 2 Intersection {}, 3 Attach {} });
+keep!(struct NurbsCurve { degree, knots, points, weights });
 keep!(struct V2 { x, y });
 keep!(struct V3 { x, y, z });
 keep!(struct Frame { o, x, y, z });
@@ -101,6 +102,7 @@ keep!(struct Profile { loops });
 keep!(struct Ends { start, end, ranks, ways, up });
 keep!(enum Ways { 0 Old {}, 1 Settled(sides) });
 keep!(struct Path { pieces, closed });
+keep!(struct Twist { angle, joints });
 keep!(struct Patch { surface, label });
 keep!(struct Cap { plane, label, rank, up });
 keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
@@ -109,18 +111,37 @@ keep!(enum Leg { 0 Line { a, b }, 1 Arc { c, z, a, sweep } });
 impl Keep for FreeForm {
     fn put(&self, out: &mut Vec<u8>) {
         match self.shape() {
-            Shape::Spline(s) => s.put(out),
+            Shape::Spline(s) => {
+                out.push(0);
+                s.put(out);
+            }
+            Shape::Helical(s) => {
+                out.push(1);
+                s.frame.put(out);
+                s.curve.put(out);
+                [s.turn, s.from, s.to].iter().for_each(|n| n.put(out));
+            }
         }
     }
 
     fn take(from: &mut &[u8]) -> Option<FreeForm> {
-        Some(Nurbs::take(from)?.into())
+        let (number, rest) = from.split_first()?;
+        *from = rest;
+        if *number == 0 {
+            return Some(Nurbs::take(from)?.into());
+        }
+        let (frame, curve) = (Keep::take(from)?, NurbsCurve::take(from)?);
+        let curve = NurbsCurve::new(curve.degree, curve.knots, curve.points, curve.weights).ok()?;
+        FreeForm::helical(frame, curve, Keep::take(from)?, Keep::take(from)?, Keep::take(from)?).ok()
     }
 
     fn is_exactly(&self, other: &FreeForm) -> bool {
-        match (self.shape(), other.shape()) {
-            (Shape::Spline(one), Shape::Spline(other)) => one.is_exactly(other),
-        }
+        let bytes = |s: &FreeForm| {
+            let mut out = Vec::new();
+            s.put(&mut out);
+            out
+        };
+        bytes(self) == bytes(other)
     }
 }
 

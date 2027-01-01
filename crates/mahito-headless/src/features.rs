@@ -13,6 +13,7 @@ use mahito_model::sketch::Shape;
 use mahito_model::units::Kind;
 use mahito_script::{Failure, Value};
 
+use crate::assembly::to_tenths;
 use crate::brep::no_path;
 use crate::loft::{Given, LoftOf};
 use crate::threads::Info;
@@ -247,6 +248,12 @@ impl State {
             }
             _ => Err(args.wrong(i, wanted)),
         }
+    }
+
+    /// The angle a new sweep has of the one it is given: one decimal of a degree, and no parameter in it.
+    fn in_tenths(&self, angle: Quantity) -> Got<Quantity> {
+        let angle = self.model.evaluate(&angle.expression, Kind::Angle).map_err(failure)?;
+        Ok(plain(&format!("{} deg", to_tenths(angle) + 0.0)))
     }
 
     fn quantity_or(&self, args: &Args, i: usize, kind: Kind, default: &str) -> Got<Quantity> {
@@ -879,11 +886,9 @@ impl State {
                         drop(self.quantity(args, 0, Kind::Scalar)?);
                     }
                     "taperAngle" | "twistAngle" if input.class == "fusion.SweepFeatureInput" => {
-                        let angle = self.quantity(args, 0, Kind::Angle)?;
-                        if self.model.evaluate(&angle.expression, Kind::Angle).map_err(failure)? != 0.0 {
-                            let what =
-                                if prop == "taperAngle" { "A sweep with a taper" } else { "A sweep with a twist" };
-                            return Err(needs_fusion(what));
+                        let angle = self.in_tenths(self.quantity(args, 0, Kind::Angle)?)?;
+                        if prop == "taperAngle" && !angle.is_zero() {
+                            return Err(needs_fusion("A sweep with a taper"));
                         }
                     }
                     "orientation" if args.index(0)? > 1 => {
@@ -1340,8 +1345,8 @@ impl State {
                     one: quantity(self, "distanceOne", Kind::Scalar, Some("1"))?,
                     against: false,
                     two: Some(quantity(self, "distanceTwo", Kind::Scalar, Some("1"))?),
-                    twist: quantity(self, "twistAngle", Kind::Angle, Some(ZERO))?,
-                    taper: quantity(self, "taperAngle", Kind::Angle, Some(ZERO))?,
+                    twist: self.in_tenths(quantity(self, "twistAngle", Kind::Angle, Some(ZERO))?)?,
+                    taper: self.in_tenths(quantity(self, "taperAngle", Kind::Angle, Some(ZERO))?)?,
                     parallel: flag("orientation", false),
                     bodies: kept(self)?,
                     joined: true,

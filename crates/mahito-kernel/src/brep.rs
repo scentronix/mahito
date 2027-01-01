@@ -1242,7 +1242,7 @@ fn still(s: &FreeForm, points: &[V3], on: &[&Surface; 2]) -> Option<NurbsCurve> 
         if (to - from).abs() < 1e-9 * (high - low) {
             return None;
         }
-        Some(s.iso(dir, snapped, from, to))
+        s.iso(dir, snapped, from, to).ok()
     })
 }
 

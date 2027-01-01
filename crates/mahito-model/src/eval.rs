@@ -9,8 +9,8 @@ use mahito_kernel::build::Curve;
 use mahito_kernel::curves::{Drawn, JOIN, Oval};
 use mahito_kernel::{
     self as kernel, Blend, Blending, Bounds, Brep, Cap, EdgeCurve, Ends, Face, Frame, Keep, KernelError, Leave, Leg,
-    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, United, V2, V3, Ways, combine, prism, resize, revolve,
-    sew, shell, sweep, tangent_chain, v2, v3,
+    Loop, Op, Patch, Path, Profile, Registry, Solid, Surface, Twist, United, V2, V3, Ways, combine, prism, resize,
+    revolve, sew, shell, sweep, tangent_chain, twisted, v2, v3,
 };
 
 use crate::datum::VertexRef;
@@ -369,6 +369,7 @@ pub(crate) enum Recipe {
         profile: Profile,
         path: Path,
         at: f64,
+        twist: Option<Twist>,
         ends: Ends,
     },
     Lofted {
@@ -392,7 +393,12 @@ impl Recipe {
                 }
                 solid
             }
-            Recipe::Swept { plane, profile, path, at, ends } => sweep(registry, plane, profile, path, *at, ends)?,
+            Recipe::Swept { plane, profile, path, at, twist: None, ends } => {
+                sweep(registry, plane, profile, path, *at, ends)?
+            }
+            Recipe::Swept { plane, profile, path, at, twist: Some(twist), ends } => {
+                twisted(registry, plane, profile, (path, *at), twist, ends)?
+            }
             Recipe::Lofted { patches, caps } => {
                 let mut solid = sew(registry, patches, caps).map_err(|e| match e {
                     // Fusion makes some of these, and of others a part.
@@ -465,11 +471,15 @@ impl Recipe {
                     up: up(*own),
                 }
             }
-            Recipe::Swept { plane, profile, path, at, ends: e } => {
+            Recipe::Swept { plane, profile, path, at, twist, ends: e } => {
                 let (plane, profile) = drawn(plane, profile);
                 let ends = swapped(ends(e));
                 // The names in the path come last in the labels of the sides.
-                Recipe::Swept { plane, profile, path: path.moved(by, mark), at: *at, ends }
+                let twist = twist.as_ref().map(|twist| Twist {
+                    angle: if mirrored { -twist.angle } else { twist.angle },
+                    joints: twist.joints.iter().map(|p| by.point(*p)).collect(),
+                });
+                Recipe::Swept { plane, profile: relabel(profile), path: path.moved(by, mark), at: *at, twist, ends }
             }
             Recipe::Lofted { patches, caps } => {
                 let sign = if mirrored { -1 } else { 1 };
@@ -2650,11 +2660,31 @@ impl Work<'_> {
         if s.parallel && !path.is_straight() {
             return Err(ModelError::needs_fusion("A sweep in parallel orientation along more than one straight line"));
         }
-        for (angle, what) in [(&s.twist, "A sweep with a twist"), (&s.taper, "A sweep with a taper")] {
-            if self.value(angle) != 0.0 {
-                return Err(ModelError::needs_fusion(what));
-            }
+        if self.value(&s.taper) != 0.0 {
+            return Err(ModelError::needs_fusion("A sweep with a taper"));
         }
+        let twist = match self.value(&s.twist) {
+            0.0 => None,
+            _ if !path.is_straight() => {
+                return Err(ModelError::needs_fusion("A sweep with a twist along more than one straight line"));
+            }
+            angle => {
+                let alone = s.path.len() == 1;
+                // Lines that go on in each other are one path, but the sides are parted where they meet.
+                let mut joints = Vec::new();
+                for r in s.path.iter_mut().skip_while(|_| alone) {
+                    if let Leg::Line { a, b } = self.leg(r)? {
+                        joints.extend([a, b]);
+                    }
+                }
+                let beyond = |side: f64| joints.iter().all(|p| side * plane.z.dot(*p - plane.o) > 1e-6);
+                if !alone && (beyond(1.0) || beyond(-1.0)) {
+                    let what = "A sweep with a twist along several lines that begin past its profile";
+                    return Err(ModelError::needs_fusion(what));
+                }
+                Some(Twist { angle, joints })
+            }
+        };
 
         let one = self.value(&s.one);
         let two = if both_ways(&path, at) { s.two.as_ref().map_or(1.0, |two| self.value(two)) } else { 1.0 };
@@ -2691,7 +2721,7 @@ impl Work<'_> {
             };
             let ends = self.ends([if begins && up { -1 } else { 1 }, 1], ways, plane.y);
             Tool {
-                shape: Recipe::Swept { plane, profile, path: path.clone(), at, ends },
+                shape: Recipe::Swept { plane, profile, path: path.clone(), at, twist: twist.clone(), ends },
                 operation: s.operation,
                 bodies: s.bodies.clone(),
                 first: false,

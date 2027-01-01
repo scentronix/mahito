@@ -22,7 +22,7 @@ keep!(struct Own { body, faces });
 keep!(enum Recipe {
     0 Prism { plane, profile, from, to, taper, ends },
     1 Turned { axis, profile, start, sweep, ends, up },
-    2 Swept { plane, profile, path, at, ends },
+    2 Swept { plane, profile, path, at, twist, ends },
     3 Lofted { patches, caps },
 });
 keep!(enum Operation { 0 New {}, 1 Join {}, 2 Cut {}, 3 Intersect {} });

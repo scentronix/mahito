@@ -548,6 +548,7 @@
       const made = feature(component, "sweep", [profiles(f), path, operation], (input) => {
         if (f.one.value !== 1) input.distanceOne = amount(f.one);
         if (f.two && f.two.value !== 1) input.distanceTwo = amount(f.two);
+        if (f.twist.value !== 0) input.twistAngle = amount(f.twist);
         if (f.parallel) input.orientation = F.SweepOrientationTypes.ParallelOrientationType;
         if (bodies.length > 0) input.participantBodies = bodies;
       });
@@ -557,7 +558,8 @@
       forward();
       christen(one ?? two, f.one, f.one.value !== 1);
       if (f.two && one && two) christen(two, f.two, f.two.value !== 1);
-      christen(twist, f.twist, f.twist.value !== 0);
+      // A new sweep gets its twist to one decimal of a degree.
+      christen(twist, f.twist, twist.expression === f.twist.expression);
       christen(taper, f.taper, f.taper.value !== 0);
       return made;
     },

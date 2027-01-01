@@ -13,7 +13,7 @@ use crate::solid::{Bounds, KernelError, Result};
 /// A point with its weight, all but the weight multiplied by it.
 pub(crate) type P4 = [f64; 4];
 
-fn heavy(p: V3, w: f64) -> P4 {
+pub(crate) fn heavy(p: V3, w: f64) -> P4 {
     [p.x * w, p.y * w, p.z * w, w]
 }
 
@@ -21,7 +21,7 @@ fn light(p: P4) -> (V3, f64) {
     (v3(p[0], p[1], p[2]) * (1.0 / p[3]), p[3])
 }
 
-fn mix(a: P4, b: P4, k: f64) -> P4 {
+pub(crate) fn mix(a: P4, b: P4, k: f64) -> P4 {
     std::array::from_fn(|i| a[i] + b[i] * k)
 }
 

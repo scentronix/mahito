@@ -20,9 +20,10 @@ use crate::units::{Kind, Units};
 /// came or with which way a pattern goes, which they leave out, or with what is there for construction but planes
 /// parallel to an origin plane or a face, and what is built on it, or a joint on a corner or on the origin of a part,
 /// which they do not know, or with a curve from a file that looks down or an edge that runs as in Fusion, which they
-/// would turn round, or with a side of several curves that is one face, which they would cut up, and the sixth with
-/// sheet metal, which they cannot read. All others are of the first.
-pub const FORMAT: u32 = 6;
+/// would turn round, or with a side of several curves that is one face, which they would cut up, the sixth with
+/// sheet metal, which they cannot read, and the seventh with a sweep that twists, which they do not make. All
+/// others are of the first.
+pub const FORMAT: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -108,6 +109,14 @@ impl From<Kind> for ParameterKind {
 pub struct Quantity {
     pub name: String,
     pub expression: String,
+}
+
+impl Quantity {
+    /// Whether it is nothing as it stands, whatever its unit.
+    pub fn is_zero(&self) -> bool {
+        self.expression.split_whitespace().next().is_some_and(|number| number.parse() == Ok(0.0))
+            && self.expression.split_whitespace().count() <= 2
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1005,6 +1014,7 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
+            What::Sweep(s) if !s.twist.is_zero() => 7,
             What::Sheet(_) => 6,
             what if newest(what) || self.long_sides(what) == Some(true) || names_long_sides(what) || f.otherwise => 5,
             What::Sketch(s) if s.curves.iter().any(|c| c.fixed || c.shape.is_free()) => 4,

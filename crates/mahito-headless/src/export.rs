@@ -266,13 +266,13 @@ impl Step {
     }
 
     /// The surface of a face, and whether its STEP normal points out of the body.
-    fn surface(&mut self, brep: &Brep, f: usize) -> (usize, bool) {
+    fn surface(&mut self, brep: &Brep, f: usize) -> Result<(usize, bool)> {
         let face = &brep.faces[f];
         let out = brep.normal(f, face.inside);
         let surface = brep.surface(f);
         let agrees = surface.normal(face.inside).dot(out) > 0.0;
-        match *surface {
-            Surface::Free(ref s) => (self.free_form(s.closed(), &s.nurbs()), agrees),
+        Ok(match *surface {
+            Surface::Free(ref s) => (self.free_form(s.closed(), &*s.nurbs()?), agrees),
             Surface::Plane { .. } => {
                 let at = self.placement(&Frame::from_normal(face.inside, out));
                 (self.add(format!("PLANE('',#{at})")), true)
@@ -296,7 +296,7 @@ impl Step {
                 let at = self.placement(&Frame::from_normal(o, axis));
                 (self.add(format!("TOROIDAL_SURFACE('',#{at},{},{})", real(major * MM), real(minor * MM))), agrees)
             }
-        }
+        })
     }
 
     fn body(&mut self, part: &Part) -> Result<usize> {
@@ -319,7 +319,7 @@ impl Step {
                 Ok(self.add(format!("EDGE_CURVE('',#{a},#{b},#{curve},.T.)")))
             })
             .collect::<Result<_>>()?;
-        let faces: Vec<usize> = (0..brep.faces.len()).map(|f| self.face(brep, f, &edges)).collect();
+        let faces = (0..brep.faces.len()).map(|f| self.face(brep, f, &edges)).collect::<Result<Vec<usize>>>()?;
         // Faces that hang together by their edges make a shell: the outside, or a hollow in it.
         let mut shells = mahito_kernel::solid::Sets::new(faces.len());
         for e in &brep.edges {
@@ -351,9 +351,9 @@ impl Step {
         Ok(self.add(format!("BREP_WITH_VOIDS({name},#{outer},{})", refs(&hollows))))
     }
 
-    fn face(&mut self, brep: &Brep, f: usize, edges: &[usize]) -> usize {
+    fn face(&mut self, brep: &Brep, f: usize, edges: &[usize]) -> Result<usize> {
         let face = &brep.faces[f];
-        let (surface, same) = self.surface(brep, f);
+        let (surface, same) = self.surface(brep, f)?;
         let mut bounds = Vec::new();
         for (i, ring) in face.loops.iter().enumerate() {
             let ring: Vec<usize> = ring
@@ -385,7 +385,7 @@ impl Step {
             bounds.push(self.add(format!("FACE_BOUND('',#{ring},.T.)")));
         }
         let same = if same { ".T." } else { ".F." };
-        self.add(format!("ADVANCED_FACE('',{},#{surface},{same})", refs(&bounds)))
+        Ok(self.add(format!("ADVANCED_FACE('',{},#{surface},{same})", refs(&bounds))))
     }
 }
 

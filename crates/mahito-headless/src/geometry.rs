@@ -304,7 +304,7 @@ impl State {
                 let kinds = ["Plane", "Cylinder", "Cone", "Sphere", "Torus", "", "", "NurbsSurface"];
                 return kinds.iter().position(|k| *k == surface.kind()).map(|i| (i as f64).into());
             }
-            (Surface::Free(s), _) => return self.get_free_form(s.closed(), &s.nurbs(), prop),
+            (Surface::Free(s), _) => return self.get_free_form(s.closed(), &*s.nurbs().ok()?, prop),
             (_, "origin") => Obj::Point(frame.o),
             (Surface::Plane { .. }, "normal") | (_, "axis") => Obj::Vector(frame.z),
             (Surface::Plane { .. }, "uDirection") => Obj::Vector(frame.x),
@@ -361,7 +361,7 @@ impl State {
                     "propertiesU",
                     "propertiesV",
                 ],
-                s.nurbs().weights().to_vec(),
+                s.nurbs().ok()?.weights().to_vec(),
             ),
             _ => return None,
         };
