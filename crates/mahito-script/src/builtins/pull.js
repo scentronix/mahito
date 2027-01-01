@@ -3,7 +3,7 @@
 // from, so whoever runs it throws the changes away afterwards.
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time. `sheet_pull.js` reads sheet metal.
-(params, S, { read, xyz, heading, highEnd, knownBy }, sheets) => {
+(params, S, { read, xyz, heading, highEnd, spread, knownBy }, sheets) => {
   const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const list = (c) => (c === undefined || c === null ? [] : Array.isArray(c) ? c : c.toArray());
@@ -474,6 +474,45 @@
       const does = operation(f.operation);
       return { type: "loft", sections, operation: does, ...(f.isClosed ? { closed: true } : {}), ...limited(f, does) };
     },
+    PatchFeature(component, f) {
+      if (read(f, "groupContinuity") || read(f, "isGroupEdges") === false) cannot("a patch that goes on smoothly from what is round it");
+      if (list(read(f, "interiorRailsAndPoints")).length > 0) cannot("a patch over rails or points inside it");
+      const given = f.boundaryCurve, round = kind(given) === "ObjectCollection" || Array.isArray(given) ? list(given) : kind(given) === "Path" ? list(given).map((p) => p.entity) : [given];
+      if (kind(round[0]) === "Profile") return { type: "surfacing", makes: "patch", profiles: round.map(profile) };
+      const around = round.map(curveOf);
+      // Which way it looks goes by the curve that was picked first, and that is not told.
+      f.timelineObject.rollTo(false);
+      const made = list(f.faces)[0], looks = made && xyz(made.evaluator.getNormalAtPoint(made.pointOnFace)[1]);
+      f.timelineObject.rollTo(true);
+      return { type: "surfacing", makes: "patch", around, ...(looks ? { looks } : {}) };
+    },
+    TrimFeature(component, f) {
+      const from = f.trimTool, what = kind(from);
+      const plane = ["ConstructionPlane", "BRepFace"].includes(what) && planeOf(component, from);
+      const tool = plane ? (plane.feature ? { plane: plane.feature } : plane) : what === "BRepBody" ? { body: body(from) }
+        : what.startsWith("Sketch") ? { curves: chain(component.features.createPath(native(from), true)) } : cannot(`a trim with a ${words(what)}`);
+      const gone = list(f.bRepCells).filter((cell) => cell.isSelected).map((cell) => {
+        const at = list(cell.cellBody.faces)[0].pointOnFace;
+        const hit = list(component.findBRepUsingPoint(at, F.BRepEntityTypes.BRepFaceEntityType, 1e-4, false)).find((e) => !e.body.isSolid);
+        if (hit === undefined) cannot("a trim of a surface in another component");
+        return { of: body(hit.body), near: spread(cell.cellBody).middle };
+      });
+      return { type: "surfacing", makes: "trim", tool, gone };
+    },
+    ExtendFeature(component, f) {
+      const edges = list(f.edges).map(native), free = (e) => e.faces.count === 1, at = (e) => xyz(e.pointOnEdge);
+      const it = { type: "surfacing", makes: "extend", edges: edges.map(edge), distance: quantity(f.distance), going: ["natural", "tangent", "perpendicular"][f.extendType], chain: true };
+      if (f.extendAlignment === 1) it.aligned = true;
+      // Fusion always says that it takes the edges that go on smoothly. It did not if those are still there.
+      const more = edges.flatMap((e) => list(e.tangentiallyConnectedEdges)).filter((e) => free(e) && !edges.some((own) => own.equals(e))).map(at);
+      if (more.length > 0) {
+        f.timelineObject.rollTo(false);
+        const left = list(component.bRepBodies).flatMap((b) => list(b.edges)).filter(free).map(at);
+        it.chain = !more.some((p) => left.some((q) => far(p, q) < 1e-6));
+        f.timelineObject.rollTo(true);
+      }
+      return it;
+    },
     HoleFeature(component, f) {
       const where = f.holePositionDefinition, how = f.extentDefinition;
       const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);
@@ -603,7 +642,7 @@
   const several = list(read(design, "materials")).some((m) => m.name !== "Steel" || Math.abs(dense(m) - 7850) > 0.01);
   const sleeping = [], ending = [];
   // What makes a feature of these keeps every body there is.
-  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer", "sheet"];
+  const KEEPS = ["sketch", "plane", "occurrence", "joint", "thread", "fillet", "chamfer", "sheet", "surfacing"];
   const full = (component) => list(component.bRepBodies).filter((b) => b.faces.count > 0);
   // Right after a refold Fusion can show the part on its other side until it computes again. That undoes what joints
   // were driven to, so those are read before it. All this is taken back when the pull is done.

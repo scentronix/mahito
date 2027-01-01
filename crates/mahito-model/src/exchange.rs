@@ -280,6 +280,11 @@ impl Model {
             {
                 it["profiles"] = self.told(sheet.profiles());
             }
+            if let What::Surfacing(surfacing) = &feature.what
+                && !surfacing.profiles().is_empty()
+            {
+                it["profiles"] = self.told(surfacing.profiles());
+            }
             if let What::Loft(l) = &feature.what {
                 for (i, section) in l.sections.iter().enumerate() {
                     if let Through::Profiles(profiles) = &section.through {
@@ -600,7 +605,8 @@ impl Model {
             }
             Ok(None)
         })?;
-        let sheet = given["type"] == "sheet"; // What that makes is its own.
+        // What these make is their own.
+        let sheet = ["sheet", "surfacing"].iter().any(|own| given["type"] == *own);
         let mut take = |key: &str| given.as_object_mut().and_then(|map| map.remove(key));
         let (frame, axes, unlisted, way) = (take("frame"), take("axes"), take("unlisted"), take("way"));
         take("along");

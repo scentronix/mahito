@@ -500,9 +500,45 @@
 
   const sheet = sheets({ outline, components, sketches, done, amount, ready, later, christen, profileAt, edgeAt, faceAt, firstOf, forward });
 
+  const SURFACES = {
+    patch(component, f) {
+      const round = f.around?.map(curveOf);
+      if (f.around?.[0].edge && otherwise(round[0], f.around[0].edge)) notes.push(`${f.name}: its first edge runs the other way in Fusion, so it looks to the other side there`);
+      // Of curves that were drawn both ways round one alone says which side is out, and then Fusion finds the others.
+      const tips = (c, i) => (f.around[i].edge ? [c.startVertex.geometry, c.endVertex.geometry] : [c.startSketchPoint.worldGeometry, c.endSketchPoint.worldGeometry]).map(xyz);
+      const ends = round?.length > 1 ? round.map(tips) : [], alike = ends.every(([, to]) => ends.some(([from]) => far(from, to) < 1e-4));
+      return feature(component, "patch", [round === undefined ? profiles(f) : round.length === 1 || !alike ? round[0] : collection(round), OPS.NewBodyFeatureOperation], () => {});
+    },
+    trim(component, f) {
+      const { origin, plane, curves, face, body } = f.tool;
+      const tool = curves ? curveOf(curves[0]) : body ? bodyAt(body) : planeOf(component, { origin, feature: plane, face });
+      const list = component.features.trimFeatures, input = list.createInput(tool);
+      try {
+        for (const { near } of f.gone) {
+          const all = input.bRepCells.toArray().filter((cell) => !cell.isSelected).map((cell) => [far(spread(cell.cellBody).middle, near), cell]);
+          const [miss, cell] = all.sort((a, b) => a[0] - b[0])[0] ?? [Infinity];
+          if (miss > 1e-2) throw missing(f.component, `part of a surface around (${near.map((v) => (v * 10).toFixed(3))}) mm`);
+          cell.isSelected = true;
+        }
+      } catch (e) {
+        input.cancel();
+        throw e;
+      }
+      return list.add(input);
+    },
+    extend(component, f) {
+      const made = feature(component, "extend", [collection(f.edges.map(edgeAt)), amount(f.distance), ["natural", "tangent", "perpendicular"].indexOf(f.going), f.chain], (input) => {
+        if (f.aligned) input.extendAlignment = 1;
+      });
+      christen(made.distance, f.distance);
+      return made;
+    },
+  };
+
   const MAKE = {
     sketch: draw,
     sheet: sheet.make,
+    surfacing: (component, f) => SURFACES[f.makes](component, f),
     plane(component, f) {
       const input = component.constructionPlanes.createInput();
       input.setByOffset(planeOf(component, f.from), amount(f.offset));
