@@ -126,6 +126,10 @@ impl Lump {
     pub fn new(solid: Arc<Solid>) -> Lump {
         Lump { solid, brep: Boundary::default() }
     }
+
+    fn brep(&self) -> &Arc<Brep> {
+        self.brep.get_or_init(|| Arc::new(Brep::of(&self.solid)))
+    }
 }
 
 /// What takes the time in working a feature out. All that the result depends on is in it.
@@ -138,6 +142,8 @@ enum Job {
     Hollowed(Arc<Solid>, Vec<usize>, f64),
     /// With these cylinders at this radius.
     Resized(Arc<Solid>, Vec<usize>, f64),
+    /// The solid itself, for its exact boundary.
+    Measured(Arc<Solid>),
 }
 
 impl Job {
@@ -152,6 +158,7 @@ impl Job {
             | (Job::Resized(a, faces, t), Job::Resized(b, others, u)) => {
                 faces == others && t.is_exactly(u) && a.is_exactly(b)
             }
+            (Job::Measured(a), Job::Measured(b)) => a.is_exactly(b),
             _ => false,
         }
     }
@@ -1563,20 +1570,26 @@ impl Work<'_> {
             Some(made) => made.clone(),
             None => {
                 let solid = match &job {
-                    Job::Combined(a, b, op) => combine(a, b, *op)?,
+                    Job::Measured(solid) => solid.clone(),
+                    Job::Combined(a, b, op) => Arc::new(combine(a, b, *op)?),
                     Job::United(parts) => {
                         let mut all = United::default();
                         parts.iter().try_for_each(|part| all.add(part))?;
-                        all.finish()
+                        Arc::new(all.finish())
                     }
                     // The body's own boundary, which was made to pick the edges and faces from.
-                    Job::Blended(solid, how) => how.on(&self.boundary(solid))?,
-                    Job::Hollowed(solid, open, thickness) => shell(&self.boundary(solid), open, *thickness)?,
+                    Job::Blended(solid, how) => Arc::new(how.on(&self.boundary(solid))?),
+                    Job::Hollowed(solid, open, thickness) => Arc::new(shell(&self.boundary(solid), open, *thickness)?),
                     Job::Resized(solid, faces, radius) => {
-                        resize(&self.boundary(solid), faces, *radius, is_blend_or_tip)?
+                        Arc::new(resize(&self.boundary(solid), faces, *radius, is_blend_or_tip)?)
                     }
                 };
-                Arc::new(Made { job, solid: Arc::new(solid), lumps: OnceLock::new() })
+                // A body is in one piece, and taking it apart would number it anew.
+                let lumps = match job {
+                    Job::Measured(_) => OnceLock::from(vec![Lump::new(solid.clone())]),
+                    _ => OnceLock::new(),
+                };
+                Arc::new(Made { job, solid, lumps })
             }
         };
         self.step.made.push(made.clone());
@@ -1793,10 +1806,18 @@ impl Work<'_> {
     }
 
     /// An error if a body with a free-form face cannot be measured. The others always can.
-    fn measured(&self) -> Result<()> {
+    fn measured(&mut self) -> Result<()> {
         let free = |b: &&Arc<Body>| b.solid.faces.iter().any(|f| f.surface.free().is_some());
         let made = self.step.bodies.iter().filter(|b| self.step.output.bodies.contains(&b.id));
-        made.filter(free).try_for_each(|b| Ok(b.brep().check_measures()?))
+        for body in made.filter(free).cloned().collect::<Vec<_>>() {
+            if body.brep.get().is_none() {
+                // A change works the feature out again, and mostly it comes to the same.
+                let same = self.made(Job::Measured(body.solid.clone()))?;
+                same.lumps().iter().for_each(|lump| _ = body.brep.set(lump.brep().clone()));
+            }
+            body.brep().check_measures()?;
+        }
+        Ok(())
     }
 
     fn run(&mut self, what: &mut What) -> Result<()> {

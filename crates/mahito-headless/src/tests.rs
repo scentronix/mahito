@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mahito_kernel::{v2, v3};
+use mahito_kernel::{Brep, v2, v3};
 use mahito_model::doc::ROOT;
 use mahito_model::units::Units;
 use mahito_model::{Document, Model};
@@ -3507,6 +3507,34 @@ fn a_material_that_cannot_be_is_refused() {
 #[track_caller]
 fn close(got: &Json, wanted: f64) {
     assert!((got.as_f64().unwrap() - wanted).abs() < 2e-5 * wanted.abs().max(1.0), "{got}, wanted {wanted}");
+}
+
+/// To measure a free-form side takes most of the time a loft does, and a document is worked out twice for every change.
+#[test]
+fn a_loft_is_measured_once() {
+    let host = open();
+    built(&host, "loft([circleAt(0, 2), circleAt(3, 1, 1)])");
+    let (model, body) = (host.model(), |model: &Model| model.bodies()[0].clone());
+    let again = body(&model.afresh().unwrap());
+    assert!(!Arc::ptr_eq(&body(&model).solid, &again.solid) && Arc::ptr_eq(body(&model).brep(), again.brep()));
+}
+
+/// Taking a solid apart renumbers it if it has a cavity, and a mirrored one comes to other edges by that.
+#[test]
+fn what_is_measured_of_a_body_goes_by_its_own_numbers() {
+    let host = open();
+    let length = built(
+        &host,
+        r#"loft([rectAt(0, 2.3, 1.9, 10.37, 1.23), rectAt(3.1, 1.83, 2.2, 10.57, 1.3), rectAt(5.3, 1.7, 1.45, 10.11, 1.4)])
+        const s = layer(2.11); rect(s, 10, 0.89, 10.74, 1.71); extrude(prof(s), "7.3 mm", CUT)
+        const mirrors = root.features.mirrorFeatures; mirrors.add(mirrors.createInput(collection([body(0)]), YZ))
+        return body(1).edges.item(0).length"#,
+    );
+    assert!((length.as_f64().unwrap() - 3.8).abs() < 1e-9, "{length}");
+    for body in host.model().bodies() {
+        let of = |brep: &Brep| brep.edges.iter().map(|e| (e.vertices, e.faces)).collect::<Vec<_>>();
+        assert_eq!(of(body.brep()), of(&Brep::of(&body.solid)));
+    }
 }
 
 /// On a loft y only goes by where the face looks, also on an end in the plane of a sketch: on these in XZ that
