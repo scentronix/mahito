@@ -26,11 +26,12 @@ pub mod sew;
 pub mod shell;
 pub mod solid;
 pub mod surface;
+pub mod surfacing;
 pub mod sweep;
 mod tree;
 
 pub use blend::{Blend, Blending, blend, tangent_chain};
-pub use boolean::{Op, United, combine};
+pub use boolean::{Op, Parted, United, combine};
 pub use brep::{Brep, BrepFace, Edge, EdgeCurve, Rim};
 pub use build::{Curve, Ends, Loop, Profile, Registry, Ways, goes_on, prism, revolve};
 pub use clearance::{Extent, Nearest, Shape, nearest};
@@ -45,6 +46,7 @@ pub use sew::{Cap, Patch, sew};
 pub use shell::{resize, shell};
 pub use solid::{Bounds, Face, Facet, KernelError, Label, Result, Rims, Solid};
 pub use surface::Surface;
+pub use surfacing::{Going, extended, flat, left_of};
 pub use sweep::{Leg, Path, sweep};
 
 #[cfg(test)]

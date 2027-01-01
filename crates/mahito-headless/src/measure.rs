@@ -226,7 +226,7 @@ impl State {
                 "name" => return Ok(Some("".into())),
                 "volume" => return Ok(Some(brep.volume.into())),
                 "area" => return Ok(Some(brep.area.into())),
-                "isSolid" => return Ok(Some(true.into())),
+                "isSolid" => return Ok(Some(brep.solid.open.is_none().into())),
                 "isLightBulbOn" | "isVisible" | "isSheetMetal" => return Ok(Some(false.into())),
                 "boundingBox" | "preciseBoundingBox" => Obj::Bounds(brep.bounds),
                 "physicalProperties" => {

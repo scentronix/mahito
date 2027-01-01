@@ -419,6 +419,19 @@ impl Chart<'_> {
     }
 }
 
+/// The plane of an edge from `a` to `b` that goes round between two faces of one and the same cone. They do not say
+/// where it is.
+pub(crate) fn ring_between(a: V3, b: V3, on: &[&Surface; 2]) -> Option<Surface> {
+    match on {
+        &[&Cone { o, axis, .. }, &Cone { .. }]
+            if (b - a).dot(axis).abs() < 1e-9 && a.dist(b) > 1e-9 && on[0].same(on[1]) == Some(true) =>
+        {
+            Some(Plane { o: o + axis * (a - o).dot(axis), n: axis })
+        }
+        _ => None,
+    }
+}
+
 /// Moves `p` onto all the surfaces at once: the exact place of a vertex or a point of an edge
 /// that the facets put nearby.
 pub fn settle(p: V3, surfaces: &[&Surface]) -> V3 {

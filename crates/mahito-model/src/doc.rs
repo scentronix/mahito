@@ -9,6 +9,7 @@ use crate::definition::names_long_sides;
 use crate::material::Material;
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
+use crate::surfacing::Surfacing;
 use crate::units::{Kind, Units};
 
 /// The versions of the file format that are read. A document is of the oldest that says all there is in it:
@@ -179,6 +180,7 @@ pub enum What {
     Rectangular(Rectangular),
     Circular(Circular),
     Sheet(Sheet),
+    Surfacing(Surfacing),
     /// A component placed in another.
     Occurrence(Occurrence),
     Joint(Joint),
@@ -271,6 +273,7 @@ impl What {
             What::Mirror(Mirror { what: Repeated::Bodies(ids), .. })
             | What::Rectangular(Rectangular { what: Repeated::Bodies(ids), .. })
             | What::Circular(Circular { what: Repeated::Bodies(ids), .. }) => ids.iter_mut().collect(),
+            What::Surfacing(s) => s.bodies_mut(),
             _ => self.participants_mut().into_iter().flatten().flatten().collect(),
         }
     }
@@ -279,6 +282,7 @@ impl What {
     pub fn called(&self) -> &'static str {
         match self {
             What::Sheet(s) => s.called(),
+            What::Surfacing(s) => s.called(),
             _ => self.word(),
         }
     }
@@ -303,6 +307,7 @@ impl What {
             What::Rectangular(_) => "R-Pattern",
             What::Circular(_) => "C-Pattern",
             What::Sheet(s) => s.word(),
+            What::Surfacing(s) => s.word(),
             What::Occurrence(_) => "Component",
             What::Joint(j) => match j.motion {
                 Motion::Rigid => "Rigid",
@@ -313,13 +318,15 @@ impl What {
     }
 
     /// What the number in that name counts. Fusion counts every kind in each component on its own. Here only
-    /// axes, points and sheet metal are, since a document of before they were there has to give its next feature the
-    /// name it always did. Joints of every kind are numbered together, and so are flanges and hems.
+    /// axes, points, sheet metal and surfaces are, since a document of before they were there has to give its next
+    /// feature the name it always did. Joints of every kind are numbered together, and so are flanges and hems.
     pub fn counter(&self, component: &str) -> String {
         match (self, self.word()) {
             (What::Joint(_), _) => "Joint".into(),
             (What::Sheet(s), _) if s.is_flange() => format!("Flange:{component}"),
-            (What::Sheet(_), word) | (_, word @ ("Axis" | "Point")) => format!("{word}:{component}"),
+            (What::Sheet(_) | What::Surfacing(_), word) | (_, word @ ("Axis" | "Point")) => {
+                format!("{word}:{component}")
+            }
             (_, word) => word.into(),
         }
     }
@@ -1037,7 +1044,9 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
-            What::Extrude(Extrude { surface: true, .. }) | What::Revolve(Revolve { surface: true, .. }) => 7,
+            What::Extrude(Extrude { surface: true, .. })
+            | What::Revolve(Revolve { surface: true, .. })
+            | What::Surfacing(_) => 7,
             What::Sheet(_) => 6,
             what if newest(what)
                 || self.long_sides(what) == Some(true)
@@ -1476,6 +1485,7 @@ macro_rules! walk_quantities {
                 visit("Angle", Kind::Angle, & $($m)? j.angle);
             }
             What::Sheet(s) => s.$iter(visit),
+            What::Surfacing(s) => s.$iter(visit),
             What::Combine(_) | What::Mirror(_) | What::Occurrence(_) => {}
         }
     }};

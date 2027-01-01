@@ -11,6 +11,7 @@ use crate::doc::{
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
 use crate::sketch::{Dimension, Entity, Meant, Point, Shape, Sketch};
+use crate::surfacing::{Extend, Patch, Surfacing, Tool, Trim};
 
 /// A feature without its dimensions, and without what only follows from others: where the things it
 /// refers to are now.
@@ -327,6 +328,22 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 for FlangeEdge { edge, width: _ } in edges {
                     visit(Reference::Edge(edge), None);
                 }
+            }
+        },
+        What::Surfacing(surfacing) => match surfacing {
+            Surfacing::Patch(Patch { profiles, around, looks: _ }) => {
+                visit(Reference::Profiles(profiles), None);
+                around.iter_mut().for_each(|leg| self::leg(leg, visit));
+            }
+            Surfacing::Trim(Trim { tool, gone }) => {
+                match tool {
+                    Tool::Origin(_) | Tool::Plane(_) | Tool::Curves(_) | Tool::Body(_) => {}
+                    Tool::Face(face) => visit(Reference::Face(face), None),
+                }
+                gone.iter_mut().for_each(|part| part.near = [0.0; 3]);
+            }
+            Surfacing::Extend(Extend { edges, distance: _, going: _, aligned: _, chain: _ }) => {
+                edges.iter_mut().for_each(|edge| visit(Reference::Edge(edge), None));
             }
         },
         What::Occurrence(Occurrence { places: _, number: _, transform: _, placed: _, grounded: _, pins }) => {

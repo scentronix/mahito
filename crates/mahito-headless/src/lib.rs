@@ -27,6 +27,7 @@ mod sheet;
 mod sketch;
 #[cfg(test)]
 mod surface_tests;
+mod surfacing;
 mod svg;
 #[cfg(test)]
 mod tests;
@@ -228,6 +229,10 @@ pub(crate) enum Obj {
     Feature(String),
     Sheet(sheet::Thing),
     Input(Box<Input>),
+    /// Of an input for a trim, one of the parts it can take away.
+    Cell(u32, usize),
+    /// The same of a trim that was made, and whether it took it away.
+    MadeCell(Box<(mahito_model::Cell, bool)>),
     SheetInput(Box<sheet::Input>),
     /// The edge sets of a fillet or chamfer that is being put together.
     EdgeSets(u32),
@@ -660,6 +665,7 @@ impl State {
             Obj::Feature(id) => self.feature_class(id),
             Obj::Sheet(thing) => self.thing_class(thing),
             Obj::Input(input) => input.class(),
+            Obj::Cell(..) | Obj::MadeCell(_) => "fusion.BRepCell",
             Obj::SheetInput(input) => input.class(),
             Obj::EdgeSets(input) => match self.at(*input) {
                 Ok(Obj::Input(input)) if input.class == "fusion.ChamferFeatureInput" => "fusion.ChamferEdgeSets",
@@ -888,6 +894,7 @@ impl State {
             | Obj::Definition(_) => self.get_construction(&obj, prop),
             Obj::ThreadInfo(_) | Obj::ThreadQuery | Obj::HoleThread(_) => self.get_thread(&obj, prop),
             Obj::Sheet(thing) => self.get_sheet(thing, prop),
+            Obj::Cell(..) | Obj::MadeCell(_) => self.get_cell(&obj, prop),
             Obj::SheetInput(_) => self.get_sheet_given(&sheet::Of::Input(handle), prop),
             Obj::List(List::Features(_, Some("fusion.ThreadFeatures"))) if prop == "threadDataQuery" => {
                 Ok(Some(self.put(Obj::ThreadQuery)))
@@ -939,6 +946,7 @@ impl State {
                 }
             }
             Obj::Sheet(thing) => self.set_sheet(thing, prop, args),
+            Obj::Cell(input, i) => self.set_cell(*input, *i, prop, args),
             Obj::SheetInput(input) => self.set_shape(handle, input, prop, args),
             Obj::Feature(_)
             | Obj::Input(_)

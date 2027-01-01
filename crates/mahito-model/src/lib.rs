@@ -16,9 +16,10 @@ pub mod material;
 pub mod place;
 pub mod sheet;
 pub mod sketch;
+pub mod surfacing;
 pub mod thread;
 pub mod units;
 
 pub use definition::Definition;
 pub use doc::Document;
-pub use eval::{Body, Model, ModelError, Output, Way};
+pub use eval::{Body, Cell, Model, ModelError, Output, Way};

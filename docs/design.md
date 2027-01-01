@@ -524,6 +524,16 @@ of its features. Some of what all that settled:
   What is round a hole looks out of the hole. A taper leans a surface to the side it looks to. Where the line between
   the ends crosses the chain, or the two enclose nothing, there is no rule: `NEEDS_FUSION`. Its edges run as those of a
   solid, but round a hole always clockwise.
+- A patch in a flat outline is a plane, whose edges run as their curves were drawn. From a profile it looks as the
+  sketch does, and from one curve or edge to where that goes round to the left. Of several that were not all drawn the
+  same way round it is none of them in particular: `NEEDS_FUSION`. `push` then gives one.
+- A trim goes on without end, also from a short line, which cuts square to its sketch, and cuts every surface body that
+  is not in its plane. What is selected goes. An edge it makes runs along the normal of the tool times that of the face.
+- A natural extension makes the face larger, round a cylinder not by the distance but by the angle whose tangent is
+  distance / radius. At a corner where both edges move, no edge gets longer by more than twice the distance, and in a
+  notch they just meet. A tangent or perpendicular one is a face of its own, which the free edges run clockwise round,
+  or the other way if the distance is negative, and between two of them the edge runs the way the surface looks. Which
+  edges were taken along because they go on smoothly is not told again: `pull` looks which moved.
 - A surface has no volume, no mass and its centre at the origin. The area of a component has those of its surfaces. A
   join leaves it beside what it makes. Given it to join with, it makes one body of both that is no solid:
   `NEEDS_FUSION`.

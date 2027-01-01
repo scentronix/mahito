@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use mahito_kernel::{EdgeCurve, tangent_chain};
+use mahito_model::Cell;
 use mahito_model::doc::{
     AxisRef, Chamfer, Circular, Combine, Direction, EdgeRef, EdgeSet, End, Extent, Extrude, FaceRef, Fillet, Head,
     Hole, Loft, Mirror, Motion, Operation, PathRef, PlaneRef, ProfileRef, Quantity, Reach, Rectangular, Repeated,
@@ -20,7 +21,7 @@ use crate::{Args, Got, List, Obj, State, ValueIn, failure, needs_fusion};
 
 /// The collection of each kind of feature, with the class of its members, of what they are made
 /// from, and the word the document has for them.
-const KINDS: [(&str, &str, &str, &str); 17] = [
+const KINDS: [(&str, &str, &str, &str); 20] = [
     ("fusion.ExtrudeFeatures", "fusion.ExtrudeFeature", "fusion.ExtrudeFeatureInput", "Extrude"),
     ("fusion.RevolveFeatures", "fusion.RevolveFeature", "fusion.RevolveFeatureInput", "Revolve"),
     ("fusion.SweepFeatures", "fusion.SweepFeature", "fusion.SweepFeatureInput", "Sweep"),
@@ -48,9 +49,12 @@ const KINDS: [(&str, &str, &str, &str); 17] = [
     ("fusion.HemFeatures", "fusion.HemFeature", "", "Hem"),
     ("fusion.UnfoldFeatures", "fusion.UnfoldFeature", "", "Unfold"),
     ("fusion.RefoldFeatures", "fusion.RefoldFeature", "", "Refold"),
+    ("fusion.PatchFeatures", "fusion.PatchFeature", "fusion.PatchFeatureInput", "Patch"),
+    ("fusion.TrimFeatures", "fusion.TrimFeature", "fusion.TrimFeatureInput", "Trim"),
+    ("fusion.ExtendFeatures", "fusion.ExtendFeature", "fusion.ExtendFeatureInput", "Extend"),
 ];
 
-const ALL_WORDS: [&str; 17] = [
+const ALL_WORDS: [&str; 20] = [
     "Extrude",
     "Revolve",
     "Sweep",
@@ -68,6 +72,9 @@ const ALL_WORDS: [&str; 17] = [
     "Hem",
     "Unfold",
     "Refold",
+    "Patch",
+    "Trim",
+    "Extend",
 ];
 
 /// The words of the features a collection holds.
@@ -94,6 +101,8 @@ pub(crate) struct Input {
     /// What a construction plane, axis or point is to be.
     pub made: Option<What>,
     pub sections: Vec<Given>,
+    /// What a trim can take away, and whether it will.
+    pub cells: Vec<(Cell, bool)>,
     pub motion: Motion,
 }
 
@@ -111,6 +120,7 @@ impl Input {
             sets: Vec::new(),
             made: None,
             sections: Vec::new(),
+            cells: Vec::new(),
             motion: Motion::Rigid,
         }
     }
@@ -319,7 +329,7 @@ impl State {
         Ok(out)
     }
 
-    fn operation(&self, args: &Args, i: usize) -> Got<Operation> {
+    pub(crate) fn operation(&self, args: &Args, i: usize) -> Got<Operation> {
         match args.index(i)? {
             0 => Ok(Operation::Join),
             1 => Ok(Operation::Cut),
@@ -368,7 +378,7 @@ impl State {
         self.axis_ref(args, i, component)
     }
 
-    fn edge_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<EdgeRef>> {
+    pub(crate) fn edge_refs(&mut self, args: &Args, i: usize, component: &str) -> Got<Vec<EdgeRef>> {
         let wanted = "an ObjectCollection of edges";
         let mut out: Vec<EdgeRef> = Vec::new();
         for obj in self.objs(args, i, wanted)? {
@@ -605,6 +615,7 @@ impl State {
                 "jointMotion" => Some(self.put(Obj::Motion(crate::assembly::MotionOf::Input(handle)))),
                 "loftSections" => Some(self.put(Obj::LoftSections(LoftOf::Input(handle)))),
                 "centerLineOrRails" => Some(self.put(Obj::LoftRails)),
+                _ if let Some(own) = self.get_surfacing_given(handle, input, prop) => Some(own),
                 _ => Some(input.given.get(prop).cloned().unwrap_or(match prop {
                     "isSolid" | "isTangentChain" | "isRollingBallCorner" | "isRightHanded" => true.into(),
                     "isFlipped" | "isKeepToolBodies" | "isSymmetric" | "isModeled" | "isClosed" => false.into(),
@@ -901,6 +912,7 @@ impl State {
             (What::Circular(p), "totalAngle") => Some(self.parameter(&p.angle)),
             (What::Circular(p), "isSymmetric") => Some(p.symmetric.into()),
             (What::Sheet(s), _) => self.get_sheet_feature(id, s, prop)?,
+            (What::Surfacing(s), _) => self.get_surfacing(id, s, prop)?,
             _ => None,
         })
     }
@@ -922,6 +934,7 @@ impl State {
             (Obj::Input(input), _) => {
                 // What is wrong is said now, and the value is kept as it was given.
                 let c = input.component.clone();
+                self.check_surfacing(input, prop, args)?;
                 let sweeps = matches!(input.class, "fusion.ExtrudeFeatureInput" | "fusion.RevolveFeatureInput");
                 match prop {
                     "profile" if sweeps => drop(self.swept(args, 0, &c)?),
@@ -1157,6 +1170,7 @@ impl State {
                 keep("inputEntities", 0);
                 keep("axis", 1);
             }
+            ("Patch" | "Trim" | "Extend", "createInput") => self.begin_surfacing(&mut input, args)?,
             _ => return Ok(None),
         }
         Ok(Some(self.put(Obj::Input(Box::new(input)))))
@@ -1172,6 +1186,10 @@ impl State {
         };
         let c = input.component.clone();
         match (input.class, name) {
+            ("fusion.TrimFeatureInput", "cancel") => {
+                input.cells.clear();
+                return Ok(true);
+            }
             ("fusion.ConstructionPlaneInput" | "fusion.ConstructionAxisInput" | "fusion.ConstructionPointInput", _) => {
                 let made = self.construction(input, name, args)?;
                 input.made = made;
@@ -1416,6 +1434,9 @@ impl State {
                     (sweep.two, sweep.against) = (None, against);
                 }
                 What::Sweep(sweep)
+            }
+            "fusion.PatchFeatureInput" | "fusion.TrimFeatureInput" | "fusion.ExtendFeatureInput" => {
+                self.build_surfacing(input)?
             }
             "fusion.LoftFeatureInput" => What::Loft(Loft {
                 sections: input.sections.iter().map(Given::section).collect(),

@@ -170,6 +170,29 @@ const SF = {
     return out
   },
   arc: (s, a, b, c) => s.sketchCurves.sketchArcs.addByThreePoints(point(...a, 0), point(...b, 0), point(...c, 0)),
+  // The edges of a body that are nearest to these points.
+  near: (b, ...at) => at.map((p) => b.edges.toArray().map((e) => [e.pointOnEdge.distanceTo(point(...p)), e]).sort((x, y) => x[0] - y[0])[0][1]),
+  patch(boundary) {
+    const list = root.features.patchFeatures
+    return list.add(list.createInput(boundary, NEW))
+  },
+  sheet: (at, plane = XY) => SF.patch(SF.lines(sketch(plane), at, true)[0]).bodies.item(0),
+  // Takes away the cells that `goes` says so of: it gets the middle and the area of each.
+  trim(tool, goes) {
+    const list = root.features.trimFeatures, input = list.createInput(tool)
+    for (const cell of input.bRepCells.toArray()) {
+      const faces = cell.cellBody.faces.toArray(), area = faces.reduce((sum, f) => sum + f.area, 0)
+      const [x, y, z] = ["x", "y", "z"].map((k) => faces.reduce((sum, f) => sum + f.centroid[k] * f.area, 0) / area)
+      if (goes({ x, y, z, area })) cell.isSelected = true
+    }
+    return list.add(input)
+  },
+  // The type is 0 for natural, 1 for tangent and 2 for perpendicular.
+  extend(edges, distance, type = 0, { chain = true, align = false } = {}) {
+    const list = root.features.extendFeatures, input = list.createInput(collection(edges), value(distance), type, chain)
+    if (align) input.extendAlignment = 1
+    return list.add(input)
+  },
   key: (...numbers) => numbers.map((n) => String(Math.round(n * 1e3) + 5e5).padStart(8, "0")).join(),
   // A flat face by its normal, a round one by whether it looks away from what it goes round, 1 or -1, and its axis.
   looks(f) {

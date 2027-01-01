@@ -9,7 +9,7 @@ use crate::clearance::Extent;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, SIDES, Side};
 use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
-use crate::surface::{Flat, Place, Surface, circles_shared, places, settle, settle_near};
+use crate::surface::{Flat, Place, Surface, circles_shared, places, ring_between, settle, settle_near};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EdgeCurve {
@@ -415,6 +415,10 @@ impl Brep {
                     } else if let Some(surface) = beyond(a, b) {
                         on[1] = surface;
                         surfaces = 2;
+                    }
+                    let ring = ring_between(solid.points[a as usize], solid.points[b as usize], &on);
+                    if let (2, Some(ring)) = (surfaces, &ring) {
+                        on[1] = ring;
                     }
                     let mut nodes = None;
                     if surfaces == 2 && on.iter().any(|s| s.free().is_some()) {
@@ -1424,7 +1428,8 @@ fn edge_integral(
 fn settled_between(a: V3, b: V3, t: f64, on: &[&Surface; 2]) -> V3 {
     let from = a.lerp(b, t);
     if on.iter().all(|s| s.free().is_none()) {
-        return settle(from, on);
+        let ring = ring_between(a, b, on);
+        return settle(from, &[on[0], ring.as_ref().unwrap_or(on[1])]);
     }
     // Where a surface ends at the point it begins at, one of them can be taken for the other end.
     let [p, q] = [a, b].map(|end| settle_near(from, on, &places(end, on)));
@@ -1905,6 +1910,8 @@ fn describe(points: Vec<V3>, faces: [u32; 2], vertices: [u32; 2], surfaces: [&Su
     let points = if bounded { onward(points, surfaces) } else { points };
     let n = points.len();
     let (first, last) = (points[0], points[n - 1]);
+    let ring = ring_between(first, points[1], &surfaces);
+    let surfaces = [surfaces[0], ring.as_ref().unwrap_or(surfaces[1])];
     let closed = vertices[0] == vertices[1];
     let within = |s: &Nurbs| {
         let at = s.foot(points[n / 2], None);

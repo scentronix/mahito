@@ -712,6 +712,7 @@ impl State {
                 }),
                 What::Hole(h) => h.sketch == id,
                 What::Sheet(s) => s.is_from(id),
+                What::Surfacing(s) => s.is_from(id),
                 _ => false,
             })
         };

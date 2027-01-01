@@ -5,7 +5,7 @@ use mahito_kernel::curves::meets;
 use super::*;
 
 /// How near two points of a sketch are for a curve to go on from one to the other.
-const NEAR: f64 = 1e-5;
+pub(super) const NEAR: f64 = 1e-5;
 
 impl Work<'_> {
     pub(super) fn extrude_surfaces(&mut self, e: &mut Extrude) -> Result<()> {
@@ -108,7 +108,7 @@ impl Work<'_> {
     }
 
     /// The curves of a chain in the plane of their sketch.
-    fn chain(&self, refs: &mut [PathRef]) -> Result<(Frame, Chain)> {
+    pub(super) fn chain(&self, refs: &mut [PathRef]) -> Result<(Frame, Chain)> {
         let mut rest = Vec::new();
         let mut of: Option<&str> = None;
         for r in &*refs {

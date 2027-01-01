@@ -8,12 +8,12 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::arrange::{self, Region};
-use crate::brep::{holds_true, settled_points, settled_within};
+use crate::brep::{Brep, Edge, holds_true, settled_points, settled_within};
 use crate::graze::{closer, shared};
 use crate::keep::Keep;
 use crate::math::{V2, V3, WELD, v2, v3};
-use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Sets, Solid, edge_key, edges_of};
-use crate::surface::{Flat, flatten};
+use crate::solid::{Bounds, Face, Facet, FxMap, KernelError, Pool, Result, Rims, Sets, Solid, edge_key, edges_of};
+use crate::surface::{Flat, Surface, flatten};
 use crate::tree::Tree;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -973,6 +973,175 @@ fn classify(
         }
     }
     out
+}
+
+/// A surface body cut along the faces of a solid, for some of its parts to go.
+pub struct Parted {
+    points: Vec<V3>,
+    /// Each with the part it is of.
+    facets: Vec<(Facet, usize)>,
+    /// Which side of the solid each part is on.
+    inside: Vec<bool>,
+    faces: Vec<Face>,
+    /// What the body ended at before, where, and round which of its faces.
+    beyond: Vec<Face>,
+    rims: Vec<(Brink, u32)>,
+    /// What cut it: the facets, and the number of their faces.
+    walls: Vec<Work>,
+    tool: Vec<Face>,
+}
+
+/// A straight piece of what a surface body ends at.
+#[derive(Clone, Copy)]
+pub(crate) struct Brink {
+    pub from: V3,
+    pub to: V3,
+    /// Which of those that it can end at.
+    pub beyond: u32,
+}
+
+impl Brink {
+    pub(crate) fn has(&self, p: V3) -> bool {
+        let d = self.to - self.from;
+        let t = ((p - self.from).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        p.dist(self.from + d * t) < 4.0 * WELD
+    }
+}
+
+impl Parted {
+    /// Cuts the faces of `a` along those of the closed `b`. What is on one side of it and hangs together is a part.
+    pub fn new(a: &Solid, b: &Solid) -> Result<Parted> {
+        if has_free_form(a) || has_free_form(b) {
+            return Err(KernelError::Unsupported("Cutting a surface body along or through a free-form face".into()));
+        }
+        let own = Brep::of(a);
+        let twin = |e: &Edge| {
+            e.rim.is_none() && {
+                let [one, two] = e.faces.map(|f| own.surface(f as usize));
+                matches!(one, Surface::Cone { .. }) && !std::ptr::eq(one, two) && one.same(two).is_some()
+            }
+        };
+        if own.edges.iter().any(twin) {
+            return Err(KernelError::Unsupported(
+                "Cutting a surface body with an edge between two faces of one cone".into(),
+            ));
+        }
+        let mut pool = Pool::default();
+        let (mut fa, mut fb) = (load(&mut pool, a), load(&mut pool, b));
+        for (i, j) in pairs(&fa, &fb) {
+            meet(&mut fa[i as usize], &mut fb[j as usize], i, j, &mut pool);
+        }
+        let mut cuts: FxMap<(u32, u32), ()> = FxMap::default();
+        let pieces = split(&fa, &mut pool, &mut cuts, false);
+        let kinds = classify(&pieces, &fa, &fb, &cuts, b, &pool);
+        let level = |kind: &Kind| matches!(kind, Kind::Same | Kind::Opposite);
+        // What lies in it altogether is not cut by it.
+        if kinds.iter().any(level) && !kinds.iter().all(level) {
+            return Err(KernelError::Unsupported("Cutting a surface body along a face that lies on it".into()));
+        }
+        let mut sets = Sets::new(pieces.len());
+        let mut first: FxMap<(u32, u32), u32> = FxMap::default();
+        for (i, piece) in pieces.iter().enumerate() {
+            for (p, q) in piece.region.loops().flat_map(|l| edges_of(std::slice::from_ref(l))) {
+                let other = *first.entry(edge_key(p, q)).or_insert(i as u32);
+                if kinds[other as usize] == kinds[i] {
+                    sets.join(other, i as u32);
+                }
+            }
+        }
+        let (mut numbers, mut inside) = (FxMap::default(), Vec::new());
+        let mut facets = Vec::with_capacity(pieces.len());
+        for (i, piece) in pieces.iter().enumerate() {
+            let part = *numbers.entry(sets.find(i as u32)).or_insert_with(|| {
+                inside.push(kinds[i] == Kind::Inside);
+                inside.len() - 1
+            });
+            facets.push((piece.facet(&fa, 0, false), part));
+        }
+        let open = a.open.as_deref();
+        let at = |v: u32| a.points[v as usize];
+        let rims =
+            a.facets.iter().flat_map(|f| edges_of(&f.loops).map(|side| (f.face, side))).filter_map(|(face, (p, q))| {
+                let beyond = *open?.sides.get(&edge_key(p, q))?;
+                Some((Brink { from: at(p), to: at(q), beyond }, face))
+            });
+        Ok(Parted {
+            points: pool.points,
+            facets,
+            inside,
+            faces: a.faces.clone(),
+            beyond: open.map_or_else(Vec::new, |rims| rims.beyond.clone()),
+            rims: rims.collect(),
+            walls: fb,
+            tool: b.faces.clone(),
+        })
+    }
+
+    /// How many parts there are.
+    pub fn count(&self) -> usize {
+        self.inside.len()
+    }
+
+    /// Whether a part is inside the solid that it was cut with.
+    pub fn inside(&self, part: usize) -> bool {
+        self.inside[part]
+    }
+
+    /// These parts as one body, whole again where they meet. It ends at what cut it where the part beyond is gone.
+    pub fn only(&self, has: impl Fn(usize) -> bool) -> Result<Solid> {
+        let mut out = Solid { points: self.points.clone(), faces: self.faces.clone(), ..Solid::default() };
+        out.facets.extend(self.facets.iter().filter(|(_, part)| has(*part)).map(|(facet, _)| facet.clone()));
+        // What cut it is there twice: as it looks from inside, and from outside. On either side an edge runs along the
+        // normal of the tool times that of the face.
+        let (own, walls) = (self.beyond.len() as u32, self.tool.len() as u32);
+        let mut beyond = self.beyond.clone();
+        for flipped in [false, true] {
+            let rank = if flipped { -1000 } else { 1000 };
+            let made = |f: &Face| Face { rank, ..Face::new(f.surface.clone(), f.flip != flipped, f.label.clone()) };
+            beyond.extend(self.tool.iter().map(made));
+        }
+        let mut brinks: FxMap<u32, Vec<Brink>> = FxMap::default();
+        for (brink, face) in &self.rims {
+            brinks.entry(*face).or_default().push(*brink);
+        }
+        ended(out, beyond, |p, q, facet| {
+            let has = |brink: &&Brink| brink.has(p) && brink.has(q);
+            if let Some(brink) = brinks.get(&facet.face).and_then(|own| own.iter().find(has)) {
+                return Some(brink.beyond);
+            }
+            let middle = p.lerp(q, 0.5);
+            let near = Bounds::of([middle].into_iter());
+            let on = |w: &&Work| {
+                w.bounds.touches(&near, 4.0 * WELD) && w.flat.dist(middle).abs() < 4.0 * WELD && w.covers(middle)
+            };
+            let wall = self.walls.iter().find(on)?;
+            let within = facet.flat.n.cross(q - p).dot(wall.flat.n) < 0.0;
+            Some(own + wall.face + if within { 0 } else { walls })
+        })
+    }
+}
+
+/// A body of these facets that ends at what `at` says, wherever one of them has a side for itself. That gets the ends
+/// of the side and the facet, and gives the number of one of `beyond`.
+pub(crate) fn ended(mut solid: Solid, beyond: Vec<Face>, at: impl Fn(V3, V3, &Facet) -> Option<u32>) -> Result<Solid> {
+    mend(&mut solid);
+    let mut count: FxMap<(u32, u32), u32> = FxMap::default();
+    for (a, b) in solid.facets.iter().flat_map(|f| edges_of(&f.loops)) {
+        *count.entry(edge_key(a, b)).or_default() += 1;
+    }
+    let mut rims = Rims { beyond, ..Rims::default() };
+    for facet in &solid.facets {
+        for (a, b) in edges_of(&facet.loops).filter(|(a, b)| count[&edge_key(*a, *b)] == 1) {
+            // Without one, the check says so.
+            if let Some(beyond) = at(solid.points[a as usize], solid.points[b as usize], facet) {
+                rims.sides.insert(edge_key(a, b), beyond);
+            }
+        }
+    }
+    solid.open = Some(Box::new(rims));
+    let solid = solid.dissolve();
+    solid.check()?;
+    Ok(solid)
 }
 
 /// Whether a solid goes from one side of the other to the other side at a cut, and still counts as on one

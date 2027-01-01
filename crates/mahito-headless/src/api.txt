@@ -385,7 +385,7 @@ fusion.ProfileCurve < Base
 fusion.Features < Base
   count extrudeFeatures revolveFeatures sweepFeatures loftFeatures holeFeatures filletFeatures chamferFeatures shellFeatures combineFeatures mirrorFeatures
   rectangularPatternFeatures circularPatternFeatures threadFeatures flangeFeatures hemFeatures
-  unfoldFeatures refoldFeatures
+  unfoldFeatures refoldFeatures patchFeatures trimFeatures extendFeatures
   item(index) itemByName(name) createPath(curve,isChain)
 fusion.Feature < Base
   name= bodies faces isSuppressed= healthState errorOrWarningMessage parentComponent timelineObject
@@ -420,6 +420,29 @@ fusion.RevolveFeatureInput < Base
   setAngleExtent(isSymmetric,angle)
 fusion.RevolveFeature < Feature
   profile axis operation isSolid startFaces endFaces sideFaces extentDefinition participantBodies
+fusion.PatchFeatures < Base
+  count item(index) itemByName(name) createInput(boundaryCurve,operation) add(input)
+fusion.PatchFeatureInput < Base
+  boundaryCurve= operation isGroupEdges= groupContinuity=
+fusion.PatchFeature < Feature
+  boundaryCurve operation
+fusion.TrimFeatures < Base
+  count item(index) itemByName(name) createInput(trimTool) add(input)
+fusion.TrimFeatureInput < Base
+  trimTool bRepCells
+  cancel()
+fusion.TrimFeature < Feature
+  trimTool bRepCells
+fusion.BRepCells < Base
+  count item(index)
+fusion.BRepCell < Base
+  isSelected= cellBody
+fusion.ExtendFeatures < Base
+  count item(index) itemByName(name) createInput(edges,distance,extendType,isChainingEnabled) add(input)
+fusion.ExtendFeatureInput < Base
+  edges= distance= extendType= extendAlignment= isChainingEnabled=
+fusion.ExtendFeature < Feature
+  edges distance extendType extendAlignment
 fusion.Path < Base
   count isClosed
   item(index)
@@ -692,6 +715,8 @@ enum fusion.HoleTapTypes SimpleHoleTapType ClearanceHoleTapType TappedHoleTapTyp
 enum fusion.ThreadLocations HighEndThreadLocation LowEndThreadLocation
 enum fusion.BendPositionTypes LegacyBendPositionType OutsideBendPositionType InsideBendPositionType StartEdgeBendPositionType TangentToSideBendPositionType
 enum fusion.FlangeHeightDatumTypes InnerFacesFlangeHeightDatumType OuterFacesFlangeHeightDatumType TangentToBendFlangeHeightDatumType
+enum fusion.SurfaceExtendTypes NaturalSurfaceExtendType TangentSurfaceExtendType PerpendicularSurfaceExtendType
+enum fusion.SurfaceExtendAlignment FreeEdges AlignEdges
 enum fusion.FlangeWidthTypes FullEdgeWidthFlangeWidthType SymmetricFlangeWidthType TwoSidedFlangeWidthType TwoOffsetsFlangeWidthType
 enum fusion.FlangeExtentTypes DistanceFlangeExtentType ToObjectFlangeExtentType
 enum fusion.FlangeOrientations SideOneFlangeOrientation SideTwoFlangeOrientation CenteredFlangeOrientation

@@ -25,8 +25,10 @@ mod datum;
 mod pattern;
 mod sheet;
 mod surface;
+mod surfacing;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
+pub use surfacing::Cell;
 
 pub use datum::{axis_way, find_vertex, origin_seat, ring_way, vertex_ref};
 pub(crate) use pattern::Course;
@@ -823,7 +825,7 @@ impl Model {
                     let name = format!("{word}{}", doc.count(&counter));
                     doc.free_name(&name, &id, component, &what)
                 }
-                What::Sheet(_) => format!("{}{}", what.called(), doc.count(&counter)),
+                What::Sheet(_) | What::Surfacing(_) => format!("{}{}", what.called(), doc.count(&counter)),
                 _ => format!("{word}{}", doc.count(&counter)),
             };
             doc.timeline.push(Feature {
@@ -2070,6 +2072,7 @@ impl Work<'_> {
                 self.repeat(&p.what, moves)
             }
             What::Sheet(s) => self.sheet(s),
+            What::Surfacing(s) => self.surfacing(s),
             What::Occurrence(o) => {
                 if self.model.doc.component(&o.places).is_none() {
                     return Err(ModelError::model(format!("There is no component '{}'.", o.places)));
@@ -3348,15 +3351,15 @@ impl Work<'_> {
         self.step.bodies.push(Arc::new(Body::new(id, &self.component, solid)));
     }
 
-    /// Gives a body its new shape. In several lumps, the largest stays that body, and from then on
-    /// every piece stays the body it was, however large it becomes.
+    /// Gives a body its new shape. In several lumps, the largest stays that body, or of surfaces the first, and from
+    /// then on every piece stays the body it was, however large it becomes.
     fn replace(&mut self, id: &str, mut lumps: Vec<Lump>) {
         let Some(i) = self.step.bodies.iter().position(|b| b.id == id) else { return };
         if lumps.is_empty() {
             self.step.bodies.remove(i);
             return;
         }
-        if lumps.len() > 1 {
+        if lumps.len() > 1 && lumps[0].solid.open.is_none() {
             lumps.sort_by(|a, b| b.solid.facet_volume().total_cmp(&a.solid.facet_volume()));
         }
         // A feature can cut the same body more than once: a pattern does it for every copy.
