@@ -4,7 +4,7 @@
 use std::f64::consts::TAU;
 
 use crate::freeform::{Bend, Spans, Spot};
-use crate::math::{Frame, V3, v3};
+use crate::math::{Frame, V3, WELD, v3};
 use crate::nurbs::{Nurbs, NurbsCurve, P4, basis, heavy, mix, spans};
 use crate::solid::{Bounds, KernelError, Result};
 
@@ -62,16 +62,27 @@ impl Helical {
     /// Stretches that it turns little in, and that the normal turns little in across it: that goes from one side
     /// to the other where the curve passes the axis.
     pub fn spans(&self) -> Spans {
-        let even = |(a, b): (f64, f64), n: f64| {
-            let n = (n - 1e-9).ceil().max(1.0) as usize;
-            (0..n).map(move |i| (a + (b - a) * i as f64 / n as f64, a + (b - a) * (i + 1) as f64 / n as f64))
+        let normal = |u: f64| {
+            let (p, d, _) = self.at(u);
+            d.cross(v3(-self.turn * p.y, self.turn * p.x, 1.0)).unit()
         };
-        let across = self.pieces.iter().flat_map(|(ends, _)| {
-            let long = self.at(ends.0).0.dist(self.at(ends.1).0);
-            even(*ends, if self.curve.degree == 1 { long * self.turn.abs() } else { 1.0 })
-        });
-        let along = even((self.from, self.to), (self.to - self.from) * self.turn.abs() / STRETCH);
-        Spans([across.collect(), along.collect()])
+        let mut across = Vec::new();
+        for ((a, b), _) in &self.pieces {
+            let mut rest = vec![(*a, *b)];
+            while let Some((a, b)) = rest.pop() {
+                let middle = (a + b) * 0.5;
+                let [one, two, three] = [a, middle, b].map(normal);
+                let much = self.curve.degree == 1 && one.dot(two).min(two.dot(three)) < (STRETCH * 0.5).cos();
+                if much && b - a > 1e-6 {
+                    rest.extend([(middle, b), (a, middle)]);
+                } else {
+                    across.push((a, b));
+                }
+            }
+        }
+        let n = ((self.to - self.from) * self.turn.abs() / STRETCH - 1e-9).ceil().max(1.0) as usize;
+        let place = |i: usize| self.from + (self.to - self.from) * i as f64 / n as f64;
+        Spans([across, (0..n).map(|i| (place(i), place(i + 1))).collect()])
     }
 
     /// The point of the curve at a parameter, and how it moves and bends there.
@@ -172,22 +183,71 @@ impl Helical {
         (q.z - self.high.1 - most, q.z - self.high.0 + most)
     }
 
-    /// The radius, if it is a piece of a cylinder about its axis.
+    /// The radius, if it is round its axis.
     pub fn radius(&self) -> Option<f64> {
-        let r = self.at(self.curve_start()).0;
-        let r = r.x.hypot(r.y);
-        let near = 1e-7 * r.max(1.0);
-        let on = |((a, b), _): &((f64, f64), Vec<P4>)| {
-            (0..=12).all(|i| {
-                let p = self.at(a + (b - a) * f64::from(i) / 12.0).0;
-                (p.x.hypot(p.y) - r).abs() < near
-            })
+        let (low, high) = self.curve.range();
+        let far = |i: u32| {
+            let p = self.at(low + (high - low) * f64::from(i) / 24.0).0;
+            p.x.hypot(p.y)
         };
-        self.pieces.iter().all(on).then_some(r)
+        let r = far(0);
+        (r > WELD && (1..=24).all(|i| (far(i) - r).abs() < 1e-9)).then_some(r)
     }
 
-    fn curve_start(&self) -> f64 {
-        self.curve.range().0
+    /// Where a point of it is about the axis, as an angle that goes on past a whole turn, for a curve that is round
+    /// the axis or beside it.
+    pub fn angle(&self, u: f64, v: f64) -> f64 {
+        let (low, high) = self.curve.range();
+        let round = |u: f64| self.at(u).0;
+        let (start, middle, p) = (round(low), round(low + (high - low) * 0.01), round(u));
+        let way = if start.x * middle.y - start.y * middle.x < 0.0 { -1.0 } else { 1.0 };
+        let ahead = (way * (p.y.atan2(p.x) - start.y.atan2(start.x))).rem_euclid(TAU);
+        let ahead = match ahead {
+            // The two ends of a whole turn are in one place.
+            a if a.min(TAU - a) < 1e-7 => {
+                if u - low > (high - low) * 0.5 && start.dist(round(high)) < WELD {
+                    TAU
+                } else {
+                    0.0
+                }
+            }
+            a => a,
+        };
+        start.y.atan2(start.x) + way * ahead + self.turn * v
+    }
+
+    /// A point turned about the axis.
+    pub fn about(&self, p: V3, angle: f64) -> V3 {
+        let (q, (sin, cos)) = (self.frame.local(p), angle.sin_cos());
+        self.frame.point(v3(q.x * cos - q.y * sin, q.x * sin + q.y * cos, q.z))
+    }
+
+    /// Where the curve goes square to the way to the axis, between its ends. There the normal is the same however
+    /// fast it turns.
+    pub fn level(&self) -> Vec<V3> {
+        const STEPS: usize = 48;
+        let (low, high) = self.curve.range();
+        let place = |i: usize| low + (high - low) * i as f64 / STEPS as f64;
+        let out = |u: f64| {
+            let (p, d, _) = self.at(u);
+            p.x * d.x + p.y * d.y
+        };
+        let mut found = Vec::new();
+        for i in 0..STEPS {
+            let (mut a, mut b) = (place(i), place(i + 1));
+            let (one, two) = (out(a), out(b));
+            if (one > 0.0) == (two > 0.0) {
+                continue;
+            }
+            for _ in 0..60 {
+                let middle = (a + b) * 0.5;
+                if (out(middle) > 0.0) == (one > 0.0) { a = middle } else { b = middle }
+            }
+            if a - low > 1e-9 * (high - low) && high - b > 1e-9 * (high - low) {
+                found.push(self.frame.point(self.at((a + b) * 0.5).0));
+            }
+        }
+        found
     }
 
     /// Moved by a frame read as a transform. In a mirror it turns the other way, and the curve begins at its other
@@ -285,8 +345,9 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
-    use crate::{Brep, Curve, Ends, Leg, Path, Profile, Registry, Solid, Twist, V2, Ways, twisted, v2};
+    use crate::{Brep, Curve, Ends, Leg, Op, Path, Profile, Registry, Solid, Twist, V2, Ways, combine, twisted, v2};
 
+    const O: V2 = V2 { x: 0.0, y: 0.0 };
     const Z: [V3; 2] = [V3::ZERO, V3 { x: 0.0, y: 0.0, z: 3.0 }];
 
     fn outline(points: &[V2]) -> Profile {
@@ -298,13 +359,17 @@ mod tests {
         outline(&[v2(x - a, y - a), v2(x + a, y - a), v2(x + a, y + a), v2(x - a, y + a)])
     }
 
-    fn turned(profile: &Profile, [a, b]: [V3; 2], at: f64, degrees: f64) -> Solid {
+    fn turned(profile: &Profile, path: [V3; 2], at: f64, degrees: f64) -> Solid {
+        turned_in(&mut Registry::default(), profile, path, at, degrees)
+    }
+
+    fn turned_in(registry: &mut Registry, profile: &Profile, [a, b]: [V3; 2], at: f64, degrees: f64) -> Solid {
         let path = Path::new(vec![(Leg::Line { a, b }, "p".into())]).unwrap();
         let (path, _) = path.from_profile(&Frame { o: a.lerp(b, at), ..Frame::WORLD }, V3::ZERO).unwrap();
         let plane = Frame { o: v3(0.0, 0.0, a.lerp(b, at).z), ..Frame::WORLD };
         let twist = Twist { angle: degrees.to_radians(), joints: Vec::new() };
         let ends = Ends { start: "start".into(), end: "end".into(), ranks: [-1, 1], ways: Ways::RANKS, up: V3::Y };
-        twisted(&mut Registry::default(), &plane, profile, (&path, at * a.dist(b)), &twist, &ends).unwrap()
+        twisted(registry, &plane, profile, (&path, at * a.dist(b)), &twist, &ends).unwrap()
     }
 
     fn near(got: f64, want: f64, room: f64) {
@@ -335,5 +400,129 @@ mod tests {
         near(b.area, 16.096_600_528_905_515, 1e-7);
         assert!(b.centre.dist(v3(0.914_620_3, 1.099_874_8, 1.5)) < 1e-7, "{:?}", b.centre);
         assert_eq!(b.faces.len(), 4);
+    }
+
+    /// Each side from an edge of the profile, by the integral of its length as it turns.
+    fn side(a: V2, b: V2, long: f64, turn: f64) -> f64 {
+        const N: usize = 20_000;
+        let d = b - a;
+        let step = |i: usize| {
+            let p = a + d * ((i as f64 + 0.5) / N as f64);
+            (d.dot(d) + (turn * p.dot(d)).powi(2)).sqrt() / N as f64
+        };
+        long * (0..N).map(step).sum::<f64>()
+    }
+
+    #[test]
+    fn many_turns_are_as_exact_as_one() {
+        for turns in [2.0, -6.0] {
+            let b = Brep::of(&turned(&square(2.0, 0.0, 0.5), Z, 0.0, 360.0 * turns));
+            near(b.volume, 3.0, 1e-8);
+            let p = [v2(1.5, -0.5), v2(2.5, -0.5), v2(2.5, 0.5), v2(1.5, 0.5)];
+            let sides = (0..4).map(|i| side(p[i], p[(i + 1) % 4], 3.0, TAU * turns / 3.0)).sum::<f64>();
+            near(b.area, 2.0 + sides, 1e-6 * sides);
+            assert!(b.centre.dist(v3(0.0, 0.0, 1.5)) < 1e-7, "{:?}", b.centre);
+            assert_eq!((b.faces.len(), b.edges.len()), (6, 12));
+        }
+    }
+
+    /// A profile in the middle turns the whole angle on each side, by the right hand about the way the path goes.
+    #[test]
+    fn each_side_of_the_profile_gets_the_whole_angle() {
+        let solid = turned(&square(2.0, 0.0, 0.5), [V3::ZERO, v3(0.0, 0.0, 4.0)], 0.25, 80.0);
+        let b = Brep::of(&solid);
+        near(b.volume, 4.0, 1e-9);
+        assert_eq!((b.faces.len(), b.edges.len(), b.vertices.len()), (10, 20, 12));
+        // The middle of what turns `w` over a length is at sin(w) / w and (1 - cos(w)) / w, one side back.
+        let w = 80f64.to_radians();
+        let (s, c) = (2.0 * w.sin() / w, 2.0 * (1.0 - w.cos()) / w);
+        assert!(b.centre.dist(v3(s, (3.0 - 1.0) * c / 4.0, 2.0)) < 1e-9, "{:?}", b.centre);
+        let mirrored = Brep::of(&solid.moved(&Frame { z: -V3::Z, ..Frame::WORLD }));
+        near(mirrored.volume, 4.0, 1e-9);
+        assert!(mirrored.centre.dist(v3(b.centre.x, b.centre.y, -2.0)) < 1e-9, "{:?}", mirrored.centre);
+    }
+
+    /// Cut, joined and kept with a round bar about its path and a slab across it, it is the section times the length.
+    #[test]
+    fn cuts_square_to_the_axis_and_round_it_are_exact() {
+        let bar = turned(&square(0.0, 0.0, 1.0), Z, 0.0, 60.0);
+        let rod = |r: f64| turned(&Profile { loops: vec![vec![(Curve::circle(O, r), "c".into())]] }, Z, 0.0, 10.0);
+        let volume = |solid: Solid| Brep::of(&solid).volume;
+        // What is left of each corner of the square outside the circle is four times the same.
+        let r = 1.2f64;
+        let half = (1.0 / r).acos();
+        let common = PI * r * r - 4.0 * (r * r * half - r * half.sin());
+        for (op, want) in
+            [(Op::Intersection, common), (Op::Union, 4.0 + PI * r * r - common), (Op::Difference, 4.0 - common)]
+        {
+            near(volume(combine(&bar, &rod(r), op).unwrap()), 3.0 * want, 1e-8);
+        }
+        near(volume(combine(&bar, &rod(0.4), Op::Difference).unwrap()), 3.0 * (4.0 - PI * 0.16), 1e-8);
+        let slab = turned(&square(0.0, 0.0, 2.0), [v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 9.0)], 0.0, 30.0);
+        near(volume(combine(&bar, &slab, Op::Difference).unwrap()), 4.0, 1e-8);
+    }
+
+    /// Teeth all round give a circle about the axis points that are all but the same. Those are one.
+    #[test]
+    fn a_ring_with_teeth_closes_however_it_is_turned() {
+        let at = |r: f64, a: f64| v2(r * a.cos(), r * a.sin());
+        for start in [0.0, 1.0] {
+            let step = TAU / 54.0;
+            let mut teeth = Vec::new();
+            for i in 0..54 {
+                let a = step * (f64::from(i) + 0.5 * start);
+                let arc = |r: f64, start: f64| Curve::Arc { c: O, r, start, sweep: step * 0.5 };
+                let line = |r: f64, q: f64, a: f64| Curve::Line { a: at(r, a), b: at(q, a) };
+                let (b, c) = (a + step * 0.5, a + step);
+                teeth.extend([arc(5.0, a), line(5.0, 5.5, b), arc(5.5, b), line(5.5, 5.0, c)]);
+            }
+            let named = |(i, curve): (usize, Curve)| (curve, format!("t{i}").into());
+            let round = vec![(Curve::circle(O, 6.0), "rim".into())];
+            let profile = Profile::new(vec![round, teeth.into_iter().enumerate().map(named).collect()]);
+            let b = Brep::of(&turned(&profile, Z, 0.0, -13.0));
+            near(b.volume, 3.0 * PI * (36.0 - (25.0 + 30.25) / 2.0), 1e-8);
+            assert_eq!(b.faces.len(), 54 * 4 + 3);
+        }
+    }
+
+    /// A tooth that stands on the rim of a wheel has a foot as round as that, though it is no cylinder to Fusion.
+    #[test]
+    fn round_sides_lie_on_round_faces() {
+        let registry = &mut Registry::default();
+        let at = |r: f64, a: f64| v2(r * a.cos(), r * a.sin());
+        let arc = |r: f64, start: f64, end: f64| Curve::Arc { c: O, r, start, sweep: end - start };
+        let line = |r: f64, a: f64, q: f64, b: f64| Curve::Line { a: at(r, a), b: at(q, b) };
+        let outline = [arc(1.0, 0.3, -0.3), line(1.0, -0.3, 1.4, -0.2), arc(1.4, -0.2, 0.2), line(1.4, 0.2, 1.0, 0.3)];
+        let tooth = Profile::new(vec![outline.into_iter().map(|c| (c, "t".into())).collect()]);
+        let wheel = Profile { loops: vec![vec![(Curve::circle(O, 1.0), "w".into())]] };
+        let over = Profile { loops: vec![vec![(Curve::circle(O, 1.4), "o".into())]] };
+        // The second time each knows where the others end.
+        let [_, [tooth, wheel, over]] = [0, 1]
+            .map(|_| [(&tooth, 70.0), (&wheel, 0.1), (&over, 0.1)].map(|(p, a)| turned_in(registry, p, Z, 0.0, a)));
+        // Triangles from the middle to the lines, and the parts of the two circles.
+        let area = 2.0 * (0.5 * 1.4 * 0.1f64.sin()) + 0.5 * 1.96 * 0.4 - 0.5 * 0.6;
+        let volume = |solid: &Solid| Brep::of(solid).volume;
+        near(volume(&tooth), 3.0 * area, 1e-8);
+        let joined = combine(&wheel, &tooth, Op::Union).unwrap();
+        near(volume(&joined), 3.0 * (PI + area), 1e-8);
+        assert_eq!(Brep::of(&joined).faces.len(), 6);
+        near(volume(&combine(&tooth, &over, Op::Intersection).unwrap()), 3.0 * area, 1e-8);
+        assert!(combine(&tooth, &over, Op::Difference).unwrap().facets.is_empty());
+    }
+
+    /// The B-splines that other programs get are as near to it as they say.
+    #[test]
+    fn its_b_spline_is_near_it() {
+        let arc = NurbsCurve::arc(&Frame::translation(v3(1.5, 0.0, 0.0)), 0.8, 0.3, 4.0);
+        for turn in [0.02, -2.0, 40.0] {
+            let s = Helical::new(Frame::WORLD, arc.clone(), turn, -1.0, 2.0).unwrap();
+            let (nurbs, edge) = (s.nurbs().unwrap(), s.iso(0, 0.9, 2.0, -1.0).unwrap());
+            let (low, high) = arc.range();
+            for k in 0..=400 {
+                let (u, v) = (low + (high - low) * f64::from(k % 21) / 20.0, -1.0 + 3.0 * f64::from(k) / 400.0);
+                assert!(nurbs.jet::<false>(u, v).0.p.dist(s.jet(u, v).0.p) < 2.0 * FIT, "{turn} {u} {v}");
+                assert!(edge.at(1.0 - v).dist(s.jet(0.9, v).0.p) < 2.0 * FIT, "{turn} {v}");
+            }
+        }
     }
 }

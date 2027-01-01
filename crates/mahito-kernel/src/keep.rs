@@ -392,6 +392,7 @@ mod tests {
         let (o, axis) = (v3(-0.0, 1.0 / 3.0, 1e-300), v3(0.6, 0.0, -0.8));
         let arcs = [1.0, 1.0 / 3.0].map(|r| NurbsCurve::arc(&Frame::WORLD, r, 0.1, 1.0));
         let bow = Nurbs::over(&arcs, 1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let screw = FreeForm::helical(Frame::WORLD, arcs[0].clone(), 1.0 / 3.0, -0.1, 7.0).unwrap();
         for surface in [
             Surface::Plane { o, n: axis },
             Surface::Cylinder { o, axis, r: 0.1 },
@@ -399,6 +400,7 @@ mod tests {
             Surface::Sphere { o, r: 2.0 },
             Surface::Torus { o, axis, major: 3.0, minor: 0.7 },
             Surface::Free(bow.into()),
+            Surface::Free(screw.into()),
         ] {
             let back = Surface::take(&mut &bytes(&surface)[..]).unwrap();
             assert!(back.is_exactly(&surface), "{surface:?} became {back:?}");

@@ -5,8 +5,8 @@ const sector = (x, r, big, from, to) => {
   return prof(s)
 }
 const holed = (x, draw) => { const s = sketch(); draw(s); circle(s, x, 0, 0.5); return s.profiles.toArray().find((p) => p.profileLoops.count === 2) }
-twist(sector(0, 1, 1.5, 0.2, 1.3), upright(0, 0, 2), 50)
-twist(holed(10, (s) => rect(s, 9, -1, 11, 1)), upright(10, 0, 3), 60)
-twist(holed(20, (s) => circle(s, 20, 0, 0.8)), upright(20, 0, 3), 30)
-twist(circleAt(0, 0.7, 30), upright(30, 0, 2), 35)
+twist(sector(0, 1, 1.5, 0.2, 1.3), spindle(0, 0, 2), 50)
+twist(holed(10, (s) => rect(s, 9, -1, 11, 1)), spindle(10, 0, 3), 60)
+twist(holed(20, (s) => circle(s, 20, 0, 0.8)), spindle(20, 0, 3), 30)
+twist(circleAt(0, 0.7, 30), spindle(30, 0, 2), 35)
 return measure()

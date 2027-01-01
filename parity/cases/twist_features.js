@@ -1,5 +1,5 @@
 // Cut square to the axis and by a round face about it, as a groove, a rib and what is common to both.
-const up = (x) => upright(x, 0, 3)
+const up = (x) => spindle(x, 0, 3)
 rod(0, 0, 1, "30 mm"); twist(rectAt(0, 0.3, 0.3, 1), up(0), 60, CUT)
 rod(10, 0, 1, "30 mm"); twist(rectAt(0, 0.25, 0.25, 11), up(10), 50, JOIN)
 twist(rectAt(0, 1, 1, 20), up(20), 60); rod(20, 0, 1.2, "30 mm", INTERSECT)

@@ -174,6 +174,12 @@ impl Surface {
                     a.same(b, T)
                 }
             }
+            (Free(a), &Cylinder { o, axis, r }) | (&Cylinder { o, axis, r }, Free(a)) => {
+                let (s, own) = a.round()?;
+                let on = parallel(axis, s.frame.z) && (r - own).abs() < T && split(s.frame.o, o, axis).1.len() < T;
+                let (u, v) = (a.range(0).0, a.range(1).0);
+                on.then(|| a.normal_at(u, v).dot(split(a.at(u, v).p, o, axis).1) > 0.0)
+            }
             (&Plane { o, n }, &Plane { o: o2, n: n2 }) => {
                 (parallel(n, n2) && (o2 - o).dot(n).abs() < T && (o2 - o).dot(n2).abs() < T).then(|| n.dot(n2) > 0.0)
             }
@@ -199,6 +205,8 @@ impl Surface {
             (Free(a), Free(b)) => {
                 a == b || a.closed() == [false; 2] && b.closed() == [false; 2] && a.covers(b, T) && b.covers(a, T)
             }
+            // Each keeps its kind, as one is no cylinder to Fusion.
+            (Free(_), _) | (_, Free(_)) => false,
             _ => true,
         }
     }

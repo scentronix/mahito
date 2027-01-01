@@ -711,6 +711,12 @@ impl FreeForm {
         agree
     }
 
+    /// What it turns about and how far it is from that, if it is round its axis.
+    pub(crate) fn round(&self) -> Option<(&Helical, f64)> {
+        let Shape::Helical(s) = &self.shape else { return None };
+        Some((s, s.radius()?))
+    }
+
     /// Whether all of another surface lies on this one.
     pub fn covers(&self, other: &FreeForm, near: f64) -> bool {
         (0..121).all(|i| {
@@ -724,9 +730,8 @@ impl FreeForm {
     pub fn plain(&self) -> Option<Surface> {
         let own = match &self.shape {
             Shape::Spline(s) => s,
-            Shape::Helical(s) => {
-                return s.radius().map(|r| Surface::Cylinder { o: s.frame.o, axis: s.frame.z, r });
-            }
+            // Also where it is round its axis, as in Fusion.
+            Shape::Helical(_) => return None,
         };
         let near = 1e-7 * self.size.max(1.0);
         let spot = |i: usize, j: usize| {

@@ -9,9 +9,10 @@ use crate::boolean::{Op, combine};
 use crate::build::{Curve, Dial, Ends, Profile, Registry, Ways, check_profile, crosses_axis, outline, push_facet};
 use crate::build::{note_back, side, turned};
 use crate::freeform::FreeForm;
+use crate::helical::Helical;
 use crate::math::{Frame, V2, V3, WELD, v2, v3};
 use crate::nurbs::NurbsCurve;
-use crate::sew::{Cap, Patch, sew};
+use crate::sew::{Cap, Patch, sew_halved};
 use crate::solid::{Bounds, Face, Facet, KernelError, Label, Pool, Result, Solid};
 use crate::surface::{Flat, Surface};
 
@@ -699,7 +700,8 @@ pub struct Twist {
     pub joints: Vec<V3>,
 }
 
-/// The solid a profile makes that turns while it goes along a straight path. The rest is as for [`sweep`].
+/// The solid a profile makes that turns while it goes along a straight path. The rest is as for [`sweep`], which
+/// makes it where the profile is round the path, as in Fusion.
 pub fn twisted(
     registry: &mut Registry,
     plane: &Frame,
@@ -713,6 +715,12 @@ pub fn twisted(
         return Err(KernelError::Unsupported("A sweep with a twist along more than one straight line".into()));
     };
     let (z, len) = ((*b - *a).unit(), a.dist(*b));
+    let middle = plane.flat(*a + z * z.dot(plane.o - *a));
+    let round =
+        |c: &Curve| matches!(c, Curve::Arc { c, sweep, .. } if c.dist(middle) < WELD && sweep.abs() > TAU - 1e-9);
+    if profile.curves().all(|(curve, _)| round(curve)) {
+        return sweep(registry, plane, profile, path, at, ends);
+    }
     // On the path, in the plane of the profile.
     let home = Frame::new(*a + z * z.dot(plane.o - *a), z, plane.x);
     let mirrored = home.z.dot(plane.z) < 0.0;
@@ -724,7 +732,7 @@ pub fn twisted(
     stops.sort_by(f64::total_cmp);
     stops.dedup_by(|a, b| *a - *b < WELD);
     let middle = stops.partition_point(|s| *s < -WELD);
-    let (mut patches, mut sides) = (Vec::new(), Vec::new());
+    let (mut patches, mut sides, mut halves) = (Vec::new(), Vec::new(), Vec::new());
     for (i, w) in stops.windows(2).enumerate() {
         let (long, part) = match (i < middle, i + 1 == middle, i == middle) {
             (true, true, _) => (back, ":back".to_owned()),
@@ -741,6 +749,11 @@ pub fn twisted(
                     NurbsCurve::arc(&Frame::translation(v3(c.x, c.y, 0.0)), r, start, sweep)
                 }
             };
+            // Where it turns faster on one side than on the other, the edge between the two is a hollow one on one
+            // side of such a point and a ridge on the other.
+            if i == middle && i > 0 && (back - on).abs() > WELD {
+                halves.extend(Helical::new(home, curve.clone(), twist.angle / long, w[0], w[1])?.level());
+            }
             let surface = FreeForm::helical(home, curve, twist.angle / long, w[0], w[1])?;
             patches.push(Patch { surface: surface.into(), label: format!("{label}:{name}{part}").into() });
         }
@@ -753,7 +766,7 @@ pub fn twisted(
         up,
     };
     let caps = [cap(-back, -z, &ends.start, ends.ranks[0], up), cap(on, z, &ends.end, ends.ranks[1], V3::ZERO)];
-    let mut solid = sew(registry, &patches, &caps)?;
+    let mut solid = sew_halved(registry, &patches, &caps, &halves)?;
     for (face, settled) in solid.faces.iter_mut().zip(sides) {
         (face.run, face.settled) = (z, settled);
     }

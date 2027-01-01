@@ -2665,6 +2665,8 @@ impl Work<'_> {
         }
         let twist = match self.value(&s.twist) {
             0.0 => None,
+            // Fusion does not mind it then.
+            _ if s.parallel => None,
             _ if !path.is_straight() => {
                 return Err(ModelError::needs_fusion("A sweep with a twist along more than one straight line"));
             }
