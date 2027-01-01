@@ -1586,10 +1586,12 @@ fn a_chain_stops_where_it_branches() {
         const both = (curve) => { const p = root.features.createPath(curve, true); return [p.count, p.isClosed] }
         const tail = line(u, corner, P(at.x + 2, at.y + 2)), loops = [sides.map(both), both(tail)]
         const next = line(u, tail.endSketchPoint, P(at.x + 3, at.y + 1)); line(u, next.endSketchPoint, corner); loops.push(both(sides[2]), both(next))
-        return [[...out, long(c)], given, loops]"#,
+        // Construction lines count as well.
+        const w = sketch(), e = line(w, P(0, 0), P(3, 0)), f = line(w, e.endSketchPoint, P(3, 3)); f.isConstruction = true
+        return [[...out, long(c), long(e)], given, loops]"#,
     );
     let four = json!([4, true]);
-    assert_eq!(counts, json!([[3, 1, 2, 1], [2, 2, 2, 1], [[four, four, four, four], [1, false], four, [3, true]]]));
+    assert_eq!(counts, json!([[3, 1, 2, 1, 2], [2, 2, 2, 1], [[four, four, four, four], [1, false], four, [3, true]]]));
 }
 
 /// Fusion uses up six numbers for a sweep, and not all of them have a parameter.

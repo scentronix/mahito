@@ -401,7 +401,7 @@ impl State {
         for obj in objs {
             let more = match obj {
                 Obj::SketchCurve(s, id) if self.component_of(&s) == component => {
-                    let ids = if chain { self.chained(&s, &id)? } else { vec![id] };
+                    let ids = if chain { self.chained(&s, &id, true)? } else { vec![id] };
                     let mut curves: Vec<_> = ids.into_iter().map(|id| PathRef::Curve([s.clone(), id])).collect();
                     // Round a closed path Fusion has the one after this first, and this one last.
                     if curves.len() > 1 && self.model.closes(component, &curves).map_err(failure)? {
@@ -440,8 +440,8 @@ impl State {
     }
 
     /// A curve of a sketch and those that follow on it, in order. They follow on each other where they
-    /// share a point, and until a point where more than one goes on.
-    pub fn chained(&self, sketch: &str, id: &str) -> Got<Vec<String>> {
+    /// share a point, and until a point where more than one goes on. In a `path` construction lines count as well.
+    pub fn chained(&self, sketch: &str, id: &str, path: bool) -> Got<Vec<String>> {
         let drawing = self.sketch(sketch)?;
         let ends = |id: &str| drawing.curve(id)?.shape.ends();
         let mut out = vec![id.to_owned()];
@@ -450,7 +450,7 @@ impl State {
             let (mut at, mut by) = (own[end], id);
             loop {
                 // Also one that is in the chain already counts: there it comes back to itself.
-                let next = drawing.curves.iter().filter(|c| !c.construction && c.id != by);
+                let next = drawing.curves.iter().filter(|c| (path || !c.construction) && c.id != by);
                 let next: Vec<_> =
                     next.filter_map(|c| Some((&c.id, ends(&c.id)?))).filter(|(_, ends)| ends.contains(&at)).collect();
                 let [(id, [start, end_of])] = next[..] else { break };
