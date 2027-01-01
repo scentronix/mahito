@@ -265,6 +265,12 @@ impl What {
         }
     }
 
+    /// Whether a pattern or mirror does it again on its copies of what it was done to. It has no solid of
+    /// its own to repeat.
+    pub(crate) fn is_done_again(&self) -> bool {
+        matches!(self, What::Fillet(_) | What::Chamfer(_) | What::Shell(_) | What::Combine(_))
+    }
+
     /// Everything that names a body.
     fn bodies_mut(&mut self) -> Vec<&mut String> {
         match self {
@@ -1046,7 +1052,9 @@ impl Document {
 
     /// The oldest format that says all there is in it.
     pub(crate) fn format(&self) -> u32 {
+        let again = |id: &String| self.feature(id).is_some_and(|f| f.what.is_done_again());
         let newest = |what: &What| match what {
+            what if what.repeated().iter().any(again) => true,
             What::Sketch(s) => s.frame.is_some() || s.curves.iter().any(|c| c.turned || c.face.is_some()),
             What::Datum(_) => true,
             What::Revolve(r) => constructed(&r.axis),
