@@ -116,7 +116,10 @@ fn sheet_metal_that_fusion_would_refuse_or_make_otherwise_is_refused() {
     refused("NEEDS_FUSION", &format!("{input} input.operation = F.FeatureOperations.JoinFeatureOperation"));
     refused("NEEDS_FUSION", "design.librarySheetMetalRules.itemByName('Aluminum (mm)')");
     refused("MODEL_ERROR", "design.librarySheetMetalRules.itemByName('Steel (mm)').kFactor = 0.3");
-    refused("FUSION_ERROR", "design.designSheetMetalRules");
+    let steel = "design.librarySheetMetalRules.itemByName('Steel (mm)')";
+    for asked in ["count", "item(0)", "itemByName('Steel (mm)')", &format!("addByCopy({steel}, 'thin')")] {
+        refused("FUSION_ERROR", &format!("design.designSheetMetalRules.{asked}"));
+    }
     let said = refused(
         "MODEL_ERROR",
         "const o = root.occurrences.addNewSheetMetalComponent(C.Matrix3D.create()), own = o.component

@@ -94,7 +94,9 @@
         out.expressions[of] = read(rule, "name");
         ruled(of, rule);
       }
-      for (const rule of list(read(design, "designSheetMetalRules"))) if (!read(rule, "isUsed")) ruled(`the rule ${read(rule, "name")}`, rule);
+      // Without sheet metal there is a list of them, and counting it fails.
+      const rules = read(design, "designSheetMetalRules");
+      for (const rule of read(rules, "count") ? list(rules) : []) if (!read(rule, "isUsed")) ruled(`the rule ${read(rule, "name")}`, rule);
     }
     // The one from before comes back as JSON, which has no `undefined`.
     out.densities = Object.fromEntries(list(read(design, "materials")).map((m) => [read(m, "name"), kgPerM3(m) ?? null]));

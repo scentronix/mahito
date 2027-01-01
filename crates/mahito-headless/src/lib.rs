@@ -722,7 +722,7 @@ impl State {
                 let words = features::words(*class);
                 self.features_of(component, words).map(Obj::Feature).collect()
             }
-            List::Rules => self.sheet_rules(),
+            List::Rules => self.sheet_rules()?,
             List::Curves(..) | List::Points(_) | List::Constraints(_) | List::Dimensions(_) | List::Profiles(_) => {
                 self.sketch_items(list)?
             }

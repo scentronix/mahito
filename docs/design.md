@@ -587,6 +587,7 @@ of its features. Some of what all that settled:
   that meet. Any other has none until its first flange brings one called `Steel`, which gives them a round
   relief, and uses up a number of dimensions. Rules can share a name, so a component names its rule by id. In a
   rule `Thickness` is its own, a bare number is in the rule's unit, and a change rebuilds what goes by it.
+  A design without rules still has the list of them, and everything that list is asked fails.
 - Flanges and hems are numbered together, `BaseFlange1`, `EdgeFlange2`, `Hem3`, and the gap of a hem before its
   length. A mirrored or patterned copy of sheet metal is sheet metal, and so is each piece a cut leaves of it.
 - A base flange goes into the active component, whichever component's `flangeFeatures` made it. Mahito
