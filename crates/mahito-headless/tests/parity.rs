@@ -1041,6 +1041,43 @@ fn a_pull_takes_no_copies_that_are_not_made_anew() {
     }
 }
 
+/// Whatever a pattern or a mirror repeats, and wherever it puts it, comes back as it was.
+#[test]
+fn patterns_and_mirrors_go_there_and_back() {
+    let model = build(
+        r#"
+        const { pathPatternFeatures: paths, rectangularPatternFeatures: rows, mirrorFeatures: mirrors } = root.features
+        const { SpacingPatternDistanceType: STEP, ExtentPatternDistanceType: WHOLE } = F.PatternDistanceType
+        const cube = (x, y) => box(x, y, x + 1, y + 1, "10 mm")
+        const follow = (what, curve, distance, type, set) => { const i = paths.createInput(collection([what]), root.features.createPath(curve, true), value("4"), value(distance), type); set(i); return paths.add(i) }
+        const s = sketch(), first = line(s, point(0, 0, 0), point(4, 0, 0)); line(s, first.endSketchPoint, point(4, 3, 0))
+        follow(cube(0, 0).bodies.item(0), first, "20 mm", STEP, (i) => { i.isOrientationAlongPath = true })
+        follow(cube(0, 20).bodies.item(0), turning(sketch(), point(-5, 20.5, 0), point(0.5, 20.5, 0), 1), "50 mm", WHOLE, (i) => { i.isSymmetric = true })
+        const bar = box(20, 0, 40, 1, "10 mm").bodies.item(0), boss = box(21, 0, 22, 1, "20 mm", JOIN)
+        const round = fillet([bar.edges.toArray().find((e) => e.pointOnEdge.distanceTo(point(21, 0, 1.5)) < 1e-6)], "2 mm")
+        const i = rows.createInput(collection([boss, round]), root.xConstructionAxis, value("3"), value("40 mm"), STEP); i.setDirectionTwo(root.yConstructionAxis, value("1"), value("0 mm")); rows.add(i)
+        follow(cube(39, 5).bodies.item(0), bar.edges.toArray().find((e) => e.pointOnEdge.distanceTo(point(30, 1, 0)) < 1e-6), "30 mm", STEP, () => {})
+        const o = root.occurrences.addNewComponent(C.Matrix3D.create()), own = o.component.sketches.add(o.component.xYConstructionPlane)
+        own.sketchCurves.sketchCircles.addByCenterRadius(point(0, 40, 0), 1); o.component.features.extrudeFeatures.addSimple(own.profiles.item(0), value("10 mm"), NEW)
+        const parts = rows.createInput(collection([o]), root.xConstructionAxis, value("2"), value("40 mm"), STEP); parts.setDirectionTwo(root.yConstructionAxis, value("1"), value("0 mm")); rows.add(parts)
+        const half = mirrors.createInput(collection([box(50, 0, 52, 1, "10 mm").bodies.item(0)]), flat(root.bRepBodies.item(root.bRepBodies.count - 1), "x", true)); half.isCombine = true; mirrors.add(half)"#,
+    );
+    let repeats = |doc: &Document| -> Vec<Value> {
+        let mut all: Vec<Value> = doc.timeline.iter().map(|f| serde_json::to_value(&f.what).unwrap()).collect();
+        all.retain(|what| what["what"].is_object());
+        // A pull numbers the curves of a sketch anew.
+        let curves = all.iter_mut().filter_map(|what| what.get_mut("path")?.as_array_mut()).flatten();
+        curves.filter_map(|r| r.get_mut("curve")).for_each(|curve| curve[1] = Value::Null);
+        all
+    };
+    let (back, notes) = there_and_back(&model, "");
+    assert_eq!(notes, json!([]));
+    let (was, is) = (repeats(&model.doc), repeats(&back));
+    assert_eq!(was.len(), 6);
+    assert_eq!(is, was);
+    assert_eq!(differs(Headless::new(Model::new(back).unwrap(), false), &model), "");
+}
+
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
 #[test]
 fn names_arrive_as_they_are() {
