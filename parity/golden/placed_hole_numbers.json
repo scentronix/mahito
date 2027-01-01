@@ -1,0 +1,154 @@
+[
+ [
+  [
+   "PlaneAndOffsetsHolePositionDefinition",
+   [
+    [
+     0,
+     "HoleDepth",
+     0.5
+    ],
+    [
+     1,
+     "HoleDiameter",
+     0.30000000000000004
+    ],
+    [
+     2,
+     "TipAngle",
+     2.059488517353309
+    ],
+    [
+     3,
+     "RefDim1",
+     1.2000000000000002
+    ]
+   ]
+  ],
+  [
+   "PlaneAndOffsetsHolePositionDefinition",
+   [
+    [
+     0,
+     "HoleDepth",
+     0.5
+    ],
+    [
+     1,
+     "HoleDiameter",
+     0.30000000000000004
+    ],
+    [
+     2,
+     "TipAngle",
+     2.059488517353309
+    ],
+    [
+     3,
+     "RefDim1",
+     0.9
+    ],
+    [
+     4,
+     "RefDim2",
+     0.7000000000000001
+    ]
+   ]
+  ],
+  [
+   "OnEdgeHolePositionDefinition",
+   [
+    [
+     0,
+     "HoleDepth",
+     0.5
+    ],
+    [
+     1,
+     "HoleDiameter",
+     0.30000000000000004
+    ],
+    [
+     2,
+     "TipAngle",
+     2.059488517353309
+    ]
+   ]
+  ],
+  [
+   "PointHolePositionDefinition",
+   [
+    [
+     0,
+     "HoleDepth",
+     0.5
+    ],
+    [
+     1,
+     "HoleDiameter",
+     0.30000000000000004
+    ],
+    [
+     2,
+     "TipAngle",
+     2.059488517353309
+    ]
+   ]
+  ],
+  [
+   "PointHolePositionDefinition",
+   [
+    [
+     0,
+     "HoleDiameter",
+     0.30000000000000004
+    ],
+    [
+     1,
+     "TipAngle",
+     2.059488517353309
+    ]
+   ]
+  ]
+ ],
+ false,
+ true,
+ [
+  {
+   "volume": 19.798181296039512,
+   "area": 60.328148078574,
+   "centre": [
+    2.504787752492091,
+    1.99769499239414,
+    0.49844644427023904
+   ],
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    5,
+    4,
+    1
+   ],
+   "faces": {
+    "Cone": 4,
+    "Cylinder": 5,
+    "Plane": 6
+   },
+   "edges": {
+    "Arc3D": 2,
+    "Circle3D": 8,
+    "Line3D": 17,
+    "None": 3
+   },
+   "vertices": 24,
+   "turns": [
+    0,
+    0,
+    -6.597344572538565
+   ]
+  }
+ ]
+]

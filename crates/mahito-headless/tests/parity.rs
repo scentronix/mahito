@@ -66,7 +66,9 @@ const measure = () => { _step += 1; const step = _step; return measured().map((b
 /// a body of another call, or a case could mix up its steps.
 fn in_order(got: &Value, want: &Value) -> Value {
     let (Value::Array(got), Value::Array(want)) = (got, want) else { return got.clone() };
-    let mut list = got.clone();
+    // A case can give a list of what several calls told.
+    let inner = |(i, v): (usize, &Value)| want.get(i).map_or_else(|| v.clone(), |want| in_order(v, want));
+    let mut list: Vec<Value> = got.iter().enumerate().map(inner).collect();
     let same = |a: &Value, b: &Value| match (a["volume"].as_f64(), b["volume"].as_f64()) {
         (Some(a), Some(b)) => (a - b).abs() < 1e-6,
         _ => false,
