@@ -2403,6 +2403,44 @@ fn facts(headless: Headless) -> Value {
     execute(&host, Job::Script(script), &Options::default())["result"].take()
 }
 
+/// Bodies that are moved, copied, taken away, divided and scaled in a part that stands elsewhere, where the root and
+/// the part have other axes. One copy stays in its original, one step is suppressed, and two bodies are of oak.
+#[test]
+fn what_is_done_to_whole_bodies_goes_there_and_back() {
+    let model = build(
+        r#"
+        const at = C.Matrix3D.create(); at.setToRotation(Math.PI / 2, vector(0, 0, 1), point(0, 0, 0)); at.translation = vector(10, 0, 0)
+        const c = root.occurrences.addNewComponent(at).component, T = c.features, mm = (x) => value(`${x} mm`)
+        const block = (x, l = 2) => { const s = c.sketches.add(c.xYConstructionPlane); rect(s, x, 0, x + l, 1); return T.extrudeFeatures.addSimple(prof(s), mm(10), NEW).bodies.item(0) }
+        const move = (b, set) => { const i = T.moveFeatures.createInput2(collection([b].flat())); set(i); return T.moveFeatures.add(i) }
+        const near = (list, x, y, z, part = "geometry") => list.toArray().reduce((p, q) => { const off = (e) => e[part].distanceTo(point(x, y, z)); return off(q) < off(p) ? q : p })
+        const a = block(0), b = block(3), d = block(6), e = block(9, 5), oak = app.materialLibraries.itemByName("Mahito").materials.itemByName("Oak"); a.material = oak; d.material = oak
+        const by = C.Matrix3D.create(); by.setToRotation(0.5, vector(0, 0, 1), point(1, 2, 0)); move(a, (i) => i.defineAsFreeMove(by))
+        const copied = T.copyPasteBodies.add(collection([b, a])); move(copied.bodies.item(0), (i) => i.defineAsTranslateXYZ(mm(0), mm(40), mm(0), false))
+        move(b, (i) => i.defineAsTranslateAlongEntity(near(b.edges, 4, 0, 0, "pointOnEdge"), mm(5))); move(b, (i) => i.defineAsRotate(near(b.edges, 3.5, 0, 0.5, "pointOnEdge"), value("30 deg"))).timelineObject.isSuppressed = true
+        move(d, (i) => i.defineAsPointToPoint(near(d.vertices, 8, 1, 1), c.originConstructionPoint)); move(d, (i) => i.defineAsPointToPosition(near(d.vertices, 0, 0, 0), mm(-10), mm(-20), mm(5), false))
+        const cut = () => { const i = c.constructionPlanes.createInput(); i.setByOffset(c.yZConstructionPlane, mm(110)); return c.constructionPlanes.add(i) }, plane = cut()
+        T.splitFaceFeatures.add(T.splitFaceFeatures.createInput(collection([flat(e, "z", true)]), plane, true)); T.splitBodyFeatures.add(T.splitBodyFeatures.createInput(e, plane, true))
+        const k = T.scaleFeatures.add(T.scaleFeatures.createInput(collection([e]), near(e.vertices, 9, 0, 0), value("2"))); k.scaleFactor.expression = "4/3"
+        T.removeFeatures.add(d); const s = c.sketches.add(c.xYConstructionPlane); circle(s, 12.5, 0.5, 0.2); T.extrudeFeatures.addSimple(prof(s), mm(10), CUT)"#,
+    );
+    let here = facts(Headless::new(model.clone(), false));
+    assert_eq!(here["bodies"].as_array().map(Vec::len), Some(6), "{here:#}");
+    let (back, notes) = Model::from_outline(&model.outline()).expect("the outline reads");
+    assert_eq!((first_difference("read", &model.doc.to_json(), &back.doc.to_json()), notes), (String::new(), vec![]));
+    let (report, there) = pushed(&model);
+    assert_eq!((&report["error"], &report["result"]["notes"]), (&json!(null), &json!([])));
+    let there_model = there.model();
+    let mut wrong = String::new();
+    compare("pushed", &facts(there), &here, 1e-9, &mut wrong);
+    let report = pulled(&there_model);
+    assert_eq!((&report["error"], &report["result"]["beyond"]), (&json!(null), &json!([])));
+    let (back, notes) = Model::from_outline(&report["result"]["outline"]).expect("it can be read");
+    assert_eq!(notes, Vec::<String>::new());
+    compare("pulled", &facts(Headless::new(back, false)), &here, 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
+}
+
 /// Fusion puts a joint in the middle that it gives a face, and an older document can have it beside that.
 #[test]
 fn a_push_tells_of_older_joints_beside_the_middle() {

@@ -134,7 +134,8 @@ sketch with a curve from an edge that has lost it; and fillets that meet in a fr
 
 Fusion cannot follow Mahito's references, and the order of faces and edges is not the same in the two.
 A document is therefore turned into an *outline*, where each face, edge and profile is told by where it
-is and how large. Any program with the same shape can find it by that. `push` hands an outline to a
+is and how large. Any program with the same shape can find it by that. Only a copy that was not moved yet lies in
+what it was copied from: then the outline also says how many bodies there come before it. `push` hands an outline to a
 script that builds it with Fusion's features; `pull` is a script that reads Fusion's timeline into one.
 
 Then both sides are measured and compared, body by body: volume, area, centre and extent, and then every

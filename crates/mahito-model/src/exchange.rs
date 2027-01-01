@@ -48,8 +48,20 @@ fn walk(json: &mut Json, change: &mut dyn FnMut(&Json) -> Result<Option<Json>>) 
     }
 }
 
-fn place(body: &Body) -> Json {
-    json!({ "component": body.component, "centre": body.brep().centre.array(), "volume": body.brep().volume })
+/// Where a body is, among all there are. A copy that was not moved lies in what it was copied from: then this tells
+/// how many of them come before it.
+fn place(body: &Body, all: &[Arc<Body>]) -> Json {
+    let brep = body.brep();
+    let mut out = json!({ "component": body.component, "centre": brep.centre.array(), "volume": brep.volume });
+    let twin = |b: &&Arc<Body>| {
+        let (off, more) = (b.brep().centre.dist(brep.centre), b.brep().volume - brep.volume);
+        b.component == body.component && off < 1e-6 && more.abs() < 1e-6 * brep.volume
+    };
+    let nth = all.iter().take_while(|b| b.id != body.id).filter(twin).count();
+    if nth > 0 {
+        out["nth"] = json!(nth);
+    }
+    out
 }
 
 /// Which way the axis of a round face points.
@@ -222,7 +234,7 @@ impl Model {
             let mut it = serde_json::to_value(feature).unwrap_or_default();
             let _ = walk(&mut it, &mut |json| {
                 if let Some(body) = json.as_str().and_then(|id| before.iter().find(|b| b.id == id)) {
-                    return Ok(Some(place(body)));
+                    return Ok(Some(place(body, before)));
                 }
                 let Some(map) = json.as_object() else { return Ok(None) };
                 if map.contains_key("expression")
@@ -235,7 +247,7 @@ impl Model {
                 // A point can be on the faces of two bodies that touch, so the body is told as well.
                 let on = |body: Option<&Arc<Body>>| {
                     let mut with = map.clone();
-                    with.insert("body".into(), place(body?));
+                    with.insert("body".into(), place(body?, before));
                     Some(Json::Object(with))
                 };
                 if let Ok(face) = serde_json::from_value::<FaceRef>(json.clone()) {
@@ -293,7 +305,7 @@ impl Model {
             {
                 let after = self.bodies_after(i + 1);
                 let touched = before.iter().filter(|b| !after.iter().any(|a| Arc::ptr_eq(a, b)));
-                it["meets"] = touched.map(|b| place(b)).collect();
+                it["meets"] = touched.map(|b| place(b, before)).collect();
             }
             // The axis of a cylinder may point the other way there, and then its ends are called so too.
             if let What::Thread(t) = &feature.what
@@ -361,7 +373,7 @@ impl Model {
             out["timeline"][i] = it;
         }
         out["materials"] = json!(self.doc.all_materials());
-        out["bodies"] = self.bodies().iter().map(|b| self.made(b)).collect();
+        out["bodies"] = self.bodies().iter().map(|b| self.made(b, self.bodies())).collect();
         out
     }
 
@@ -392,12 +404,12 @@ impl Model {
         let Feature { what, suppressed, .. } = &doc.timeline[i];
         let copied = |b: &Body| !suppressed && what.repeated().iter().any(|id| made_by(id, &b.id));
         let ends = before.iter().filter(|b| copied(b) || !after.iter().any(|a| a.id == b.id));
-        ends.map(|b| self.made(b)).collect()
+        ends.map(|b| self.made(b, before)).collect()
     }
 
     /// A body, with its name and what it is made of.
-    fn made(&self, b: &Body) -> Json {
-        let mut body = place(b);
+    fn made(&self, b: &Body, all: &[Arc<Body>]) -> Json {
+        let mut body = place(b, all);
         body["name"] = json!(self.doc.bodies.get(&b.id));
         body["material"] = json!(self.doc.material_of(&b.id));
         body
@@ -750,20 +762,20 @@ impl Model {
         let component = json["component"].as_str().unwrap_or(component);
         let (centre, volume) = (vector(&json["centre"])?, json["volume"].as_f64().unwrap_or(0.0));
         let near = |b: &Arc<Body>| b.brep().centre.dist(centre) + (b.brep().volume - volume).abs().cbrt() * 1e-3;
-        self.bodies()
+        let mut found: Vec<_> = self
+            .bodies()
             .iter()
             .filter(|b| b.component == component && (b.brep().volume - volume).abs() < 1e-2 * volume.abs())
             .map(|b| (near(b), b))
             .filter(|(d, b)| *d < 1e-2 * b.brep().bounds.size())
-            .min_by(|p, q| p.0.total_cmp(&q.0))
-            .map(|(_, b)| b)
-            .ok_or_else(|| {
-                let at = centre.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
-                ModelError::new(
-                    "LOST_REFERENCE",
-                    format!("There is no body of {:.3} mm³ around ({at}) mm.", volume * 1e3),
-                )
-            })
+            .collect();
+        let least = found.iter().map(|(d, _)| *d).fold(f64::INFINITY, f64::min);
+        found.retain(|(d, _)| *d <= least + 1e-6);
+        let nth = json["nth"].as_u64().map_or(0, |n| n as usize);
+        found.get(nth.min(found.len().saturating_sub(1))).map(|(_, b)| *b).ok_or_else(|| {
+            let at = centre.array().map(|v| format!("{:.3}", v * 10.0)).join(", ");
+            ModelError::new("LOST_REFERENCE", format!("There is no body of {:.3} mm³ around ({at}) mm.", volume * 1e3))
+        })
     }
 
     fn profile_at(&self, map: &Map<String, Json>) -> Result<Json> {

@@ -80,13 +80,15 @@
   };
   // A cut that takes all of a body away leaves an empty one.
   const standing = (component) => components.get(component).bRepBodies.toArray().filter((b) => b.faces.count > 0);
-  const bodyAt = ({ component, centre, volume }) => {
+  const bodyAt = ({ component, centre, volume, nth = 0 }) => {
     // At the accuracy Fusion takes by itself, a body can be off by several per cent.
     const miss = (b) => {
       const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy);
       return far(xyz(props.centerOfMass), centre) + Math.cbrt(Math.abs(props.volume - volume)) * 1e-3;
     };
-    const found = standing(component).map((b) => [miss(b), b]).sort((a, b) => a[0] - b[0])[0];
+    const all = standing(component).map((b) => [miss(b), b]), least = Math.min(...all.map(([m]) => m));
+    // A copy that was not moved lies in what it was copied from, and comes after it.
+    const same = all.filter(([m]) => m < least + 1e-6), found = same[Math.min(nth, same.length - 1)];
     if (found === undefined || found[0] > 1e-2) throw missing(component, `body around (${centre.map((v) => (v * 10).toFixed(3))}) mm`);
     return found[1];
   };
@@ -680,6 +682,58 @@
       const made = feature(component, "shell", [what, true], (input) => { input.insideThickness = amount(f.thickness); });
       christen(made.insideThickness, f.thickness);
       return made;
+    },
+    whole(component, f) {
+      const first = firstOf(f.component), at = f.component === "root";
+      // What says how a body moves has to be told as it is seen in an occurrence of its component.
+      const seen = (it) => (mahito || first === null ? it : it.createForAssemblyContext(first));
+      const spot = (ref) => seen(pointOf(component, ref)), bodies = () => collection(f.bodies.map(bodyAt));
+      const tool = ({ plane, curve, round }) => (plane ? planeOf(component, plane) : round ? faceAt(round) : curveOf({ curve }));
+      const move = (set, names = {}) => {
+        const made = (() => {
+          const list = component.features.moveFeatures, input = list.createInput2(bodies());
+          set(input);
+          return list.add(input);
+        })();
+        for (const [name, q] of Object.entries(names)) christen(made.definition[name], q);
+        return made;
+      };
+      const line = (ref, q, what, units) => {
+        const own = axisOf(component, ref), turned = ref.edge && otherwise(own, ref.edge);
+        return [seen(own), turned ? reversed(`${f.name}: the edge it goes by runs the other way in Fusion, so its ${what} is turned round there`, q, units) : q];
+      };
+      const steps = ({ x, y, z }) => ({ xDistance: x, yDistance: y, zDistance: z });
+      const MOVES = {
+        free(matrix) {
+          const own = C.Matrix3D.create(), stance = stands(f.component);
+          own.setWithArray(matrix);
+          return move((input) => input.defineAsFreeMove(product(stance, own, inverse(stance))));
+        },
+        steps: (by) => move((input) => input.defineAsTranslateXYZ(...[by.x, by.y, by.z].map(amount), at), steps(by)),
+        along(by) {
+          const [axis, distance] = line(by.line, by.distance, "distance", outline.units);
+          return move((input) => input.defineAsTranslateAlongEntity(axis, amount(distance)), { distance });
+        },
+        turn(by) {
+          const [axis, angle] = line(by.axis, by.angle, "angle", "deg");
+          return move((input) => input.defineAsRotate(axis, amount(angle)), { angle });
+        },
+        onto: (by) => move((input) => input.defineAsPointToPoint(spot(by.from), spot(by.to))),
+        place: (by) => move((input) => input.defineAsPointToPosition(spot(by.point), ...[by.x, by.y, by.z].map(amount), at), steps(by)),
+      };
+      return {
+        move() { const [[how, by]] = Object.entries(f.by); return MOVES[how](by); },
+        copy: () => component.features.copyPasteBodies.add(bodies()),
+        remove: () => component.features.removeFeatures.add(bodyAt(f.body)),
+        split: () => feature(component, "splitBody", [bodies(), tool(f.by), true], () => {}),
+        divide: () => feature(component, "splitFace", [collection(f.faces.map(faceAt)), tool(f.by), true], () => {}),
+        scale() {
+          const made = feature(component, "scale", [bodies(), pointOf(component, f.about), C.ValueInput.createByReal(f.factor.value)], () => {});
+          // Fusion rounds the factor a scale is made with, but not the one it is given then.
+          christen(made.scaleFactor, f.factor, false);
+          return made;
+        },
+      }[f.does]();
     },
     combine: (component, f) => feature(component, "combine", [bodyAt(f.target), collection(f.tools.map(bodyAt))], (input) => {
       input.operation = operation(f.operation);

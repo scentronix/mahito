@@ -4,7 +4,7 @@
 //
 // What Mahito's own modeller has no answer to is told in `beyond`, a feature at a time. `sheet_pull.js` reads sheet metal.
 (params, S, { read, list, xyz, heading, highEnd }, sheets) => {
-  const F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
+  const C = adsk.core, F = adsk.fusion, notes = [], beyond = [], jointsWithLimits = [];
   const kind = (o) => (o === undefined || o === null ? "nothing" : o.objectType.split("::").pop());
   const far = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
   const native = (o) => read(o, "nativeObject") ?? o;
@@ -23,10 +23,20 @@
 
   // --- telling things by where they are ---------------------------------------------------------
 
+  // Only a copy can lie in another body. Which of them one is their order tells.
+  const nth = (own, { centre, volume }) => {
+    if (!items.some((entity) => kind(entity) === "CopyPasteBody")) return 0;
+    const all = list(own.parentComponent.bRepBodies), older = all.slice(0, all.findIndex((b) => b.equals(own)));
+    return older.filter((b) => {
+      const props = b.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy);
+      return Math.abs(props.volume - volume) < 1e-6 * volume && far(xyz(props.centerOfMass), centre) < 1e-6;
+    }).length;
+  };
   const body = (b) => {
     // At the accuracy Fusion takes by itself, a body can be off by several per cent.
     const own = native(b), props = own.isSolid ? own.getPhysicalProperties(F.CalculationAccuracy.VeryHighCalculationAccuracy) : own.physicalProperties;
-    return { component: ids.get(own.parentComponent.id), centre: xyz(props.centerOfMass), volume: props.volume };
+    const it = { centre: xyz(props.centerOfMass), volume: props.volume }, n = own.isSolid ? nth(own, it) : 0;
+    return { component: ids.get(own.parentComponent.id), ...it, ...(n > 0 ? { nth: n } : {}) };
   };
   const face = (f) => { const own = native(f); return { face: "", at: xyz(own.pointOnFace), body: body(own.body) }; };
   const edge = (e) => { const own = native(e); return { between: ["", ""], at: xyz(own.pointOnEdge), body: body(own.body) }; };
@@ -411,6 +421,22 @@
     return { type: "datum", by: how(from, by, component, f) };
   };
 
+  // Bodies that something is done to as a whole, and what divides one.
+  const whole = (component, all) => list(all).map((b) => {
+    if (kind(b) !== "BRepBody") cannot(`something done to a ${words(kind(b))} that Mahito only does to bodies`);
+    if (native(b).parentComponent.id !== component.id) cannot("a body of another component");
+    return body(b);
+  });
+  const cutter = (component, { splittingTool, isSplittingToolExtended }) => {
+    const [tool, more] = Array.isArray(splittingTool) ? splittingTool : [splittingTool], what = kind(tool);
+    if (more !== undefined) cannot("a split by several things");
+    if (!isSplittingToolExtended && what !== "ConstructionPlane") cannot("a split by something that is not extended");
+    if (["SketchLine", "SketchCircle"].includes(what)) return curveOf(tool);
+    if (what === "BRepFace" && native(tool).geometry.surfaceType === C.SurfaceTypes.CylinderSurfaceType) return { round: face(tool) };
+    if (!["BRepFace", "ConstructionPlane"].includes(what)) cannot(`a split by a ${words(what)}`);
+    return { plane: planeOf(component, tool) };
+  };
+
   const READ = {
     Sketch: sketch,
     ConstructionPlane(component, f) {
@@ -535,6 +561,37 @@
       const all = list(f.inputEntities), bodies = all.filter((e) => kind(e) === "BRepBody");
       const it = { type: "shell", faces: all.filter((e) => kind(e) === "BRepFace").map(face), thickness: quantity(f.insideThickness) };
       return bodies.length > 0 ? { ...it, bodies: bodies.map(body) } : it;
+    },
+    MoveFeature(component, f) {
+      const d = f.definition, steps = () => ({ x: quantity(d.xDistance), y: quantity(d.yDistance), z: quantity(d.zDistance) });
+      const line = (entity) => {
+        if (kind(entity) === "BRepFace" || (kind(entity) === "BRepEdge" && entity.geometry.curveType !== C.Curve3DTypes.Line3DCurveType)) cannot("a move along or about something round");
+        return axisOf(component, entity);
+      };
+      const level = () => {
+        const all = d.isDesignSpace && component !== root && ids.get(component.id) !== "root" ? list(root.allOccurrencesByComponent(component)) : [];
+        if (!all.every((o) => o.transform2.isEqualTo(C.Matrix3D.create()))) cannot("a move along the axes of the root in a component that stands elsewhere");
+      };
+      const by = {
+        MoveFeatureFreeMoveDefinition: () => ({ free: d.transform.asArray() }),
+        MoveFeatureTranslateXYZDefinition: () => { level(); return { steps: steps() }; },
+        MoveFeatureTranslateAlongEntityDefinition: () => ({ along: { line: line(d.linearEntity), distance: quantity(d.distance) } }),
+        MoveFeatureRotateDefinition: () => ({ turn: { axis: line(d.axisEntity), angle: quantity(d.angle) } }),
+        MoveFeaturePointToPointDefinition: () => ({ onto: { from: pointOf(d.originPoint), to: pointOf(d.targetPoint) } }),
+        MoveFeaturePointToPositionDefinition: () => { level(); return { place: { point: pointOf(d.point), ...steps() } }; },
+      }[kind(d)] ?? cannot(`a move by a ${words(kind(d))}`);
+      return { type: "whole", does: "move", bodies: whole(component, f.inputEntities), by: by() };
+    },
+    CopyPasteBody: (component, f) => ({ type: "whole", does: "copy", bodies: whole(component, f.sourceBody) }),
+    RemoveFeature: (component, f) => ({ type: "whole", does: "remove", body: whole(component, [f.itemToRemove])[0] }),
+    SplitBodyFeature: (component, f) => ({ type: "whole", does: "split", bodies: whole(component, f.splitBodies), by: cutter(component, f) }),
+    SplitFaceFeature(component, f) {
+      if (f.splitType !== 0) cannot("a face that is divided along a direction");
+      return { type: "whole", does: "divide", faces: list(f.facesToSplit).map(face), by: cutter(component, f) };
+    },
+    ScaleFeature(component, f) {
+      if (!f.isUniform) cannot("a scale that is not the same in every direction");
+      return { type: "whole", does: "scale", bodies: whole(component, f.inputEntities), about: pointOf(f.point), factor: quantity(f.scaleFactor) };
     },
     CombineFeature: (component, f) => ({
       type: "combine", target: body(f.targetBody), tools: list(f.toolBodies).map(body), operation: operation(f.operation), keep: f.isKeepToolBodies,
