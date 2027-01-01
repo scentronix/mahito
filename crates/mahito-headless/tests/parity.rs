@@ -1407,6 +1407,70 @@ fn a_pull_takes_no_copies_that_are_grounded_otherwise() {
     }
 }
 
+/// Which copies are left out is told to the pattern once it is there, and the timeline goes on after that.
+#[test]
+fn a_pattern_leaves_out_the_same_copies_in_the_other_program() {
+    let model = build(
+        r#"
+        const rows = root.features.rectangularPatternFeatures, spacing = F.PatternDistanceType.SpacingPatternDistanceType
+        const row = (x, set) => { const i = rows.createInput(collection([box(x, 0, x + 1, 1, "10 mm").bodies.item(0)]), root.xConstructionAxis, value("4"), value("20 mm"), spacing); set(i); return rows.add(i) }
+        const f = row(0, (i) => i.setDirectionTwo(root.yConstructionAxis, value("2"), value("30 mm")))
+        f.timelineObject.rollTo(true); f.suppressedElementsIds = [1, 6, 7]; design.timeline.moveToEnd()
+        row(40, (i) => { i.setDirectionTwo(root.yConstructionAxis, value("2"), value("30 mm")); i.isSymmetricInDirectionOne = i.isSymmetricInDirectionTwo = true })
+        f.quantityOne.expression = "3"
+        const without = (made, ids) => { made.timelineObject.rollTo(true); made.suppressedElementsIds = ids; design.timeline.moveToEnd() }
+        without(rows.item(1), [0, 7])
+        const all = root.features.circularPatternFeatures, turn = (x, both) => { const i = all.createInput(collection([box(x, 0, x + 1, 1, "10 mm").bodies.item(0)]), root.zConstructionAxis); i.quantity = value("6"); i.isSymmetric = both; return all.add(i) }
+        without(turn(100, false), [1, 4]); without(turn(120, true), [0, 5])"#,
+    );
+    let (report, there) = pushed(&model);
+    let there = there.model();
+    let patterns = |doc: &Document| -> Vec<Value> {
+        let all = doc.timeline.iter().filter(|f| matches!(f.what, What::Rectangular(_) | What::Circular(_)));
+        all.map(|f| serde_json::to_value(&f.what).unwrap()).collect()
+    };
+    let mut kept = patterns(&model.doc);
+    assert_eq!(kept[0]["without"], json!([[1, 0], [2, 1], [3, 1]]));
+    assert_eq!(kept[1]["two"]["symmetric"], json!(true));
+    let left_out = [1, 2, 3].map(|i| kept[i]["without"].clone());
+    assert_eq!(left_out, [json!([[-1, 0], [2, 1]]), json!([1, 4]), json!([-3, 2])]);
+    // The one that is not there now cannot be told.
+    kept[0]["without"] = json!([[1, 0], [2, 1]]);
+    let notes = report["result"]["notes"].as_array().unwrap();
+    assert!(notes.len() == 1 && notes[0].as_str().unwrap().contains("copies that it does not have now"), "{notes:?}");
+    assert_eq!(patterns(&there.doc), kept);
+    let mut wrong = String::new();
+    let seen = |model: Model| facts(Headless::new(model, false))["bodies"].take();
+    compare("bodies", &seen(there), &seen(model), 1e-9, &mut wrong);
+    assert_eq!(wrong, "");
+}
+
+/// Fusion can also move what the original made, which differs wherever the material does.
+#[test]
+fn a_pull_takes_no_copies_that_are_not_made_anew() {
+    let pull = builtins::find("pull").expect("pull is a built-in script").source;
+    let how = r#"read(feature, "patternComputeOption")"#;
+    assert_eq!(pull.matches(how).count(), 1);
+    let host: Arc<dyn Host> = Arc::new(Headless::new(
+        build(
+            r#"
+            const f = box(0, 0, 1, 1, "10 mm"), all = root.features.mirrorFeatures
+            for (const what of [f, f.bodies.item(0)]) all.add(all.createInput(collection([what]), root.yZConstructionPlane))"#,
+        ),
+        false,
+    ));
+    for (option, beyond) in [
+        ("Optimized", json!(["Mirror1: a mirror feature computed as optimized"])),
+        ("Identical", json!(["Mirror1: a mirror feature computed as identical"])),
+        ("Adjust", json!([])),
+    ] {
+        let source = pull.replace(how, &format!("F.PatternComputeOptions.{option}PatternCompute"));
+        let code = format!("{AS_FUSION}\n return ((design) => ({source})())(asFusion({{}}))");
+        let report = execute(&host, Job::Script(&code), &Options::default());
+        assert_eq!(report["result"]["beyond"], beyond, "{report:#}");
+    }
+}
+
 /// A sketch may have the name of the extrusion made from it, if that has it first. So may a joint.
 #[test]
 fn names_arrive_as_they_are() {

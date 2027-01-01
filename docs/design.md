@@ -569,7 +569,7 @@ of its features. Some of what all that settled:
 - With a second direction, also for one row, both directions of a rectangular pattern go away from where their
   lines, taken as endless, come nearest to each other: to the farther end, however they were drawn. Crossed just
   halfway a line goes as it was drawn, and an edge is `NEEDS_FUSION`. An axis always goes its own way, and so do
-  lines that are parallel. Mahito takes the axis of a round face or edge for one too, which is not measured.
+  lines that are parallel. A round face or edge is no axis of a row.
 - Alone, a row goes along a line as it was drawn, and along an edge as its first coedge runs. On a sketch of
   lines that is extruded up, and seen from there, that is counterclockwise at the start and clockwise at the
   end; on one that is extruded down it is counterclockwise at both. Edges between two sides go away from the
@@ -625,6 +625,17 @@ of its features. Some of what all that settled:
   construction plane, nor anything that goes by which way an edge or the axis of a round face runs.
 - A flat pattern has one face on each side, however many bends there are, with the longest straight edge along x
   from the origin. Bends are lines in the middle of what they take up.
+- A row to both sides has one more on the way it goes if its number is even, a circle one more on the other side.
+  The whole length of such a row is that to one side. Numbers are rounded, and a 0 in either direction is the
+  original alone. A circle goes round by at most 360 degrees and more than none, and fails when its angle comes to
+  another. One that had such an angle before Mahito looked keeps its shape: the document tells the others
+  (`impossible`).
+- A copy that is left out of a pattern is kept by its place in it, so it is the same one when the pattern grows,
+  and the others keep their names. One that comes back is a new body with the next name. `suppressedElementsIds`
+  counts from the lowest place, so in a pattern to both sides from the far end, and in a circle from the original.
+  It can only be set from just before the pattern, and for a row that throws "not yet implemented" and works.
+- A copy of a feature is that feature made anew where it comes. Fusion can also move what the original made
+  (`Identical`, `Optimized`): that differs wherever the material does, and Mahito refuses it.
 - `10 mm^2` are ten square millimetres, `-2^2` is 4, and `floor` rounds in the unit its value is written in.
 
 ## Inside Fusion

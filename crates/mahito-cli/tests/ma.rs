@@ -70,6 +70,29 @@ fn make_box(folder: &Folder) -> Json {
 }
 
 #[test]
+fn copies_that_a_pattern_leaves_out_are_told_of() {
+    let here = Folder::new();
+    here.ma(&["new", "row"]);
+    let row = "const row = (c) => {
+        const s = c.sketches.add(c.xYConstructionPlane); s.sketchCurves.sketchCircles.addByCenterRadius(point(0, 9, 0), 1)
+        const pin = c.features.extrudeFeatures.addSimple(s.profiles.item(0), value(1), 3).bodies.item(0), all = c.features.rectangularPatternFeatures
+        const input = all.createInput(collection([pin]), c.xConstructionAxis, value('3'), value('50 mm'), 1)
+        input.setDirectionTwo(c.yConstructionAxis, value('1'), value(0)); all.add(input).name = 'Row'
+    }
+    row(root); for (const name of ['Left', 'Right']) { const c = root.occurrences.addNewComponent(adsk.core.Matrix3D.create()).component; c.name = name; row(c) }";
+    here.ma(&["run", "-e", row]);
+    for (component, told) in [("root", "Row"), ("root.occurrences.item(0).component", "Left/Row")] {
+        let left_out = format!(
+            "const row = {component}.features.rectangularPatternFeatures.item(0)
+            row.timelineObject.rollTo(true); row.suppressedElementsIds = [1]; design.timeline.moveToEnd()"
+        );
+        let changed = here.ma(&["run", "-e", &left_out])["changed"].take();
+        let told = format!("{told}.suppressedElementsIds");
+        assert_eq!(changed, json!({ "bodies": "-1", "set": { told: "none -> 1" } }));
+    }
+}
+
+#[test]
 fn a_document_is_made_changed_and_taken_back() {
     let here = Folder::new();
     assert_eq!(here.fails(&["inspect"])["code"], "NO_DOCUMENT");
