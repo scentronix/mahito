@@ -1954,12 +1954,17 @@ impl Work<'_> {
                         Ok((edge.points[0], (edge.points[edge.points.len() - 1] - edge.points[0]).unit()))
                     }
                     EdgeCurve::Circle { frame, .. } if !edge.inside => Ok((frame.o, frame.z)),
+                    EdgeCurve::Ellipse { .. } => Err(ModelError::needs_fusion("The axis of an elliptical edge")),
                     _ => Err(ModelError::model("That edge has no axis.")),
                 }
             }
             AxisRef::Face(face) => {
                 let (body, f) = self.face(face)?;
-                body.brep().surface(f).axis().ok_or_else(|| ModelError::model("That face has no axis."))
+                let surface = body.brep().surface(f);
+                if let Surface::EllipticalCylinder { .. } = surface {
+                    return Err(ModelError::needs_fusion("The axis of an elliptical face"));
+                }
+                surface.axis().ok_or_else(|| ModelError::model("That face has no axis."))
             }
             AxisRef::Feature(id) => self.constructed_axis(id),
         }
@@ -2435,9 +2440,6 @@ impl Work<'_> {
         if let (Some(lost), true) = (refs.first(), found.iter().all(|(found, _)| found.is_empty())) {
             return Err(no_longer_closed(lost));
         }
-        if found.iter().any(|(found, _)| found.iter().any(Found::is_free)) {
-            return Err(ModelError::needs_fusion("A feature from a profile with an ellipse or a spline round it"));
-        }
         for (r, (found, _)) in refs.iter_mut().zip(&found) {
             let Some(sketch) = self.model.doc.sketch(&r.sketch) else { continue };
             sketch.still_means(r, found).map_err(ModelError::needs_fusion)?;
@@ -2455,7 +2457,7 @@ impl Work<'_> {
             let own: Vec<Found> =
                 refs.iter().zip(&found).filter(|(r, _)| r.sketch == *id).flat_map(|(_, (f, _))| f).cloned().collect();
             for whole in sketch.together(&own, |curve| format!("{id}.{curve}"))? {
-                let whole = whole.profile;
+                let whole = whole.exact()?;
                 let unseen = self.model.output(id).map_or(&[][..], |o| &o.unseen);
                 if unseen.iter().any(|edge| enters(&edge.iter().map(|p| frame.flat(*p)).collect::<Vec<_>>(), &whole)) {
                     return Err(ModelError::needs_fusion(
@@ -2494,9 +2496,16 @@ impl Work<'_> {
             let sketch = self.model.doc.sketch(id)?;
             let of = sketch.curve(of)?;
             match (&curve.curve, sketch.geometry(of)) {
-                // An arc goes round to the left, however it was drawn, unless it was told to look down.
+                // An arc goes round to the left, however it was drawn, unless it was told to look down. An ellipse goes
+                // round away from its second axis and an arc of one towards it, or the reverse if that is the longer.
                 (Drawn::Plain(Curve::Arc { sweep, .. }) | Drawn::Oval(Oval { sweep, .. }), _) => {
-                    Some((*sweep > 0.0) != of.turned)
+                    let (major, side) = match &of.shape {
+                        Shape::Ellipse { major, minor, .. } => (major, -minor),
+                        Shape::EllipseArc { major, minor, .. } => (major, *minor),
+                        _ => return Some((*sweep > 0.0) != of.turned),
+                    };
+                    let long = major[0].hypot(major[1]);
+                    Some((*sweep > 0.0) == ((side > 0.0) != (side.abs() > long * (1.0 + 1e-7))))
                 }
                 (Drawn::Spline(_), _) => Some(curve.from < curve.to),
                 (Drawn::Plain(Curve::Line { a, b }), Drawn::Plain(Curve::Line { a: p, b: q })) => {
@@ -3942,14 +3951,11 @@ pub fn project(plane: &Frame, edge: &mahito_kernel::Edge) -> Option<Drawn> {
             if !edge.inside && frame.z.cross(plane.z).len() < 1e-7 =>
         {
             let long = plane.local_dir(frame.x) * *major;
-            let minor = minor * frame.z.dot(plane.z).signum();
-            return Some(Drawn::Oval(Oval {
-                c: plane.flat(frame.o),
-                major: v2(long.x, long.y),
-                minor,
-                start: *start,
-                sweep: *sweep,
-            }));
+            // It goes round to the left as well: as an arc towards its second axis, and whole away from that.
+            let minor = if edge.closed() { -minor } else { *minor };
+            let start = if frame.z.dot(plane.z) > 0.0 { *start } else { -(start + sweep) };
+            let (c, major) = (plane.flat(frame.o), v2(long.x, long.y));
+            return Some(Drawn::Oval(Oval { c, major, minor, start, sweep: *sweep }));
         }
         _ => return None,
     };
@@ -3963,8 +3969,8 @@ pub fn project_round(plane: &Frame, edge: &mahito_kernel::Edge, forward: bool) -
 
 /// The ends of the axes of an ellipse, in the order a sketch has them.
 fn vertices(oval: &Oval) -> [V2; 4] {
-    let left = oval.major.unit().left() * oval.minor.abs();
-    [-oval.major, oval.major, left, -left].map(|d| oval.c + d)
+    let across = oval.across();
+    [-oval.major, oval.major, across, -across].map(|d| oval.c + d)
 }
 
 /// What a point is to a curve.
@@ -3996,7 +4002,7 @@ pub fn shape_of(drawn: &Drawn, mut at: impl FnMut(Role, V2) -> String) -> Option
                 tip += 1;
                 at(Role::Tip(tip - 1), p)
             });
-            Shape::Ellipse { centre, ends, major: [o.major.x, o.major.y], minor: o.minor.abs() }
+            Shape::Ellipse { centre, ends, major: [o.major.x, o.major.y], minor: o.minor }
         }
         Drawn::Oval(o) => {
             let [start, end] = ends(&mut at);

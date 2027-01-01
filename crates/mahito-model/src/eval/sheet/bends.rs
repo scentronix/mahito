@@ -119,6 +119,11 @@ impl Side {
         let (low, high) = if starts_low { (0, 1) } else { (1, 0) };
         let o = if turned { ends[low] } else { ends[low] - up * thickness };
         let corner = |end: usize, along: V3| corner(brep, e as u32, end, [face, side], along, thickness);
+        let corners = [corner(low, -z), corner(high, z)];
+        let bent = |c: &Corner| brep.surface(c.face).is_free_or_oval();
+        if corners.iter().any(bent) {
+            return Err(ModelError::needs_fusion("Sheet metal that goes on beside an elliptical or a free-form side"));
+        }
         Ok(Side {
             body: body.clone(),
             frame: Frame { o, x: out, y, z },
@@ -127,7 +132,7 @@ impl Side {
             face,
             side,
             opposite,
-            corners: [corner(low, -z), corner(high, z)],
+            corners,
         })
     }
 

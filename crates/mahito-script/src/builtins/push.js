@@ -147,9 +147,7 @@
   const profileAt = ({ sketch, centre, area }) => {
     const { sketch: drawing } = sketches.get(sketch);
     const miss = (p) => {
-      let props;
-      // Mahito does not measure one with a spline or an ellipse round it, and then it is another.
-      try { props = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy); } catch { return Infinity; }
+      const props = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy);
       return far(xyz(drawing.sketchToModelSpace(props.centroid)), centre) + Math.sqrt(Math.abs(props.area - area));
     };
     const found = drawing.profiles.toArray().map((p) => [miss(p), p]).sort((a, b) => a[0] - b[0])[0];

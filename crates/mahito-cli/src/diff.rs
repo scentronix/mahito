@@ -657,7 +657,7 @@ fn redrawn(before: &Sketch, after: &Sketch) -> impl Iterator<Item = &'static str
     let radii = |sketch: &Sketch, id: &str| match sketch.curve(id)?.shape {
         Shape::Circle { radius, .. } => Some([radius, 0.0]),
         Shape::Ellipse { major, minor, .. } | Shape::EllipseArc { major, minor, .. } => {
-            Some([major[0].hypot(major[1]), minor])
+            Some([major[0].hypot(major[1]), minor.abs()])
         }
         _ => None,
     };

@@ -851,9 +851,9 @@ impl State {
                 }
                 let (c, major) = (centre.at, a.at - centre.at);
                 let d = b.at - c;
-                let (along, off) = (d.dot(major.unit()) / major.len(), d.cross(major.unit()).abs());
+                let (along, off) = (d.dot(major.unit()) / major.len(), major.unit().cross(d));
                 // Close to it, rounding alone would make an ellipse of kilometres.
-                if major.len() < 1e-6 || off < 1e-6 || along.abs() > 1.0 - 1e-9 {
+                if major.len() < 1e-6 || off.abs() < 1e-6 || along.abs() > 1.0 - 1e-9 {
                     return Err(args.wrong(2, "beside the first axis and nearer the middle than its end"));
                 }
                 let minor = off / (1.0 - along * along).sqrt();

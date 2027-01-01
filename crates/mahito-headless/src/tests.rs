@@ -143,20 +143,21 @@ fn a_free_form_face_is_evaluated() {
 /// Something of everything, and all of it returned.
 const EVERYTHING: &str = include_str!("../../../parity/everything.js");
 
-/// Lofts with every end there is, one of which gives a free-form face.
-const LOFTS: &str = r#"
+/// Lofts with every end there is, one of which gives a free-form face, and a body from an ellipse.
+const CURVED: &str = r#"
     const at = (x) => [circleAt(200, 2, x), circleAt(204, 1, x)], held = []
     const f = loft(at(200), NEW, (input, [a, b]) => { a.setDirectionEndCondition(value("60 deg"), value("1")); held.push(a.endCondition, b.endCondition, input.centerLineOrRails) })
     loft([circleAt(200, 2, 210), pointAt(204, 210)], NEW, (input, [, b]) => { b.setPointTangentEndCondition(value("1")); held.push(b.endCondition) })
     held.push(loft([circleAt(200, 2, 220), pointAt(204, 220)]).loftSections.item(1).endCondition)
-    return [f.loftSections, f.sideFaces.item(0).geometry]"#;
+    const s = sketch(); s.sketchCurves.sketchEllipses.add(point(200, 230, 0), point(203, 230, 0), point(200, 231, 0))
+    return [f.loftSections, f.sideFaces.item(0).geometry, extrude(prof(s), 1).sideFaces.item(0).geometry]"#;
 
 /// Every member the API lists has code behind it, on every kind of object that can have it.
 #[test]
 fn every_member_has_code() {
     // Sheet metal has a design of its own, as each change makes all that comes after it again.
     let [(mut seen, mut tried, mut problems), sheet] = std::thread::scope(|s| {
-        [(EVERYTHING, LOFTS), (include_str!("sheet/everything.js"), "")]
+        [(EVERYTHING, CURVED), (include_str!("sheet/everything.js"), "")]
             .map(|(script, more)| s.spawn(move || members(script, more)))
             .map(|half| half.join().expect("both halves"))
     });

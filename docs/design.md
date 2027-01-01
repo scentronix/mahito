@@ -58,8 +58,8 @@ not at all.
 ## The modeller
 
 A solid is a closed shell of flat facets, and each facet belongs to a face that knows its exact
-surface: a plane, cylinder, cone, sphere or torus, or a free-form one, which is a B-spline, rational or
-not.
+surface: a plane, cylinder, elliptical cylinder, cone, sphere or torus, or a free-form one, which is a
+B-spline, rational or not.
 
 - **Booleans work on facets.** Cutting triangles by triangles has few cases, and all of them can be
   got right. Which side a piece is on is decided per connected patch, by winding number, so a near miss
@@ -69,15 +69,17 @@ not.
   their exact places: these become one point then.
 - **Everything reported is computed from the surfaces.** Edges are where two surfaces meet; volumes,
   areas and centres are integrals over the exact faces. The volume of a cylinder is π r² h to the last
-  digits, whatever its facets are. So is the distance between two bodies. What they have in common is a
-  boolean, on facets that are made finer where the two surfaces are close. Where it is thinner than
-  those can hold, it is reported without a volume.
+  digits, whatever its facets are. (Of an ellipse a hundred times as long as wide it is right to 5e-9.) The
+  distance between two bodies is as exact. What they have in common is a boolean, on facets that are made
+  finer where the two surfaces are close. Where it is thinner than those can hold, it is reported without a
+  volume.
 - **Free-form is as exact as numbers get, not by formula.** Where a B-spline surface meets another surface
   there is no curve to write down. So points of such an edge are moved onto both surfaces, and what is
   between them is worked out from both surfaces again, in smaller steps until that changes nothing past
   1e-9 cm. Where two surfaces barely cross that is not always reached, and up to 1e-6 cm is let pass.
   The integrals along the edges take smaller steps in the same way. The tests hold volumes to 1e-9 of their
-  value like that, also with coarse facets. A face that cannot be measured so is refused. The curve that
+  value like that, also with coarse facets, and to 3e-8 where a side is a thousandth as thick as it is wide, or
+  a hundred times as far from the axis it turns about. A face that cannot be measured so is refused. The curve that
   scripts and STEP files get for the edge goes through more and more points of it, until it is within 1e-6 cm
   of both surfaces also between them. If it does not get there, the cut is refused. Edges between ordinary
   faces that have no formula get theirs in the same way, but keep what they have where that does not work
@@ -91,6 +93,11 @@ not.
   exact surfaces the facets still have to close, none may be folded over but the narrowest slivers, and every
   face has to have a size. Where that does not work out, the cut is refused: mostly where two faces only just
   touch, or nearly do.
+- **What is drawn with a spline has exactly that side.** Extruded, its surface has the control points of the
+  curve twice, and turned, those of the curve and an arc together. An ellipse makes an elliptical cylinder,
+  which has a formula and no seam, and goes through a boolean like the round ones. The curves of one sketch
+  plane are cut into facets at places that go by the curve alone, and a spline also where any part of it
+  ends. So sides from the same curve fit each other, whichever features they are of.
 - **A side with a crease in it is refused**, also if that is where it closes on itself. A corner in a section
   is where one side ends and the next begins.
 - **Fillets and chamfers are solids**: the sliver between the edge and its round, swept along the edge,
@@ -118,8 +125,10 @@ not.
 
 What this cannot do is refused: sweeps along curves other than lines and arcs, and lofts along rails or
 along a centre line or tangent to a face, to which Fusion fits its faces in a way nobody has found; fillets,
-chamfers and shells on free-form faces; a profile over an edge that has no formula, which the sketch on its face
-cannot show, and a sketch with a curve from an edge that has lost it; and fillets that meet in a free-form corner.
+chamfers and shells on free-form and elliptical faces; tapers, sweeps and lofts of a profile with a spline or
+an ellipse; construction planes and axes on the sides those make, joints on elliptical edges, and sheet metal
+from or beside them; a profile over an edge that has no formula, which the sketch on its face cannot show, and a
+sketch with a curve from an edge that has lost it; and fillets that meet in a free-form corner.
 
 ## Push and pull
 
@@ -210,6 +219,10 @@ of its features. Some of what all that settled:
 - `BRepFace.area` and `centroid` are off by up to 6 % for a face with an edge that is no line, circle or
   ellipse, and there is no better way to ask. Its surface is exact. Such a face is held to 10 %, any
   other to 1 in 10 000, and all of them to their surface.
+- The side of an extruded spline has the control points of the sketch, and a closed one has its seam where the
+  spline begins. An ellipse makes an `EllipticalCylinder` without one, and one with two axes as long a plain
+  `Cylinder`. Turned, both make a rational B-spline, of one piece for each quarter turn. A taper makes sides
+  that are only fitted to the true ones, also from an ellipse, so Mahito has none for these.
 - A free-form face that closes on itself has an edge there, its seam. Once a cut leaves it nowhere to go
   all the way round, the seam divides it: a round loft cut in half has one side or two, depending on which
   half is left. When a join closes the ring again Mahito makes it one face; Fusion was not asked.
@@ -271,6 +284,10 @@ of its features. Some of what all that settled:
   sweeps it, a base flange and a loft too. Measured: radii 1e-6 cm apart still do and 2e-6 do not, and
   directions 0.8e-10 apart do and 1.2e-10 do not, however long the lines are. Mahito joins what is less than
   1e-6 cm and 1e-10 apart, and centres as radii. The sketch and the profile keep the pieces.
+- Arcs of one ellipse do so too, up to 2e-7 cm apart and not from 3e-7 on, also where one is told by its other
+  axis first. Splines never do, not even the two halves of one. Extruded again on top of itself a spline goes on
+  in the same face, but only where both are of the same part of it. Turned to both sides, a spline and an ellipse
+  make a face on each side of the profile, where a circle makes one.
 - When such pieces come apart later, a fillet, a chamfer and a shell on their side are on all of them, but not on
   what a cut had parted from the one that was picked, and a plane is on the larger one. A row along its edge, an
   edge flange and a hem take one by a rule that was not found, so with all that takes a single edge they are
@@ -517,11 +534,14 @@ of its features. Some of what all that settled:
 - What hangs on a sketch point that `move` moves stays behind in Fusion until all is computed. In Mahito it goes
   along at once.
 - In the plane of its sketch an edge of an extrusion, a partial revolve, a sweep or a base flange runs as its curve
-  was drawn: a line from its start to its end, an arc to the left, and the other way once a line of an outline has
-  turned round. It does so whatever is cut from the body or joined to it later, and turns along in a copy or a
-  mirror. The edges of a hole run round it with the body on their left, however they were drawn: on their right in
-  an extrusion that goes up with a taper, and in a sweep that sets off the way the sketch looks, unless its path is
-  of one piece, or of lines only with right angles between them or with nothing round in the profile. At the other
+  was drawn: a line from its start to its end, an arc to the left, a spline from its first point to its last, and the
+  other way once a line of an outline has turned round. An ellipse goes round away from the third point it was drawn
+  with, and an arc of one the way from its first axis to its second, or each the other way where that second axis is
+  the longer. What a body brings goes to the left if it is round. An edge does so whatever is cut from the body or
+  joined to it later, and turns along in a copy or a mirror. The edges of a hole run round it with the body on their
+  left, however they were drawn: on their right in an extrusion that goes up with a taper, and in a sweep that sets
+  off the way the sketch looks, unless its path is of one piece, or of lines only with right angles between them or
+  with nothing round in the profile. At the other
   end all go round the outside, also where that is in the plane of the sketch again, as after half a turn, and is
   one face with the start because of what was joined to it. The edges of a cut have no such rule, nor do those of
   an intersection in a plane that the body it is made with ends in: they keep to that body. Of the edges a shell

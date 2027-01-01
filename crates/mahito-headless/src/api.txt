@@ -96,6 +96,8 @@ core.Sphere < Surface
   origin radius
 core.Torus < Surface
   origin axis majorRadius minorRadius
+core.EllipticalCylinder < Surface
+  origin axis majorAxis majorRadius minorRadius
 core.NurbsSurface < Surface
   degreeU degreeV controlPointCountU controlPointCountV controlPoints knotCountU knotCountV knotsU knotsV propertiesU propertiesV
   getData()

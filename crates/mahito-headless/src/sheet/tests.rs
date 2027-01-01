@@ -395,6 +395,29 @@ fn edge_flanges_that_are_not_known_are_refused() {
     refused("TYPE_ERROR", &format!("{solid} SM.edge(SM.at(4, 2, 0.5), '15 mm')"));
 }
 
+/// Fusion was not asked what a sheet does with such a side.
+#[test]
+fn sheet_metal_with_an_elliptical_side_goes_on_elsewhere() {
+    let oval = "const oval = (x, y) => { const s = root.sketches.add(root.xYConstructionPlane)
+        s.sketchCurves.sketchEllipses.add(point(x, y, 0), point(x + 2, y, 0), point(x, y + 1, 0)); return prof(s) };";
+    let said =
+        refused("NEEDS_FUSION", &format!("{oval} SM.flanges().add(SM.flanges().createBaseFlangeInput([oval(0, 0)]))"));
+    assert!(said.contains("A base flange from a profile with an ellipse"), "{said}");
+    let plate = format!("{oval} SM.base([0, 0, 6, 4]); extrude(oval(6, 4), '10 mm', CUT);");
+    for beside in ["SM.edge(SM.at(6, 1.5, 0.25), '15 mm')", "SM.hem('Open', SM.at(6, 1.5, 0.25), '8 mm', '2 mm')"] {
+        assert!(refused("NEEDS_FUSION", &format!("{plate} {beside}")).contains("beside an elliptical"), "{beside}");
+    }
+    let whole =
+        "const sheet = SM.home().bRepBodies.item(0), before = sheet.volume; SM.edge(SM.at(0, 2, 0.25), '15 mm')";
+    let got = made(&format!("{plate} {whole}; return [before, sheet.volume, sheet.isSheetMetal]"));
+    near(&got[0], 0.25 * (24.0 - 0.5 * PI));
+    let plain = made(
+        "SM.base([0, 0, 6, 4]); const b = SM.home().bRepBodies.item(0), v = b.volume; SM.edge(SM.at(0, 2, 0.25), '15 mm'); return b.volume - v",
+    );
+    near(&json!(got[1].as_f64().unwrap() - got[0].as_f64().unwrap()), plain.as_f64().unwrap());
+    assert_eq!(got[2], json!(true));
+}
+
 /// The bend between a plate and its wall ends where a third and fourth would meet in one flange.
 #[test]
 fn three_bends_in_a_corner_are_refused() {
