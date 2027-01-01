@@ -288,6 +288,11 @@ fn surfaces_are_pushed_and_pulled_as_they_are() {
         include_str!("../../../parity/cases/surface_copies.js"),
         include_str!("../../../parity/cases/surface_beside.js"),
         include_str!("../../../parity/cases/surface_profiles.js"),
+        include_str!("../../../parity/cases/surface_patch.js"),
+        include_str!("../../../parity/cases/surface_trim.js"),
+        include_str!("../../../parity/cases/surface_extend.js"),
+        include_str!("../../../parity/cases/surface_extend_tips.js"),
+        include_str!("../../../parity/cases/surface_extend_round.js"),
         // An arc is picked first, and a line or another arc goes on from it at either end.
         r#"for (const [y, end, mid, to] of [[0, "startSketchPoint", [2.5, -0.2], [3, 1]], [9, "endSketchPoint", [-1.2, 9.9], [-2, 9]]]) {
             const bow = (s) => turning(s, point(0, y, 0), point(1, y, 0), Math.PI / 2)
