@@ -2215,6 +2215,10 @@ fn documents_can_be_read_back_feature_by_feature() {
         if report["ok"] != true || *notes != json!([]) || *beyond != json!([]) {
             return format!("{name}: {} {notes} {beyond}\n", report["error"]);
         }
+        let beyond = mahito_model::exchange::beyond(&report["result"]["outline"]);
+        if !beyond.is_empty() {
+            return format!("{name}: {beyond:?}\n");
+        }
         match Model::from_outline(&report["result"]["outline"]) {
             Err(e) => format!("{name}: {e}\n"),
             Ok((_, notes)) if !notes.is_empty() => format!("{name}: {notes:?}\n"),

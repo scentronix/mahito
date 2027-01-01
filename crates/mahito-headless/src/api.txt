@@ -265,6 +265,7 @@ fusion.Sketch < Base
   importSVG(fullFilename,xPosition,yPosition,scale) deleteMe()
 fusion.SketchCurves < Base
   count sketchLines sketchCircles sketchArcs sketchEllipses sketchEllipticalArcs sketchFittedSplines sketchControlPointSplines
+  sketchFixedSplines
   item(index)
 fusion.SketchLines < Base
   count item(index) addByTwoPoints(startPoint,endPoint) addTwoPointRectangle(pointOne,pointTwo)
@@ -286,6 +287,8 @@ fusion.SketchFittedSplines < Base
   count item(index) add(fitPoints)
 fusion.SketchControlPointSplines < Base
   count item(index) add(controlPoints,degree)
+fusion.SketchFixedSplines < Base
+  count item(index)
 fusion.SketchPoints < Base
   count item(index) add(point)
 fusion.SketchEntity < Base
@@ -311,6 +314,8 @@ fusion.SketchFittedSpline < SketchCurve
   activateTangentHandle(fitPoint) getTangentHandle(fitPoint)
 fusion.SketchControlPointSpline < SketchCurve
   startSketchPoint endSketchPoint controlPoints controlFrameLines degree isControlFrameDisplayed
+fusion.SketchFixedSpline < SketchCurve
+  startSketchPoint endSketchPoint
 fusion.GeometricConstraints < Base
   count item(index) addCoincident(point,entity) addHorizontal(line) addVertical(line) addHorizontalPoints(pointOne,pointTwo)
   addVerticalPoints(pointOne,pointTwo) addParallel(lineOne,lineTwo) addPerpendicular(lineOne,lineTwo) addPerpendicular2(line,curve)

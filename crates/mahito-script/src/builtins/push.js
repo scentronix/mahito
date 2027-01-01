@@ -239,8 +239,9 @@
     }
 
     // The points of a curve without such lines that no sketch shows.
+    const bare = (c) => c.shape === "controlspline" && (c.fixed || c.projected);
     const hidden = (c) => (c.shape === "ellipse" && (c.projected || (c.fixed && brought.get(c.id).every(([line]) => !line))) ? c.ends
-      : c.shape === "controlspline" && c.fixed ? c.points.slice(1, -1) : []);
+      : bare(c) ? c.points.slice(1, -1) : []);
 
     // Fusion gives nothing back for a projection while it puts off computing the sketch.
     const projected = new Map(), faces = [], known = new Map();
@@ -249,11 +250,16 @@
       known.set(key, face);
       (faces.find((one) => one.face.equals(face)) ?? faces[faces.push({ face, all: [] }) - 1]).all.push(c);
     }
-    const KINDS = { line: "SketchLine", arc: "SketchArc", circle: "SketchCircle", ellipse: "SketchEllipse", ellipsearc: "SketchEllipticalArc" };
+    const KINDS = { line: "SketchLine", arc: "SketchArc", circle: "SketchCircle", ellipse: "SketchEllipse", ellipsearc: "SketchEllipticalArc", controlspline: "SketchFixedSpline" };
     // How far a curve there is from being this one. Arcs turn left, seen from one side, and the others can run either way.
     const misses = (c, made) => {
       if (made.objectType.split("::").pop() !== KINDS[c.shape]) return Infinity;
-      const off = (id, p) => far(xyz(at(where.get(id))).slice(0, 2), flat(p)), ends = (p, q) => off(c.start, p) + off(c.end, q);
+      const beside = (id, p) => far(xyz(at(where.get(id))).slice(0, 2), [p.x, p.y]), off = (id, p) => beside(id, p.geometry);
+      if (c.shape === "controlspline") {
+        const there = [...made.geometry.controlPoints], all = (ids) => (ids.length === there.length ? Math.max(...ids.map((id, i) => beside(id, there[i]))) : Infinity);
+        return Math.min(all(c.points), all([...c.points].reverse()));
+      }
+      const ends = (p, q) => off(c.start, p) + off(c.end, q);
       const middle = c.shape === "line" ? 0 : off(c.centre, made.centerSketchPoint);
       if (c.shape === "circle") return middle + Math.abs(c.radius - made.radius);
       if (c.shape === "ellipse") return middle + Math.abs(Math.hypot(...c.major) - made.majorAxisRadius) + Math.abs(Math.abs(c.minor) - made.minorAxisRadius);
@@ -325,8 +331,9 @@
       }
       if (c.centre !== undefined) keep(c.centre, made.centerSketchPoint);
       if (c.start !== undefined) ended(undefined, made, c.start, c.end);
+      if (c.projected && bare(c)) ended(undefined, made, c.points[0], c.points.at(-1));
       if (c.shape === "line") lines.set(c.id, made);
-      if (c.points && !(c.shape === "controlspline" && c.fixed)) {
+      if (c.points && !bare(c)) {
         const through = c.shape === "spline" ? made.fitPoints.toArray() : [...made.controlPoints];
         c.points.forEach((id, i) => keep(id, through[i]));
       }

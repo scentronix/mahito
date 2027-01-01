@@ -73,12 +73,12 @@ pub fn beyond(outline: &Json) -> Vec<String> {
     let splines = features.filter(|f| f["type"] == "sketch").filter_map(|f| {
         // Edges that were projected are told by where they are, and shape no spline.
         let plain = |c: &&Json| c.get("projected").is_none();
-        let curves: Vec<&Json> = f["curves"].as_array()?.iter().filter(plain).collect();
+        let curves: Json = f["curves"].as_array()?.iter().filter(plain).cloned().collect();
         let mut sketch = Sketch::new(PlaneRef::Origin("XY".into()));
         sketch.points = serde_json::from_value(f["points"].clone()).ok()?;
-        sketch.curves = serde_json::from_value(json!(curves)).ok()?;
+        sketch.curves = serde_json::from_value(curves.clone()).ok()?;
         sketch.constraints = serde_json::from_value(f["constraints"].clone()).ok()?;
-        (!as_drawn(&mut sketch, &f["curves"]).ok()?).then(|| named(f, &format_args!("a {BENT}")))
+        (!as_drawn(&mut sketch, &curves).ok()?).then(|| named(f, &format_args!("a {BENT}")))
     });
     threads.chain(splines).collect()
 }
@@ -349,7 +349,7 @@ impl Model {
                     {
                         it["curves"][i].as_object_mut().and_then(|map| map.remove("face"));
                     }
-                    if let Drawn::Spline(curve) = sketch.geometry(entity) {
+                    if let (None, Drawn::Spline(curve)) = (&entity.projected, sketch.geometry(entity)) {
                         it["curves"][i]["control"] = curve.points.iter().map(|p| json!([p.x, p.y])).collect();
                     }
                 }

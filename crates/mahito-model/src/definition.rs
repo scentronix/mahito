@@ -205,7 +205,8 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                         // Below zero it goes round the other way.
                         (*major, *minor) = ([0.0; 2], minor.signum());
                     }
-                    Shape::Spline { points: _, closed: _ } | Shape::ControlSpline { points: _, degree: _ } => {}
+                    Shape::Spline { points: _, closed: _ }
+                    | Shape::ControlSpline { points: _, degree: _, knots: _ } => {}
                     Shape::Line { start: _, end: _ } | Shape::Arc { centre: _, start: _, end: _ } => {}
                 }
                 if projected.is_some() {

@@ -32,7 +32,7 @@ impl State {
                 if !sketch.lacks.is_empty() {
                     let near = |p: &[f64; 3]| p.map(|x| format!("{:.3}", x * MM + 0.0)).join(", ");
                     let near: Vec<String> = sketch.lacks.iter().map(|p| format!("({})", near(p))).collect();
-                    let why = "The sketch has no curve that is right for some of its edges, which came later or are no lines, circles or ellipses in its plane. They are at";
+                    let why = "The sketch has no curve that is right for some of its edges, which came later or are no lines, circles, ellipses or splines in its plane. They are at";
                     let hint = "A new sketch on the face has those that came later. For the others, draw the outline in one from sketches.addWithoutEdges(face).";
                     return Err(Failure::new("NEEDS_FUSION", format!("{why} {} mm.", near.join(", "))).hint(hint));
                 }

@@ -578,7 +578,7 @@ impl Pen<'_> {
         }
         points.push(end.0);
         self.here = last;
-        self.add(Shape::ControlSpline { points, degree: n })
+        self.add(Shape::ControlSpline { points, degree: n, knots: Vec::new() })
     }
 
     /// Refuses to draw something round where Fusion keeps it round and the file does not.
@@ -1048,7 +1048,7 @@ mod tests {
                 let round = all(&[centre, start, end]);
                 format!("ellipsearc{round} {},{} {}", mm(major[0]), mm(major[1]), mm(*minor))
             }
-            Shape::ControlSpline { points, degree } => {
+            Shape::ControlSpline { points, degree, .. } => {
                 format!("spline {degree}{}", all(&points.iter().collect::<Vec<_>>()))
             }
             Shape::Spline { .. } => "fitted".into(),

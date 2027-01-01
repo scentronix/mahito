@@ -80,7 +80,8 @@ pub struct Entity {
     /// as the edge in any case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<FaceRef>,
-    /// Whether it last ran with that face on its left, seen from the front of the sketch.
+    /// Whether it last ran with that face on its left, seen from the front of the sketch. For a spline that came by
+    /// itself: whether its edge had the first of its two faces by name on the left then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead: Option<bool>,
     /// Whether it is drawn along the side of a groove instead of its edge: the face fell apart, the outline goes on
@@ -136,6 +137,9 @@ pub enum Shape {
     ControlSpline {
         points: Vec<String>,
         degree: usize,
+        /// Those of the edge it is the projection of. Without them, its pieces are as long as each other.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        knots: Vec<f64>,
     },
 }
 
@@ -193,9 +197,10 @@ impl Entity {
         self.fixed || self.projected.is_some()
     }
 
-    /// Whether it is a spline that shows no control points between its ends, as one that came from a file.
+    /// Whether it is a spline that shows no control points between its ends, as one that came from a file or
+    /// from an edge.
     pub fn is_bare(&self) -> bool {
-        self.fixed && matches!(self.shape, Shape::ControlSpline { .. })
+        self.is_held() && matches!(self.shape, Shape::ControlSpline { .. })
     }
 }
 
@@ -430,9 +435,9 @@ impl Sketch {
     fn rope_of(&self, entity: &Entity) -> Option<Rope> {
         let number = |id: &String| self.number(id);
         match &entity.shape {
-            Shape::ControlSpline { points, degree } => {
+            Shape::ControlSpline { points, degree, knots } => {
                 let points = points.iter().map(number).collect::<Option<_>>()?;
-                Some(Rope { points, closed: false, degree: Some(*degree), pulls: [None; 2] })
+                Some(Rope { points, closed: false, degree: Some(*degree), knots: knots.clone(), pulls: [None; 2] })
             }
             Shape::Spline { points: ids, closed } => {
                 let mut pulls = [None; 2];
@@ -455,7 +460,7 @@ impl Sketch {
                     pulls[usize::from(last)] = Some(Tug { by, strength });
                 }
                 let points = ids.iter().map(number).collect::<Option<_>>()?;
-                Some(Rope { points, closed: *closed, degree: None, pulls })
+                Some(Rope { points, closed: *closed, degree: None, knots: Vec::new(), pulls })
             }
             _ => None,
         }
@@ -606,11 +611,17 @@ impl Sketch {
 
     pub fn set_ends(&mut self, curve: &str, [from, to]: [String; 2]) {
         let shape = self.curves.iter_mut().find(|c| c.id == curve).map(|c| &mut c.shape);
-        if let Some(Shape::Line { start, end } | Shape::Arc { start, end, .. } | Shape::EllipseArc { start, end, .. }) =
-            shape
-        {
-            (*start, *end) = (from, to);
-        }
+        let (start, end) = match shape {
+            Some(Shape::Line { start, end } | Shape::Arc { start, end, .. } | Shape::EllipseArc { start, end, .. }) => {
+                (start, end)
+            }
+            Some(Shape::ControlSpline { points, .. }) => match &mut points[..] {
+                [start, .., end] => (start, end),
+                _ => return,
+            },
+            _ => return,
+        };
+        (*start, *end) = (from, to);
     }
 
     /// Removes those of them that are no longer used, here or `elsewhere`.
@@ -682,6 +693,8 @@ struct Rope {
     closed: bool,
     /// That of a control point spline.
     degree: Option<usize>,
+    /// Those of one that follows an edge.
+    knots: Vec<f64>,
     pulls: [Option<Tug>; 2],
 }
 
@@ -720,10 +733,13 @@ impl Rope {
             return Fitted { points, closed: self.closed, ends: self.pulls.map(|p| p.map(|p| p.now(at))) }.curve();
         };
         let degree = degree.min(points.len() - 1);
-        let spans = points.len() - degree;
-        let mut knots = vec![0.0; degree];
-        knots.extend((0..=spans).map(|i| i as f64 / spans as f64));
-        knots.extend(vec![1.0; degree]);
+        let mut knots = self.knots.clone();
+        if knots.is_empty() {
+            let spans = points.len() - degree;
+            knots.extend(vec![0.0; degree]);
+            knots.extend((0..=spans).map(|i| i as f64 / spans as f64));
+            knots.extend(vec![1.0; degree]);
+        }
         let weights = vec![1.0; points.len()];
         NurbsCurve::new(degree, knots, points.iter().map(|p| V3 { x: p.x, y: p.y, z: 0.0 }).collect(), weights)
     }
