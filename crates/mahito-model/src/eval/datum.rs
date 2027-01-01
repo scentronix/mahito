@@ -376,8 +376,10 @@ impl Work<'_> {
     }
 
     /// Where an edge begins in Fusion and the way it goes, if that is known: of the edges of a straight
-    /// extrusion, whatever was cut from it or joined to it since. `d` is the way it goes here. On the profile
-    /// Fusion's go the way they were drawn, and all others go as they do here.
+    /// extrusion, whatever was cut from it or joined to it since. `d` is the way it goes here, and in Fusion. Where
+    /// the extrusion begins, an edge has no known way beside lines that were drawn against each other, or beside a
+    /// line that is both in the outline and in a hole. In an older document the outline goes there as it was drawn,
+    /// and the edges of a hole have no known way.
     pub(super) fn edge_way(&self, brep: &Brep, e: usize, d: V3) -> Option<(V3, V3)> {
         let edge = &brep.edges[e];
         let faces = edge.faces.map(|f| &brep.solid.faces[brep.faces[f as usize].source as usize]);
@@ -405,13 +407,32 @@ impl Work<'_> {
         let Some(at) = faces.iter().position(|f| *f.label == *start).filter(|_| on_profile) else {
             return Some(from(d));
         };
-        let (sketch, id) = faces[1 - at].label.rsplit(':').next()?.split_once('.')?;
-        let id = id.split('+').next()?;
-        let drawn = self.leg(&mut PathRef::Curve([sketch.to_owned(), id.to_owned()])).ok()?;
-        let Leg::Line { a, b } = drawn else { return None };
-        // An edge of several lines that go on in each other has the names of all, and they can differ.
-        let on_it = |p: V3| (p.dist(a) + p.dist(b) - a.dist(b)).abs() < NEAR;
-        (on_it(one) && on_it(two)).then(|| from((b - a).unit()))
+        let side = faces[1 - at].label.rsplit(':').next()?;
+        let mut lines = Vec::new();
+        for name in side.split('+') {
+            let (sketch, curve) = name.split_once('.')?;
+            let drawn = self.leg(&mut PathRef::Curve([sketch.to_owned(), curve.to_owned()])).ok()?;
+            let Leg::Line { a, b } = drawn else { return None };
+            lines.push([a, b]);
+        }
+        let way = lines[0][1] - lines[0][0];
+        let on_it = |p: V3| lines.iter().any(|[a, b]| (p.dist(*a) + p.dist(*b) - a.dist(*b)).abs() < NEAR);
+        if !on_it(one) || !on_it(two) || lines.iter().any(|[a, b]| (*b - *a).dot(way) < 0.0) {
+            return None;
+        }
+        let (_, profiles) = self.profiles(&mut extrude.profiles.clone()).ok()?;
+        let drawn = |hole: bool| {
+            let mut loops = profiles.iter().flat_map(|p| p.loops.iter().enumerate());
+            loops.any(|(i, l)| {
+                (i > 0) == hole && l.iter().any(|(_, curve)| side.split('+').any(|name| *name == **curve))
+            })
+        };
+        match (drawn(false), drawn(true)) {
+            (true, true) => None,
+            _ if extrude.forward => Some(from(d)),
+            (true, false) => Some(from(way.unit())),
+            _ => None,
+        }
     }
 
     fn round(&self, r: &mut FaceRef) -> Result<Round> {

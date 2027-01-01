@@ -458,9 +458,13 @@ fn origin_geometry(obj: &Obj) -> Obj {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use mahito_model::Model;
     use serde_json::{Value as Json, json};
 
-    use crate::tests::{built, open};
+    use crate::Headless;
+    use crate::tests::{as_in_0_1_4, built, open};
 
     /// Short ways to make them, and to say where they and a sketch on them lie.
     const MAKE: &str = r#"
@@ -819,6 +823,71 @@ mod tests {
             }
             assert_eq!(told, known, "{said}");
         }
+    }
+
+    /// The edges of a hole run round it there, however it was drawn. Those in an older document were made as they were
+    /// drawn, and do not say that they are another way in Fusion.
+    #[test]
+    fn edges_of_a_hole_in_an_older_document_are_refused() {
+        let new = open();
+        let plate = "const s = sketch(); rect(s, 0, 0, 6, 4); rect(s, 2, 1, 4, 3); extrude(s.profiles.toArray().find((p) => area(p) > 10), '10 mm')";
+        built(&new, plate);
+        let old = Model::new(as_in_0_1_4(&new.model().doc.to_json())).unwrap();
+        let ways = r#"const at = (...p) => { const i = root.constructionAxes.createInput(); i.setByEdge(edge(body(), ...p))
+              try { return xyz(root.constructionAxes.add(i).geometry.direction) } catch (e) { return e.code } }
+            return [at(3, 0, 0), at(3, 1, 0), at(3, 1, 1), at(2, 2, 0), at(2, 1, 0.5)]"#;
+        let old = Arc::new(Headless::new(old, false));
+        let asked = |host, first: &str| built(host, &format!("{MAKE}\n{first}\n{ways}"));
+        let known = json!([[1, 0, 0], [-1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1]]);
+        let refused = json!([[1, 0, 0], "NEEDS_FUSION", [-1, 0, 0], "NEEDS_FUSION", [0, 0, 1]]);
+        assert_eq!([asked(&new, ""), asked(&old, "")], [known.clone(), refused.clone()]);
+        // They stay those of a hole when a cut opens it to the outside.
+        let cut = "const c = sketch(); rect(c, 3.5, 1.5, 7, 2.5); extrude(prof(c), '10 mm', CUT)";
+        assert_eq!([asked(&new, cut), asked(&old, cut)], [known, refused]);
+    }
+
+    /// One line can be in the outline and in a hole. Which way its edges go then has not been measured. Two profiles can
+    /// have a hole between them that neither has by itself.
+    #[test]
+    fn edges_of_a_line_in_the_outline_and_in_a_hole_are_refused() {
+        let way = |long: &str, ring: &str| {
+            let host = open();
+            let plate = format!(
+                r#"const s = sketch(); for (const p of [[0, 0, 10, 0], [10, 0, 10, 3], {long}, [8, 3, 8, 6], [8, 6, 0, 6], [0, 6, 0, 0], [5, 3, 5, 5], [5, 5, 3, 5], [3, 5, 3, 3]]) line(s, point(p[0], p[1], 0), point(p[2], p[3], 0))
+                extrude({ring}, "10 mm")"#
+            );
+            built(&host, &plate);
+            let old = Model::new(as_in_0_1_4(&host.model().doc.to_json())).unwrap();
+            let ask = r#"return [[4, 3], [9, 3], [4, 5], [5, 0]].map(([x, y]) => { const i = root.constructionAxes.createInput(); i.setByEdge(edge(body(), x, y, 0))
+                try { return xyz(root.constructionAxes.add(i).geometry.direction) } catch (e) { return e.code } })"#;
+            [host, Arc::new(Headless::new(old, false))].map(|host| built(&host, &format!("{MAKE}\n{ask}")))
+        };
+        let no = "NEEDS_FUSION";
+        let wanted = [json!([no, no, [1, 0, 0], [1, 0, 0]]), json!([no, no, no, [1, 0, 0]])];
+        let two = "collection(s.profiles.toArray().filter((p) => area(p) > 5))";
+        assert_eq!(way("[0, 3, 10, 3]", two), wanted);
+        assert_eq!(way("[3, 3, 10, 3]", "s.profiles.toArray().sort((a, b) => area(b) - area(a))[0]"), wanted);
+    }
+
+    /// Lines in a row make one side. Where they were drawn against each other, its edge goes either way in Fusion, and
+    /// how one goes that runs on along a second body joined beside the first has not been measured.
+    #[test]
+    fn an_edge_that_goes_no_known_way_is_refused() {
+        let along = |first: &str, second: &str| {
+            let script = format!(
+                r#"const s = sketch(); for (const p of [{first}, {second}, [6, 0, 6, 4], [6, 4, 0, 4], [0, 4, 0, 0]]) line(s, point(p[0], p[1], 0), point(p[2], p[3], 0))
+                extrude(prof(s), "10 mm")
+                return [0, 1].map((z) => {{ const i = root.constructionAxes.createInput(); i.setByEdge(edge(body(), 3, 0, z))
+                  try {{ return xyz(root.constructionAxes.add(i).geometry.direction) }} catch (e) {{ return e.code }} }})"#
+            );
+            made(&script)
+        };
+        assert_eq!(along("[0, 0, 2, 0]", "[2, 0, 6, 0]"), json!([[1, 0, 0], [1, 0, 0]]));
+        assert_eq!(along("[0, 0, 2, 0]", "[6, 0, 2, 0]"), json!(["NEEDS_FUSION", [1, 0, 0]]));
+        let joined =
+            "box(0, 0, 6, 4, '10 mm'); const s = sketch(); rect(s, 6, 0, 8, 4); extrude(prof(s), '10 mm', JOIN)
+            return refused(() => axis('Edge', edge(body(), 4, 0, 0)))";
+        assert!(made(joined).as_str().unwrap().starts_with("NEEDS_FUSION"));
     }
 
     /// Fusion's words for what each is made from, and the parameters it gives them: the names it uses up count.
