@@ -1478,7 +1478,7 @@ fn nothing_to_repeat_says_why() {
         "'Boss' is suppressed, so there is nothing of it to repeat.",
         "",
         "'Boss' could not be worked out itself, so there is nothing of it to repeat.",
-        "Repeating 'Round', which is not an extrusion, revolution, sweep, loft or hole, is not something Mahito's own kernel can do.",
+        "'Round' is done to something that is not repeated with it. Repeat 'Boss' too, in the same feature.",
         "A feature it repeats is no longer there.",
     ];
     for (i, wanted) in wanted.into_iter().enumerate() {
