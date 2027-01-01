@@ -445,7 +445,8 @@ fn collapse(solid: &Solid, exact: &[V3]) -> Option<Solid> {
         }
     }
     let out = out.dissolve().unbent();
-    (out.check().is_ok() && !out.facets.is_empty()).then_some(out)
+    let out = out.check().is_ok().then(|| without_folds(out))?;
+    (!out.facets.is_empty()).then_some(out)
 }
 
 /// A loop without the points it has twice in a row.
@@ -1173,6 +1174,28 @@ fn mend(solid: &mut Solid) {
         }
         solid.facets.retain(|f| !f.loops.is_empty());
     }
+}
+
+/// A closed solid without the facets that lie on each other back to back. A sliver leaves two such where it lost
+/// its width, and as they have all sides in common they are a shell of their own.
+fn without_folds(mut solid: Solid) -> Solid {
+    let mut on: FxMap<(u32, u32), u32> = FxMap::default();
+    for (i, facet) in solid.facets.iter().enumerate() {
+        on.extend(edges_of(&facet.loops).map(|side| (side, i as u32)));
+    }
+    // The only one that a facet has sides in common with.
+    let behind = |i: usize| {
+        let mut others = edges_of(&solid.facets[i].loops).map(|(a, b)| on.get(&(b, a)));
+        let first = *others.next()??;
+        others.all(|other| other == Some(&first)).then_some(first as usize)
+    };
+    let folded: Vec<bool> = (0..solid.facets.len()).map(|i| behind(i).and_then(behind) == Some(i)).collect();
+    if !folded.contains(&true) {
+        return solid;
+    }
+    let mut folded = folded.into_iter();
+    solid.facets.retain(|_| folded.next() != Some(true));
+    solid.compact()
 }
 
 /// Drops the shells of a single face that have nothing in them. Small facets of a round face can leave such

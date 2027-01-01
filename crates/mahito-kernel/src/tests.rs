@@ -642,6 +642,52 @@ fn level_faces_that_stay_apart_have_a_thin_wall_beside_them() {
     check("a hole in both", combine(&sheet, &below, Op::Difference), 11, 32.0 - hole);
 }
 
+/// A cone cuts through an end of a rod and leaves a splinter beside it. Whatever the facets are, there are seven
+/// faces and the box is as large as they are.
+#[test]
+fn a_splinter_has_no_loose_faces() {
+    let axes = |o, x: V3, z: V3| Frame { o, x: x.unit(), y: z.cross(x).unit(), z: z.unit() };
+    let of_rod = axes(
+        v3(2.61730830, 0.23059446, 0.0),
+        v3(-0.27137546, 0.45090902, -0.85031548),
+        v3(-0.60052780, -0.76973085, -0.21651972),
+    );
+    let of_cone = axes(
+        v3(2.52720665, 0.33442234, 0.07065233),
+        v3(0.46288948, 0.31403248, 0.82892517),
+        v3(-0.59069793, -0.58796571, 0.55260499),
+    );
+    for turn in [36, 72, 100, 144, 180] {
+        let registry = &mut Registry::dividing(turn);
+        let rod = rod(registry, 0.0, 0.0, 1.80618426, -0.50494827, 0.50494827).moved(&of_rod);
+        let cone = crate::clearance::tests::cone(registry, 2.28071228, 3.82638616).moved(&of_cone);
+        let left = Brep::of(&combine(&rod, &cone, Op::Difference).unwrap());
+        assert_eq!(left.faces.len(), 7, "{turn}");
+        assert!((left.bounds.max.z - 0.902922598).abs() < 1e-6, "{turn}: {}", left.bounds.max.z);
+        assert!((left.volume - 5.330120591).abs() < 1e-6, "{turn}: {}", left.volume);
+    }
+}
+
+/// Where the sides of a sliver cannot be made one, taking away those that lie back to back does not mend it: that left
+/// a body with nothing in it, above the rod.
+#[test]
+fn a_splinter_at_a_rim_is_the_last_piece() {
+    let lean = 39f64.to_radians();
+    let along = v3(lean.sin(), 0.0, lean.cos());
+    let of_cone = Frame { o: v3(0.1, 0.06, 0.51), x: v3(lean.cos(), 0.0, -lean.sin()), y: V3::Y, z: along };
+    for turn in [36, 72, 100, 144, 180] {
+        let registry = &mut Registry::dividing(turn);
+        let rod = rod(registry, 0.0, 0.0, 1.9, 0.0, 0.7);
+        let cone = crate::clearance::tests::cone(registry, 2.2, 3.1).moved(&of_cone);
+        let lumps = combine(&rod, &cone, Op::Difference).unwrap().lumps();
+        let mut volumes: Vec<f64> = lumps.iter().map(|lump| Brep::of(lump).volume).collect();
+        volumes.sort_by(f64::total_cmp);
+        assert_eq!(volumes.len(), 3, "{turn}: {volumes:?}");
+        assert!((volumes[0] / 3.6123e-8 - 1.0).abs() < 1e-3, "{turn}: {volumes:?}");
+        assert!(lumps.iter().all(|lump| Brep::of(lump).bounds.max.z < 0.7 + 1e-9), "{turn}");
+    }
+}
+
 /// The tip comes out again on the other side of the rim, so both curves go round it and neither ends anywhere.
 #[test]
 fn a_tip_goes_through_a_rim() {

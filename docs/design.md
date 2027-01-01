@@ -204,6 +204,7 @@ of its features. Some of what all that settled:
 - A cut in a component that also stands in a component older than it finds "No target body!", unless its profile or
   its points are proxies in the first occurrence there is from the root down. `push` gives those there.
 - `boundingBox` is a little too large. `preciseBoundingBox` is not, and the reports use it.
+- The centre of a body of 4e-8 cm³, a splinter that a cut left, is (0, 0, 0) in Fusion.
 - Fusion's best measure of a body with a free-form edge is off by up to 1 in 50 000 in the parity cases, and
   by 1 in 5000 for some random parts. `push`, `pull` and `verify` therefore call a difference below 1 in
   2000 the same. Free-form faces are no better: beside an integral that needs no modeller, a loft from a
