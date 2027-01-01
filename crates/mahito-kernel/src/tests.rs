@@ -511,6 +511,36 @@ fn a_leaning_cone_leaves_the_same_whatever_the_facets() {
     }
 }
 
+/// A rod and a cone that go into each other are one body, whose boundary is cut by the rim of the rod for a few
+/// hundredths of a millimetre only. Where the corners of three facets were made one there, the splinter came loose as a body of its own.
+#[test]
+fn a_rim_that_just_comes_out_of_a_cone_is_in_the_one_body() {
+    for ([r, height, x, y, z, lean, base, long, turn], faces, volume) in [
+        (
+            [1.78250218, 0.82410501, 0.06677493, 0.04633878, 0.68301741, 45.1483431, 2.19633881, 3.2388715, 0.40332653],
+            7,
+            21.4477628767,
+        ),
+        (
+            [1.66674019, 1.09260727, 0.10832122, 0.32483594, 0.69811895, 48.1030273, 2.12324146, 3.9302817, 1.11277453],
+            9,
+            24.2075292660,
+        ),
+    ] {
+        let (sin, cos) = f64::sin_cos(f64::to_radians(lean));
+        let place = Frame { o: v3(x, y, z), x: v3(cos, 0.0, -sin), y: V3::Y, z: v3(sin, 0.0, cos) };
+        for facets in [36, 72, 100, 180] {
+            let registry = &mut Registry::dividing(facets);
+            let rod = rod(registry, 0.0, 0.0, r, 0.0, height).moved(&Frame::rotation(V3::ZERO, V3::Z, turn));
+            let cone = crate::clearance::tests::cone(registry, base, long).moved(&place);
+            let all = combine(&rod, &cone, Op::Union).unwrap();
+            let brep = Brep::of(&all);
+            assert_eq!((all.lumps().len(), brep.faces.len()), (1, faces), "{facets}");
+            assert!((brep.volume - volume).abs() < 1e-7, "{facets}: {}", brep.volume);
+        }
+    }
+}
+
 /// The corner of a block is within some µm of the rim of a hole, so three faces nearly meet in a point there. Whatever
 /// the facets are, what comes of them has the same volume, faces and edges.
 #[test]

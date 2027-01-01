@@ -157,13 +157,14 @@ fn combined(a: &Solid, b: &Solid, op: Op) -> Result<(Solid, Vec<V3>)> {
     let out = out.dissolve();
     out.check()?;
     let exact = settled_points(&out);
-    Ok(match collapse(&out, &exact) {
-        Some(out) => {
-            let exact = settled_points(&out);
-            (out, exact)
-        }
-        None => (out, exact),
-    })
+    let Some(whole) = collapse(&out, &exact) else { return Ok((out, exact)) };
+    // Where corners of some facets of a face are made one, a hole can reach past the facet it is in, and then it is
+    // not in that any more.
+    if whole.lumps().len() > out.lumps().len() {
+        return Err(KernelError::Broken("A part of the boundary came loose where its corners were made one.".into()));
+    }
+    let exact = settled_points(&whole);
+    Ok((whole, exact))
 }
 
 /// The facets with everything as many times as large. The surfaces of the faces stay as they are.
