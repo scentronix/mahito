@@ -107,8 +107,8 @@ not.
   from the answers whether there was one, so it holds exactly what the text works out to. That is not
   always what the script left that wrote the document: round faces stay divided where a feature asked for
   it that is gone by now. So the text is worked out once more before it is kept, with every boolean,
-  blend, shell and thread taken over whose input is the same to the last bit, and with the features
-  before the first change. The bodies after every feature would take 35 MB for a design with 111
+  blend, shell and thread taken over whose input is the same to the last bit, with what was measured of a
+  free-form body that is, and with the features before the first change. The bodies after every feature would take 35 MB for a design with 111
   features, 50 times what is there at the end, so only those 1, 3, 7, 15 … features before the end are
   kept, which take 4 MB. A change goes on from the nearest of them. Reading an older document can change it
   (`touching`, below). It is kept under the text in the file all the same, with what reading it changed.
