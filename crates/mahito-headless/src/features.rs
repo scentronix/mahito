@@ -965,7 +965,11 @@ impl State {
         Ok(match (&what, prop) {
             (What::Extrude(e), _) => match prop {
                 "profile" => match &e.open {
-                    Some(line) => Some(self.put(Obj::OpenProfile(line.sketch.clone(), line.curves.clone().into()))),
+                    // Fusion takes an open profile for it, and gives it back as a path.
+                    Some(Line { sketch, curves }) => {
+                        let path = curves.iter().map(|c| PathRef::Curve([sketch.clone(), c.clone()])).collect();
+                        Some(self.put(Obj::SweepPath(component, path, false)))
+                    }
                     None => Some(self.profile_obj(&e.profiles, &e.faces, &component)?),
                 },
                 "isThinExtrude" => Some(e.thin.is_some().into()),

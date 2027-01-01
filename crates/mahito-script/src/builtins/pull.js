@@ -36,10 +36,13 @@
     const { area, centroid } = p.areaProperties(F.CalculationAccuracy.HighCalculationAccuracy), from = native(p.parentSketch);
     return { sketch: idOf(from), centre: xyz(from.sketchToModelSpace(centroid)), area };
   };
-  // The curves of a profile that does not close, which only a wall can go along.
+  // The curves that a wall goes along where they do not close. Fusion gives the profile that it was made of as a path.
   const open = (p) => {
-    if (kind(p) !== "Profile") return undefined;
-    const curves = list(p.profileLoops).flatMap((l) => list(l.profileCurves)).map((c) => c.sketchEntity), from = idOf(native(p.parentSketch)), ends = new Map();
+    const path = kind(p) === "Path";
+    if (!path && kind(p) !== "Profile") return undefined;
+    const curves = path ? list(p).map(({ entity }) => native(entity)) : list(p.profileLoops).flatMap((l) => list(l.profileCurves)).map((c) => c.sketchEntity);
+    const [from, ...others] = new Set(curves.map((c) => (kind(c) === "BRepEdge" ? cannot("a wall along an edge") : idOf(native(c.parentSketch))))), ends = new Map();
+    if (others.length > 0) cannot("a wall along curves of several sketches");
     for (const c of curves) for (const end of ["startSketchPoint", "endSketchPoint"]) {
       const at = read(c, end)?.geometry, key = at && xyz(at).map((v) => Math.round(v * 1e5)).join();
       if (key) ends.set(key, !ends.get(key));
@@ -88,7 +91,9 @@
   // The component that a feature takes its profile from. That can be another one than it makes things in.
   const home = (component, feature) => {
     const [first] = list(kind(feature.profile) === "ObjectCollection" || Array.isArray(feature.profile) ? feature.profile : [feature.profile]);
-    return kind(first) === "BRepFace" ? native(first).body.parentComponent : kind(first) === "Profile" ? native(first.parentSketch).parentComponent : component;
+    if (kind(first) === "BRepFace") return native(first).body.parentComponent;
+    const sketch = kind(first) === "Profile" ? first.parentSketch : kind(first) === "Path" ? read(list(first)[0].entity, "parentSketch") : undefined;
+    return sketch ? native(sketch).parentComponent : component;
   };
   const away = (component, from) => (from.id === component.id ? {} : { home: ids.get(from.id) });
   const operation = (o) => {

@@ -744,6 +744,14 @@ fn a_wall_goes_along_curves_that_do_not_close() {
         ("outside", &format!("thin(chain({ell}), OUT, 2)"), [1.04, 12.88], 8),
         ("down", &format!("thin(chain({ell}), IN, 2, (i) => i.setOneSideExtent(dist(10), DOWN))"), [0.96, 11.92], 8),
         ("both ways", &format!("thin(chain({ell}), IN, 2, both(10, 10), IN, 2)"), [1.92, 21.92], 8),
+        (
+            "into a component of its own",
+            &format!(
+                "thin(chain({ell}), IN, 2, undefined, undefined, 0, F.FeatureOperations.NewComponentFeatureOperation)"
+            ),
+            [0.96, 11.92],
+            8,
+        ),
         ("a line", "thin(chain([[0, 0], [3, 0]]), IN, 2)", [0.6, 7.6], 6),
         ("a line in two pieces", "thin(chain([[0, 0], [1, 0], [2, 0]]), IN, 1)", [0.2, 4.6], 6),
         ("a corner after two pieces", "thin(chain([[0, 0], [1, 0], [2, 0], [2, 1]]), IN, 1)", [0.29, 6.58], 8),

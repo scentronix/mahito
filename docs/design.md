@@ -345,7 +345,7 @@ of its features. Some of what all that settled:
   grow a new part where the walls draw apart on the way; where a part closes Fusion ends all of the wall, or
   part of it, and Mahito refuses that. The inside of an open profile is what it bounds with a line from end to
   end, or if that is nothing the left of the way it was drawn. Its ends are square to it; with a taper they are
-  not in a plane, and Mahito refuses that.
+  not in a plane, and Mahito refuses that. The feature gives its open profile back as a `Path`.
 - A taper or an angle of a revolution that is given as a number is rounded to 0.1 degree. An expression is
   not, so `push` sends expressions.
 - Through everything, a new body or a join ends where whatever is visible in the design does. Mahito refuses
