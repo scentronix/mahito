@@ -4,9 +4,9 @@ use serde_json::Value as Json;
 
 use crate::datum::{By, Datum, PointRef, VertexRef};
 use crate::doc::{
-    AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Hole, Joint, JointEnd,
-    Loft, Mirror, Occurrence, PathPattern, PathRef, Plane, PlaneRef, ProfileRef, Rectangular, Revolve, Row, Section,
-    Shell, Spot, Sweep, Thread, Threaded, Through, Way, What,
+    Away, AxisRef, Chamfer, Circular, Combine, EdgeRef, EdgeSet, Extrude, FaceRef, Feature, Fillet, Held, Hole, Joint,
+    JointEnd, Loft, Mirror, Occurrence, PathPattern, PathRef, Placed, Plane, PlaneRef, Position, ProfileRef,
+    Rectangular, Revolve, Row, Section, Shell, Spot, Spots, Sweep, Thread, Threaded, Through, Way, What,
 };
 use crate::eval::Model;
 use crate::sheet::{Base, Contour, EdgeFlange, FlangeEdge, Hem, Refold, Sheet, Unfold};
@@ -267,8 +267,14 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
                 }
             }
         }
-        What::Hole(Hole { sketch: _, points: _, diameter: _, tip: _, depth: _, head: _, thread, bodies: _ }) => {
+        What::Hole(Hole { spots, turned: _, diameter: _, tip: _, depth: _, to, head: _, thread, bodies: _ }) => {
             thread.iter_mut().for_each(self::thread);
+            if let Spots::Placed(placed) = spots {
+                let Placed { on, by } = &mut **placed;
+                plane(on, visit);
+                position(by, visit);
+            }
+            to.iter_mut().for_each(|to| plane(to, visit));
         }
         What::Thread(Threaded { faces, thread, inside: _, end: _ }) => {
             self::thread(thread);
@@ -355,6 +361,26 @@ fn strip(what: &mut What, visit: &mut dyn FnMut(Reference, Option<&str>)) {
 /// The number only counts, and Fusion can count otherwise.
 fn thread(Thread { of: _, designation: _, class: _, left: _, number, reach: _ }: &mut Thread) {
     *number = 0;
+}
+
+fn position(by: &mut Position, visit: &mut dyn FnMut(Reference, Option<&str>)) {
+    // It goes along with the middle of its face, so how far it is from there is its own.
+    let held = |Held { at, from }: &mut Held| {
+        if let Some(from) = from.take() {
+            let off = from.frame().local((*at).into());
+            *at = off.array().map(|v| (v * 1e6).round() / 1e6 + 0.0);
+        }
+    };
+    match by {
+        Position::Point(point) => held(point),
+        Position::Edges { hint, one, two } => {
+            held(hint);
+            for Away { edge, distance: _ } in std::iter::once(one).chain(two.as_deref_mut()) {
+                visit(Reference::Edge(edge), None);
+            }
+        }
+        Position::Centre(edge) | Position::Edge { edge, part: _ } => visit(Reference::Edge(edge), None),
+    }
 }
 
 fn plane(r: &mut PlaneRef, visit: &mut dyn FnMut(Reference, Option<&str>)) {

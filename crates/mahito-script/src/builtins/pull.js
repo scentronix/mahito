@@ -468,11 +468,34 @@
     },
     HoleFeature(component, f) {
       const where = f.holePositionDefinition, how = f.extentDefinition;
-      const points = kind(where) === "SketchPointHolePositionDefinition" ? [where.sketchPoint] : kind(where) === "SketchPointsHolePositionDefinition" ? list(where.sketchPoints) : cannot(`a hole placed by a ${words(kind(where))}`);
-      const it = { type: "hole", sketch: idOf(points[0].parentSketch), diameter: quantity(f.holeDiameter), tip: quantity(f.tipAngle) };
-      Object.assign(it, limited(f, "cut"));
-      it.points = points.map(drawn.get(it.sketch).point);
+      const it = { type: "hole", diameter: quantity(f.holeDiameter), tip: quantity(f.tipAngle), ...limited(f, "cut") };
+      const at = (points) => { it.sketch = idOf(points[0].parentSketch); it.points = points.map(drawn.get(it.sketch).point); };
+      // Without a second edge Fusion fails to say that there is none.
+      const away = (n) => { const by = read(where, `edge${n}`); return by && { edge: edge(by), distance: quantity(where[`offset${n}`]) }; };
+      const PLACED = {
+        SketchPointHolePositionDefinition: () => at([where.sketchPoint]),
+        SketchPointsHolePositionDefinition: () => at(list(where.sketchPoints)),
+        PointHolePositionDefinition: () => { it.by = { point: { at: xyz(where.point) } }; },
+        PlaneAndOffsetsHolePositionDefinition() {
+          const one = away("One") ?? cannot("a hole beside an edge that is not there any more"), two = away("Two");
+          it.by = { edges: { hint: { at: xyz(f.position) }, one, ...(two ? { two } : {}) } };
+        },
+        AtCenterHolePositionDefinition: () => { it.by = { centre: edge(where.centerEdge) }; },
+        OnEdgeHolePositionDefinition() {
+          it.by = { edge: { edge: edge(where.edge), part: ["start", "middle", "end"][where.position] } };
+          const [from, to] = [where.edge.startVertex, where.edge.endVertex].map((v) => xyz(native(v).geometry));
+          it.runs = to.map((v, i) => v - from[i]);
+        },
+      };
+      (PLACED[kind(where)] ?? (() => cannot(`a hole placed by a ${words(kind(where))}`)))();
+      if (it.by) {
+        const { planarEntity: on } = where;
+        if (kind(on) === "BRepFace" && !native(on).body.parentComponent.equals(component)) cannot("a hole in a face of another component");
+        it.on = planeOf(component, on);
+      }
+      if (read(f, "isDefaultDirection") === false) it.turned = true;
       if (kind(how) === "DistanceExtentDefinition") it.depth = quantity(how.distance);
+      else if (kind(how) === "OneSideToExtentDefinition") it.to = planeOf(component, how.toEntity);
       else if (!["AllExtentDefinition", "ThroughAllExtentDefinition"].includes(kind(how))) cannot(`a hole that ends at a ${words(kind(how))}`);
       const T = F.HoleTypes, tap = read(f, "holeTapType") ?? 0;
       if (tap === F.HoleTapTypes.ClearanceHoleTapType) notes.push(`${f.name}: it is kept as a plain hole, without the screw it is a clearance for`);

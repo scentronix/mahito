@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::datum::{By, Datum, PointRef};
 use crate::definition::names_long_sides;
 use crate::material::Material;
+pub use crate::placed::{Away, Held, Part, Placed, Position, Spots};
 use crate::sheet::{Rule, Sheet};
 use crate::sketch::Sketch;
 use crate::units::{Kind, Units};
@@ -26,9 +27,11 @@ use crate::units::{Kind, Units};
 /// none in a row, a circle whose angle none can have, or a mirror that joins, which they do not know, or with a joint
 /// that they have beside the middle of a face, or with a curve from a file that looks down or an edge that runs as in
 /// Fusion, which they would turn round, or with a chain of joints that is driven as in Fusion, which they would put
-/// elsewhere, or with a side of several curves that is one face, which they would cut up, and the sixth with sheet
-/// metal, which they cannot read. All others are of the first.
-pub const FORMAT: u32 = 6;
+/// elsewhere, or with a side of several curves that is one face, which they would cut up, the sixth with sheet metal,
+/// which they cannot read, and the seventh with a hole that has no point of a sketch or that stops at something, which
+/// they cannot read either, or with one that goes the other way, which they would turn round. All others are of the
+/// first.
+pub const FORMAT: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -649,16 +652,22 @@ pub enum EndCondition {
     Tangent { weight: Quantity },
 }
 
-/// Holes at points of a sketch, going into the material behind it.
+/// Holes, going into the material behind the sketch or the face they are on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
-    pub sketch: String,
-    pub points: Vec<String>,
+    #[serde(flatten)]
+    pub spots: Spots,
+    /// Out of what they are on instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
     pub diameter: Quantity,
     pub tip: Quantity,
-    /// Missing: through everything.
+    /// Missing: through everything, or up to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<Quantity>,
+    /// Where it stops, if that is not at a depth: at a plane or a flat face. Its tip is behind that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<PlaneRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<Head>,
     /// Missing: a plain hole. A tapped one is as wide as its thread leaves it, whatever its diameter.
@@ -1151,6 +1160,9 @@ impl Document {
             _ => false,
         };
         let of = |f: &Feature| match &f.what {
+            What::Hole(Hole { spots: Spots::Placed(_), .. } | Hole { turned: true, .. } | Hole { to: Some(_), .. }) => {
+                7
+            }
             What::Sheet(_) => 6,
             what if newest(what)
                 || f.elsewhere
@@ -1604,6 +1616,14 @@ macro_rules! walk_quantities {
                         visit("CSAngle", Kind::Angle, angle);
                     }
                     None => {}
+                }
+                if let Spots::Placed(placed) = & $($m)? h.spots
+                    && let Position::Edges { one, two, .. } = & $($m)? placed.by
+                {
+                    visit("RefDim1", Kind::Length, & $($m)? one.distance);
+                    if let Some(two) = two {
+                        visit("RefDim2", Kind::Length, & $($m)? two.distance);
+                    }
                 }
                 if let Some(Thread { reach: Some(reach), .. }) = & $($m)? h.thread {
                     visit("ThreadOffset", Kind::Length, & $($m)? reach.offset);

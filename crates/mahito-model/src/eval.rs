@@ -28,6 +28,7 @@ pub use chain::Drive;
 mod datum;
 mod parts;
 mod pattern;
+mod placed;
 mod sheet;
 pub(crate) use sheet::Unrolled;
 pub use sheet::{BendLine, FlatPattern, bends};
@@ -837,6 +838,14 @@ impl Model {
         let list: Vec<String> = list.into_iter().filter(|b| there.contains(b)).collect();
         for tool in &mut self.steps[at].output.tools {
             tool.bodies = Some(list.clone());
+        }
+    }
+
+    /// Where a hole that has no sketch begins, if it worked out.
+    pub fn hole_at(&self, id: &str) -> Option<V3> {
+        match self.output(id)?.tools.first()?.shape {
+            Recipe::Turned { axis, .. } => Some(axis.o),
+            _ => None,
         }
     }
 
@@ -2934,7 +2943,28 @@ impl Work<'_> {
     }
 
     fn hole(&mut self, h: &mut Hole) -> Result<()> {
-        let frame = self.feature_frame(&h.sketch)?;
+        let frame = match &mut h.spots {
+            Spots::Sketch { sketch, .. } => self.feature_frame(sketch)?,
+            Spots::Placed(placed) => self.placed(placed)?,
+        };
+        // Where each is, by what its faces are called after.
+        let at: Vec<(String, V3)> = match &h.spots {
+            Spots::Sketch { sketch: on, points } => {
+                let gone = || ModelError::model("The hole's sketch is gone.");
+                let sketch = self.model.doc.sketch(on).ok_or_else(gone)?;
+                let place = |id: &String| {
+                    if sketch.point(id).is_none() {
+                        let why = format!("The point '{id}' is not in its sketch.");
+                        return Err(ModelError::new("LOST_REFERENCE", why));
+                    }
+                    sure(sketch, id)?;
+                    Ok((id.clone(), frame.at(sketch.at(id))))
+                };
+                points.iter().map(place).collect::<Result<_>>()?
+            }
+            Spots::Placed(_) => vec![("at".into(), frame.o)],
+        };
+        let frame = if h.turned { Frame::new(frame.o, -frame.z, frame.x) } else { frame };
         let mut radius = self.value(&h.diameter) * 0.5;
         let tip = self.value(&h.tip);
         if radius <= 0.0 {
@@ -2943,10 +2973,11 @@ impl Work<'_> {
         if let Some(thread) = &h.thread {
             radius = thread_radius(thread, true)?;
         }
-        let through = h.depth.is_none();
-        let depth = match &h.depth {
-            Some(q) => self.value(q),
-            None => {
+        let through = h.depth.is_none() && h.to.is_none();
+        let depth = match (&h.depth, &mut h.to) {
+            (Some(q), _) => self.value(q),
+            (None, Some(to)) => self.deep(to, &frame)?,
+            (None, None) => {
                 let bounds = Bounds::of(self.own().flat_map(|b| {
                     let b = b.solid.bounds();
                     [b.min, b.max]
@@ -2994,14 +3025,8 @@ impl Work<'_> {
             -V3::Z
         };
         let mut tools = Vec::new();
-        for id in &h.points {
-            let sketch =
-                self.model.doc.sketch(&h.sketch).ok_or_else(|| ModelError::model("The hole's sketch is gone."))?;
-            if sketch.point(id).is_none() {
-                return Err(ModelError::new("LOST_REFERENCE", format!("The point '{id}' is not in its sketch.")));
-            }
-            sure(sketch, id)?;
-            let axis = Frame::new(frame.at(sketch.at(id)), -frame.z, frame.x);
+        for (id, o) in &at {
+            let axis = Frame::new(*o, -frame.z, frame.x);
             let n = outline.len();
             let curves: Loop<Curve> = (0..n)
                 .map(|i| {
@@ -3027,9 +3052,8 @@ impl Work<'_> {
         }
         self.apply(tools)?;
         let Some(thread) = &h.thread else { return Ok(()) };
-        for id in &h.points {
-            let Some(sketch) = self.model.doc.sketch(&h.sketch) else { continue };
-            let (top, wall) = (frame.at(sketch.at(id)), self.label(&format!("wall:{id}")));
+        for (id, top) in at {
+            let wall = self.label(&format!("wall:{id}"));
             let walls = Faces::called(&wall, self.own()).0;
             let deep = walls.iter().map(|(b, f)| along(b.brep(), *f, top, -frame.z).1).fold(0.0, f64::max);
             let (from, to) = match &thread.reach {
@@ -3683,6 +3707,7 @@ impl Work<'_> {
                 for id in ids {
                     let output = self.model.output(id).filter(|o| !o.tools.is_empty());
                     let output = output.ok_or_else(|| self.nothing_to_repeat(id))?;
+                    self.stops_alike(id, moves)?;
                     for (k, by) in moves.iter().enumerate() {
                         if self.left_out.contains(&k) {
                             self.spares.push((tools.len(), output.tools.iter().map(|tool| tool.own.len()).sum(), k));

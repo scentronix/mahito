@@ -602,9 +602,24 @@
       const input = bore ? list.createCounterboreInput(amount(f.diameter), amount(bore.diameter), amount(bore.depth))
         : sink ? list.createCountersinkInput(amount(f.diameter), amount(sink.diameter), amount(sink.angle)) : list.createSimpleInput(amount(f.diameter));
       input.tipAngle = amount(f.tip);
-      const points = f.points.map((id) => inFirst(f.component, sketches.get(f.sketch).points.get(id)));
-      if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
-      if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
+      const { edges, edge, point: free, centre } = f.by ?? {}, seen = (ref) => inFirst(f.component, edgeAt(ref));
+      if (f.by === undefined) {
+        const points = f.points.map((id) => inFirst(f.component, sketches.get(f.sketch).points.get(id)));
+        if (points.length === 1) input.setPositionBySketchPoint(points[0]); else input.setPositionBySketchPoints(collection(points));
+      } else {
+        const on = inFirst(f.component, planeOf(component, f.on));
+        if (free) input.setPositionByPoint(on, point(...free.at));
+        if (edges) input.setPositionByPlaneAndOffsets(on, point(...edges.hint.at), ...[edges.one, edges.two].filter(Boolean).flatMap((by) => [seen(by.edge), amount(by.distance)]));
+        if (centre) input.setPositionAtCenter(on, seen(centre));
+        if (edge) {
+          const own = edgeAt(edge.edge), parts = ["start", "middle", "end"];
+          if (otherwise(own, edge.edge)) parts.reverse();
+          input.setPositionOnEdge(on, inFirst(f.component, own), parts.indexOf(edge.part));
+        }
+      }
+      if (f.turned) input.isDefaultDirection = false;
+      if (f.to) input.setOneSideToExtent(inFirst(f.component, planeOf(component, f.to)), false);
+      else if (f.depth) input.setDistanceExtent(amount(f.depth)); else input.setAllExtent(F.ExtentDirections.PositiveExtentDirection);
       const { bodies } = doing(f);
       if (bodies.length > 0) input.participantBodies = bodies;
       if (f.thread) {
@@ -617,6 +632,8 @@
       christen(made.holeDiameter, f.diameter); christen(made.tipAngle, f.tip);
       if (bore) { christen(made.counterboreDepth, bore.depth); christen(made.counterboreDiameter, bore.diameter); }
       if (sink) { christen(made.countersinkAngle, sink.angle); christen(made.countersinkDiameter, sink.diameter); }
+      if (edges) christen(made.holePositionDefinition.offsetOne, edges.one.distance);
+      if (edges?.two) christen(made.holePositionDefinition.offsetTwo, edges.two.distance);
       if (f.thread) reaching(made.thread, f.thread);
       return made;
     },
