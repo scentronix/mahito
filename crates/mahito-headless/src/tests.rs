@@ -2486,6 +2486,85 @@ fn what_is_on_an_edge_of_an_older_document_stays() {
     assert!(text.starts_with("{\n  \"mahito\": 1,") && !text.contains("\"forward\""));
 }
 
+/// Nor is what was put on edges of a mirror moved. The places are those 0.1.4 gave, and of a new one those of Fusion.
+#[test]
+fn what_is_on_an_edge_of_an_older_mirror_stays() {
+    let host = open();
+    built(
+        &host,
+        r#"const turn = (b, e) => { const l = root.features.circularPatternFeatures, i = l.createInput(collection([b]), e); i.quantity = value("2"); i.totalAngle = value("50 deg"); l.add(i) }
+        const l = root.features.revolveFeatures, m = root.features.mirrorFeatures, s = sketch(); rect(s, 4, 30, 6, 31)
+        const i = l.createInput(prof(s), root.yConstructionAxis, NEW); i.setAngleExtent(false, value("90 deg")); const arm = l.add(i), own = arm.bodies.item(0)
+        const images = [[own], [arm]].map((it) => m.add(m.createInput(collection(it), XZ)).bodies.item(0)), block = box(5, 1, 6, 2, "5 mm").bodies.item(0)
+        turn(block, images[0].edges.toArray().find((e) => !isLine(e) && e.pointOnEdge.y > -30.1 && Math.hypot(e.pointOnEdge.x, e.pointOnEdge.z) > 5))
+        turn(block, images[1].edges.toArray().find((e) => along("y")(e) && ends(e).every((p) => Math.abs(p.x) < 1e-6 && p.z > 5)))"#,
+    );
+    let at = |host: &Arc<Headless>| {
+        run(
+            host,
+            "return root.bRepBodies.toArray().slice(4).map((b) => Math.round(b.physicalProperties.centerOfMass.z * 1e5) / 1e5)",
+        )
+    };
+    let old = Arc::new(Headless::new(Model::new(as_in_0_1_4(&host.model().doc.to_json())).unwrap(), false));
+    assert_eq!((at(&old), at(&host)), (json!([-4.05255, -1.90927]), json!([4.37394, 6.51722])));
+    let text = old.model().doc.to_json();
+    assert!(text.starts_with("{\n  \"mahito\": 1,") && !text.contains("\"forward\""));
+}
+
+/// As in Fusion, where that was so for all edges of 38 bodies and of 12 parity cases. Here those that go by the order of the
+/// sides, and the seam of a surface.
+#[test]
+fn a_mirrored_body_has_every_edge_as_in_the_mirror() {
+    let found = built(
+        &open(),
+        r#"const s = sketch(XZ), one = line(s, point(5, 0, 0), point(5, -2, 0)); line(s, one.endSketchPoint, point(8, -2, 0))
+        const bent = sweep(rectAt(0, 0.5, 0.5, 5, 5), one).bodies.item(0), sunk = box(3, 9, 7, 11, 1).bodies.item(0)
+        const top = flat(sunk, "z", true).edges.toArray(); fillet(top, 0.2)
+        const q = sketch(), wave = collection([point(4, 20, 0), point(6, 21, 0), point(8, 20.5, 0)]), c = q.sketchCurves.sketchFittedSplines.add(wave)
+        const down = [[4, 18], [8, 18]].map(([x, y]) => q.sketchPoints.add(point(x, y, 0))); line(q, c.startSketchPoint, down[0]); line(q, down[0], down[1]); line(q, down[1], c.endSketchPoint)
+        const list = root.features.revolveFeatures, i = list.createInput(prof(q), q.sketchCurves.sketchLines.item(1), NEW); i.setAngleExtent(false, value("360 deg"))
+        const vase = list.add(i).bodies.item(0), P = (p) => [p.x, p.y, p.z].map((v) => Math.round(v * 1e4) / 1e4 + 0)
+        const say = (by) => (e) => JSON.stringify([...ends(e).map((p) => P(by(p))), e.geometry && "normal" in e.geometry ? P(by(e.geometry.normal, true)) : null])
+        const as = (p) => p, back = (p, turns) => turns ? point(p.x, -p.y, p.z) : point(-p.x, p.y, p.z)
+        return [bent, sunk, vase].map((b) => {
+          const m = root.features.mirrorFeatures, image = m.add(m.createInput(collection([b]), YZ)).bodies.item(0), own = new Set(b.edges.toArray().map(say(as)))
+          return [b.edges.count, image.edges.toArray().filter((e) => own.has(say(back)(e))).length]
+        })"#,
+    );
+    assert_eq!(found, json!([[18, 18], [20, 20], [3, 3]]));
+}
+
+/// Mahito 0.1.4 has the round edges between two sides of a mirrored body run as on the other side.
+#[test]
+fn only_a_mirror_that_turns_an_edge_needs_the_fifth_format() {
+    let ring = "(() => { const s = sketch(); rect(s, 4, 3, 6, 4); const l = root.features.revolveFeatures, i = l.createInput(prof(s), root.yConstructionAxis, NEW); i.setAngleExtent(false, value('360 deg')); return l.add(i) })()";
+    let (asleep, away) = ("image.timelineObject.isSuppressed = true", "made.timelineObject.isSuppressed = true");
+    let (bodies, feature) = ("made.bodies", "collection([made])");
+    let both = ring.replace("(false, value('360 deg'))", "(true, value('45 deg'))");
+    let bent = "(() => { const s = sketch(XZ), one = line(s, point(5, 0, 0), point(5, -2, 0)); line(s, one.endSketchPoint, point(8, -2, 0)); return sweep(rectAt(0, 0.5, 0.5, 5, 5), one) })()";
+    for (format, made, what, then) in [
+        (1, "box(3, 3, 5, 5, 1)", bodies, ""),
+        (1, "box(3, 3, 5, 5, 1)", bodies, asleep),
+        (1, "rod(3, 3, 1, 1)", bodies, ""),
+        (1, "rod(3, 3, 1, 1)", feature, ""),
+        (1, ring, bodies, "image.deleteMe()"),
+        (5, ring, bodies, ""),
+        (5, ring, bodies, asleep),
+        (5, ring, bodies, away),
+        (1, ring, feature, ""),
+        (1, &both, feature, "image.deleteMe()"),
+        (5, &both, feature, ""),
+        (5, &both, feature, asleep),
+        (5, bent, bodies, ""),
+    ] {
+        let host = open();
+        let mirror = format!("const m = root.features.mirrorFeatures, image = m.add(m.createInput({what}, XZ))");
+        built(&host, &format!("const made = {made}; {mirror}; {then}"));
+        let text = host.model().doc.to_json();
+        assert!(text.starts_with(&format!("{{\n  \"mahito\": {format},")), "{made} {what} {then}: {}", &text[..20]);
+    }
+}
+
 /// A circle that was a hole when the feature was made has its edge run as one where it comes over the rim, and one from
 /// the rim as it was drawn where it becomes a hole. The numbers are Fusion's.
 #[test]

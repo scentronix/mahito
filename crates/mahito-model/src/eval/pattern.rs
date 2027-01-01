@@ -57,11 +57,18 @@ impl Work<'_> {
     pub(super) fn mirror(&mut self, m: &mut Mirror) -> Result<()> {
         let plane = self.plane(&mut m.plane)?;
         let across = Frame::mirror(plane.o, plane.z);
+        self.unturned = !m.forward;
         let unknown = |what: &str| Err(ModelError::needs_fusion(&format!("Joining {what} with `isCombine`")));
         let ids = match &m.what {
             Repeated::Bodies(ids) if m.combine => ids.clone(),
             Repeated::Features(_) if m.combine => return unknown("features to their images"),
-            what => return self.repeat(what, vec![([1, 0], across)]),
+            what => {
+                // While a body is not there nobody can tell which of its edges that turns.
+                self.unsure = m.forward && matches!(what, Repeated::Bodies(_));
+                let made = self.repeat(what, vec![([1, 0], across)]);
+                self.unsure &= made.is_err() || !matches!(what, Repeated::Bodies(_));
+                return made;
+            }
         };
         // Each body becomes one with its own image.
         let (mut wholes, mut apart, mark) = (Vec::new(), 0, format!("#{}.1", self.feature));

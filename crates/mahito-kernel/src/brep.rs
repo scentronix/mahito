@@ -1745,8 +1745,34 @@ fn turns_left(side: &Face, end: &Face, at: V3) -> Option<bool> {
 }
 
 impl Solid {
-    /// Whether an edge runs another way than the ranks say because that is settled.
+    /// Whether an edge runs another way than the ranks say because that is settled, or a round one between two sides
+    /// because they were reflected.
     pub fn runs_otherwise(&self) -> bool {
+        self.turns_in_a_mirror() || self.is_settled_otherwise()
+    }
+
+    fn turns_in_a_mirror(&self) -> bool {
+        let face = |f: u32| &self.faces[f as usize];
+        let mut sides: FxMap<(u32, u32), u32> = FxMap::default();
+        for facet in self.facets.iter().filter(|f| face(f.face).mirrored) {
+            sides.extend(edges_of(&facet.loops).map(|(a, b)| ((b, a), facet.face)));
+        }
+        let differs = |next: u32, edge: (u32, u32)| {
+            let Some(side) = sides.get(&edge).filter(|side| **side != next).map(|side| face(*side)) else {
+                return false;
+            };
+            let next = face(next);
+            let along = (self.points[edge.1 as usize] - self.points[edge.0 as usize]).unit();
+            let run = if side.run == V3::ZERO { next.run } else { side.run };
+            let straight = run != V3::ZERO && along.cross(run.unit()).len() < 0.5;
+            next.mirrored
+                && side.rank == next.rank
+                && (!straight || side.surface.free().is_some() || next.surface.free().is_some())
+        };
+        !sides.is_empty() && self.facets.iter().any(|f| edges_of(&f.loops).any(|edge| differs(f.face, edge)))
+    }
+
+    fn is_settled_otherwise(&self) -> bool {
         let face = |facet: &Facet| &self.faces[facet.face as usize];
         let mut sides: FxMap<(u32, u32), &Face> = FxMap::default();
         for facet in self.facets.iter().filter(|f| face(f).settled.is_some()) {
@@ -1793,7 +1819,8 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         // Where it closes, a point can come out at either end of the parameter.
         let by = [s.unwound(0, q.u, p.u) - p.u, s.unwound(1, q.v, p.v) - p.v];
         let on = usize::from(s.closed()[0] && (!s.closed()[1] || by[1].abs() > by[0].abs()));
-        let rises = by[on] > 0.0;
+        // A mirror turns the first parameter of a surface round.
+        let rises = (by[on] > 0.0) != (on == 0 && solid.faces[faces[f as usize].source as usize].mirrored);
         Some(if rises { (a, b, [f, g]) } else { (b, a, [g, f]) })
     }));
     border.sort_unstable();
@@ -1867,8 +1894,13 @@ fn trace_edges(solid: &Solid, face_of: &[u32], faces: &[BrepFace], seams: &Seams
         let edge = describe(points, pair, ends, [&one.surface, &two.surface]);
         // A free-form side goes before a flat one, which can go on from another part of the solid.
         let second = one.run == V3::ZERO || two.run != V3::ZERO && two.surface.free().is_some();
-        let run = if second { two.run } else { one.run };
-        let against = one.rank == two.rank && edge.heads().dot(run) < -1e-9;
+        let side = if second { two } else { one };
+        let by_hand = if side.mirrored && !matches!(edge.curve, EdgeCurve::Line) { -1.0 } else { 1.0 };
+        let on = edge.heads().dot(side.run) * by_hand;
+        let at = (solid.points[a as usize] + solid.points[b as usize]) * 0.5;
+        // One that runs along neither side goes by the order of the two, which a mirror turns round.
+        let by_order = || pair[0] != pair[1] && turns_left(one, two, at).or(turns_left(two, one, at)).is_none();
+        let against = one.rank == two.rank && if on.abs() < 1e-9 { side.mirrored && by_order() } else { on < 0.0 };
         if !seams.is_empty() {
             for w in chain.windows(2) {
                 let e = edges.len() as u32;

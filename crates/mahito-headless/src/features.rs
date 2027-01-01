@@ -1623,6 +1623,7 @@ impl State {
                 what: repeated(self)?,
                 plane: input.read("mirrorPlane", |a| self.plane_arg(a, 0, &c))?,
                 combine: flag("isCombine", false),
+                forward: true,
             }),
             "fusion.RectangularPatternFeatureInput" => {
                 let one = Row {
