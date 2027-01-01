@@ -324,6 +324,17 @@ impl Path {
         })
     }
 
+    /// Whether it lies in a plane just before or after this far along it.
+    pub fn keeps_to(&self, plane: &Frame, at: f64) -> bool {
+        let mut run = at;
+        self.pieces.iter().any(|(piece, _)| {
+            let (len, here) = (piece.len(), run);
+            run -= len;
+            (-2.0 * WELD..=len + 2.0 * WELD).contains(&here)
+                && piece.heading((here / len).clamp(0.0, 1.0)).dot(plane.z).abs() < SMOOTH
+        })
+    }
+
     /// The direction it begins in.
     pub fn sets_off(&self) -> V3 {
         self.pieces[0].0.heading(0.0)

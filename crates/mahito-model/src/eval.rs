@@ -2884,7 +2884,11 @@ impl Work<'_> {
         } else if path.closed {
             // Fusion leaves out the other side where the two would overlap.
             let two = if one + two > 1.0 { 0.0 } else { two };
-            (path.part(at - two * len, at + one * len), two * len)
+            let (part, at) = (path.part(at - two * len, at + one * len), two * len);
+            if s.onward && part.keeps_to(&plane, at) {
+                return Err(ModelError::model("The path of a sweep cannot set off along the plane of its profile."));
+            }
+            (part, at)
         } else {
             (path.part(at * (1.0 - two), at + (len - at) * one), at * two)
         };

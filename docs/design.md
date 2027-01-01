@@ -322,6 +322,8 @@ of its features. Some of what all that settled:
   one: see below. Up to 0.1.4 Mahito went the way the profile looks. Such a sweep stays as it was. A push looks which
   way the edges run in Fusion, and changes the two distances round where that is the other way. Where the two together
   are more than the path, the second does not count.
+- With the profile at a corner of a closed path, Fusion refuses a part that sets off along the plane of the profile,
+  but not the whole of it.
 - `createPath` follows a single curve until more than one goes on, also along construction lines. A collection it takes
   as it is, also when it is told to chain, but for a curve that does not go on from those before it. That it leaves
   out without a word, and Mahito refuses it. Round a closed path the curve it was given is the last of them and the

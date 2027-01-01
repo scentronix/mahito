@@ -1753,6 +1753,24 @@ fn a_path_whose_way_is_not_known_is_refused() {
     assert_eq!(format(), 1);
 }
 
+/// As Fusion does, where the whole path is none the worse for it.
+#[test]
+fn a_part_of_a_closed_path_cannot_set_off_along_its_profile() {
+    let corner = |y: f64, one: &str, two: &str| {
+        format!(
+            r#"const s = sketch(), P = [[0, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => s.sketchPoints.add(point(x, y, 0))), sides = P.map((p, i) => line(s, p, P[(i + 1) % 4]))
+            const list = root.features.sweepFeatures, i = list.createInput(prof(facing((s, at) => circle(s, ...at({y}, 0), 0.15))), root.features.createPath(collection(sides), false), NEW)
+            i.distanceOne = value("{one}"); i.distanceTwo = value("{two}"); return list.add(i).bodies.item(0).boundingBox.maxPoint.x"#
+        )
+    };
+    for (y, one, two, x) in [(4.0, "0", "0.2", 4.0), (0.0, "0.2", "0", 4.0), (4.0, "1", "0", 6.15)] {
+        assert!((built(&open(), &corner(y, one, two)).as_f64().unwrap() - x).abs() < 1e-9, "{y} {one} {two}");
+    }
+    for (y, one, two) in [(4.0, "0.2", "0"), (0.0, "0", "0.2"), (4.0, "0.1", "0.1")] {
+        refused(&corner(y, one, two), "MODEL_ERROR", "set off along the plane");
+    }
+}
+
 #[test]
 fn a_path_of_curves_that_are_not_in_its_order_is_refused() {
     let order = "const sides = rect(sketch(), 0, 0, 4, 3).toArray(); return root.features.createPath(collection([sides[0], sides[2], sides[1]]), false)";
