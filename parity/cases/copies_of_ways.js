@@ -5,7 +5,7 @@ const dist = (x) => F.DistanceExtentDefinition.create(value(x))
 const high = (z, on = XY) => { const i = root.constructionPlanes.createInput(); i.setByOffset(on, value(z)); return root.constructionPlanes.add(i) }
 const square = (x, y, on = XY) => { const s = root.sketches.addWithoutEdges(on); rect(s, x, y, x + 1, y + 1); return prof(s) }
 const make = (p, set, op = NEW) => { const i = all.createInput(p, op); set(i); return all.add(i) }
-const row = (what, both) => { const r = fs.rectangularPatternFeatures, i = r.createInput(collection(what), root.xConstructionAxis, value("4"), value("50 mm"), F.PatternDistanceType.SpacingPatternDistanceType); if (both) i.isSymmetricInDirectionOne = true; const f = r.add(i); f.timelineObject.rollTo(true); try { f.suppressedElementsIds = [2] } catch {} design.timeline.moveToEnd(); return f }
+const row = (what, both) => { const r = fs.rectangularPatternFeatures, i = r.createInput(collection(what), root.xConstructionAxis, value("4"), value("50 mm"), F.PatternDistanceType.SpacingPatternDistanceType); if ("quantityTwo" in i) i.quantityTwo = value("1"); if (both) i.isSymmetricInDirectionOne = true; const f = r.add(i); f.timelineObject.rollTo(true); try { f.suppressedElementsIds = [2] } catch {} design.timeline.moveToEnd(); return f }
 const kinds = {
   wall: (y, op, on) => make(square(1, y, on), (i) => { i.setOneSideExtent(dist("10 mm"), X.PositiveExtentDirection); i.setThinExtrude(IN, value("1 mm")) }, op),
   offset: (y, op, on) => make(square(1, y, on), (i) => { i.startExtent = F.OffsetStartDefinition.create(value("5 mm")); i.setDistanceExtent(false, value("10 mm")) }, op),
